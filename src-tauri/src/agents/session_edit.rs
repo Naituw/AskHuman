@@ -39,6 +39,11 @@ pub enum Op {
     /// this way. An older daemon does not know the variant and refuses it.
     #[serde(rename_all = "camelCase")]
     OnMac { host_id: String, edit: Box<Op> },
+    /// Agent Collaboration API request (CLI `AskHuman agents ...`, MCP `agents`, and Console controls).
+    #[serde(rename_all = "camelCase")]
+    Collab {
+        request: super::collab::CollabRequest,
+    },
 }
 
 /// Where a title went.

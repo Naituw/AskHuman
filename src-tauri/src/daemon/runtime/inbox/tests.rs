@@ -459,7 +459,16 @@ fn state() -> Arc<ServerState> {
 fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
+    let collab_notify = Arc::new(tokio::sync::Notify::new());
     Arc::new(ServerState {
+        activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
+            collab_notify.clone(),
+        ),
+        collab_notify,
+        collab_rate_limiter: Mutex::default(),
+        collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(
+            &std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+        ),
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
         exe_path: String::new(),

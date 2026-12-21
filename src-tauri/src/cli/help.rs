@@ -99,11 +99,11 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  Reload the active Popup Host with a newer binary while preserving unsent drafts".to_string(),
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
-            "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo, and set_session_title".to_string(),
+            "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo, agents and set_session_title when enabled".to_string(),
             "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / note <todo> / ask-later <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
-            "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
+            "  agents <sub>            Agent status, collaboration, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
             "  cursor [-- <args>]      Launch Cursor CLI; the Node-based CLI gets experimental session protection (macOS)".to_string(),
             "  cursor shortcut <name> Create a terminal shortcut for AskHuman cursor (macOS)".to_string(),
             "  config <sub>            Generic config key/value fallback (show/get/set/unset/path; see 'config help')".to_string(),
@@ -152,11 +152,11 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
-            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last、todo 与 set_session_title".to_string(),
+            "  mcp                     以 MCP server（STDIO）运行，按配置暴露 ask、show_last、todo、agents 与 set_session_title".to_string(),
             "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / note <待办> / ask-later <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
-            "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
+            "  agents <子命令>          Agent 状态、协作、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
             "  cursor [-- <参数>]     启动 Cursor CLI；基于 Node 的旧版 CLI 附带实验性会话防护（macOS）".to_string(),
             "  cursor shortcut <名称> 生成 AskHuman cursor 的终端快捷命令（macOS）".to_string(),
             "  config <子命令>          通用配置键值兜底（show/get/set/unset/path；见 'config help'）".to_string(),
@@ -325,6 +325,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  To mention a todo in a message to the user, paste the `ref` that {prog} todo list --ids, show or claim prints, a link like [label](askhuman://todo/<id>): the user sees a chip that opens the todo. A link like that from the user points at a todo: read it with {prog} todo show <id from the link>."
             ));
             out.push(format!("  More: {prog} todo help"));
+
+            out.push(format!(
+                "  Agent collaboration: {prog} agents list|read|wait|send|history"
+            ));
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
             out.push("  Explicit background-check exceptions in the applicable interaction protocol do not require this handoff.".to_string());
@@ -437,6 +441,10 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  在给用户的消息里提到某条待办时，把 {prog} todo list --ids / show / claim 打印的 `ref`（形如 [标签](askhuman://todo/<id>)）原样贴进去，用户会看到可点开的标签；用户发给你的这种链接指向一条待办，用 {prog} todo show <链接里的 id> 读取。"
             ));
             out.push(format!("  更多：{prog} todo help"));
+
+            out.push(format!(
+                "  Agent 协作：{prog} agents list|read|wait|send|history"
+            ));
             out.push(String::new());
             out.push("任务完成后的交接（--whats-next）:".to_string());
             out.push("  当前交互协议明确豁免的后台检查不需要这项交接。".to_string());

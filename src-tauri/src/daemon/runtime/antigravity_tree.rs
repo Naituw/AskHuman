@@ -649,6 +649,11 @@ impl Trees {
         ended
     }
 
+    /// Folded children have no registry records. Count only those still running.
+    pub(super) fn has_running_descendants(&self, id: &str) -> bool {
+        self.lock().running_descendants(id)
+    }
+
     /// Puts a conversation in the state of one that waits for a background command.
     #[cfg(test)]
     pub(super) fn park_for_test(&self, id: &str) {

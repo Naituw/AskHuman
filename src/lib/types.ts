@@ -1451,6 +1451,18 @@ export interface LatestAgentText {
   at?: number | null;
 }
 
+export interface ActivityTimelineItem {
+  seq: number;
+  at: number;
+  kind: "tool" | "turn" | "message" | "ask" | "error" | string;
+  name: string;
+  target?: string | null;
+  status: "running" | "ok" | "error" | string;
+  durationMs?: number | null;
+  brief: string;
+  count?: number;
+}
+
 /** 焦点会话详情帧（tagged，daemon 签名变化才推；spec gui-agent-console C8/R5）。 */
 export interface AgentDetailFrame {
   type: "watchFrame" | string;
@@ -1465,6 +1477,8 @@ export interface AgentDetailFrame {
   steps: DetailStep[];
   stepsOmitted: number;
   todos: DetailTodo[];
+  /** Live in-memory high-signal turn activity timeline pushed by the daemon (D8). */
+  activityTimeline?: ActivityTimelineItem[];
   activeElapsedSecs?: number | null;
   at?: number | null;
 }
@@ -1899,6 +1913,23 @@ export interface AppConfig {
   experimental: ExperimentalConfig;
   todoSync?: TodoSyncConfig;
   sessionTitle?: SessionTitleConfig;
+  agentCollaboration?: AgentCollaborationConfig;
+}
+
+export type CollabPolicy = "allow" | "ask" | "deny";
+export type RexPlacementMode = "auto" | "split" | "float" | "tab";
+
+/** Agent Collaboration API settings (Rust `config::AgentCollaborationConfig`). */
+export interface AgentCollaborationConfig {
+  enabled: boolean;
+  defaultPolicy: CollabPolicy;
+  targets: Partial<Record<AgentId, CollabPolicy>>;
+  pairs: Record<string, CollabPolicy>;
+  adoptPolicy: CollabPolicy;
+  maxDepth: number;
+  maxChildrenPerParent: number;
+  allowYoloSpawn: boolean;
+  rexPlacement: RexPlacementMode;
 }
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */

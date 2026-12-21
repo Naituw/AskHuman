@@ -36,7 +36,8 @@ const SIDE_CHANNEL_AGENTS: [(AgentKind, &str); 2] = [
 ];
 
 /// The tools a bound MCP call may name; shared by the hook side and the registry.
-const BINDABLE_TOOLS: [&str; 9] = [
+const BINDABLE_TOOLS: &[&str] = &[
+    "agents",
     "ask",
     "whats_next",
     "show_last",
@@ -359,6 +360,9 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
             }
             crate::mcp::ask::show_last_arguments_value(&params)
         }
+        "agents" => crate::mcp::ask::todo_arguments_value(
+            &serde_json::from_value::<crate::mcp::agents::AgentsParams>(arguments.clone()).ok()?,
+        ),
         "todo" => crate::mcp::ask::todo_arguments_value(
             &serde_json::from_value::<crate::mcp::todo::TodoParams>(arguments.clone()).ok()?,
         ),
@@ -457,7 +461,7 @@ fn create_token_at(
 ) -> Option<String> {
     if crate::agents::AgentKind::parse(agent_kind).is_none()
         || session_id.trim().is_empty()
-        || !is_supported_tool(tool_name)
+        || !BINDABLE_TOOLS.contains(&tool_name)
     {
         return None;
     }
@@ -481,7 +485,7 @@ pub fn consume_token(token: &str, expected_tool: &str) -> Option<AgentBinding> {
 }
 
 fn consume_token_at(token_dir: &Path, token: &str, expected_tool: &str) -> Option<AgentBinding> {
-    if !is_supported_tool(expected_tool) {
+    if !BINDABLE_TOOLS.contains(&expected_tool) {
         return None;
     }
     let path = token_path_at(token_dir, token)?;
@@ -511,21 +515,6 @@ fn consume_token_at(token_dir: &Path, token: &str, expected_tool: &str) -> Optio
         });
     cleanup_expired_at(token_dir);
     result
-}
-
-fn is_supported_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "ask"
-            | "whats_next"
-            | "show_last"
-            | "todo"
-            | "todo_add"
-            | "todo_list"
-            | "todo_update"
-            | "todo_complete"
-            | "set_session_title"
-    )
 }
 
 fn token_path_at(token_dir: &Path, token: &str) -> Option<PathBuf> {
@@ -608,6 +597,28 @@ mod tests {
         )
         .unwrap();
         assert!(consume_token_at(dir.path(), &expired, "ask").is_none());
+    }
+
+    #[test]
+    fn agents_binds_native_tokens_and_side_channels_to_public_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = create_token_at(dir.path(), "claude", "session", "agents").unwrap();
+        let public =
+            serde_json::json!({"action":"send","target":"abc","message":"ready","dryRun":true});
+        let mut raw = public.clone();
+        raw[HIDDEN_TOKEN_FIELD] = token.clone().into();
+        assert_eq!(
+            canonical_tool_arguments_sha256("agents", &raw),
+            Some(canonical_arguments_sha256(&public))
+        );
+        let binding = consume_token_at(dir.path(), &token, "agents").unwrap();
+        assert_eq!(binding.session_id, "session");
+        for (kind, prefix) in SIDE_CHANNEL_AGENTS {
+            assert_eq!(
+                split_qualified_tool(&format!("{prefix}agents")),
+                Some((kind, "agents"))
+            );
+        }
     }
 
     #[test]

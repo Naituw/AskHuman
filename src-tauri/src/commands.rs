@@ -4483,6 +4483,7 @@ pub async fn get_settings() -> Result<SettingsPayload, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let mut config = AppConfig::load();
         config.session_title = config.session_title.for_display();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
         // Presence is derived from the resolved value (keychain first, plaintext fallback).
         let secrets_present = SecretsPresent {
             dingding_secret: !config.channels.dingding.client_secret.is_empty(),
@@ -4540,6 +4541,7 @@ pub async fn get_settings_fast() -> Result<FastSettingsPayload, String> {
     blocking_command(|| {
         let mut config = AppConfig::load_without_secrets();
         config.session_title = config.session_title.for_display();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
         redact_settings_secrets(&mut config);
         Ok(FastSettingsPayload {
             everyday_integrations_read_only:
@@ -4690,6 +4692,7 @@ fn save_settings_sync(
         // Session title settings have their own save, which also refreshes the Agents'
         // instructions; a settings window opened before that must not write its copy back.
         config.session_title = previous.session_title;
+        config.agent_collaboration = previous.agent_collaboration.sanitize();
         if config.general.new_window_design != prev_new_window_design {
             crate::integrations::inbox_launcher::sync(config.general.new_window_design)
                 .map_err(|e| e.to_string())?;
@@ -5760,6 +5763,28 @@ pub fn refresh_session_title_instructions(
     after: &crate::config::SessionTitleConfig,
 ) -> Vec<CollaborationStyleApplyResult> {
     apply_collaboration_targets(&session_title_rule_changes(before, after))
+}
+
+#[tauri::command]
+pub async fn save_agent_collaboration_settings(
+    settings: crate::config::AgentCollaborationConfig,
+) -> Result<crate::config::AgentCollaborationConfig, String> {
+    let saved = blocking_command(move || save_agent_collaboration_settings_sync(settings)).await?;
+    tauri::async_runtime::spawn(crate::client::notify_config_changed_if_running());
+    Ok(saved)
+}
+
+fn save_agent_collaboration_settings_sync(
+    settings: crate::config::AgentCollaborationConfig,
+) -> Result<crate::config::AgentCollaborationConfig, String> {
+    crate::development::routing::require_config_writes()?;
+    let path = crate::paths::config_file();
+    let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))
+        .map_err(|error| error.to_string())?;
+    let mut config = AppConfig::try_load_without_secrets().map_err(|error| error.to_string())?;
+    config.agent_collaboration = settings.sanitize();
+    config.save_to(&path).map_err(|error| error.to_string())?;
+    Ok(config.agent_collaboration)
 }
 
 /// Save the session title settings, then refresh the instructions of the Agents whose title rule
@@ -8689,6 +8714,43 @@ mod tests {
         assert_eq!(thread.len(), 1);
         assert_eq!(thread[0]["id"], "a");
         assert!(view["waiting"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_collaboration_settings_sanitize_and_persist() {
+        use crate::config::{AgentCollaborationConfig, CollabPolicy};
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "agent_collaboration_settings_sanitize_and_persist",
+            );
+        }
+        testutil::throwaway_home();
+        let mut initial = AppConfig::default();
+        initial.channels.telegram.bot_token = "test-fallback".into();
+        initial.save_to(&crate::paths::config_file()).unwrap();
+        let saved = save_agent_collaboration_settings_sync(AgentCollaborationConfig {
+            max_depth: 0,
+            max_children_per_parent: 100,
+            targets: [("unknown".into(), CollabPolicy::Allow)].into(),
+            pairs: [
+                ("claude->codex".into(), CollabPolicy::Deny),
+                ("invalid".into(), CollabPolicy::Allow),
+            ]
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(saved.max_depth, 1);
+        assert_eq!(saved.max_children_per_parent, 64);
+        assert!(saved.targets.is_empty());
+        assert_eq!(saved.pairs.len(), 1);
+        assert_eq!(saved.pairs["claude->codex"], CollabPolicy::Deny);
+        let disk = AppConfig::try_load_without_secrets().unwrap();
+        assert_eq!(disk.agent_collaboration, saved);
+        assert_eq!(disk.channels.telegram.bot_token, "test-fallback");
     }
 
     #[cfg(unix)]

@@ -41,6 +41,7 @@ mod agent_control;
 mod antigravity_link;
 mod antigravity_tree;
 mod away_ops;
+mod collab;
 mod conn_slot;
 mod cursor_reports;
 mod detect;
@@ -415,6 +416,10 @@ fn read_config_file_stamp() -> Option<ConfigFileStamp> {
 }
 
 struct ServerState {
+    pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
+    pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
+    pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
+    pub(super) collab_notify: Arc<tokio::sync::Notify>,
     startup_fp: lifecycle::Fingerprint,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
     /// may name a path that no longer exists (Linux `... (deleted)`).
@@ -554,7 +559,14 @@ fn test_state_with_native(
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
     config.session_title.enabled = Some(true);
+    let collab_notify = Arc::new(tokio::sync::Notify::new());
     Arc::new(ServerState {
+        activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
+            collab_notify.clone(),
+        ),
+        collab_notify,
+        collab_rate_limiter: Mutex::default(),
+        collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
         exe_path: String::new(),
@@ -1323,7 +1335,14 @@ async fn serve(
             }
         }
     };
+    let collab_notify = Arc::new(tokio::sync::Notify::new());
     let state = Arc::new(ServerState {
+        activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
+            collab_notify.clone(),
+        ),
+        collab_notify,
+        collab_rate_limiter: Mutex::default(),
+        collab_audit: Default::default(),
         startup_fp,
         exe_path,
         restart_hold: restart_guard::HoldState::default(),
@@ -1630,7 +1649,11 @@ async fn serve(
                 }
                 if changed {
                     state.agents.persist();
+                    state.collab_notify.notify_waiters();
                 }
+                state
+                    .activity_timeline
+                    .retain(&state.agents.listed_sessions());
                 if !superseded.is_empty() {
                     state.watch.notify.notify_one();
                     for (kind, sid, new_title) in &superseded {
@@ -2087,11 +2110,12 @@ async fn answer_interject_poll(
 
 async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
     state.active.fetch_add(1, Ordering::SeqCst);
+    let peer_pid = stream.peer_pid();
     let (r, w) = stream.into_split();
     let mut reader: Reader = Box::new(BufReader::new(r));
     let mut w: Writer = Box::new(w);
 
-    let control = control_loop(&mut reader, &mut w, &state).await;
+    let control = control_loop_from(&mut reader, &mut w, &state, peer_pid).await;
     let passive = matches!(control, Control::PassiveClosed);
     match control {
         Control::Recover { version, operation } => {
@@ -2138,7 +2162,23 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
 }
 
 /// 控制阶段：处理 Hello / Status / Stop（即时应答）；遇到 Submit / GuiHello 返回以便接管连接。
+#[cfg(test)]
 async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerState>) -> Control {
+    control_loop_from(
+        reader,
+        w,
+        state,
+        Err(std::io::ErrorKind::Unsupported.into()),
+    )
+    .await
+}
+
+async fn control_loop_from(
+    reader: &mut Reader,
+    w: &mut Writer,
+    state: &Arc<ServerState>,
+    peer_pid: std::io::Result<u32>,
+) -> Control {
     let mut negotiated_v7 = false;
     loop {
         let msg: Option<ClientMsg> = match ipc::read_msg(reader).await {
@@ -2249,7 +2289,16 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
-            ClientMsg::SessionEdit { op } => {
+            ClientMsg::SessionEdit { mut op } => {
+                if let crate::agents::session_edit::Op::Collab { request } = &mut op {
+                    if peer_pid.as_ref().ok() != Some(&request.caller.pid) {
+                        if let Err(e) = &peer_pid {
+                            log(&format!("Cannot identify collaboration peer: {e}"));
+                        }
+                        // The handler checks the master switch before refusing an unknown caller.
+                        request.caller.pid = 0;
+                    }
+                }
                 let result = session_edit::handle(state, op).await;
                 let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
             }
@@ -2702,6 +2751,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         );
                         if !applied.accepted {
                             if applied.changed {
+                                state.collab_notify.notify_waiters();
                                 state.agents.persist();
                             }
                             break 'apply;
@@ -2763,6 +2813,19 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             }
                             session_ended(state, &session_id);
                         }
+                        let tool_failed = failed
+                            || observation
+                                .as_ref()
+                                .and_then(|o| o.result.as_ref())
+                                .is_some_and(|r| r.outcome.needs_attention());
+                        state.activity_timeline.record(
+                            kind,
+                            &session_id,
+                            ev,
+                            tool.as_ref(),
+                            tool_failed,
+                            now_ms(),
+                        );
                         match tool {
                             Some(crate::ipc::ToolReport {
                                 phase: crate::ipc::ToolPhase::Pre,
@@ -2814,6 +2877,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     }
                     if let Some(folded) = folded {
                         antigravity_tree::follow_up(state, &session_id, folded).await;
+                        state.collab_notify.notify_waiters();
                     }
                 } else if interject_poll {
                     let _ = ipc::write_msg(
@@ -3350,6 +3414,8 @@ async fn handle_submit_confirm_recoverable(
         return;
     }
     broadcast_tray_state(state);
+    state.collab_notify.notify_waiters();
+    state.watch.notify.notify_one();
 
     // 缓存快照（密钥已解析）：零钥匙串、零磁盘读，见 `config_snapshot`。
     let config = state.config_snapshot();
@@ -3535,6 +3601,7 @@ async fn handle_submit_confirm_recoverable(
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
+    state.collab_notify.notify_waiters();
     broadcast_tray_state(state);
     for channel in ["feishu", "telegram", "slack", "dingding"] {
         if entry.has_delivery(channel) {
@@ -4309,6 +4376,11 @@ async fn handle_submit_recoverable(
     crate::perf::mark(&perf_id, "dmn.accepted");
     // 在途请求数 +1：刷新菜单栏状态（待答数 / 图标圆点）。
     broadcast_tray_state(state);
+    collab::record_ask(
+        state,
+        &entry,
+        crate::agents::collab::ActivityStatus::Running,
+    );
     // /watch：提问创建 → 被关注 agent 可能进入「正在等待你的回答」，即时进卡。
     state.watch.notify.notify_one();
 
@@ -4515,6 +4587,7 @@ async fn handle_submit_recoverable(
             // Remove first so an immediate Agent retry cannot coalesce onto a terminal request.
             // Keep the local Arc alive while every IM task patches its card to the cancelled state.
             state.registry.remove(&request_id);
+            collab::record_ask(state, &entry, crate::agents::collab::ActivityStatus::Error);
             let finalized = entry.coordinator.wait_for_finalizers().await;
             log(&format!(
                 "request {} cancellation {}",
@@ -4651,6 +4724,15 @@ async fn finish_request_bookkeeping(
     update_popup_focus(state, |focus| focus.terminal(request_id));
     entry.cancel.notify_waiters();
     state.registry.remove(request_id);
+    collab::record_ask(
+        state,
+        entry,
+        if entry.coordinator.answered() {
+            crate::agents::collab::ActivityStatus::Ok
+        } else {
+            crate::agents::collab::ActivityStatus::Error
+        },
+    );
     // 在途请求数 -1：刷新菜单栏状态。
     broadcast_tray_state(state);
     // /watch：答复完结 → 「正在等待你的回答」状态解除，即时进卡。对参与了本次问答的渠道，

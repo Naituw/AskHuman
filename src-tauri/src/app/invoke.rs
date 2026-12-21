@@ -105,6 +105,7 @@ fn group_for(command: &str) -> Group {
             command,
             "permission_rules_panel"
                 | "save_collaboration_style"
+                | "save_agent_collaboration_settings"
                 | "save_session_title_settings"
                 | "collaboration_style_defaults"
                 | "focus_agent_terminal"
@@ -282,6 +283,7 @@ fn integration(invoke: Invoke<Wry>) -> bool {
         crate::commands::agent_task_terminal_status,
         crate::commands::agent_task_test_terminal,
         crate::commands::save_collaboration_style,
+        crate::commands::save_agent_collaboration_settings,
         crate::commands::save_session_title_settings,
         crate::commands::collaboration_style_defaults,
         crate::commands::cursor_desktop_status,

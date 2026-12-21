@@ -49,6 +49,32 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// The OS identifies the connecting process independently of the IPC payload.
+    pub(crate) fn peer_pid(&self) -> io::Result<u32> {
+        #[cfg(unix)]
+        {
+            let StreamInner::Unix(socket) = &self.inner;
+            if let Some(pid) = socket.peer_cred()?.pid() {
+                return u32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidData));
+            }
+        }
+        #[cfg(windows)]
+        if let StreamInner::Server(pipe) = &self.inner {
+            use std::os::windows::io::{AsRawHandle, RawHandle};
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetNamedPipeClientProcessId(pipe: RawHandle, pid: *mut u32) -> i32;
+            }
+            let mut pid = 0;
+            // SAFETY: the connected pipe and the output slot live through the synchronous call.
+            if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(pid);
+        }
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
         tokio::io::split(self)
     }
@@ -443,6 +469,16 @@ fn windows_endpoint_in(role: &str, home: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn collab_peer_pid_comes_from_the_socket() {
+        let (socket, _client) = tokio::net::UnixStream::pair().unwrap();
+        let stream = super::Stream {
+            inner: super::StreamInner::Unix(socket),
+        };
+        assert_eq!(stream.peer_pid().unwrap(), std::process::id());
+    }
+
     #[test]
     fn endpoint_is_partitioned_by_config_dir() {
         let path = super::socket_path();

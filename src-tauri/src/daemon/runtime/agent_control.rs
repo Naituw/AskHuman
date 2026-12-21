@@ -759,6 +759,25 @@ pub(super) async fn deliver(
     request: &MessageRequest,
     chats: &impl NativeChat,
 ) -> DeliveryOutcome {
+    deliver_checked(state, request, chats, None).await
+}
+
+/// Keep a collaboration decision bound to the state observed before authorization,
+/// even when another send held the gate or a human took time to answer.
+pub(super) async fn deliver_agent_message(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    expected: EffectiveState,
+) -> DeliveryOutcome {
+    deliver_checked(state, request, &LiveChats, Some(expected)).await
+}
+
+async fn deliver_checked(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    chats: &impl NativeChat,
+    expected_state: Option<EffectiveState>,
+) -> DeliveryOutcome {
     let mut guard = Some(state.agent_controls.send_gate.lock().await);
     let store = &state.agent_controls;
     let id = &request.operation_id;
@@ -794,6 +813,9 @@ pub(super) async fn deliver(
     let Some(target) = messenger_for(state, rec, chats) else {
         return DeliveryOutcome::rejected("notFound");
     };
+    if expected_state.is_some_and(|expected| expected != target.state) {
+        return DeliveryOutcome::rejected("stateChanged");
+    }
     if let Some(expected) = request.expected_result_id.as_deref() {
         if !target.state.wakes() {
             return DeliveryOutcome::rejected("stateChanged");
@@ -1444,6 +1466,18 @@ pub(super) fn apply(
         .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
     if applied.changed {
         state.agents.persist();
+        if applied.accepted {
+            let failed = observation
+                .result
+                .as_ref()
+                .is_some_and(|r| r.outcome.needs_attention());
+            state
+                .activity_timeline
+                .record(kind, sid, event, None, failed, super::now_ms());
+            state.watch.notify.notify_one();
+        } else {
+            state.collab_notify.notify_waiters();
+        }
     }
     if applied.accepted && event == LifecycleEvent::TurnStart {
         state.agent_controls.cancel_unsubmitted(kind, sid);

@@ -72,10 +72,17 @@ mod tests {
     use serde_json::{json, Value};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    async fn handshake_and_list(probe: bool, requested_version: &str, negotiated_version: &str) {
+    async fn handshake_and_list(
+        probe: bool,
+        requested_version: &str,
+        negotiated_version: &str,
+        collaboration: bool,
+    ) {
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
         let server_task = tokio::spawn(async move {
-            super::super::ask::AskServer::new()
+            let mut server = super::super::ask::AskServer::new();
+            server.configure_collaboration(collaboration);
+            server
                 .serve(LegacyDiscoveryTransport::new(server_io.into_transport()))
                 .await
                 .unwrap()
@@ -118,15 +125,16 @@ mod tests {
         reader.read_line(&mut line).await.unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        // ask, show_last, todo and set_session_title; the old `whats_next` and `todo_*` tools are
-        // routed but not listed.
-        assert_eq!(tools.len(), 4);
-        assert!(!tools.iter().any(|tool| tool["name"] == "dev_ask"));
-        assert!(!tools.iter().any(|tool| tool["name"] == "whats_next"));
-        assert!(!tools.iter().any(|tool| tool["name"] == "todo_add"));
-        assert!(tools.iter().any(|tool| tool["name"] == "todo"));
-        assert!(tools.iter().any(|tool| tool["name"] == "ask"));
-        assert!(tools.iter().any(|tool| tool["name"] == "set_session_title"));
+        let mut names: Vec<_> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        let mut expected = vec!["ask", "set_session_title", "show_last", "todo"];
+        if collaboration {
+            expected.insert(0, "agents");
+        }
+        assert_eq!(names, expected);
         drop(write);
         drop(reader);
         server_task.await.unwrap();
@@ -136,7 +144,17 @@ mod tests {
     async fn discovery_probe_falls_back_to_real_sdk_handshake() {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handshake_and_list(true, "2025-11-25", "2025-11-25"),
+            handshake_and_list(true, "2025-11-25", "2025-11-25", true),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovery_omits_agents_when_collaboration_is_disabled() {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake_and_list(true, "2025-11-25", "2025-11-25", false),
         )
         .await
         .unwrap();
@@ -147,7 +165,7 @@ mod tests {
         for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
             tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                handshake_and_list(false, version, version),
+                handshake_and_list(false, version, version, true),
             )
             .await
             .unwrap();
@@ -158,7 +176,7 @@ mod tests {
     async fn newer_initialize_version_negotiates_the_existing_lifecycle() {
         tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            handshake_and_list(false, "2026-07-28", "2025-11-25"),
+            handshake_and_list(false, "2026-07-28", "2025-11-25", true),
         )
         .await
         .unwrap();

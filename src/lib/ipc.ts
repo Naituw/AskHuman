@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PreferencesRequest, SyncView } from "./preferenceSync";
 import type { SessionMark, StoredSessionMark } from "./sessionMarks";
 import type {
+  AgentCollaborationConfig,
   AgentsInit,
   AppConfig,
   AwayOp,
@@ -373,6 +374,9 @@ export const saveCollaborationStyle = (
   customText?: string | null,
   retry = false,
 ) => invoke<CollaborationStyleSaved>("save_collaboration_style", { agent, style, customText, retry });
+
+export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig) =>
+  invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings });
 
 export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
   invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });

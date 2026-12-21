@@ -2101,6 +2101,19 @@ pub async fn session_edit(
     .await
 }
 
+/// A wait or a decision about waking another session can outlive a normal metadata call.
+pub async fn collab_request(
+    request: crate::agents::collab::CollabRequest,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    tokio::time::timeout(
+        timeout,
+        session_edit(crate::agents::session_edit::Op::Collab { request }),
+    )
+    .await
+    .map_err(|_| "Collaboration request timed out. Check history before resending.".to_string())?
+}
+
 /// Hand the daemon the mark the new-task form chose for a task that is about to start. The
 /// daemon puts it on the session its Agent reports under `launch_id`.
 pub async fn arm_launch_mark(

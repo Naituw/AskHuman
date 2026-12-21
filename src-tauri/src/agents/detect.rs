@@ -484,6 +484,37 @@ fn has_any_agent_ancestor_in_chain(chain: &[ProcEntry]) -> bool {
     })
 }
 
+/// A shared host is an Agent boundary, but its PID cannot identify a session.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CollabAncestry {
+    Session(AgentKind, u32),
+    Shared(Option<AgentKind>),
+    Outside,
+}
+
+pub(crate) fn collab_ancestry(pid: u32) -> Option<CollabAncestry> {
+    collab_ancestry_in(&process_chain(pid))
+}
+
+fn collab_ancestry_in(chain: &[ProcEntry]) -> Option<CollabAncestry> {
+    for entry in chain.iter().filter(|e| !is_self(e)) {
+        if is_shared_agent_host_daemon(entry) {
+            return Some(CollabAncestry::Shared(None));
+        }
+        if is_shared_app_server(entry) {
+            return Some(CollabAncestry::Shared(Some(AgentKind::Codex)));
+        }
+        if is_shared_agy_acp(entry) {
+            return Some(CollabAncestry::Shared(Some(AgentKind::Antigravity)));
+        }
+        if let Some((kind, pid)) = walk_any_agent_in_chain(std::slice::from_ref(entry)) {
+            return Some(CollabAncestry::Session(kind, pid));
+        }
+    }
+    // A truncated walk cannot prove the caller is outside every Agent.
+    (chain.last()?.ppid <= 1).then_some(CollabAncestry::Outside)
+}
+
 /// True when any non-self ancestor in the current process chain is an Agent runtime or a shared
 /// multi-session Agent host daemon (`agent-host-daemon` / `grok-agents`, `codex app-server`,
 /// `agy acp`), even when environment variables were stripped (`env -i`).
@@ -2304,6 +2335,41 @@ mod antigravity_detection_tests {
         };
         assert!(!matches_agent(&e, AgentKind::Codex));
         assert!(!matches_agent(&e, AgentKind::Claude));
+    }
+
+    #[test]
+    fn collab_stops_at_shared_hosts_and_rejects_incomplete_walks() {
+        let mut chain = vec![ProcEntry {
+            pid: 50,
+            ppid: 40,
+            comm: "sh".into(),
+            command: "sh".into(),
+        }];
+        assert_eq!(collab_ancestry_in(&chain), None);
+        chain.push(ProcEntry {
+            pid: 40,
+            ppid: 1,
+            comm: "agent-host-daemon".into(),
+            command: "agent-host-daemon".into(),
+        });
+        assert_eq!(
+            collab_ancestry_in(&chain),
+            Some(CollabAncestry::Shared(None))
+        );
+        chain[1].comm = "codex".into();
+        chain[1].command = "codex app-server".into();
+        assert_eq!(
+            collab_ancestry_in(&chain),
+            Some(CollabAncestry::Shared(Some(AgentKind::Codex)))
+        );
+        chain[1].command = "codex".into();
+        assert_eq!(
+            collab_ancestry_in(&chain),
+            Some(CollabAncestry::Session(AgentKind::Codex, 40))
+        );
+        chain.pop();
+        chain[0].ppid = 1;
+        assert_eq!(collab_ancestry_in(&chain), Some(CollabAncestry::Outside));
     }
 
     #[test]

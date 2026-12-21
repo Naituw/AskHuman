@@ -47,6 +47,7 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
         } => arm_launch_mark(state, agent, &launch_id, &mark),
         // The Mac that owns the session applies it: the answer comes back in the same shape.
         Op::OnMac { host_id, edit } => super::ios_marks::edit_on_mac(state, &host_id, *edit).await,
+        Op::Collab { request } => super::collab::handle(state, request).await,
     }
 }
 

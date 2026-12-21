@@ -1,4 +1,5 @@
 pub mod agents_cmd;
+pub(crate) mod agents_collab_cmd;
 mod antigravity_sidecars;
 pub mod args;
 pub mod away_cmd;
