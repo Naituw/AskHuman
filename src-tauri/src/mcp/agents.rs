@@ -1,6 +1,6 @@
 //! One discovery entry for the daemon's collaboration actions.
 use super::ask::{codex_thread_guard, delegated_child_guard, todo_arguments_value, AskServer};
-use crate::agents::collab::{CollabAction, CollabRequest, SpawnPermission};
+use crate::agents::collab::{CollabAction, CollabRequest, ReplyQuestionAnswer, SpawnPermission};
 use crate::agents::AgentKind;
 use crate::cli::{agents_collab_cmd, file_attachment};
 use crate::i18n::Lang;
@@ -10,8 +10,7 @@ use rmcp::{ErrorData as McpError, RoleServer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) const AGENTS_DESCRIPTION: &str =
-    "Local agent sessions. spawn starts a child, send may wake a session. Use help for parameters.";
+pub(super) const AGENTS_DESCRIPTION: &str = "Use action=help.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +21,10 @@ pub enum AgentsAction {
     Wait,
     Send,
     Spawn,
+    Inbox,
+    Reply,
+    Adopt,
+    Detach,
     History,
     Help,
 }
@@ -33,6 +36,13 @@ fn compact_arguments(schema: &mut schemars::Schema) {
         .and_then(serde_json::Value::as_object_mut)
     {
         for field in properties.values_mut() {
+            if let Some(object) = field.as_object_mut() {
+                object.remove("format");
+                object.remove("minimum");
+                if object.contains_key("enum") {
+                    object.remove("type");
+                }
+            }
             if let Some(types) = field["type"].as_array() {
                 if types.len() == 2 && types[1] == "null" {
                     field["type"] = types[0].clone();
@@ -40,6 +50,21 @@ fn compact_arguments(schema: &mut schemars::Schema) {
             }
         }
     }
+}
+
+// The reply help topic describes each answer. Serde enforces its shape.
+fn answers_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "array", "items": {"type": "object"}})
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpReplyAnswer {
+    pub question: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -71,6 +96,13 @@ pub struct AgentsParams {
     pub placement: Option<String>,
     pub keep_open: Option<bool>,
     pub detached: Option<bool>,
+    pub request_id: Option<String>,
+    pub options: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "answers_schema")]
+    pub answers: Option<Vec<McpReplyAnswer>>,
+    pub approve_end: Option<bool>,
+    pub escalate: Option<String>,
     pub session: Option<String>,
     pub topic: Option<String>,
     #[serde(default, rename = "__askhuman_session_token_v1")]
@@ -84,6 +116,10 @@ const HELP: &[(&str, &str)] = &[
     ("wait", "Specify target or any:true, never both. Wait until a session settles. timeoutSecs defaults to 60, maximum 300. Example: {\"action\":\"wait\",\"any\":true}"),
     ("send", "Requires target and message. Optional files are paths relative to the server cwd or absolute. Set noWake to avoid waking idle sessions or idleOnly to send only to idle sessions. Use dryRun to preview. Do not send to yourself, ended sessions or sessions waiting for a human. On rateLimited, ask the human to decide."),
     ("spawn", "Requires agent and task. Optional cwd (defaults to parent workspace), title, label, model, effort, permission (default, yolo, read-only by prompt), placement (auto, split, float, tab), keepOpen and detached (skip supervision). Launched means registration is pending. Do not repeat."),
+    ("inbox", "Read supervised requests and consume unread notices. Filter by requestId. Use full:true for clipped messages. Requests remain pending until resolved."),
+    ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index or label with options:["1"]. For multiple questions use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox."#),
+    ("adopt", "Supervise target. The human may be asked to confirm."),
+    ("detach", "Release supervision of target and return pending requests to the human."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
 ];
 
@@ -183,6 +219,52 @@ impl AgentsParams {
                 keep_open: self.keep_open.unwrap_or_default(),
                 detached: self.detached.unwrap_or_default(),
             },
+            AgentsAction::Inbox => CollabAction::Inbox {
+                request_id: self.request_id,
+                full: self.full.unwrap_or_default(),
+            },
+            AgentsAction::Adopt => CollabAction::Adopt {
+                target: required()?,
+            },
+            AgentsAction::Detach => CollabAction::Detach {
+                target: required()?,
+            },
+            AgentsAction::Reply => {
+                let request_id = self
+                    .request_id
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("requestId is required")?;
+                let approve_end = self.approve_end.unwrap_or_default();
+                if self.escalate.is_some()
+                    && (approve_end || self.options.is_some() || self.answers.is_some())
+                {
+                    return Err("escalate conflicts with approveEnd, options and answers".into());
+                }
+                if self.escalate.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                    return Err("escalate requires a reason".into());
+                }
+                CollabAction::Reply {
+                    request_id,
+                    options: self.options.unwrap_or_default(),
+                    answers: self
+                        .answers
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|answer| ReplyQuestionAnswer {
+                            question: answer.question,
+                            options: answer.options.unwrap_or_default(),
+                            text: answer.text,
+                        })
+                        .collect(),
+                    message: self.message,
+                    attachments: file_attachment::resolve(
+                        self.files.as_deref().unwrap_or_default(),
+                        Lang::En,
+                    )?,
+                    approve_end,
+                    escalate: self.escalate,
+                }
+            }
             AgentsAction::History => CollabAction::History {
                 session: self.session,
                 limit,
@@ -203,7 +285,14 @@ impl AskServer {
                 params.topic.as_deref(),
             )?)]));
         }
-        let writes = matches!(params.action, AgentsAction::Send | AgentsAction::Spawn);
+        let writes = matches!(
+            params.action,
+            AgentsAction::Send
+                | AgentsAction::Spawn
+                | AgentsAction::Reply
+                | AgentsAction::Adopt
+                | AgentsAction::Detach
+        );
         if writes {
             if let Some(blocked) = codex_thread_guard(&context.meta, "agents") {
                 return Ok(blocked);
@@ -292,10 +381,85 @@ mod tests {
     }
 
     #[test]
+    fn supervision_actions_use_the_shared_wire_types() {
+        let action = |input| {
+            serde_json::from_value::<AgentsParams>(input)
+                .unwrap()
+                .into_action()
+                .unwrap()
+        };
+        for topic in ["inbox", "reply", "adopt", "detach"] {
+            assert!(help(Some(topic)).unwrap().contains(topic));
+        }
+        assert_eq!(
+            action(json!({"action":"inbox","requestId":"r","full":true})),
+            CollabAction::Inbox {
+                request_id: Some("r".into()),
+                full: true
+            }
+        );
+        assert_eq!(
+            action(json!({"action":"adopt","target":"pi:a"})),
+            CollabAction::Adopt {
+                target: "pi:a".into()
+            }
+        );
+        assert_eq!(
+            action(json!({"action":"detach","target":"pi:a"})),
+            CollabAction::Detach {
+                target: "pi:a".into()
+            }
+        );
+        let input = json!({"action":"reply","requestId":"r","answers":[{"question":1,"options":["2"]},{"question":2,"text":"other"}],"message":"notes"});
+        let params = serde_json::from_value::<AgentsParams>(input.clone()).unwrap();
+        assert_eq!(todo_arguments_value(&params), input);
+        assert_eq!(
+            action(input),
+            CollabAction::Reply {
+                request_id: "r".into(),
+                options: vec![],
+                answers: vec![
+                    ReplyQuestionAnswer {
+                        question: 1,
+                        options: vec!["2".into()],
+                        text: None
+                    },
+                    ReplyQuestionAnswer {
+                        question: 2,
+                        options: vec![],
+                        text: Some("other".into())
+                    },
+                ],
+                message: Some("notes".into()),
+                attachments: vec![],
+                approve_end: false,
+                escalate: None,
+            }
+        );
+        assert!(matches!(
+            action(json!({"action":"reply","requestId":"r","approveEnd":true})),
+            CollabAction::Reply {
+                approve_end: true,
+                ..
+            }
+        ));
+        assert!(
+            matches!(action(json!({"action":"reply","requestId":"r","escalate":"review"})),CollabAction::Reply { escalate:Some(reason),.. } if reason=="review")
+        );
+    }
+
+    #[test]
     fn rejects_missing_or_conflicting_arguments() {
         for input in [
             json!({"action":"spawn","agent":"pi","task":" "}),
             json!({"action":"spawn","agent":"pi","task":"review","permission":"bad"}),
+            json!({"action":"adopt"}),
+            json!({"action":"detach","target":" "}),
+            json!({"action":"reply","message":"hello"}),
+            json!({"action":"reply","requestId":"r","escalate":" "}),
+            json!({"action":"reply","requestId":"r","escalate":"ask","options":["1"]}),
+            json!({"action":"reply","requestId":"r","escalate":"ask","approveEnd":true}),
+            json!({"action":"reply","requestId":"r","escalate":"ask","answers":[{"question":1}]}),
             json!({"action":"read"}),
             json!({"action":"wait","target":"abc","any":true}),
             json!({"action":"wait","any":true,"timeoutSecs":301}),

@@ -1553,6 +1553,21 @@ export default {
     welcomeSubMacs: "其他 Mac 仍在离开模式",
   },
   console: {
+    supervision: {
+      inbox: "监督收件箱",
+      viewChild: "查看子会话",
+      answer: "直接回答",
+      detach: "解除托管，交还给我",
+      detachAnswer: "解除托管并回答",
+      adopt: "指定监督者（收编）...",
+      assign: "指定监督者",
+      choose: "为 {name} 选择监督者",
+      empty: "暂无可选会话",
+      cancel: "取消",
+      waiting: "正在等待 {name} 回答",
+      round: "第 {round}/{max} 轮",
+      recommended: "推荐",
+    },
     tree: {
       detached: "来自父树",
       supervised: "托管",

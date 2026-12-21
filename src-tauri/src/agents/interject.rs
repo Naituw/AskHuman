@@ -46,7 +46,19 @@ struct InterjectEntry {
     reply: Option<InterjectReply>,
 }
 
+// Reuse the system sender's code as an internal tag. It never reaches the IPC interjection.
+fn notice_tag(sender: &Sender) -> Option<&str> {
+    match sender {
+        Sender::SystemNotice { code } => code.strip_prefix("tagged/"),
+        _ => None,
+    }
+}
+
 impl InterjectEntry {
+    fn tag(&self) -> Option<&str> {
+        notice_tag(&self.sender)
+    }
+
     fn editable(&self) -> bool {
         !self.in_flight && self.reply.is_none() && matches!(self.sender, Sender::Human { .. })
     }
@@ -87,6 +99,13 @@ impl InterjectDelivery {
             text,
             attachments,
         }
+    }
+
+    /// A failed write must rebuild live notices from their source before requeueing.
+    pub(crate) fn exclude_notice(&mut self, tag: &str) -> bool {
+        let len = self.entries.len();
+        self.entries.retain(|e| e.tag() != Some(tag));
+        self.entries.len() != len
     }
 
     pub fn interjections(&self) -> Vec<Interjection> {
@@ -272,6 +291,9 @@ impl InterjectStore {
                     })
                 })
                 .collect();
+            // A tagged pointer is reconstructed from live requests after a daemon handoff.
+            let mut entries = entries;
+            entries.retain(|e| e.tag().is_none());
             if !sid.is_empty() && !entries.is_empty() {
                 // 仅为仍有待送达条目的 session 恢复来源渠道（回执只在消息被消费时才有意义）。
                 let receipt_channels: Vec<String> = parsed
@@ -391,6 +413,9 @@ impl InterjectStore {
     /// A failed checkpoint must leave both the draft and any replaced messages intact.
     pub(crate) fn enqueue(&self, request: &MessageRequest) -> anyhow::Result<usize> {
         let sid = &request.session_id;
+        if let Some(tag) = notice_tag(&request.sender) {
+            return Ok(self.upsert_tagged_notice(sid, tag, &request.text));
+        }
         let _persist = self.persist_lock.lock().unwrap();
         let mut map = self.inner.lock().unwrap();
         let old = map.get(sid).cloned();
@@ -442,6 +467,67 @@ impl InterjectStore {
             return Err(error);
         }
         Ok(count)
+    }
+
+    /// Only update a pending hook message. A delivered pointer must not be sent again on cleanup.
+    pub(crate) fn update_tagged_notice(&self, sid: &str, tag: &str, text: &str) -> bool {
+        let mut map = self.inner.lock().unwrap();
+        if let Some(item) = map
+            .get_mut(sid)
+            .into_iter()
+            .flat_map(|q| &mut q.entries)
+            .find(|e| !e.in_flight && e.tag() == Some(tag))
+        {
+            text.clone_into(&mut item.text);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn has_tagged_notice(&self, sid: &str, tag: &str) -> bool {
+        self.inner.lock().unwrap().get(sid).is_some_and(|q| {
+            q.entries
+                .iter()
+                .any(|e| !e.in_flight && e.tag() == Some(tag))
+        })
+    }
+
+    pub(crate) fn upsert_tagged_notice(&self, sid: &str, tag: &str, text: &str) -> usize {
+        let mut map = self.inner.lock().unwrap();
+        let q = map.entry(sid.into()).or_default();
+        if let Some(item) = q
+            .entries
+            .iter_mut()
+            .find(|e| !e.in_flight && e.tag() == Some(tag))
+        {
+            text.clone_into(&mut item.text);
+        } else {
+            q.entries.push(InterjectEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                sender: Sender::SystemNotice {
+                    code: format!("tagged/{tag}"),
+                },
+                in_flight: false,
+                text: text.into(),
+                attachments: Vec::new(),
+                reply: None,
+            });
+        }
+        q.entries.len()
+    }
+
+    pub(crate) fn remove_tagged_notice(&self, sid: &str, tag: &str) -> bool {
+        let mut map = self.inner.lock().unwrap();
+        let Some(q) = map.get_mut(sid) else {
+            return false;
+        };
+        let before = q.entries.len();
+        q.entries.retain(|e| e.in_flight || e.tag() != Some(tag));
+        let changed = q.entries.len() != before;
+        if q.entries.is_empty() {
+            map.remove(sid);
+        }
+        changed
     }
 
     #[cfg(test)]
@@ -852,6 +938,27 @@ mod tests {
             Some(vec!["slack".into()])
         );
         assert_eq!(store.complete_claimed("s", &ids), None);
+    }
+
+    #[test]
+    fn tagged_notices_coalesce_without_claiming_or_replacing_a_human_message() {
+        let store = InterjectStore::new();
+        store.submit("s", "draft", vec![]);
+        store.upsert_tagged_notice("s", "inbox", "one");
+        let id = store.inner.lock().unwrap()["s"].entries[1].id.clone();
+        store.upsert_tagged_notice("s", "inbox", "two");
+        assert_eq!(store.pending_count("s"), 2);
+        assert_eq!(store.inner.lock().unwrap()["s"].entries[1].id, id);
+        assert_eq!(store.claim_ids("s", None).len(), 1);
+        assert!(matches!(store.poll_for_stop("s"), PollOutcome::None));
+        let PollOutcome::Message { delivery, .. } = store.poll("s") else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "two");
+        assert!(delivery.interjections()[0].non_human);
+        store.upsert_tagged_notice("s", "inbox", "new");
+        assert!(store.remove_tagged_notice("s", "inbox"));
+        assert_eq!(store.pending_count("s"), 1);
     }
 
     #[test]

@@ -6783,6 +6783,62 @@ pub async fn session_edit_mark(
     .await
 }
 
+#[tauri::command]
+pub async fn collab_detach_session(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::DetachSession {
+        agent,
+        session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_adopt_session(
+    target_agent: crate::agents::AgentKind,
+    target_session_id: String,
+    supervisor_agent: crate::agents::AgentKind,
+    supervisor_session_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::AdoptSession {
+        target_agent,
+        target_session_id,
+        supervisor_agent,
+        supervisor_session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_promote_supervised_request(
+    request_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::PromoteSupervisedRequest {
+        request_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_read_supervisor_inbox(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut result =
+        crate::client::session_edit(crate::agents::session_edit::Op::ReadSupervisorInbox {
+            agent,
+            session_id,
+        })
+        .await?;
+    result
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+        .map(std::mem::take)
+        .ok_or_else(|| "Missing supervisor inbox items".to_string())
+}
+
 /// Whether the person chose this session's title in AskHuman (the Agent's own naming of it is
 /// refused then). Read from the title store directly; the editor words its hint from it.
 #[tauri::command]

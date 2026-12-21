@@ -14,6 +14,10 @@ import {
   agentForceIdle,
   awayApply,
   awayCached,
+  collabAdoptSession,
+  collabDetachSession,
+  collabPromoteSupervisedRequest,
+  collabReadSupervisorInbox,
   codexDesktop,
   agentsFocus,
   agentsInit,
@@ -45,6 +49,7 @@ import type {
   AgentDetailFrame,
   AgentKind,
   AgentRecord,
+  SupervisorInboxItem,
   AwaySessionSetting,
   AwaySnapshot,
   ImageAttachment,
@@ -58,6 +63,8 @@ import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
+import AdoptModal from "./console/AdoptModal.vue";
+import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
 import InteractSlot from "./console/InteractSlot.vue";
@@ -523,6 +530,72 @@ const collaboration = computed(() => {
   return { links, children, placementLabel };
 });
 
+const canAdopt = computed(() => !!sel.value?.sessionId && !isRemoteSel.value &&
+  !sel.value.supervisorSessionId && sel.value.state !== "ended");
+const adopting = ref(false);
+const supervisionError = ref("");
+const supervisionBusy = ref(false);
+const inbox = shallowRef<SupervisorInboxItem[]>([]);
+const inboxRefresh = ref(0);
+const inboxError = ref("");
+const supervisorName = computed(() => {
+  const id = sel.value?.supervisorSessionId;
+  return agents.value.find(a => a.sessionId === id)?.title || id?.slice(0, 8) || t("console.tree.supervisor");
+});
+
+watch([selectedId, canAdopt], () => { adopting.value = false; });
+watch(selectedId, () => { supervisionError.value = ""; });
+watch([selectedId, () => sel.value?.kind, () => sel.value?.pendingInboxCount, inboxRefresh],
+  async (_, __, onCleanup) => {
+    const a = sel.value;
+    inbox.value = [];
+    inboxError.value = "";
+    if (!a || isRemoteSel.value || !a.pendingInboxCount) return;
+    let active = true;
+    onCleanup(() => { active = false; });
+    try {
+      const items = await collabReadSupervisorInbox(a.kind, a.sessionId);
+      if (active) inbox.value = items;
+    } catch (error) {
+      if (active) inboxError.value = String(error);
+    }
+  });
+
+function selectChild(kind: AgentKind, sessionId: string) {
+  const child = agents.value.find(a => a.kind === kind && a.sessionId === sessionId);
+  if (child) selectSession(recordSelectionKey(child));
+}
+
+async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
+  const a = sel.value;
+  if (!a || isRemoteSel.value || supervisionBusy.value) return;
+  supervisionBusy.value = true;
+  supervisionError.value = "";
+  try {
+    await edit(a);
+    if (selectedId.value === recordSelectionKey(a)) inboxRefresh.value++;
+  } catch (error) {
+    if (selectedId.value === recordSelectionKey(a)) supervisionError.value = String(error);
+  } finally {
+    supervisionBusy.value = false;
+  }
+}
+
+function detach() {
+  return editSupervision(a => collabDetachSession(a.kind, a.sessionId));
+}
+function overrideRequest(id: string) {
+  return editSupervision(() => collabPromoteSupervisedRequest(id));
+}
+function openAdopt() {
+  headMenu.value = null;
+  adopting.value = true;
+}
+function adopt(supervisor: AgentRecord) {
+  adopting.value = false;
+  return editSupervision(a => collabAdoptSession(a.kind, a.sessionId, supervisor.kind, supervisor.sessionId));
+}
+
 // The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
 const { markOf } = useSessionMarks();
 const selMark = computed(() => (sel.value?.sessionId ? markOf(sel.value.kind, sel.value.sessionId, isRemoteSel.value ? sel.value.hostId : null) : null));
@@ -721,6 +794,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (adopting.value) return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -1699,6 +1773,13 @@ onBeforeUnmount(() => {
             <span>{{ collaboration.placementLabel }}</span>
           </span>
           <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
+          <button v-if="!isRemoteSel && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l-3 3a4.24 4.24 0 0 0 6 6l3-3m-2-10 3-3a4.24 4.24 0 0 1 6 6l-3 3M7 3v3M3 7h3m11 11v3m1-4h3" /></svg>
+            {{ t("console.supervision.detach") }}
+          </button>
+          <button v-else-if="canAdopt" type="button" :disabled="supervisionBusy" @click="openAdopt">
+            {{ t("console.supervision.assign") }}
+          </button>
         </div>
         <InboxRowMenu v-if="headMenu" v-bind="headMenu" menu-class="ws-menu" :row-actions="false" @close="headMenu = null">
           <button
@@ -1713,6 +1794,10 @@ onBeforeUnmount(() => {
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01" /></svg>
             <span>{{ t("sessionMarks.edit") }}</span>
+          </button>
+          <button v-if="canAdopt" class="irm-item adopt" type="button" role="menuitem" :disabled="supervisionBusy" @click="openAdopt">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4" /><path d="M2 21v-2a7 7 0 0 1 13-3m4-6v8m-4-4h8" /></svg>
+            <span>{{ t("console.supervision.adopt") }}</span>
           </button>
           <button v-if="!isRemoteSel && sel.forkReady" class="irm-item" type="button" role="menuitem" data-testid="console-fork" @click="onMenuFork">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v1M6 3a2 2 0 1 0 0 .01M18 21a2 2 0 1 0 0-.01M6 21v-6" /></svg>
@@ -1767,6 +1852,8 @@ onBeforeUnmount(() => {
           </template>
         </InboxRowMenu>
 
+        <AdoptModal v-if="adopting && canAdopt" :target="sel" :candidates="agents" @choose="adopt" @close="adopting = false" />
+        <p v-if="supervisionError || inboxError" class="ws-notice warn interact-error" role="alert">{{ supervisionError || inboxError }}</p>
         <div v-if="isRemoteSel && !selHostOnline" class="ws-notice" role="status" data-testid="remote-host-offline-banner">
           <span>{{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}</span>
         </div>
@@ -1787,7 +1874,21 @@ onBeforeUnmount(() => {
           <button class="ws-btn primary" type="button" @click="onGoAnswer(sel)">{{ t("console.goAnswer") }}</button>
         </div>
 
+        <div v-else-if="!isRemoteSel && sel.waitingSupervisor && sel.waitingSupervisorRequestId" class="supervisor-wait">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4zM8 9h8m-8 4h5" /></svg>
+          <span class="ws-wait-main">
+            <span class="ws-wait-title">{{ t("console.supervision.waiting", { name: supervisorName }) }}</span>
+            <span v-if="sel.waitingSupervisorPreview" class="ws-wait-q">{{ sel.waitingSupervisorPreview }}</span>
+          </span>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="overrideRequest(sel.waitingSupervisorRequestId)">
+            {{ t("console.supervision.answer") }}
+          </button>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="detach">{{ t("console.supervision.detachAnswer") }}</button>
+        </div>
+
         <div v-if="viewMode === 'latest'" class="ws-body ws-selectable">
+          <SupervisorInboxCard v-if="inbox.length" :items="inbox" :busy="supervisionBusy"
+            @select-child="selectChild" @override-request="overrideRequest" />
           <WatchPane :frame="frame" :remote="isRemoteSel" />
         </div>
         <TranscriptPane
@@ -1853,6 +1954,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.supervisor-wait {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 12px var(--ws-gutter) 6px; padding: 11px 12px; border-radius: var(--ws-radius);
+  background: color-mix(in srgb, #7375ef 12%, var(--ws-group));
+  color: color-mix(in srgb, #7375ef 65%, var(--text-primary));
+}
+.supervisor-wait .ws-wait-main { flex: 1 1 140px; }
+.supervisor-wait .ws-wait-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.supervisor-wait svg, .irm-item.adopt svg, .detach svg {
+  width: 17px; height: 17px; flex: none; stroke: currentColor; stroke-width: 1.75;
+  fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.collab-strip .detach { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.detach svg { width: 13px; height: 13px; }
 .collab-strip {
   flex: none;
   display: flex;

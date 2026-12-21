@@ -465,6 +465,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
             collab_notify.clone(),
         ),
         collab_notify,
+        collab_supervision: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(

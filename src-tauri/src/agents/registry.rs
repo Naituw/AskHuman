@@ -1332,7 +1332,7 @@ impl AgentRegistry {
     }
 
     /// 进程存活轮询（spec D5）：有 pid 且已死 → 结束。返回是否有变化。
-    pub fn poll_liveness(&self) -> bool {
+    pub fn poll_liveness(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let dead: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
@@ -1340,6 +1340,7 @@ impl AgentRegistry {
         });
         let changed = !dead.is_empty();
         for mut r in dead {
+            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
                 "{} ended: its process {} is gone (it was {})",
                 tag(&r),
@@ -1360,7 +1361,7 @@ impl AgentRegistry {
     }
 
     /// TTL 兜底（spec D12）：仅对**无 pid**的活动记录，超 TTL 无活动 → 结束。返回是否有变化。
-    pub fn ttl_sweep(&self) -> bool {
+    pub fn ttl_sweep(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let before = inner.ended.len();
@@ -1370,6 +1371,7 @@ impl AgentRegistry {
         });
         let changed = !expired.is_empty() || before != inner.ended.len();
         for mut r in expired {
+            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
                 "{} ended: nothing from it for {} s and it has no process to watch",
                 tag(&r),
@@ -1687,8 +1689,16 @@ impl AgentRegistry {
         depth
     }
 
+    pub fn session_working(&self, kind: AgentKind, id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .any(|r| r.kind == kind && r.session_id == id && r.state == AgentState::Working)
+    }
+
     /// Return active child session IDs supervised by `supervisor_session_id`.
-    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
     pub fn supervised_children_of(&self, supervisor_session_id: &str) -> Vec<(AgentKind, String)> {
         let inner = self.inner.lock().unwrap();
         inner
@@ -1703,7 +1713,6 @@ impl AgentRegistry {
     }
 
     /// Read the active supervisor `(kind, session_id)` of a session if any.
-    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
     pub fn supervisor_of(&self, kind: AgentKind, session_id: &str) -> Option<(AgentKind, String)> {
         let inner = self.inner.lock().unwrap();
         let rec = inner
@@ -1714,7 +1723,6 @@ impl AgentRegistry {
     }
 
     /// Dynamically attach `supervisor` to `target` (cycle-checked, D3).
-    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
     pub fn set_supervisor(
         &self,
         target_kind: AgentKind,
@@ -1766,7 +1774,6 @@ impl AgentRegistry {
     }
 
     /// Clear dynamic supervision on a session, returning previous supervisor if present (D3).
-    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
     pub fn clear_supervisor(
         &self,
         target_kind: AgentKind,
@@ -1785,7 +1792,6 @@ impl AgentRegistry {
     }
 
     /// Clear supervision pointers referencing an ended supervisor; returns affected child sessions.
-    #[allow(dead_code)] // Consumed by Phase 3 supervision routing.
     pub fn detach_children_of_supervisor(
         &self,
         supervisor_session_id: &str,
@@ -3789,7 +3795,9 @@ mod tests {
             None,
             1,
         );
-        let changed = r.ttl_sweep();
+        let mut ended = Vec::new();
+        let changed = r.ttl_sweep(&mut ended);
+        assert_eq!(ended, vec![(AgentKind::Claude, "nopid".into(), true)]);
         assert!(changed);
         let arr = r.snapshot();
         let arr = arr.as_array().unwrap();
@@ -4253,7 +4261,7 @@ mod tests {
             .push(failed_record("failed"));
         let deadline = now_secs().saturating_mul(1000) + 86_400_000;
         registry.retain_failure(AgentKind::Cursor, "failed", "result", deadline);
-        assert!(registry.ttl_sweep());
+        assert!(registry.ttl_sweep(&mut Vec::new()));
         let mut inner = registry.inner.lock().unwrap();
         assert_eq!(inner.ended.front().unwrap().state, AgentState::Ended);
         for i in 0..30 {
@@ -5359,7 +5367,7 @@ mod tests {
             let mut inner = r.inner.lock().unwrap();
             inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
         }
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
         let pre = observation(
             AgentKind::Cursor,
@@ -5438,7 +5446,7 @@ mod tests {
             let mut inner = r.inner.lock().unwrap();
             inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
         }
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
 
         // Upsert revives the ended record in place instead of spawning a twin, and retires the

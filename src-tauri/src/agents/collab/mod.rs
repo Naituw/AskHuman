@@ -62,6 +62,18 @@ impl SpawnPermission {
     }
 }
 
+/// Structured answer for one question in a multi-question `agents reply` call (D12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyQuestionAnswer {
+    /// 1-based question index.
+    pub question: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 /// Collaboration actions routed through `session_edit::Op::Collab` over frozen IPC v7.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -132,6 +144,33 @@ pub enum CollabAction {
         #[serde(default)]
         detached: bool,
     },
+    #[serde(rename_all = "camelCase")]
+    Inbox {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Reply {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<ReplyQuestionAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<FileAttachment>,
+        #[serde(default)]
+        approve_end: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        escalate: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Adopt { target: String },
+    #[serde(rename_all = "camelCase")]
+    Detach { target: String },
     #[serde(rename_all = "camelCase")]
     History {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,4 +284,5 @@ pub struct PeerAuditEntry {
 
 pub mod audit;
 pub mod policy;
+pub mod supervision;
 pub mod timeline;

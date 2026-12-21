@@ -1936,6 +1936,34 @@ export interface AppConfig {
 export type CollabPolicy = "allow" | "ask" | "deny";
 export type RexPlacementMode = "auto" | "split" | "float" | "tab";
 
+export interface SupervisorInboxOption {
+  label: string;
+  recommended: boolean;
+}
+
+export interface SupervisorInboxQuestion {
+  index: number;
+  question: string;
+  options: SupervisorInboxOption[];
+}
+
+/** One live pending supervised AskHuman request shown on the Supervisor's Console detail pane (D12/D13). */
+export interface SupervisorInboxItem {
+  requestId: string;
+  childKind: AgentKind;
+  childSessionId: string;
+  childTitle?: string | null;
+  kind: "ask" | "whatsNext" | string;
+  reworkRound?: number;
+  maxReworkRounds?: number;
+  single: boolean;
+  selectOnly: boolean;
+  message: string;
+  questions: SupervisorInboxQuestion[];
+  files: string[];
+  createdAt: number;
+}
+
 /** Agent Collaboration API settings (Rust `config::AgentCollaborationConfig`). */
 export interface AgentCollaborationConfig {
   enabled: boolean;

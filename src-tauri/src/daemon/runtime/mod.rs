@@ -420,6 +420,7 @@ struct ServerState {
     pub(super) pending_spawns: Mutex<collab::PendingSpawns>,
     pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
+    pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
     pub(super) collab_notify: Arc<tokio::sync::Notify>,
     startup_fp: lifecycle::Fingerprint,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
@@ -566,6 +567,7 @@ fn test_state_with_native(
             collab_notify.clone(),
         ),
         collab_notify,
+        collab_supervision: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
@@ -1343,6 +1345,7 @@ async fn serve(
             collab_notify.clone(),
         ),
         collab_notify,
+        collab_supervision: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
@@ -1634,9 +1637,13 @@ async fn serve(
                     .await;
                 }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
-                let mut changed = state.agents.poll_liveness()
-                    | state.agents.ttl_sweep()
+                let mut ended = Vec::new();
+                let mut changed = state.agents.poll_liveness(&mut ended)
+                    | state.agents.ttl_sweep(&mut ended)
                     | state.agents.working_backstop_sweep(working_backstop_secs());
+                for (kind, id, was_working) in ended {
+                    collab::session_ended(&state, kind, &id, was_working);
+                }
                 // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
                 let superseded = {
                     let agents = state.agents.clone();
@@ -2056,6 +2063,7 @@ fn interjections_consumed(state: &Arc<ServerState>, session_id: &str, receipts: 
 async fn answer_interject_poll(
     state: &Arc<ServerState>,
     w: &mut Writer,
+    kind: AgentKind,
     session_id: &str,
     stop_drain: bool,
 ) -> Option<Control> {
@@ -2098,9 +2106,13 @@ async fn answer_interject_poll(
             .await
             .is_ok();
             if !delivered {
-                state
-                    .interject
-                    .requeue_front(session_id, delivery, receipt_channels);
+                collab::restore_failed_delivery(
+                    state,
+                    kind,
+                    session_id,
+                    delivery,
+                    receipt_channels,
+                );
                 state.interject.persist();
                 broadcast_agents_state(state);
                 return Some(Control::Closed);
@@ -2654,7 +2666,7 @@ async fn control_loop_from(
                     let answer_after = interject_poll && kind == AgentKind::Antigravity;
                     if interject_poll && !answer_after {
                         if let Some(control) =
-                            answer_interject_poll(state, w, &session_id, stop_drain).await
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
                         {
                             return control;
                         }
@@ -2745,6 +2757,8 @@ async fn control_loop_from(
                                 observation,
                             );
                         }
+                        let ended_while_working = ev == LifecycleEvent::SessionEnd
+                            && state.agents.session_working(kind, &session_id);
                         let applied = state.agents.apply_observed(
                             kind,
                             ev,
@@ -2795,6 +2809,27 @@ async fn control_loop_from(
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
+                        let reported = match ev {
+                            LifecycleEvent::TurnStart => {
+                                state
+                                    .collab_supervision
+                                    .turn_started(&(kind, session_id.clone()));
+                                false
+                            }
+                            LifecycleEvent::TurnEnd => {
+                                collab::turn_ended(state, kind, &session_id, failed)
+                            }
+                            LifecycleEvent::SessionEnd => {
+                                collab::session_ended(
+                                    state,
+                                    kind,
+                                    &session_id,
+                                    failed || ended_while_working,
+                                );
+                                false
+                            }
+                            _ => false,
+                        };
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
@@ -2853,7 +2888,9 @@ async fn control_loop_from(
                         }
                         ensure_inbound_listeners(state).await;
                         state.watch.notify.notify_one();
-                        failure_confirmation::observe(state, kind, &session_id, ev);
+                        if !reported {
+                            failure_confirmation::observe(state, kind, &session_id, ev);
+                        }
                         if let Some(gateway) = ios_gateway(state) {
                             gateway.agent_event(crate::ios::gateway::AgentEventInfo {
                                 agent_key: ios_agents::agent_key(kind, &session_id),
@@ -2877,7 +2914,7 @@ async fn control_loop_from(
                     }
                     if answer_after {
                         if let Some(control) =
-                            answer_interject_poll(state, w, &session_id, stop_drain).await
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
                         {
                             return control;
                         }
@@ -4114,7 +4151,6 @@ async fn handle_submit_recoverable(
         task.project = project;
     }
     let perf_id = task.perf_id.clone();
-    let perf_autodismiss = task.perf_autodismiss;
     crate::perf::mark(&perf_id, "dmn.submit_recv");
     // 排空闸门（兜底，覆盖「Hello Ok → Submit 间隙开始排空」的竞态）：拒绝并断开，
     // 客户端等本 Daemon 下线后用新二进制重新提交。
@@ -4219,8 +4255,30 @@ async fn handle_submit_recoverable(
             Err(error) => log(&format!("cannot restore Cursor away receipt: {error}")),
         }
     }
+    if task.stop_confirmation && original.is_none() && collab::defer_stop(state, &task) {
+        let request_id = recovery
+            .as_ref()
+            .map(|ctx| ctx.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if ipc::write_msg(&mut w, &ServerMsg::Accepted { request_id })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        drop(admission);
+        tokio::select! {
+            _ = wait_cli_eof(&mut reader) => {}
+            stdout = collab::stop_decision(state, &task) => {
+                let _ = ipc::write_msg(&mut w, &ServerMsg::Final { stdout, exit_code: 0 }).await;
+            }
+        }
+        return;
+    }
+    let supervised_task = collab::task_supervisor(state, &task).is_some();
     let escalated = match original.as_ref() {
         Some(show) => show.interaction.ask().and_then(|request| request.escalated),
+        None if supervised_task => None,
         None => match state.away.judge_task(&task, now_ms()) {
             crate::daemon::away::Verdict::Deliver => None,
             crate::daemon::away::Verdict::Escalated(reason) => Some(reason),
@@ -4235,7 +4293,7 @@ async fn handle_submit_recoverable(
     {
         return;
     }
-    if original.is_none() {
+    if original.is_none() && !supervised_task {
         match cursor_reports::intercept(state, &task, escalated, recovery.as_deref()).await {
             Ok(Some(reply)) => {
                 finish_auto_reply(state, &task, reply, &mut w).await;
@@ -4290,12 +4348,15 @@ async fn handle_submit_recoverable(
             return;
         }
         let fingerprint = ask_dedup::fingerprint(&task);
-        let hit =
+        let hit = if supervised_task {
+            None
+        } else {
             state
                 .replay
                 .lock()
                 .unwrap()
-                .get_fresh(&session_key, &fingerprint, Instant::now());
+                .get_fresh(&session_key, &fingerprint, Instant::now())
+        };
         if let Some(hit) = hit {
             let json = task.output_format == crate::models::OutputFormat::Json;
             let outcome = ask_dedup::mark_replayed(&hit.outcome, hit.ago, json, lang);
@@ -4323,22 +4384,15 @@ async fn handle_submit_recoverable(
         }
     }
 
-    let created = match recovery {
-        Some(context) => {
-            let interjection_source = SessionInterjections::for_task(state, &task);
-            state.registry.create_recoverable(
-                task,
-                agent_console_session_id,
-                escalated,
-                context,
-                interjection_source,
-            )
-        }
-        None => Ok(state
-            .registry
-            .create_escalated(task, agent_console_session_id, escalated)),
-    };
-    let (entry, mut final_rx) = match created {
+    let created = collab::register_ask(
+        state,
+        task,
+        agent_console_session_id,
+        escalated,
+        recovery,
+        original.is_some(),
+    );
+    let (entry, mut final_rx, supervised) = match created {
         Ok(created) => created,
         Err(error) => {
             log(&format!("cannot register recoverable request: {error}"));
@@ -4391,52 +4445,7 @@ async fn handle_submit_recoverable(
     // /watch：提问创建 → 被关注 agent 可能进入「正在等待你的回答」，即时进卡。
     state.watch.notify.notify_one();
 
-    // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
-    // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
-    let popup_enabled = probe_policy.popup && {
-        // A preview or fresh Ask can follow a mode switch before the OS file watcher delivers it.
-        let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
-            refresh_inbox_config_from_disk(state)
-        } else {
-            refresh_inbox_config_if_disk_changed(state);
-            state.config_snapshot()
-        };
-        development_popup_enabled(
-            &config,
-            entry.request().message.development.as_deref(),
-            has_display(),
-        )
-    };
-    // 方案3（spec §6.1）：尽早 spawn GUI Helper（独立短命进程，带一次性 token），让其 WebView
-    // 初始化与下面的「入站监听 + IM 建连」并行——token 在 `registry.create()` 即登记，helper 可
-    // 立即连上，不存在「helper 先连、entry 未注册」竞态。冷启动下这把 IM 建连（数百 ms）整段移出
-    // 弹窗端到端关键路径。
-    // 方案6：优先领用热池中的预热弹窗（秒级上屏）；池空 / 关 / 无显示 / holder 死 → 回退冷 spawn。
-    let popup_ok = popup_enabled && dispatch_popup(&entry, state, &perf_id, perf_autodismiss);
-    if popup_enabled && !popup_ok {
-        let _ = ipc::write_msg(
-            &mut w,
-            &ServerMsg::Warn {
-                text: format!("{}failed to spawn popup", crate::i18n::err_prefix(lang)),
-            },
-        )
-        .await;
-    }
-    if !popup_ok {
-        // The popup adapter is registered at creation; drop it so the coordinator only races
-        // the surfaces that actually exist (and can tell when none is left).
-        entry.coordinator.surface_lost(
-            "popup",
-            if popup_enabled {
-                "failed to spawn popup"
-            } else {
-                "popup disabled or no display available"
-            },
-        );
-    }
-
-    // 方案5(b)：从 caller_pid 异步向上 walk 进程树解析 agent（家族 + pid，含 env 判不出时的 MCP 兜底），
-    // 完成后补刷注册表活动并把结果后推弹窗 badge。整段在独立任务里跑，绝不阻塞本请求的关键路径。
+    // Resolve the calling process off the critical path, including for supervised requests.
     let agent_resolution = spawn_agent_resolve(
         entry.clone(),
         state.clone(),
@@ -4448,130 +4457,28 @@ async fn handle_submit_recoverable(
         cwd,
     );
 
-    // 以下都已不在弹窗关键路径上（与上面已 spawn 的 helper 并行执行）：
-    // 确保入站消费在线（自身按「有工作中 agent」自门控；与开关无关，使 /status 等命令独立可用）。
-    let direct_delivery = entry
-        .request()
-        .message
-        .development
-        .as_ref()
-        .is_none_or(|info| {
-            info.relay || info.delivery == crate::development::verification::Delivery::Channels
-        });
-    // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
-    // ordinary request, and to the test question of the iOS card, which is scoped to it
-    // (`docs/specs/ios-setup-experience.md` §9.2).
-    let mut ios_attached = false;
-    if probe_policy.im.reaches_ios()
-        && direct_delivery
-        && ios_can_deliver(state, &state.config_snapshot())
-        && !entry.coordinator.has_channel("ios")
-    {
-        let session = ios_session_ref(
+    if supervised {
+        collab::announce_request(state, &entry, original.is_some());
+    } else if !entry.human_dispatched.swap(true, Ordering::SeqCst) {
+        dispatch_entry_to_human(
             state,
-            entry_agent_kind(&entry, kind_env),
-            entry.agent_session_id.as_deref(),
-        );
-        if let Some(channel) = ios_channel_for(state, &entry, session) {
-            let origin = im_conversation_origin(&entry, kind_env);
-            ios_attached = attach_channel(
-                &entry,
-                channel,
-                entry.request(),
-                &origin,
-                &entry.coordinator,
-            );
-        }
-    }
-    ensure_inbound_listeners(state).await;
-    // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
-    // 的渠道表跟踪（会话打不开 / 送达失败会自行退出），这里的返回值只用于埋点。
-    let im_attached = match entry.request().message.development.as_ref() {
-        Some(info) if !info.relay && info.delivery.uses_formal_relay() => {
-            if info.delivery.requires_formal_relay()
-                || crate::development::relay::has_grant(&info.id)
-            {
-                let channel: Arc<dyn Channel> =
-                    crate::development::relay::RelayChannel::new(popup_ok);
-                let origin = im_conversation_origin(&entry, None);
-                attach_channel(
-                    &entry,
-                    channel,
-                    entry.request(),
-                    &origin,
-                    &entry.coordinator,
-                )
-            } else {
-                false
-            }
-        }
-        Some(info)
-            if !info.relay
-                && info.delivery == crate::development::verification::Delivery::LocalOnly =>
-        {
-            false
-        }
-        // The popup self-test stays on this computer.
-        _ if probe_policy.im == crate::onboarding::probe::ImScope::Nothing => false,
-        _ => {
-            attach_im_channels(
-                &entry,
-                state,
-                &mut w,
-                lang,
-                popup_enabled,
-                kind_env,
-                from_mcp,
-                agent_resolution,
-                probe_policy.im.only(),
-            )
-            .await
-        }
-    };
-    crate::perf::mark(&perf_id, "dmn.im_done");
-    if !popup_ok && !im_attached && !ios_attached {
-        log(&format!(
-            "request {} has no popup and no IM surface; failing with exit {}",
-            request_id,
-            crate::app::EXIT_NO_CHANNEL
-        ));
-    }
-    // /watch 跟底：提问卡即将出现在渠道会话里，是一次「非 watch」扰动（提问期间跟底被抑制，
-    // 这里先记水位线，供答复完结后立即跟底）。
-    for ch in ["feishu", "telegram", "slack"] {
-        if entry.coordinator.has_channel(ch) {
-            mark_watch_disturbed(state, ch);
-        }
-    }
-    // IM 长连接可能在此刚建立，刷新菜单栏「已连 IM」。
-    broadcast_tray_state(state);
-
-    // Every surface this request will ever get is attached now. From here on the coordinator
-    // fails the request (exit 3 + stderr) as soon as the last surface is gone — including the
-    // static "no popup and no IM" case, which arrives through `final_rx` like any other outcome —
-    // instead of letting the CLI wait for an answer nobody can give.
-    if original.is_some() {
-        if let Err(error) = entry.coordinator.restore_answer() {
-            log(&format!("cannot resume accepted answer: {error}"));
-        }
-    }
-    entry.coordinator.mark_surfaces_settled();
-
-    // 看门狗：弹窗已拉起但限定时间内未连上 → 弹窗面判失败；IM 渠道若仍在则请求继续等答。
-    if popup_ok {
-        spawn_gui_watchdog(entry.clone(), state.clone());
+            &entry,
+            &mut w,
+            from_mcp,
+            agent_resolution,
+            original.is_some(),
+            false,
+        )
+        .await;
     }
 
-    // 等待结果或 CLI 断开。本连接断开时只有在**没有其它调用方还在等**这份结果时才取消整个
-    // 请求（spec duplicate-ask-coalescing D4）：合流上来的调用方仍需要人回答完的答案。
+    // Keep the request alive until the last coalesced caller has also disconnected.
     if let Some(context) = entry.request().recovery.as_ref() {
         context.mark_ready();
     }
     drop(admission);
     let mut caller_gone = false;
     let outcome = loop {
-        // 本连接已断且再无人等这份结果 → 取消整个请求（最后离场的可能是合流上来的调用方，
-        // 它只会唤醒这里，收尾统一在提交连接做）。
         if caller_gone && entry.waiter_count() == 0 && !entry.coordinator.is_finalizing() {
             log(&format!(
                 "request {} cli disconnected; cancelling",
@@ -4605,7 +4512,7 @@ async fn handle_submit_recoverable(
                     "finalize timed out"
                 }
             ));
-            // 不标记扰动：取消只是就地 PATCH 提问卡定格，不产生新消息（不淹没 watch 卡）。
+            // Cancellation only patches existing cards and does not disturb the watch feed.
             state.watch.notify.notify_one();
             return;
         }
@@ -4632,13 +4539,16 @@ async fn handle_submit_recoverable(
     let outcome = outcome
         .map(|o| finish_with_directive(state, &entry, o))
         .unwrap_or_else(|| interrupted_ask("The daemon's reply channel closed without a result"));
+    let outcome = collab::with_reminder(state, &entry, outcome);
     let outcome = live_update::save_ask(&entry, outcome).await;
 
-    // 先把结果分发给合流上来的调用方，再走本连接自己的收尾。
+    // Deliver to followers before finishing the original connection.
     entry.broadcast_outcome(&outcome);
     // Replay only answers. A cancellation asks the agent to try again (duplicate-ask-coalescing D6).
     if let Some(key) = session_key.as_ref() {
-        if entry.coordinator.answered() {
+        if entry.coordinator.answered()
+            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
+        {
             state.replay.lock().unwrap().put(
                 key,
                 ask_dedup::ReplayEntry {
@@ -4658,9 +4568,176 @@ async fn handle_submit_recoverable(
         state,
         &entry,
         &request_id,
-        auto && probe_policy.follow_active_channel,
+        auto && probe_policy.follow_active_channel
+            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor"),
     )
     .await;
+}
+
+async fn dispatch_entry_to_human(
+    state: &Arc<ServerState>,
+    entry: &Arc<RequestEntry>,
+    w: &mut Writer,
+    from_mcp: bool,
+    agent_resolution: Option<tokio::sync::oneshot::Receiver<Option<AgentKind>>>,
+    restore: bool,
+    focus: bool,
+) {
+    let request_id = entry.request_id.as_str();
+    let perf_id = entry.show.perf_id.as_str();
+    let perf_autodismiss = entry.show.perf_autodismiss;
+    let probe_policy = crate::onboarding::probe::policy(entry.probe);
+    let lang = Lang::resolve(&entry.show.lang);
+    let kind_env = entry.agent_family();
+    // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
+    // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
+    let popup_enabled = probe_policy.popup && {
+        // A preview or fresh Ask can follow a mode switch before the OS file watcher delivers it.
+        let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
+            refresh_inbox_config_from_disk(state)
+        } else {
+            refresh_inbox_config_if_disk_changed(state);
+            state.config_snapshot()
+        };
+        development_popup_enabled(
+            &config,
+            entry.request().message.development.as_deref(),
+            has_display(),
+        )
+    };
+    // 方案3（spec §6.1）：尽早 spawn GUI Helper（独立短命进程，带一次性 token），让其 WebView
+    // 初始化与下面的「入站监听 + IM 建连」并行——token 在 `registry.create()` 即登记，helper 可
+    // 立即连上，不存在「helper 先连、entry 未注册」竞态。冷启动下这把 IM 建连（数百 ms）整段移出
+    // 弹窗端到端关键路径。
+    // 方案6：优先领用热池中的预热弹窗（秒级上屏）；池空 / 关 / 无显示 / holder 死 → 回退冷 spawn。
+    let popup_ok = popup_enabled && dispatch_popup(entry, state, perf_id, perf_autodismiss);
+    if focus && popup_ok && !focus_inbox_request(state, request_id) {
+        update_popup_focus(state, |focus| focus.claim_and_focus(request_id));
+    }
+    if popup_enabled && !popup_ok {
+        let _ = ipc::write_msg(
+            w,
+            &ServerMsg::Warn {
+                text: format!("{}failed to spawn popup", crate::i18n::err_prefix(lang)),
+            },
+        )
+        .await;
+    }
+    if !popup_ok {
+        // The popup adapter is registered at creation; drop it so the coordinator only races
+        // the surfaces that actually exist (and can tell when none is left).
+        entry.coordinator.surface_lost(
+            "popup",
+            if popup_enabled {
+                "failed to spawn popup"
+            } else {
+                "popup disabled or no display available"
+            },
+        );
+    }
+
+    // 以下都已不在弹窗关键路径上（与上面已 spawn 的 helper 并行执行）：
+    // 确保入站消费在线（自身按「有工作中 agent」自门控；与开关无关，使 /status 等命令独立可用）。
+    let direct_delivery = entry
+        .request()
+        .message
+        .development
+        .as_ref()
+        .is_none_or(|info| {
+            info.relay || info.delivery == crate::development::verification::Delivery::Channels
+        });
+    // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
+    // ordinary request, and to the test question of the iOS card, which is scoped to it
+    // (`docs/specs/ios-setup-experience.md` §9.2).
+    let mut ios_attached = false;
+    if probe_policy.im.reaches_ios()
+        && direct_delivery
+        && ios_can_deliver(state, &state.config_snapshot())
+        && !entry.coordinator.has_channel("ios")
+    {
+        let session = ios_session_ref(
+            state,
+            entry_agent_kind(entry, kind_env),
+            entry.agent_session_id.as_deref(),
+        );
+        if let Some(channel) = ios_channel_for(state, entry, session) {
+            let origin = im_conversation_origin(entry, kind_env);
+            ios_attached =
+                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
+        }
+    }
+    ensure_inbound_listeners(state).await;
+    // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
+    // 的渠道表跟踪（会话打不开 / 送达失败会自行退出），这里的返回值只用于埋点。
+    let im_attached = match entry.request().message.development.as_ref() {
+        Some(info) if !info.relay && info.delivery.uses_formal_relay() => {
+            if info.delivery.requires_formal_relay()
+                || crate::development::relay::has_grant(&info.id)
+            {
+                let channel: Arc<dyn Channel> =
+                    crate::development::relay::RelayChannel::new(popup_ok);
+                let origin = im_conversation_origin(entry, None);
+                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator)
+            } else {
+                false
+            }
+        }
+        Some(info)
+            if !info.relay
+                && info.delivery == crate::development::verification::Delivery::LocalOnly =>
+        {
+            false
+        }
+        // The popup self-test stays on this computer.
+        _ if probe_policy.im == crate::onboarding::probe::ImScope::Nothing => false,
+        _ => {
+            attach_im_channels(
+                entry,
+                state,
+                w,
+                lang,
+                popup_enabled,
+                kind_env,
+                from_mcp,
+                agent_resolution,
+                probe_policy.im.only(),
+            )
+            .await
+        }
+    };
+    crate::perf::mark(perf_id, "dmn.im_done");
+    if !popup_ok && !im_attached && !ios_attached {
+        log(&format!(
+            "request {} has no popup and no IM surface; failing with exit {}",
+            request_id,
+            crate::app::EXIT_NO_CHANNEL
+        ));
+    }
+    // /watch 跟底：提问卡即将出现在渠道会话里，是一次「非 watch」扰动（提问期间跟底被抑制，
+    // 这里先记水位线，供答复完结后立即跟底）。
+    for ch in ["feishu", "telegram", "slack"] {
+        if entry.coordinator.has_channel(ch) {
+            mark_watch_disturbed(state, ch);
+        }
+    }
+    // IM 长连接可能在此刚建立，刷新菜单栏「已连 IM」。
+    broadcast_tray_state(state);
+
+    // Every surface this request will ever get is attached now. From here on the coordinator
+    // fails the request (exit 3 + stderr) as soon as the last surface is gone — including the
+    // static "no popup and no IM" case, which arrives through `final_rx` like any other outcome —
+    // instead of letting the CLI wait for an answer nobody can give.
+    if restore {
+        if let Err(error) = entry.coordinator.restore_answer() {
+            log(&format!("cannot resume accepted answer: {error}"));
+        }
+    }
+    entry.coordinator.mark_surfaces_settled();
+
+    // 看门狗：弹窗已拉起但限定时间内未连上 → 弹窗面判失败；IM 渠道若仍在则请求继续等答。
+    if popup_ok {
+        spawn_gui_watchdog(entry.clone(), state.clone());
+    }
 }
 
 fn interrupted_ask(reason: &str) -> RenderOutcome {
@@ -5721,6 +5798,9 @@ async fn attach_im_channels(
 ) -> bool {
     // 方案4（spec §4）的「仅弹窗用户零钥匙串」目标现由缓存快照达成：快照在启动 / 配置变更时
     // 已解析密钥，这里读缓存即可，热路径不再触碰钥匙串与磁盘。
+    if entry.supervised_by.lock().unwrap().is_some() {
+        return false;
+    }
     let config = state.config_snapshot();
     if !any_im_enabled(&config) {
         return false;
@@ -6390,6 +6470,10 @@ fn dispatch_popup(
     perf_id: &str,
     perf_autodismiss: bool,
 ) -> bool {
+    // Recovery repair may probe a missing popup before any promotion.
+    if entry.supervised_by.lock().unwrap().is_some() {
+        return false;
+    }
     dispatch_interaction_popup(
         InteractionEntry::Ask(entry.clone()),
         state,

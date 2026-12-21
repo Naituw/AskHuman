@@ -1568,6 +1568,21 @@ export default {
     welcomeSubMacs: "Other Macs are still in away mode",
   },
   console: {
+    supervision: {
+      inbox: "Supervisor inbox",
+      viewChild: "View child",
+      answer: "Answer directly",
+      detach: "Detach to human",
+      detachAnswer: "Detach & answer",
+      adopt: "Assign supervisor (Adopt)...",
+      assign: "Assign supervisor",
+      choose: "Choose a supervisor for {name}",
+      empty: "No eligible sessions available",
+      cancel: "Cancel",
+      waiting: "Waiting for {name}",
+      round: "round {round}/{max}",
+      recommended: "Recommended",
+    },
     tree: {
       detached: "From parent",
       supervised: "Supervised",

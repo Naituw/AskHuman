@@ -18,6 +18,7 @@ import type {
   FeishuTestArgs,
   FeishuWaitArgs,
   AgentId,
+  SupervisorInboxItem,
   AgentKind,
   AgentTaskReadiness,
   AgentTaskTerminalStatus,
@@ -595,6 +596,19 @@ export const sessionMarksLoad = () => invoke<Record<string, StoredSessionMark>>(
 /** The marks on the sessions of the other paired Macs: by host id, then `{agent}:{session id}`; what each Mac last sent. */
 export const sessionMarksRemoteLoad = () =>
   invoke<Record<string, Record<string, StoredSessionMark>>>("session_marks_remote_load");
+
+export const collabDetachSession = (agent: AgentKind, sessionId: string) =>
+  invoke<unknown>("collab_detach_session", { agent, sessionId });
+
+export const collabAdoptSession = (
+  targetAgent: AgentKind, targetSessionId: string, supervisorAgent: AgentKind, supervisorSessionId: string,
+) => invoke<unknown>("collab_adopt_session", { targetAgent, targetSessionId, supervisorAgent, supervisorSessionId });
+
+export const collabPromoteSupervisedRequest = (requestId: string) =>
+  invoke<unknown>("collab_promote_supervised_request", { requestId });
+
+export const collabReadSupervisorInbox = (agent: AgentKind, sessionId: string) =>
+  invoke<SupervisorInboxItem[]>("collab_read_supervisor_inbox", { agent, sessionId });
 
 /**
  * Put a mark on a session, or take it off (`null`). Rejects with the reason when it is no valid mark. `hostId` names the

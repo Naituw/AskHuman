@@ -1,6 +1,8 @@
 //! Agent collaboration commands. The daemon owns identity checks and delivery decisions.
 use super::cfgio::{block_on, t};
-use crate::agents::collab::{CollabAction, CollabCaller, CollabRequest, SpawnPermission};
+use crate::agents::collab::{
+    CollabAction, CollabCaller, CollabRequest, ReplyQuestionAnswer, SpawnPermission,
+};
 use crate::agents::{detect, AgentKind};
 use crate::i18n::Lang;
 use serde_json::Value;
@@ -15,6 +17,12 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle (default 60s, maximum 300s).", "等待会话静默（默认 60 秒，最长 300 秒）。"),
         "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲会话，--no-wake 禁止唤醒。"),
         "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child in the parent directory. --detached skips supervision. Read-only is a prompt instruction.", "默认在父会话工作目录创建子 Agent。--detached 跳过托管。只读要求通过提示词传达。"),
+        "inbox" => ("[--req <req_id>] [--full] [--json]", "Read pending requests and mark notices read. Use --full for clipped messages.", "查看待答请求并将通知标为已读。用 --full 查看完整正文。"),
+        "reply" => ("<req_id> [-o <option>]... [-a <q:opt1,opt2|text>]... [--answers-json <json>] [-f <path>]... [--approve-end] [--escalate <reason>] [--json] [--stdin | [--] <message>]",
+            "Choose by number (from 1) or label. For multiple questions use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human.",
+            "按序号（从 1 开始）或选项原文选择。多题用 -a '1:1,2|说明' -a '2:1' 或 --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"说明\"}]'。whats_next 用 --approve-end 批准结束，或发送返工指令。单独用 --escalate 转交人类。"),
+        "adopt" => ("<target> [--json]", "Supervise a session. May require human confirmation.", "接管会话监督，可能需要人类确认。"),
+        "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human.", "解除监督，将待答请求转交人类。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
         _ => unreachable!(),
     };
@@ -67,6 +75,43 @@ struct Command {
     files: Vec<String>,
 }
 
+fn parse_answer(raw: &str) -> Option<ReplyQuestionAnswer> {
+    let (number, rest) = raw.split_once(':')?;
+    let question = number.trim().parse::<usize>().ok().filter(|n| *n > 0)?;
+    let (choices, text) = rest.split_once('|').unwrap_or((rest, ""));
+    let text = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+    let options: Vec<_> = if choices.trim().is_empty() {
+        text.as_ref()?;
+        Vec::new()
+    } else {
+        choices.split(',').map(|s| s.trim().to_owned()).collect()
+    };
+    if options.iter().any(String::is_empty) {
+        return None;
+    }
+    Some(ReplyQuestionAnswer {
+        question,
+        options,
+        text,
+    })
+}
+
+fn parse_answers_json(raw: &str) -> Option<Vec<ReplyQuestionAnswer>> {
+    let mut answers: Value = serde_json::from_str(raw).ok()?;
+    // CLI JSON accepts numeric indices as well as option labels.
+    for answer in answers.as_array_mut()? {
+        if let Some(options) = answer.get_mut("options").and_then(Value::as_array_mut) {
+            for option in options {
+                if let Some(index) = option.as_u64() {
+                    *option = Value::String(index.to_string());
+                }
+            }
+        }
+    }
+    let answers: Vec<ReplyQuestionAnswer> = serde_json::from_value(answers).ok()?;
+    (!answers.is_empty() && answers.iter().all(|a| a.question > 0)).then_some(answers)
+}
+
 // Parse without reading stdin or touching files so the host can check the same grammar.
 fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
     let (sub, args) = if sub == "send" && args.first().is_some_and(|a| a == "--history") {
@@ -82,13 +127,16 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
     let (mut title, mut session, mut limit, mut max_chars, mut timeout_secs) =
         (None, None, None, None, None);
     let (mut cwd, mut label, mut model, mut effort, mut placement) = (None, None, None, None, None);
+    let (mut request_id, mut escalate) = (None, None);
+    let mut options = Vec::new();
+    let mut answers = Vec::new();
     let mut permission = SpawnPermission::AgentDefault;
     while let Some(arg) = args.next() {
         if !arg.starts_with('-') {
             positional.push(arg);
             continue;
         }
-        if arg != "-f" && flags.contains(&arg) {
+        if !matches!(arg, "-f" | "-o" | "-a") && flags.contains(&arg) {
             return Err(arg);
         }
         flags.push(arg);
@@ -100,7 +148,8 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
         match (sub, arg) {
             (_, "--json")
             | ("list", "--all" | "--tree")
-            | ("read", "--full")
+            | ("read" | "inbox", "--full")
+            | ("reply", "--stdin" | "--approve-end")
             | ("wait", "--any")
             | ("send", "--stdin" | "--dry-run" | "--idle-only" | "--no-wake") => {}
             ("spawn", "--stdin" | "--keep-open" | "--detached") => {}
@@ -131,8 +180,19 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
                         .ok_or(arg)?,
                 )
             }
-            ("send", "-f") => files.push(value()?.to_owned()),
-            ("send" | "spawn", "--") if positional.len() == 1 && !flags.contains(&"--stdin") => {
+            ("inbox", "--req") => request_id = Some(value()?.to_owned()),
+            ("reply", "--escalate") => escalate = Some(value()?.to_owned()),
+            ("reply", "-o") => options.push(value()?.to_owned()),
+            ("reply", "-a") if !flags.contains(&"--answers-json") => {
+                answers.push(parse_answer(value()?).ok_or(arg)?)
+            }
+            ("reply", "--answers-json") if answers.is_empty() => {
+                answers = parse_answers_json(value()?).ok_or(arg)?
+            }
+            ("send" | "reply", "-f") => files.push(value()?.to_owned()),
+            ("send" | "spawn" | "reply", "--")
+                if positional.len() == 1 && !flags.contains(&"--stdin") =>
+            {
                 positional.push(args.next().ok_or(arg)?);
                 if args.next().is_some() {
                     return Err(arg);
@@ -154,6 +214,41 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             title,
             limit,
         },
+        ("inbox", []) => CollabAction::Inbox {
+            request_id,
+            full: has("--full"),
+        },
+        ("adopt", [target]) => CollabAction::Adopt {
+            target: target.to_string(),
+        },
+        ("detach", [target]) => CollabAction::Detach {
+            target: target.to_string(),
+        },
+        ("reply", [id, rest @ ..]) if rest.len() <= usize::from(!stdin) => {
+            let approve_end = has("--approve-end");
+            if escalate.is_some() && (approve_end || !options.is_empty() || !answers.is_empty()) {
+                return Err("--escalate");
+            }
+            if !stdin
+                && rest.is_empty()
+                && files.is_empty()
+                && options.is_empty()
+                && answers.is_empty()
+                && !approve_end
+                && escalate.is_none()
+            {
+                return Err("reply");
+            }
+            CollabAction::Reply {
+                request_id: id.to_string(),
+                options,
+                answers,
+                message: rest.first().map(|s| s.to_string()),
+                attachments: Vec::new(),
+                approve_end,
+                escalate,
+            }
+        }
         ("history", []) => CollabAction::History { session, limit },
         ("read", [target]) => CollabAction::Read {
             target: target.to_string(),
@@ -213,18 +308,22 @@ pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> 
             usage(sub, lang)
         )
     })?;
-    if let CollabAction::Send { attachments, .. } = &mut cmd.action {
+    if let CollabAction::Send { attachments, .. } | CollabAction::Reply { attachments, .. } =
+        &mut cmd.action
+    {
         *attachments = super::file_attachment::resolve(&cmd.files, lang)?;
     }
     if cmd.stdin {
-        let (CollabAction::Send { message, .. } | CollabAction::Spawn { task: message, .. }) =
-            &mut cmd.action
-        else {
-            unreachable!()
-        };
-        *message = super::read_stdin_message(lang);
-        if message.trim().is_empty() {
+        let input = super::read_stdin_message(lang);
+        if input.trim().is_empty() {
             return Err(usage(sub, lang));
+        }
+        match &mut cmd.action {
+            CollabAction::Send { message, .. } | CollabAction::Spawn { task: message, .. } => {
+                *message = input
+            }
+            CollabAction::Reply { message, .. } => *message = Some(input),
+            _ => unreachable!(),
         }
     }
     if let CollabAction::Spawn { cwd: Some(cwd), .. } = &mut cmd.action {
@@ -245,6 +344,8 @@ pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> 
         }
     } else if result["ok"] == false {
         return Err(render(&result, lang));
+    } else if matches!(sub, "reply" | "adopt" | "detach") {
+        super::print_line(&render_receipt(sub, &result));
     } else {
         super::print_line(&render(&result, lang));
     }
@@ -276,6 +377,10 @@ fn session_line(row: &Value) -> String {
             line.push_str("  ");
             line.push_str(text);
         }
+    }
+    let pending = &row["pendingRequest"];
+    if let Some(summary) = pending["summary"].as_str() {
+        line.push_str(&format!("  [{}] {summary}", request_id(pending)));
     }
     line
 }
@@ -331,15 +436,156 @@ fn tree_lines(rows: &[Value]) -> String {
     lines.join("\n")
 }
 
+fn request_id(item: &Value) -> &str {
+    item["reqId"]
+        .as_str()
+        .unwrap_or_else(|| field(item, "requestId"))
+}
+
+fn child_label(item: &Value) -> String {
+    let short: String = field(item, "childSessionId").chars().take(8).collect();
+    let mut label = format!("{}:{short}", field(item, "childKind"));
+    if let Some(title) = item["childTitle"].as_str().filter(|s| !s.is_empty()) {
+        label.push_str(&format!(" ({title})"));
+    }
+    label
+}
+
+fn render_request(item: &Value, lang: Lang) -> String {
+    let id = request_id(item);
+    let kind = match field(item, "kind") {
+        "whatsNext" => "whats_next",
+        other => other,
+    };
+    let mut header = format!("{id}  {}  {kind}", child_label(item));
+    if kind == "whats_next" {
+        if let Some(round) = item["reworkRound"].as_u64() {
+            header.push_str(&format!(
+                " ({} {round}/{})",
+                t(lang, "round", "轮次"),
+                item["maxReworkRounds"].as_u64().unwrap_or(3)
+            ));
+        }
+    }
+    for key in ["single", "selectOnly"] {
+        if item[key] == true {
+            header.push_str(&format!("  [{key}]"));
+        }
+    }
+    let mut lines = vec![header];
+    if let Some(files) = item["files"].as_array() {
+        for file in files {
+            lines.push(format!(
+                "  - {}",
+                file.as_str().unwrap_or_else(|| field(file, "path"))
+            ));
+        }
+    }
+    if let Some(message) = item["message"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(message.to_owned());
+    }
+    if item["clipped"] == true {
+        lines.push(format!("[clipped] AskHuman agents inbox --req {id} --full"));
+    }
+    if let Some(questions) = item["questions"].as_array() {
+        for (i, question) in questions.iter().enumerate() {
+            let prompt = question["question"]
+                .as_str()
+                .unwrap_or_else(|| field(question, "message"));
+            lines.push(format!("{}. {prompt}", i + 1));
+            if let Some(options) = question["options"].as_array() {
+                for (j, option) in options.iter().enumerate() {
+                    let recommended = if option["recommended"] == true {
+                        "[Recommended] "
+                    } else {
+                        ""
+                    };
+                    let label = option["label"]
+                        .as_str()
+                        .unwrap_or_else(|| field(option, "text"));
+                    lines.push(format!("   ({}) {recommended}{label}", j + 1));
+                }
+            }
+        }
+    }
+    if let Some(example) = item["replyExample"].as_str() {
+        lines.push(example.to_owned());
+    }
+    lines.join("\n")
+}
+
+fn render_receipt(sub: &str, result: &Value) -> String {
+    let mut receipt = format!("{sub}  ok");
+    if let Some(fields) = result.as_object() {
+        for (key, value) in fields {
+            if key != "ok" && !value.is_null() {
+                match value.as_str() {
+                    Some(text) => receipt.push_str(&format!("  {key}={text}")),
+                    None => receipt.push_str(&format!("  {key}={value}")),
+                }
+            }
+        }
+    }
+    receipt
+}
+
 fn render(result: &Value, lang: Lang) -> String {
+    if result["code"] == "requestClosed" {
+        let reason = field(result, "reason");
+        let detail = match reason {
+            "childExited" => t(lang, "Child exited.", "子会话已退出。"),
+            "callerDisconnected" => t(lang, "Caller disconnected.", "调用方已断开。"),
+            "answeredByHuman" => t(lang, "A human already answered.", "人类已答复。"),
+            "detached" => t(lang, "Supervision ended.", "已解除监督。"),
+            "escalated" => t(lang, "Referred to a human.", "已转交人类。"),
+            "replied" => t(lang, "Already answered.", "已答复。"),
+            _ => t(
+                lang,
+                "Refresh with AskHuman agents inbox.",
+                "请运行 AskHuman agents inbox 刷新。",
+            ),
+        };
+        return format!("requestClosed ({reason}) {} {detail}", request_id(result));
+    }
+    if let Some(items) = result["items"]
+        .as_array()
+        .or_else(|| result["requests"].as_array())
+    {
+        let mut blocks: Vec<_> = items
+            .iter()
+            .map(|item| render_request(item, lang))
+            .collect();
+        if let Some(notices) = result["notices"].as_array() {
+            for notice in notices {
+                blocks.push(format!(
+                    "[{}] {}  {}",
+                    field(notice, "kind"),
+                    child_label(notice),
+                    field(notice, "summary")
+                ));
+            }
+        }
+        return if blocks.is_empty() {
+            t(lang, "Inbox empty.", "收件箱为空。")
+        } else {
+            blocks.join("\n\n")
+        };
+    }
     if let Some(rows) = result["sessions"].as_array() {
-        if rows.is_empty() {
-            return t(lang, "No sessions.", "暂无会话。");
+        let body = if rows.is_empty() {
+            t(lang, "No sessions.", "暂无会话。")
+        } else if rows[0].get("depth").is_some() {
+            tree_lines(rows)
+        } else {
+            rows.iter().map(session_line).collect::<Vec<_>>().join("\n")
+        };
+        if let Some(n) = result["pendingInboxCount"].as_u64().filter(|n| *n > 0) {
+            return format!(
+                "{} {n}  (AskHuman agents inbox)\n{body}",
+                t(lang, "Pending requests:", "待答请求：")
+            );
         }
-        if rows[0].get("depth").is_some() {
-            return tree_lines(rows);
-        }
-        return rows.iter().map(session_line).collect::<Vec<_>>().join("\n");
+        return body;
     }
     if result["ok"] == true && result["agent"].is_string() {
         let outcome = if result["status"] == "started" {
@@ -396,6 +642,9 @@ fn render(result: &Value, lang: Lang) -> String {
     if snapshot["status"].is_object() {
         let status = &snapshot["status"];
         lines.push(session_line(status));
+        if snapshot["pendingRequest"].is_object() {
+            lines.push(render_request(&snapshot["pendingRequest"], lang));
+        }
         if let Some(cwd) = status["cwd"].as_str() {
             lines.push(cwd.to_owned());
         }
@@ -607,6 +856,117 @@ mod tests {
     }
 
     #[test]
+    fn supervision_commands_accept_optional_messages() {
+        let inbox = command("inbox", &["--req", "r", "--full", "--json"]);
+        assert!(inbox.json);
+        assert_eq!(
+            inbox.action,
+            CollabAction::Inbox {
+                request_id: Some("r".into()),
+                full: true
+            }
+        );
+        assert_eq!(
+            command("adopt", &["pi:a"]).action,
+            CollabAction::Adopt {
+                target: "pi:a".into()
+            }
+        );
+        assert_eq!(
+            command("detach", &["pi:a", "--json"]).action,
+            CollabAction::Detach {
+                target: "pi:a".into()
+            }
+        );
+        let reply = command(
+            "reply",
+            &[
+                "r", "-o", "1", "-o", "Other", "-f", "one", "-f", "two", "--", "-notes",
+            ],
+        );
+        assert_eq!(reply.files, ["one", "two"]);
+        assert!(
+            matches!(reply.action,CollabAction::Reply{options,message:Some(m),..} if options == ["1","Other"] && m=="-notes")
+        );
+        assert!(command("reply", &["r", "--stdin"]).stdin);
+        assert!(matches!(
+            command("reply", &["r", "--approve-end"]).action,
+            CollabAction::Reply {
+                approve_end: true,
+                message: None,
+                ..
+            }
+        ));
+        assert!(
+            matches!(command("reply",&["r","--escalate","review"]).action,CollabAction::Reply{escalate:Some(s),..} if s=="review")
+        );
+    }
+
+    #[test]
+    fn shorthand_and_json_produce_the_same_answers() {
+        let shorthand = command("reply", &["r", "-a", "1:1, 2|detail: a|b", "-a", "2:|text"]);
+        let json = command(
+            "reply",
+            &[
+                "r",
+                "--answers-json",
+                r#"[{"question":1,"options":[1,"2"],"text":"detail: a|b"},{"question":2,"text":"text"}]"#,
+            ],
+        );
+        assert_eq!(shorthand.action, json.action);
+        assert!(
+            matches!(json.action,CollabAction::Reply{answers,..} if answers[0].options == ["1","2"] && answers[1].text.as_deref()==Some("text"))
+        );
+    }
+
+    #[test]
+    fn supervisor_views_show_the_request_and_choices() {
+        use serde_json::json;
+        let request = json!({"reqId":"req_a","kind":"ask","childKind":"pi","childSessionId":"abcdefgh123","childTitle":"Review","message":"Choose","files":["/tmp/example"],"questions":[{"question":"Which?","options":[{"label":"A","recommended":true}]}]});
+        let status = json!({"kind":"pi","sessionId":"abcdefgh123","quiescence":"waitingSupervisor","pendingRequest":{"reqId":"req_a","summary":"Choose"}});
+        let list = render(
+            &json!({"pendingInboxCount":1,"sessions":[status]}),
+            Lang::En,
+        );
+        assert!(
+            list.contains("Pending requests: 1")
+                && list.contains("waitingSupervisor  [req_a] Choose")
+        );
+        let snapshot = json!({"status":status,"pendingRequest":request});
+        let inbox = json!({"items":[request,{"reqId":"req_b","kind":"whats_next","reworkRound":1,"childKind":"pi","childSessionId":"child"}],"notices":[{"kind":"turnEnd","childKind":"pi","childSessionId":"child","summary":"done"}]});
+        for view in [&inbox, &snapshot, &json!({"session":snapshot})] {
+            let text = render(view, Lang::En);
+            for expected in [
+                "req_a",
+                "pi:abcdefgh (Review)",
+                "ask",
+                "/tmp/example",
+                "Choose",
+                "1. Which?",
+                "(1) [Recommended] A",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+        }
+        let text = render(&inbox, Lang::En);
+        assert!(
+            text.contains("whats_next (round 1/3)") && text.contains("[turnEnd] pi:child  done")
+        );
+        assert_eq!(
+            render_receipt(
+                "reply",
+                &json!({"ok":true,"reqId":"req_a","status":"replied"})
+            ),
+            "reply  ok  reqId=req_a  status=replied"
+        );
+        let closed = render(
+            &json!({"ok":false,"code":"requestClosed","reason":"answeredByHuman"}),
+            Lang::En,
+        );
+        assert!(closed.contains("requestClosed") && closed.contains("answeredByHuman"));
+    }
+
+    #[test]
     fn invalid_shapes_fail_before_io() {
         for line in [
             "list --limit -2",
@@ -620,6 +980,23 @@ mod tests {
             "send a -f",
             "send a --idle-only --no-wake x",
             "send --history --stdin",
+            "inbox --req",
+            "inbox extra",
+            "adopt",
+            "detach a b",
+            "reply",
+            "reply r",
+            "reply r --stdin message",
+            "reply r -a 0:1",
+            "reply r -a 1:",
+            "reply r -a 1:1,,2",
+            "reply r -a 1",
+            "reply r --answers-json garbage",
+            "reply r --answers-json []",
+            "reply r --escalate why --approve-end",
+            "reply r --escalate why -o 1",
+            "reply r --escalate why -a 1:1",
+            r#"reply r --escalate why --answers-json [{"question":1,"options":["1"]}]"#,
             "history --session",
             "read a --json --json",
         ] {

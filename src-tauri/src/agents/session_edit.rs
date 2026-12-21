@@ -44,6 +44,30 @@ pub enum Op {
     Collab {
         request: super::collab::CollabRequest,
     },
+    /// Human-initiated detach from Desktop Console: clears supervision and promotes any in-flight
+    /// supervised request to Human popup/iOS/IM with zero loss (D3).
+    #[serde(rename_all = "camelCase")]
+    DetachSession {
+        agent: AgentKind,
+        session_id: String,
+    },
+    /// Human-initiated dynamic supervision assignment from Desktop Console (D3).
+    #[serde(rename_all = "camelCase")]
+    AdoptSession {
+        target_agent: AgentKind,
+        target_session_id: String,
+        supervisor_agent: AgentKind,
+        supervisor_session_id: String,
+    },
+    /// Human-initiated override of a supervised pending request: promotes it to Human popup & focuses it.
+    #[serde(rename_all = "camelCase")]
+    PromoteSupervisedRequest { request_id: String },
+    /// Read live SSOT supervised inbox items for a Supervisor session in the Desktop Console.
+    #[serde(rename_all = "camelCase")]
+    ReadSupervisorInbox {
+        agent: AgentKind,
+        session_id: String,
+    },
 }
 
 /// Where a title went.

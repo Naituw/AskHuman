@@ -262,6 +262,10 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::session_marks_remote_load,
         crate::commands::session_edit_mark,
         crate::commands::session_edit_title,
+        crate::commands::collab_detach_session,
+        crate::commands::collab_adopt_session,
+        crate::commands::collab_promote_supervised_request,
+        crate::commands::collab_read_supervisor_inbox,
         crate::commands::session_title_pinned,
     ];
     handler(invoke)
