@@ -5,6 +5,7 @@
 // AttachmentPreviewPanel.
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { widenLocaleToFull } from "../../i18n";
 import { shownReplies } from "../../lib/history";
 import { popupRemoteHistoryLink, popupSessionHistory } from "../../lib/ipc";
 import { createLocalImageLoader } from "../../lib/localImageUrls";
@@ -153,7 +154,7 @@ export function usePopupSessionHistory(deps: {
   currentPreviewOpen: Readonly<Ref<boolean>>;
   onActivatePreview: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const open = ref(false);
   const loading = ref(false);
@@ -482,7 +483,12 @@ export function usePopupSessionHistory(deps: {
     error.value = null;
     try {
       const cursorMs = Math.max(Date.now(), deps.createdAtMs.value || 0) + 60_000;
-      const raw = await popupSessionHistory(reqId, cursorMs, null, POPUP_HISTORY_PAGE_SIZE);
+      const [raw] = await Promise.all([
+        popupSessionHistory(reqId, cursorMs, null, POPUP_HISTORY_PAGE_SIZE),
+        // Widen the popup's slim locale catalog concurrently so the first render resolves
+        // secondary history keys without flashing raw keys.
+        widenLocaleToFull(locale.value === "zh" ? "zh" : "en").catch(() => {}),
+      ]);
       if (gen !== fetchGeneration || deps.requestId.value !== reqId) return false;
       const { items, more: hasMore, enabled } = normalizePage(raw);
       turns.value = items;

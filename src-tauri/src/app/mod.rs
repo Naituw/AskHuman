@@ -2271,6 +2271,15 @@ pub(crate) fn set_runtime_window_effect<R: tauri::Runtime>(
 ) {
 }
 
+/// Floating transparent windows that keep their own shaped backing instead of adopting
+/// standard window materials or opaque solid backgrounds.
+fn is_transparent_overlay_window(label: &str) -> bool {
+    matches!(
+        label,
+        inbox_window::LABEL | inbox_flight::LABEL | away_capsule::LABEL
+    )
+}
+
 /// 对本进程内**全部** WebView 窗口套用窗口背景效果（设置页即时切换 + ConfigChanged 热同步）。
 ///
 /// **必须 hop 到主线程**：AppKit 的 `removeFromSuperview` / `NSVisualEffectView` /
@@ -2289,7 +2298,7 @@ pub(crate) fn apply_window_effect_to_all<R: tauri::Runtime>(
             background_for(resolved_theme(&config))
         };
         for (label, w) in app2.webview_windows() {
-            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
+            if is_transparent_overlay_window(&label) {
                 continue;
             }
             #[cfg(target_os = "macos")]
@@ -2310,7 +2319,7 @@ pub(crate) fn refresh_solid_window_backgrounds<R: tauri::Runtime>(
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
         for (label, window) in app2.webview_windows() {
-            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
+            if is_transparent_overlay_window(&label) {
                 continue;
             }
             if let Err(error) = window.set_background_color(Some(window_bg)) {
@@ -3456,5 +3465,20 @@ mod stderr_redirect {
     pub fn silence() {}
     pub fn eprintln_real(msg: &str) {
         eprintln!("{}", msg);
+    }
+}
+
+#[cfg(test)]
+mod material_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn transparent_overlay_filter_excludes_mini_flight_and_away_capsule() {
+        assert!(is_transparent_overlay_window(inbox_window::LABEL));
+        assert!(is_transparent_overlay_window(inbox_flight::LABEL));
+        assert!(is_transparent_overlay_window(away_capsule::LABEL));
+        assert!(!is_transparent_overlay_window("popup"));
+        assert!(!is_transparent_overlay_window("settings"));
+        assert!(!is_transparent_overlay_window("agents"));
     }
 }

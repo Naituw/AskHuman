@@ -6,12 +6,17 @@ const FILES = {
   base: "src/styles/base.css",
   workspace: "src/views/popup/workspace.css",
   popup: "src/views/popup/popup.css",
+  settings: "src/views/settings/settings.css",
+  mini: "src/views/popup/InboxMiniView.vue",
+  capsule: "src/views/AwayCapsuleView.vue",
   newTask: "src/views/newtask/newtask.css",
   fork: "src/views/ForkTaskView.vue",
   interact: "src/views/console/InteractSlot.vue",
   sidebar: "src/views/console/Sidebar.vue",
 } as const;
-const src: Record<keyof typeof FILES, string> = { base: "", workspace: "", popup: "", newTask: "", fork: "", interact: "", sidebar: "" };
+const src: Record<keyof typeof FILES, string> = {
+  base: "", workspace: "", popup: "", settings: "", mini: "", capsule: "", newTask: "", fork: "", interact: "", sidebar: "",
+};
 afterEach(() => { document.body.innerHTML = ""; });
 beforeAll(async () => {
   const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
@@ -98,5 +103,39 @@ describe("popup keyboard focus rings when base.css loads before popup.css", () =
     expect(todoShadow).toContain("var(--clickable-shadow)");
     expect(capsuleShadow).toContain("var(--focus-ring)");
     expect(capsuleShadow).toContain("0 6px 22px");
+  });
+});
+
+describe("Setup iOS agent guidance spacer and transparent macOS overlay surfaces", () => {
+  it("right-aligns the Copy button in IosAgentBox even when mounted outside .ios-card", () => {
+    const cascade = createCascade(src.settings);
+    document.body.innerHTML = `
+      <div class="ios-agent">
+        <div class="ios-agent-head">
+          <span class="ios-agent-text">Prompt</span>
+          <span class="spacer"></span>
+          <button class="btn" type="button">Copy</button>
+        </div>
+      </div>`;
+    expect(cascade(document.querySelector(".ios-agent-head .spacer")!, "flex")).toBe("1 1 auto");
+  });
+
+  it("keeps popup-mini and away-capsule #app backgrounds transparent under .material-solid", () => {
+    const miniStyle = src.mini.match(/<style[^>]*>([\s\S]*?)<\/style>/)?.[1] ?? "";
+    const capsuleStyle = src.capsule.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
+    expect(miniStyle).toMatch(/:global\(html\.macos\.mini-window #app\)[^}]*background:\s*transparent\s*!important/);
+    expect(capsuleStyle).toMatch(/html\.capsule-window #app\s*\{[^}]*background:\s*transparent\s*!important/);
+
+    const miniCss = miniStyle.replace(/:global\(([^)]+)\)/g, "$1");
+    for (const [label, css, cls] of [
+      ["popup-mini", `${src.base}\n${miniCss}`, "macos mini-window material-solid"],
+      ["away-capsule", `${src.base}\n${capsuleStyle}`, "macos capsule-window material-solid"],
+    ] as const) {
+      document.documentElement.className = cls;
+      document.body.innerHTML = '<div id="app"></div>';
+      const cascade = createCascade(css);
+      expect(cascade(document.getElementById("app")!, "background"), label).toMatch(/^transparent/);
+      document.documentElement.className = "";
+    }
   });
 });

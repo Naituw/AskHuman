@@ -328,7 +328,7 @@ onBeforeUnmount(() => {
 html.capsule-window,
 html.capsule-window body,
 html.capsule-window #app {
-  background: transparent;
+  background: transparent !important;
   overflow: hidden;
 }
 html.capsule-window body {

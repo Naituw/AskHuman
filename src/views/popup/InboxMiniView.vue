@@ -160,7 +160,7 @@ onBeforeUnmount(() => {
   </section>
 </template>
 <style scoped>
-:global(html.macos.mini-window), :global(html.macos.mini-window body) { background:transparent !important; }
+:global(html.macos.mini-window), :global(html.macos.mini-window body), :global(html.macos.mini-window #app) { background:transparent !important; }
 .macos .compact-inbox { border-radius:13px; }
 .compact-inbox { box-shadow:inset 0 0 0 var(--hairline) var(--ws-rule); position:relative; height:100vh; overflow:hidden; user-select:none; -webkit-user-select:none; background:var(--ws-paper); color:var(--text-primary); font-size:13px; }
 header, nav button { display:flex; align-items:center; gap:10px; padding:0 12px; }

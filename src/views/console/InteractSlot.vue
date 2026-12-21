@@ -7,7 +7,7 @@ import {
   codexDesktop,
   codexDesktopAttachments,
 } from "../../lib/ipc";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -54,12 +54,31 @@ const emit = defineEmits<{
   "update:draft": [key: string, text: string];
 }>();
 
+type ReceiptNotice =
+  | {
+      key:
+        | "console.receiptHookQueued"
+        | "console.receiptTerminalSent"
+        | "console.receiptNativeDelivered"
+        | "console.receiptNativeQueued"
+        | "console.messageSent"
+        | "desktop.accepted";
+    }
+  | { key: "console.macs.interjectSent"; mac: string };
+
 const draft = ref(props.savedDraft ?? "");
 const attachments = useInterjectAttachments();
 let unlistenDrop: UnlistenFn | null = null;
 const busy = ref(false);
 const error = ref("");
-const receipt = ref("");
+const receipt = ref<ReceiptNotice | null>(null);
+const receiptText = computed(() => {
+  const current = receipt.value;
+  if (!current) return "";
+  return current.key === "console.macs.interjectSent"
+    ? t(current.key, { mac: current.mac })
+    : t(current.key);
+});
 const pending = ref<{op: "send"; sessionId: string; text: string; files: string[]; id: string} | null>(null);
 // A message sent through an available native channel while the session is not working. Its id, text and files are fixed
 // when the first attempt starts, so pressing Send again after a lost answer is the same operation;
@@ -81,8 +100,16 @@ watch(
     direct.value = null;
     stopId = null;
     error.value = "";
-    receipt.value = "";
+    receipt.value = null;
   }
+);
+watch(
+  () => props.pendingCount,
+  (count, prev) => {
+    if (count === 0 && (prev ?? 0) > 0 && receipt.value?.key === "console.receiptHookQueued") {
+      receipt.value = null;
+    }
+  },
 );
 watch(draft, (value) => {
   emit("update:draft", recordSelectionKey(props.record), value);
@@ -119,27 +146,48 @@ function showComposer(): boolean {
   );
 }
 function placeholder(): string {
-  if (isRemote() && props.record.state !== "working" && remoteInterjectAllowed()) return t("console.messagePlaceholder");
   if (props.record.desktop?.connected) return t("desktop.message");
-  return t(props.record.canMessage || direct.value ? "console.messagePlaceholder" : "console.composerPlaceholder");
+  // Working Cursor sessions route only through the preToolUse hook; other agents use the
+  // unified multi-tier router (native, terminal, lossless hook, or hook deny).
+  if (
+    props.record.state === "working" &&
+    props.record.kind === "cursor" &&
+    !props.record.canMessage &&
+    !direct.value
+  ) {
+    return t("console.composerPlaceholder");
+  }
+  return t("console.messagePlaceholder");
 }
 
-function deliveryReceipt(delivery: AgentDeliveryOutcome | undefined, t: (key: string) => string): string | null {
-  if (delivery?.status === "hookQueued") return t("console.receiptHookQueued");
+function deliveryReceipt(delivery: AgentDeliveryOutcome | undefined): ReceiptNotice | null {
+  if (delivery?.status === "hookQueued") return { key: "console.receiptHookQueued" };
   if (delivery?.status === "delivered" || delivery?.status === "nativeQueued") {
-    if (delivery.tier === "rexTerminal") return t("console.receiptTerminalSent");
+    if (delivery.tier === "rexTerminal") return { key: "console.receiptTerminalSent" };
     if (delivery.tier === "nativeProtocol") {
-      return delivery.status === "delivered" ? t("console.receiptNativeDelivered") : t("console.receiptNativeQueued");
+      return {
+        key:
+          delivery.status === "delivered"
+            ? "console.receiptNativeDelivered"
+            : "console.receiptNativeQueued",
+      };
     }
   }
   return null;
+}
+
+function revokePending(): void {
+  if (receipt.value?.key === "console.receiptHookQueued") {
+    receipt.value = null;
+  }
+  emit("revoke");
 }
 
 async function sendDirect(text: string): Promise<void> {
   const sessionId = props.record.sessionId;
   busy.value = true;
   error.value = "";
-  receipt.value = "";
+  receipt.value = null;
   try {
     direct.value ??= {
       id: crypto.randomUUID(), kind: props.record.kind, sessionId, text, unknown: false,
@@ -153,7 +201,7 @@ async function sendDirect(text: string): Promise<void> {
       direct.value = null;
       draft.value = "";
       attachments.reset();
-      receipt.value = deliveryReceipt(result.delivery, t) ?? t("console.messageSent");
+      receipt.value = deliveryReceipt(result.delivery) ?? { key: "console.messageSent" };
     } else if (result.status === "rejected") {
       // Nothing was sent and the id is spent: the draft stays for another try under a new id.
       direct.value = null;
@@ -177,14 +225,17 @@ async function send(): Promise<void> {
     const key = recordSelectionKey(props.record);
     busy.value = true;
     error.value = "";
-    receipt.value = "";
+    receipt.value = null;
     try {
       const result = await props.remoteSend(text, [...attachments.filePaths.value], [...attachments.pastedImages.value]);
       if (recordSelectionKey(props.record) !== key) return;
       if (result.ok) {
         draft.value = "";
         attachments.reset();
-        receipt.value = t("console.macs.interjectSent", { mac: props.record.hostName || props.record.hostId });
+        receipt.value = {
+          key: "console.macs.interjectSent",
+          mac: props.record.hostName || props.record.hostId || "",
+        };
       } else {
         error.value = t("console.macs.interjectFailed", {
           mac: props.record.hostName || props.record.hostId,
@@ -217,11 +268,11 @@ async function send(): Promise<void> {
       const pastedImages = [...attachments.pastedImages.value];
       busy.value = true;
       error.value = "";
-      receipt.value = "";
+      receipt.value = null;
       try {
         const result = await props.localSend(text, filePaths, pastedImages);
         if (recordSelectionKey(props.record) !== key) return;
-        receipt.value = deliveryReceipt(result?.delivery, t) ?? "";
+        receipt.value = deliveryReceipt(result?.delivery);
       } catch (e) {
         if (recordSelectionKey(props.record) === key) {
           error.value = e instanceof Error ? e.message : String(e);
@@ -241,7 +292,7 @@ async function send(): Promise<void> {
   }
   busy.value = true;
   error.value = "";
-  receipt.value = "";
+  receipt.value = null;
   try {
     if (!pending.value) pending.value = {
       op: "send", sessionId: props.record.sessionId, text,
@@ -252,7 +303,7 @@ async function send(): Promise<void> {
     pending.value = null;
     draft.value = "";
     attachments.reset();
-    receipt.value = t("desktop.accepted");
+    receipt.value = { key: "desktop.accepted" };
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -268,7 +319,7 @@ async function stop() {
     stopId ??= crypto.randomUUID();
     await codexDesktop({ op: "stop", sessionId: props.record.sessionId, id: stopId });
     stopId = null;
-    receipt.value = t("desktop.accepted");
+    receipt.value = { key: "desktop.accepted" };
   } catch (e) { error.value = String(e); }
   finally { busy.value = false; }
 }
@@ -326,7 +377,7 @@ onBeforeUnmount(() => unlistenDrop?.());
           {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}
         </span>
         <span class="pending-text" :title="pendingText">{{ pendingText }}</span>
-        <button class="pending-revoke" type="button" @click="emit('revoke')">{{ t("console.revoke") }}</button>
+        <button class="pending-revoke" type="button" @click="revokePending">{{ t("console.revoke") }}</button>
       </div>
       <div class="composer-stack" data-interject-drop @paste="paste">
         <div class="composer">
@@ -373,7 +424,7 @@ onBeforeUnmount(() => unlistenDrop?.());
           {{ attachments.error.value }}
         </p>
         <p v-if="error" class="attachment-error" role="alert">{{ error }}</p>
-        <p v-else-if="receipt" class="interact-hint" role="status">{{ receipt }}</p>
+        <p v-else-if="receiptText" class="interact-hint" role="status">{{ receiptText }}</p>
         <button v-if="(pending || direct) && !busy" class="pending-revoke" type="button" @click="pending = null; direct = null; error = ''">{{ t('desktop.checked') }}</button>
       </div>
     </template>
