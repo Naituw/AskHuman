@@ -1,7 +1,12 @@
 <script setup lang="ts">
-// The daemon advertises native continuation for idle and ended sessions through canMessage.
-// Working sessions use their existing native or tool-hook message channel.
-import { agentsMessage, codexDesktop, codexDesktopAttachments } from "../../lib/ipc";
+// The daemon selects the delivery channel for both direct messages and working-session appends.
+import {
+  type AgentDeliveryOutcome,
+  type AgentMessageReceipt,
+  agentsMessage,
+  codexDesktop,
+  codexDesktopAttachments,
+} from "../../lib/ipc";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -28,12 +33,12 @@ const props = defineProps<{
   hostOnline?: boolean;
   /** Optional externally-preserved draft text (e.g. unsent draft when switching sessions). */
   savedDraft?: string;
-  /** Local working-session interject handler; resolves once IPC write succeeds, rejects on failure so draft stays intact. */
+  /** Local append resolves on acceptance and rejects on failure so the draft stays intact. */
   localSend?: (
     text: string,
     filePaths: string[],
     pastedImages: ImageAttachment[],
-  ) => Promise<void>;
+  ) => Promise<AgentMessageReceipt | void>;
   /** Remote Mac interject handler that resolves only after Origin's interject.ack arrives. */
   remoteSend?: (
     text: string,
@@ -119,6 +124,17 @@ function placeholder(): string {
   return t(props.record.canMessage || direct.value ? "console.messagePlaceholder" : "console.composerPlaceholder");
 }
 
+function deliveryReceipt(delivery: AgentDeliveryOutcome | undefined, t: (key: string) => string): string | null {
+  if (delivery?.status === "hookQueued") return t("console.receiptHookQueued");
+  if (delivery?.status === "delivered" || delivery?.status === "nativeQueued") {
+    if (delivery.tier === "rexTerminal") return t("console.receiptTerminalSent");
+    if (delivery.tier === "nativeProtocol") {
+      return delivery.status === "delivered" ? t("console.receiptNativeDelivered") : t("console.receiptNativeQueued");
+    }
+  }
+  return null;
+}
+
 async function sendDirect(text: string): Promise<void> {
   const sessionId = props.record.sessionId;
   busy.value = true;
@@ -137,7 +153,7 @@ async function sendDirect(text: string): Promise<void> {
       direct.value = null;
       draft.value = "";
       attachments.reset();
-      receipt.value = t("console.messageSent");
+      receipt.value = deliveryReceipt(result.delivery, t) ?? t("console.messageSent");
     } else if (result.status === "rejected") {
       // Nothing was sent and the id is spent: the draft stays for another try under a new id.
       direct.value = null;
@@ -203,8 +219,9 @@ async function send(): Promise<void> {
       error.value = "";
       receipt.value = "";
       try {
-        await props.localSend(text, filePaths, pastedImages);
+        const result = await props.localSend(text, filePaths, pastedImages);
         if (recordSelectionKey(props.record) !== key) return;
+        receipt.value = deliveryReceipt(result?.delivery, t) ?? "";
       } catch (e) {
         if (recordSelectionKey(props.record) === key) {
           error.value = e instanceof Error ? e.message : String(e);
@@ -303,7 +320,7 @@ onBeforeUnmount(() => unlistenDrop?.());
       <p v-if="isRemote() && hostOnline === false" class="interact-hint" role="status" data-testid="remote-offline-hint">
         {{ t("console.macs.offlineNoWrite", { mac: record.hostName || record.hostId }) }}
       </p>
-      <div v-if="!record.desktop?.connected && pendingCount > 0" class="ij-pending">
+      <div v-if="pendingCount > 0" class="ij-pending">
         <span class="pending-badge">{{ t("console.pendingCount", { n: pendingCount }) }}</span>
         <span v-if="pendingAttachmentCount" class="pending-attachments">
           {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}

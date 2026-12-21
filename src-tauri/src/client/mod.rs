@@ -1613,13 +1613,13 @@ pub async fn interject_init(
     }
 }
 
-async fn interject_send(request: ClientMsg) -> Result<(), String> {
+async fn interject_send(request: ClientMsg) -> Result<serde_json::Value, String> {
     let ServerMsg::AgentMessage { result } = interject_exchange(request).await? else {
         return Err("Missing delivery receipt. Check the chat before retrying.".into());
     };
     let value = result?;
     if value["status"] == "accepted" {
-        Ok(())
+        Ok(value)
     } else {
         Err(value["message"]
             .as_str()
@@ -1640,13 +1640,14 @@ pub async fn interject_submit(
         attachments,
     })
     .await
+    .map(|_| ())
 }
 
 pub async fn interject_append(
     session_id: String,
     text: String,
     attachments: Vec<crate::models::FileAttachment>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     interject_send(ClientMsg::InterjectAppend {
         session_id,
         text,

@@ -480,17 +480,29 @@ export const openConsoleTarget = (targetHost?: string | null, session?: string |
     session: session ?? null,
   });
 
-/** 控制台输入框发消息（C3 追加语义，同 IM /msg）。 */
+export type AgentDeliveryOutcome =
+  | {
+      status: "delivered";
+      tier: "nativeProtocol" | "rexTerminal";
+      transport: string;
+      startedControl?: { phoneId: string; operationId: string; turnId: string } | null;
+    }
+  | { status: "nativeQueued"; tier: "nativeProtocol" | "rexTerminal"; transport: string }
+  | { status: "hookQueued"; tier: "losslessHook" | "hookDeny"; pending: number };
+
+export type AgentMessageReceipt = { status: "accepted"; delivery?: AgentDeliveryOutcome };
+
+/** Append rejects unless the daemon accepts the message. */
 export const interjectAppend = (
   sessionId: string,
   text: string,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = [],
-) => invoke<void>("interject_append", { sessionId, text, filePaths, pastedImages });
+) => invoke<AgentMessageReceipt | void>("interject_append", { sessionId, text, filePaths, pastedImages });
 
 /** The daemon's verdict on a message sent straight to a chat that is not working. */
 export type AgentsMessageResult =
-  | {status: "accepted"}
+  | AgentMessageReceipt
   /** Nothing was sent, and `id` is spent: the next attempt needs a new one. */
   | {status: "rejected"; reason: string; message: string}
   /** It may have been sent; `message` says to check the chat first. */

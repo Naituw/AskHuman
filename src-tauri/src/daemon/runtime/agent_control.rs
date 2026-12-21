@@ -1180,7 +1180,9 @@ async fn send_to_terminal(
             return false;
         }
         if correlate {
-            let prompt = rex_terminal::sanitize(text).expect("Rex verified the paste");
+            let Some(prompt) = rex_terminal::sanitize(text) else {
+                return false;
+            };
             let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
             return store.register_steering_prompt(kind, sid, id, &hash);
         }

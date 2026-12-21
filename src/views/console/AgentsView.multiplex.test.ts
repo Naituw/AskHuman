@@ -322,6 +322,13 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(w.get("textarea").element.value).toBe("");
       await select("second");
       expect(w.get("textarea").element.value).toBe("other draft");
+      append.mockResolvedValueOnce({
+        status: "accepted", delivery: { status: "nativeQueued", tier: "rexTerminal", transport: "rexTerminal" },
+      });
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(w.get('.interact [role="status"]').text()).toBe("Sent via terminal.");
+      expect(w.find(".ij-pending").exists()).toBe(false);
     } finally {
       vi.useRealTimers();
     }

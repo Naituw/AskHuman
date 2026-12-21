@@ -4,6 +4,7 @@ use super::task_launch::{
     resolve_task_body, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
 };
 use super::*;
+use crate::agents::messenger::{DeliveryOutcome, DeliveryTier};
 
 // ===== IM 入站消费（命令 /here、/status…）/ 活跃槽 / 补推在途 =====
 
@@ -497,7 +498,7 @@ pub(super) fn deliver_msg(
     let Some(record) = find_agent_by_session(&snapshot, session_id) else {
         return Err(super::agent_control::message_refusal("notFound", lang));
     };
-    use crate::agents::messenger::{DeliveryOutcome, MessageRequest, Sender};
+    use crate::agents::messenger::{MessageRequest, Sender};
     let channel = channel_id.to_string();
     let sender = Sender::Human {
         surface: format!("im:{channel}"),
@@ -509,13 +510,10 @@ pub(super) fn deliver_msg(
         .can_send(&sender)
         .map_err(|reason| agent_control::message_refusal(reason, lang))?;
     let request = MessageRequest::new(target.kind, session_id, sender, content, vec![]);
-    let queued = move |pending: usize| {
-        crate::i18n::tr(lang, "autoChannel.msgQueued").replace("{n}", &pending.to_string())
-    };
     match first.send_hook(&request, &state.interject) {
-        Some(DeliveryOutcome::HookQueued { pending, .. }) => {
+        Some(sent @ DeliveryOutcome::HookQueued { .. }) => {
             broadcast_agents_state(state);
-            return Ok(queued(pending));
+            return Ok(msg_receipt(sent, lang));
         }
         Some(DeliveryOutcome::Rejected { reason }) => {
             return Err(agent_control::message_refusal(&reason, lang))
@@ -525,26 +523,36 @@ pub(super) fn deliver_msg(
     let state = state.clone();
     tokio::spawn(async move {
         let sent = agent_control::deliver(&state, &request, &agent_control::LiveChats).await;
-        let receipt = match sent {
-            DeliveryOutcome::Delivered { .. } => {
-                crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").into()
-            }
-            DeliveryOutcome::NativeQueued { .. } => match lang {
-                Lang::Zh => "消息已加入 Agent 的队列。".into(),
-                Lang::En => "The message is queued by the agent.".into(),
-            },
-            DeliveryOutcome::HookQueued { pending, .. } => queued(pending),
-            DeliveryOutcome::Rejected { reason } if reason == "controlUnknown" => {
-                agent_control::message_unknown(lang)
-            }
-            DeliveryOutcome::Unknown { .. } => agent_control::message_unknown(lang),
-            DeliveryOutcome::Rejected { reason } => agent_control::message_refusal(&reason, lang),
-        };
+        let receipt = msg_receipt(sent, lang);
         if let Err(error) = reply_channel_text(&channel, &state.config_snapshot(), &receipt).await {
             log(&format!("cannot return message receipt: {error}"));
         }
     });
     Ok(crate::i18n::tr(lang, "autoChannel.msgSubmitting").into())
+}
+
+fn msg_receipt(sent: DeliveryOutcome, lang: Lang) -> String {
+    use crate::i18n::tr;
+    match sent {
+        DeliveryOutcome::Delivered {
+            tier: DeliveryTier::RexTerminal,
+            ..
+        }
+        | DeliveryOutcome::NativeQueued {
+            tier: DeliveryTier::RexTerminal,
+            ..
+        } => tr(lang, "autoChannel.msgTerminalSent").into(),
+        DeliveryOutcome::Delivered { .. } => tr(lang, "autoChannel.msgDeliveredNow").into(),
+        DeliveryOutcome::NativeQueued { .. } => tr(lang, "autoChannel.msgNativeQueued").into(),
+        DeliveryOutcome::HookQueued { pending, .. } => {
+            tr(lang, "autoChannel.msgQueued").replace("{n}", &pending.to_string())
+        }
+        DeliveryOutcome::Rejected { reason } if reason == "controlUnknown" => {
+            agent_control::message_unknown(lang)
+        }
+        DeliveryOutcome::Unknown { .. } => agent_control::message_unknown(lang),
+        DeliveryOutcome::Rejected { reason } => agent_control::message_refusal(&reason, lang),
+    }
 }
 
 /// 排队插话被消费后，给各来源渠道回推一条「已阅读」回执（编号按当前快照现算）。仅在有待回执
@@ -2884,6 +2892,47 @@ pub(super) fn fs_text_and_sender(event: &serde_json::Value) -> Option<(String, S
     let content: serde_json::Value = serde_json::from_str(content_str).ok()?;
     let text = content.get("text").and_then(|v| v.as_str())?.to_string();
     Some((open_id, text))
+}
+
+#[test]
+fn msg_receipts_distinguish_native_terminal_and_hook_delivery() {
+    use DeliveryTier::*;
+    let delivered = |tier| DeliveryOutcome::Delivered {
+        tier,
+        transport: "test",
+        started_control: None,
+    };
+    let queued = |tier| DeliveryOutcome::NativeQueued {
+        tier,
+        transport: "test",
+    };
+    for (lang, terminal, native) in [
+        (
+            Lang::En,
+            "Sent to the agent via terminal.",
+            "The message is queued by the agent.",
+        ),
+        (
+            Lang::Zh,
+            "已通过终端发送给 Agent。",
+            "消息已加入 Agent 的队列。",
+        ),
+    ] {
+        assert_eq!(msg_receipt(delivered(RexTerminal), lang), terminal);
+        assert_eq!(msg_receipt(queued(RexTerminal), lang), terminal);
+        assert_eq!(msg_receipt(queued(NativeProtocol), lang), native);
+        assert_eq!(
+            msg_receipt(delivered(NativeProtocol), lang),
+            crate::i18n::tr(lang, "autoChannel.msgDeliveredNow")
+        );
+        for tier in [LosslessHook, HookDeny] {
+            let outcome = DeliveryOutcome::HookQueued { tier, pending: 3 };
+            assert_eq!(
+                msg_receipt(outcome, lang),
+                crate::i18n::tr(lang, "autoChannel.msgQueued").replace("{n}", "3")
+            );
+        }
+    }
 }
 
 #[cfg(test)]

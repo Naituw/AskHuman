@@ -6667,7 +6667,7 @@ pub async fn interject_append(
     text: String,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let attachments = prepare_interject_attachments(
         file_paths.unwrap_or_default(),
         pasted_images.unwrap_or_default(),
@@ -7966,8 +7966,12 @@ mod agent_event_tests {
         std::fs::write(&path, b"hello").unwrap();
         let path = path.to_string_lossy().into_owned();
         let listener = transport::bind().unwrap();
+        let receipt = json!({
+            "status": "accepted",
+            "delivery": {"status": "hookQueued", "tier": "losslessHook", "pending": 1}
+        });
         let commands = async {
-            interject_append(
+            let result = interject_append(
                 "s".into(),
                 "read this".into(),
                 Some(vec![path.clone()]),
@@ -7975,6 +7979,7 @@ mod agent_event_tests {
             )
             .await
             .unwrap();
+            assert_eq!(result, receipt);
             interject_clear("s".into()).await.unwrap();
             focus_request("r".into()).await.unwrap();
             agent_force_idle("s".into()).await.unwrap();
@@ -8014,7 +8019,7 @@ mod agent_event_tests {
                     ipc::write_msg(
                         peer.get_mut(),
                         &ServerMsg::AgentMessage {
-                            result: Ok(json!({"status":"accepted"})),
+                            result: Ok(receipt.clone()),
                         },
                     )
                     .await

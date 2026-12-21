@@ -1,6 +1,6 @@
 # 设计规格：统一 Agent 消息投递与插话机制（Unified Agent Messaging）
 
-> 状态：**已定稿（2026-12-21） · Phase 1 实施中（独立 Dev Worktree `feat/unified-agent-messaging`）**
+> 状态：**已定稿（2026-12-21） · Phase 1–4 已在独立 Dev Worktree `feat/unified-agent-messaging` 完成实现**
 > 关联待办：`3ad3e39c-4d12-4cc9-ac76-23ba4eba823f`（全面优化插话机制，封装为统一接口，（除 Cursor 外）优先以用户可见的方式发消息，优先原生 steer，考虑做成 rex adaptor）
 > 衍生后续待办：`0521a4d3-fae1-47b5-8f58-7a2d8e06ac15`（统一插话底座上线后，设计并开放 AskHuman CLI 允许 Agent 显式带身份向其他 Agent 发消息）
 > 关联既有文档：[`docs/architecture-invariants.md`](../architecture-invariants.md)、[`docs/specs/rex-multi-agent-orchestration.md`](rex-multi-agent-orchestration.md)、[`docs/specs/deepseek-harness-integration.md`](deepseek-harness-integration.md)、[`docs/investigations/cursor-3.33-molten-integration.md`](../investigations/cursor-3.33-molten-integration.md)

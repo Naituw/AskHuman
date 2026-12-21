@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
+import { agentsMessage, type AgentMessageReceipt } from "../../lib/ipc";
 import { fileToDataUrl } from "../../lib/theme";
 import type { AgentRecord } from "../../lib/types";
 import InteractSlot from "./InteractSlot.vue";
@@ -15,6 +16,8 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async (): Promise<string[] | null> => null) }));
 vi.mock("../../lib/ipc", () => ({
+  agentsMessage: vi.fn(),
+  codexDesktopAttachments: vi.fn(async () => []),
   localImageCreateScope: vi.fn(async () => "console-scope"),
   localImagePrepare: vi.fn(async (_scope: string, path: string) => ({ token: path, width: 10, height: 10 })),
   localImageReleaseAsset: vi.fn(async () => {}),
@@ -37,9 +40,9 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-describe("local working-session interjects", () => {
+describe("local console messages", () => {
   function composer(session = record) {
-    const localSend = vi.fn(async () => {});
+    const localSend = vi.fn(async (): Promise<AgentMessageReceipt | void> => {});
     const wrapper = mount(InteractSlot, {
       props: {
         record: session, localSend, submitBareEnter: true, pendingText: "",
@@ -50,6 +53,59 @@ describe("local working-session interjects", () => {
     return { wrapper, localSend, input: wrapper.get("textarea"), send: wrapper.get(".send") };
   }
 
+  describe.each(["localSend", "sendDirect"])("%s receipts", (path) => {
+    const direct = path === "sendDirect";
+    const session: AgentRecord = direct ? { ...record, state: "idle", canMessage: true } : record;
+
+    it.each([
+      [{ status: "delivered", tier: "nativeProtocol", transport: "codexCli" }, "Sent natively."],
+      [{ status: "nativeQueued", tier: "nativeProtocol", transport: "codexCli" }, "Queued in the agent."],
+      [{ status: "delivered", tier: "rexTerminal", transport: "rexTerminal" }, "Sent via terminal."],
+      [{ status: "nativeQueued", tier: "rexTerminal", transport: "rexTerminal" }, "Sent via terminal."],
+      [{ status: "hookQueued", tier: "losslessHook", pending: 1 }, "Queued for the next hook."],
+      [{ status: "hookQueued", tier: "hookDeny", pending: 1 }, "Queued for the next hook."],
+    ] as const)("shows the receipt for %o", async (delivery, expected) => {
+      const { wrapper, input, send, localSend } = composer(session);
+      const receipt: AgentMessageReceipt = { status: "accepted", delivery };
+      if (direct) vi.mocked(agentsMessage).mockResolvedValueOnce(receipt);
+      else localSend.mockResolvedValueOnce(receipt);
+      await input.setValue("continue");
+      await send.trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[role="status"]').text()).toBe(expected);
+      expect(input.element.value).toBe("");
+      expect(wrapper.find(".ij-pending").exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("keeps the draft editable after rejection", async () => {
+      const { wrapper, input, send, localSend } = composer(session);
+      if (direct) {
+        vi.mocked(agentsMessage).mockResolvedValueOnce({ status: "rejected", reason: "notFound", message: "Session gone" });
+      } else {
+        localSend.mockRejectedValueOnce("Session gone");
+      }
+      await input.setValue("continue");
+      await send.trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[role="alert"]').text()).toBe("Session gone");
+      expect(wrapper.find('[role="status"]').exists()).toBe(false);
+      expect(input.element.value).toBe("continue");
+      expect(input.element.readOnly).toBe(false);
+      wrapper.unmount();
+    });
+  });
+
+  it("shows revoke only while the queue reports pending entries", async () => {
+    const { wrapper } = composer({ ...record, desktop: { connected: true } });
+    await wrapper.setProps({ pendingCount: 1, pendingText: "continue" });
+    await wrapper.get(".ij-pending .pending-revoke").trigger("click");
+    expect(wrapper.emitted("revoke")).toHaveLength(1);
+    await wrapper.setProps({ pendingCount: 0 });
+    expect(wrapper.find(".ij-pending").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("offers the working Grok composer locally and honors remote capabilities", async () => {
     const grok = { ...record, kind: "grok" } as const;
     const { wrapper, input, send, localSend } = composer(grok);
@@ -57,6 +113,7 @@ describe("local working-session interjects", () => {
     await send.trigger("click");
     await flushPromises();
     expect(localSend).toHaveBeenCalledWith("check logs", [], []);
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
     const remote = { ...grok, hostId: "mac-a" };
     await wrapper.setProps({ record: remote, hostOnline: true });
     expect(wrapper.find("textarea").exists()).toBe(true);

@@ -10,6 +10,7 @@ import "../styles/workspace-shared.css";
 import "./console/shell.css";
 import { displayProjectPath, isInProject } from "../lib/projectPath";
 import {
+  type AgentMessageReceipt,
   agentForceIdle,
   awayApply,
   awayCached,
@@ -1051,16 +1052,16 @@ async function onSend(
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<void> {
+): Promise<AgentMessageReceipt | void> {
   const a = sel.value;
   if (!a) return;
   const key = recordSelectionKey(a);
-  await interjectAppend(a.sessionId, text, filePaths, pastedImages);
+  const receipt = await interjectAppend(a.sessionId, text, filePaths, pastedImages);
   if ((draftsByKey.value[key] ?? "").trim() === text) {
     onDraftChange(key, "");
   }
-  // daemon 广播快照会触发 refreshPending；这里再直接刷一次兜底（广播先于落队列极罕见）。
-  window.setTimeout(() => void refreshPending(), 200);
+  void refreshPending();
+  return receipt;
 }
 
 async function onRevoke(): Promise<void> {

@@ -790,7 +790,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Queued — {n} message(s) pending delivery to this Agent.",
             "已排队，该 Agent 共 {n} 条待送达。",
         ),
-        // 追加时恰有 hook 挂起等待 → 立即送达（待送达清零）。
+        "autoChannel.msgTerminalSent" => pick(
+            lang,
+            "Sent to the agent via terminal.",
+            "已通过终端发送给 Agent。",
+        ),
+        "autoChannel.msgNativeQueued" => pick(
+            lang,
+            "The message is queued by the agent.",
+            "消息已加入 Agent 的队列。",
+        ),
         "autoChannel.msgDeliveredNow" => pick(
             lang,
             "Delivered — the Agent was waiting and received it immediately.",
