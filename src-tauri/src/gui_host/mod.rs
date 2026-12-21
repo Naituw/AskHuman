@@ -152,8 +152,30 @@ pub enum HostMsg {
     CloseSettings,
     /// Launch a local Settings test popup from GUI Host so it outlives a retiring popup host.
     OpenTestPopup,
+    /// Query the live screen rect of the status bar icon (if visible) without starting GUI Host.
+    QueryTrayRect,
+    /// Reply carrying the live status bar icon rect in global top-down logical points.
+    TrayRect {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<TrayIconRect>,
+    },
     /// 请求宿主退出（mode→off 时可由设置/守护进程触发）。
     Shutdown,
+}
+
+/// Live macOS status bar icon bounds and its hosting screen frame, both in global top-down
+/// logical points (origin at the top-left of the primary display).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayIconRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub screen_x: f64,
+    pub screen_y: f64,
+    pub screen_width: f64,
+    pub screen_height: f64,
 }
 
 /// 插话窗口的额外参数（session 必填；agent/cwd 用于头部展示）。
@@ -177,12 +199,12 @@ pub use platform_impl::{
     bind, host_open, host_open_as_left, host_open_history, spawn_detached, spawn_detached_from,
 };
 pub use platform_impl::{
-    close_settings_if_running, open_target, open_test_popup, reload_config_if_running,
-    shutdown_if_running,
+    close_settings_if_running, open_target, open_test_popup, query_tray_rect_if_running,
+    reload_config_if_running, shutdown_if_running,
 };
 
 mod platform_impl {
-    use super::{HistoryOpenTarget, HostMsg, InterjectTarget, WindowKind};
+    use super::{HistoryOpenTarget, HostMsg, InterjectTarget, TrayIconRect, WindowKind};
     use crate::ipc::{self, transport};
     use std::io::{Error, ErrorKind};
     use std::time::{Duration, Instant};
@@ -231,6 +253,25 @@ mod platform_impl {
     /// Ask an existing GUI Host to close its standalone Settings window without spawning one.
     pub async fn close_settings_if_running() -> bool {
         send_if_running(&HostMsg::CloseSettings).await
+    }
+
+    /// Ask an existing GUI Host for the live status bar icon rect without spawning one.
+    pub async fn query_tray_rect_if_running() -> Option<TrayIconRect> {
+        let stream = connect().await.ok()?;
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        ipc::write_msg(&mut writer, &HostMsg::QueryTrayRect)
+            .await
+            .ok()?;
+        match tokio::time::timeout(
+            Duration::from_millis(120),
+            ipc::read_msg::<_, HostMsg>(&mut reader),
+        )
+        .await
+        {
+            Ok(Ok(Some(HostMsg::TrayRect { rect }))) => rect,
+            _ => None,
+        }
     }
 
     async fn send_if_running(msg: &HostMsg) -> bool {
@@ -639,6 +680,39 @@ mod tests {
                 assert_eq!(kind, WindowKind::Setup);
                 assert_eq!(project.as_deref(), Some("remote"));
             }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tray_rect_messages_roundtrip_and_omit_none() {
+        let query = serde_json::to_string(&HostMsg::QueryTrayRect).unwrap();
+        assert_eq!(query, r#"{"type":"queryTrayRect"}"#);
+        assert!(matches!(
+            serde_json::from_str::<HostMsg>(&query).unwrap(),
+            HostMsg::QueryTrayRect
+        ));
+
+        let empty = serde_json::to_string(&HostMsg::TrayRect { rect: None }).unwrap();
+        assert_eq!(empty, r#"{"type":"trayRect"}"#);
+        assert!(matches!(
+            serde_json::from_str::<HostMsg>(&empty).unwrap(),
+            HostMsg::TrayRect { rect: None }
+        ));
+
+        let rect = TrayIconRect {
+            x: 2450.5,
+            y: 0.0,
+            width: 28.0,
+            height: 24.0,
+            screen_x: 0.0,
+            screen_y: 0.0,
+            screen_width: 3008.0,
+            screen_height: 1692.0,
+        };
+        let populated = serde_json::to_string(&HostMsg::TrayRect { rect: Some(rect) }).unwrap();
+        match serde_json::from_str::<HostMsg>(&populated).unwrap() {
+            HostMsg::TrayRect { rect: Some(got) } => assert_eq!(got, rect),
             other => panic!("unexpected message: {other:?}"),
         }
     }

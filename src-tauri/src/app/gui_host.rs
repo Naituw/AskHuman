@@ -873,6 +873,14 @@ fn create_tray(
                 }
             });
         })?;
+        tray.with_inner_tray_icon(|inner| {
+            if let Some(item) = inner.ns_status_item() {
+                // SAFETY: called on the main thread while the NSStatusItem is live.
+                unsafe {
+                    ah_tray_status_register(objc2::rc::Retained::as_ptr(&item).cast());
+                }
+            }
+        })?;
     }
     Ok((tray, tray_menu))
 }
@@ -2881,6 +2889,43 @@ fn start_ipc_listener(app: AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn ah_tray_status_register(status_item: *const std::ffi::c_void);
+    fn ah_tray_status_rect(out_rect: *mut f64) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+async fn query_tray_rect(app: &AppHandle) -> Option<crate::gui_host::TrayIconRect> {
+    use crate::gui_host::TrayIconRect;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if app
+        .run_on_main_thread(move || {
+            let mut values = [0.0; 8];
+            // SAFETY: executed on the main thread with an eight-double output buffer.
+            let rect = unsafe { ah_tray_status_rect(values.as_mut_ptr()) }.then(|| {
+                let [x, y, width, height, screen_x, screen_y, screen_width, screen_height] = values;
+                TrayIconRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    screen_x,
+                    screen_y,
+                    screen_width,
+                    screen_height,
+                }
+            });
+            let _ = tx.send(rect);
+        })
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok().flatten()
+}
+
 async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
     let (r, mut w) = stream.into_split();
     let mut reader = BufReader::new(r);
@@ -3017,6 +3062,14 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 let probe = serde_json::json!({"type":"ping", "systemFixture":crate::development::routing::fixture().ok().flatten()});
                 let _ = ipc::write_msg(&mut w, &probe).await;
             }
+            HostMsg::QueryTrayRect => {
+                #[cfg(target_os = "macos")]
+                let rect = query_tray_rect(&app).await;
+                #[cfg(not(target_os = "macos"))]
+                let rect = None;
+                let _ = ipc::write_msg(&mut w, &HostMsg::TrayRect { rect }).await;
+            }
+            HostMsg::TrayRect { .. } => return,
             HostMsg::ReloadConfig => {
                 let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
                 let app2 = app.clone();
@@ -3444,6 +3497,11 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
     if new_mode == MenuBarIconMode::Off && new_mode != old_mode {
         let menu = state.tray_menu.lock().unwrap().take();
         *state.menu_sig.lock().unwrap() = None;
+        #[cfg(target_os = "macos")]
+        // SAFETY: config changes run on the main thread when tearing down the tray icon.
+        unsafe {
+            ah_tray_status_register(std::ptr::null());
+        }
         drop(app.remove_tray_by_id(TRAY_ID));
         drop(menu);
         crate::app::away_capsule::sync(app);

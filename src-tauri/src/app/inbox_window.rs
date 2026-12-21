@@ -351,7 +351,7 @@ impl Mini {
             .as_mut()
             .map(|list| std::mem::take(&mut list.arrivals))
             .unwrap_or_default();
-        self.flight.retain(app, &[]);
+        self.flight.cancel(app);
         for id in ids {
             let _ = app.emit_to("popup", "popup-flight-settled", (id, false));
         }
@@ -906,23 +906,44 @@ pub async fn popup_workspace(
             if (window.label() == LABEL) != mini.requested.load(Ordering::SeqCst) {
                 return Ok(None);
             }
-            let paths = {
+            let (paths, stale) = {
                 let current = mini.list.lock().unwrap();
                 let Some(list) = current.as_ref() else {
                     return Ok(None);
                 };
-                targets
-                    .into_iter()
-                    .filter_map(|target| {
-                        if !list.arrivals.contains(&target.id) {
-                            return None;
-                        }
-                        let row = list.rows.iter().find(|r| r.members.contains(&target.id))?;
-                        Some((target, row.badge.clone()))
-                    })
-                    .collect()
+                let mut paths = Vec::new();
+                let mut stale = Vec::new();
+                for target in targets {
+                    if !list.arrivals.contains(&target.id) {
+                        stale.push(target.id);
+                        continue;
+                    }
+                    if let Some(row) = list.rows.iter().find(|r| r.members.contains(&target.id)) {
+                        paths.push((target, row.badge.clone()));
+                    } else {
+                        stale.push(target.id);
+                    }
+                }
+                (paths, stale)
             };
-            mini.flight.aim(&window, paths)
+            let mut skipped = mini
+                .flight
+                .aim(&window, paths)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !skipped.is_empty() {
+                if let Some(list) = mini.list.lock().unwrap().as_mut() {
+                    list.arrivals.retain(|id| !skipped.contains(id));
+                }
+            }
+            for id in stale {
+                if !skipped.contains(&id) {
+                    skipped.push(id);
+                }
+            }
+            skipped
+                .into_iter()
+                .try_for_each(|id| app.emit_to("popup", "popup-flight-settled", (id, false)))
         }
         Action::FlightReady if window.label() == inbox_flight::LABEL => mini.flight.sync(app),
         Action::FlightEnded { id, landed } if window.label() == inbox_flight::LABEL => {
