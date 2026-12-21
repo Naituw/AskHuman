@@ -197,12 +197,15 @@ impl Actor {
         self.spawn_then(
             async move {
                 if let Some(mode) = mode {
-                    return host.edit_remote_interject(
-                        mode,
-                        &message.agent_key,
-                        message.text.trim(),
-                        files,
-                    );
+                    return host
+                        .edit_remote_interject(
+                            mode,
+                            &message.client_msg_id,
+                            &message.agent_key,
+                            message.text.trim(),
+                            files,
+                        )
+                        .await;
                 }
                 host.interject(
                     &destination,

@@ -1489,8 +1489,6 @@ fn build_specs(
                         true,
                     ));
                 }
-                // 「发送消息」：grok 无可靠传话通道（首期排除，spec agent-interject D1），且仅「工作中」
-                // 才显示——插话在 agent 下一次工具调用时送达，对空闲无意义（用户定案）。
                 if tray_allows_interject(a) {
                     sub.push(Node::item(
                         format!("ijask:{}", a.session_id),
@@ -1534,7 +1532,6 @@ fn build_specs(
                     true,
                 ));
                 if sub.is_empty() {
-                    // 无任何可用动作（grok 且终端不可聚焦）：列为只读行，仅供感知。
                     children.push(Node::item(format!("agent:{}", a.session_id), title, false));
                 } else {
                     children.push(Node::submenu(
@@ -1904,7 +1901,7 @@ fn agent_state_label(state: &str, lang: Lang) -> &'static str {
 }
 
 fn tray_allows_interject(agent: &ipc::TrayAgentInfo) -> bool {
-    agent.kind != "grok" && agent.state == "working"
+    agent.state == "working"
 }
 
 /// Agent 子菜单条目里会话标题的截断长度（与「待答」预览同 24 字符口径）。
@@ -2005,17 +2002,14 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         } else {
             // Ask Me Now appends to the queue without opening a composer.
             tauri::async_runtime::spawn(async move {
-                if let Ok(stream) = crate::client::connect_stream().await {
-                    let (_r, mut w) = stream.into_split();
-                    let _ = ipc::write_msg(
-                        &mut w,
-                        &ClientMsg::InterjectAppend {
-                            session_id: a.session_id,
-                            text: QUICK_ASK_INTERJECT.to_string(),
-                            attachments: Vec::new(),
-                        },
-                    )
-                    .await;
+                if let Err(error) = crate::client::interject_append(
+                    a.session_id,
+                    QUICK_ASK_INTERJECT.to_string(),
+                    vec![],
+                )
+                .await
+                {
+                    eprintln!("askhuman: cannot send Ask Me Now: {error}");
                 }
             });
         }

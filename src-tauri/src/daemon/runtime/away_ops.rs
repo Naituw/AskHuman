@@ -92,7 +92,32 @@ fn queue_unmute_notice(state: &Arc<ServerState>, session_key: &str) {
     let Some(session_id) = session_key.strip_prefix("sid:") else {
         return;
     };
-    interject_append(state, session_id, away::UNMUTE_NOTICE, Vec::new());
+    use crate::agents::messenger::{MessageRequest, Sender};
+    let snapshot = state.agents.snapshot();
+    let Some(record) = inbound::find_agent_by_session(&snapshot, session_id) else {
+        return;
+    };
+    let Some(messenger) = agent_control::messenger(state, record, &|_, _| false) else {
+        return;
+    };
+    let sender = Sender::SystemNotice {
+        code: "unmute".into(),
+    };
+    if let Ok(adapter) = messenger.can_send(&sender) {
+        let request = MessageRequest::new(
+            messenger.kind,
+            session_id,
+            sender,
+            away::UNMUTE_NOTICE,
+            vec![],
+        );
+        match adapter.send_hook(&request, &state.interject) {
+            Some(crate::agents::messenger::DeliveryOutcome::Rejected { reason }) => {
+                log(&format!("cannot queue unmute notice: {reason}"))
+            }
+            _ => broadcast_agents_state(state),
+        }
+    }
 }
 
 /// The user asked this session to ask them (tray "Ask Me Now"): its next question is delivered
@@ -522,6 +547,14 @@ mod tests {
     fn leaving_mute_queues_the_unmute_notice_for_a_registered_session_only() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "abc",
+            None,
+            None,
+            0,
+        );
         let mute = |key: &str, setting| AwayOp::Session {
             session_key: key.to_string(),
             setting,
@@ -532,7 +565,12 @@ mod tests {
         assert_eq!(state.interject.pending_count("abc"), 0);
         apply_away_op(&state, &mute("sid:abc", away::SessionSetting::Follow));
         apply_away_op(&state, &mute("mcp:inst", away::SessionSetting::Follow));
-        assert_eq!(state.interject.full_text("abc"), away::UNMUTE_NOTICE);
+        assert_eq!(state.interject.full_text("abc"), "");
+        assert!(state.interject.snapshot("abc").is_empty());
+        assert!(matches!(
+            state.interject.poll_for_stop("abc"),
+            crate::agents::interject::PollOutcome::None
+        ));
         assert_eq!(state.interject.pending_sessions(), vec!["abc".to_string()]);
     }
 

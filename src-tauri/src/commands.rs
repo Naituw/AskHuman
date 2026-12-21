@@ -6584,15 +6584,11 @@ async fn prepare_interject_attachments(
     .map_err(|error| format!("interjection attachment task failed: {error}"))?
 }
 
-/// 插话窗口挂载时调用：打开到 daemon 的 composer 专属连接（登记「composer 打开中」，
-/// 此后该 session 的 PreToolUse hook 挂起等待）+ 查询待送达全文作预填。连接生命周期与窗口一致。
+/// Fetch settings and a one-shot snapshot of editable messages.
 #[tauri::command]
 pub async fn interject_init(app: AppHandle, session_id: String) -> Result<InterjectInit, String> {
-    let token = crate::client::composer::begin_open(&session_id);
-    // Reject late first polls after the window was already destroyed before reservation.
     let label = crate::gui_host::interject_label(&session_id);
     if app.get_webview_window(&label).is_none() {
-        crate::client::composer::close_by_label(&label);
         return Err("interject window closed".to_string());
     }
     // 现读配置而非 `AppState.config`（同 `todos_init`，避免常驻宿主的过期快照）。
@@ -6601,7 +6597,7 @@ pub async fn interject_init(app: AppHandle, session_id: String) -> Result<Interj
     let lang = crate::i18n::Lang::resolve(&config.general.language)
         .code()
         .to_string();
-    let (text, entries, attachments) = crate::client::composer::open(&session_id, token).await;
+    let (text, entries, attachments) = crate::client::interject_init(session_id).await?;
     Ok(InterjectInit {
         theme,
         lang,
@@ -6614,8 +6610,7 @@ pub async fn interject_init(app: AppHandle, session_id: String) -> Result<Interj
     })
 }
 
-/// 插话提交（整体覆盖该 session 的待送达队列；空文本＝清空）：优先经 composer 连接送出
-/// （等待中的 hook 可当场拿到消息），随后关连接、关窗口。
+/// Keep the draft open unless the daemon acknowledges delivery or queueing.
 #[tauri::command]
 pub async fn interject_submit(
     app: AppHandle,
@@ -6629,17 +6624,13 @@ pub async fn interject_submit(
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::composer::submit(&session_id, &text, attachments).await;
-    crate::client::composer::close(&session_id);
+    crate::client::interject_submit(session_id.clone(), text, attachments).await?;
     close_interject_window(&app, &session_id);
     Ok(())
 }
 
-/// 插话取消（取消按钮 / Esc）：关连接（daemon 视为 composer 关闭，放行等待 hook）、关窗口。
-/// 队列不动（已排队消息保留）。
 #[tauri::command]
 pub fn interject_cancel(app: AppHandle, session_id: String) {
-    crate::client::composer::close(&session_id);
     close_interject_window(&app, &session_id);
 }
 
@@ -6670,7 +6661,6 @@ pub async fn focus_request(request_id: String) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// 控制台输入框发消息（C3 追加语义，同 IM `/msg`）：不覆盖既有待送达队列，即发即走。
 #[tauri::command]
 pub async fn interject_append(
     session_id: String,
@@ -6683,18 +6673,10 @@ pub async fn interject_append(
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::send_agent_event(crate::ipc::ClientMsg::InterjectAppend {
-        session_id,
-        text,
-        attachments,
-    })
-    .await
-    .map_err(|error| error.to_string())
+    crate::client::interject_append(session_id, text, attachments).await
 }
 
-/// 控制台给不在工作中的 Cursor Desktop 聊天直接发消息：不排队，由 daemon 送进原聊天并回判定
-/// （`status` 为 `accepted` / `rejected` / `unknown`）。`file_paths` 必须是已落盘的文件：同一 `id`
-/// 的重试要带同样的路径，粘贴的图片先用 `codex_desktop_attachments` 落盘一次。
+/// Retries reuse the same operation ID and materialized attachment paths.
 #[tauri::command]
 pub async fn agents_message(
     id: String,
@@ -8020,7 +8002,7 @@ mod agent_event_tests {
                     session_id: "s".into(),
                 },
             ] {
-                // Readiness uses its own connection. Never reply on the event connection.
+                // Readiness uses its own connection. Only sends need a delivery receipt.
                 answer_hello(&listener, 1).await;
                 let mut peer = BufReader::new(listener.accept().await.unwrap().0);
                 let event = ipc::read_msg::<_, ClientMsg>(&mut peer)
@@ -8028,6 +8010,16 @@ mod agent_event_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(json!(event), json!(expected));
+                if matches!(event, ClientMsg::InterjectAppend { .. }) {
+                    ipc::write_msg(
+                        peer.get_mut(),
+                        &ServerMsg::AgentMessage {
+                            result: Ok(json!({"status":"accepted"})),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
                 assert!(ipc::read_msg::<_, ClientMsg>(&mut peer)
                     .await
                     .unwrap()

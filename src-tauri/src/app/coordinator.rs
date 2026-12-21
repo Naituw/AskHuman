@@ -30,10 +30,10 @@ pub(crate) struct HistoryBinding {
 /// The messages a human queued for the Agent session that is waiting on a request, so the answer
 /// can carry them (spec agent-notes D19).
 pub(crate) trait PendingInterjectionSource: Send + Sync {
-    /// What is queued now, with the ids `remove_delivered` takes. Does not remove anything.
-    fn snapshot(&self) -> Vec<(String, Interjection)>;
-    /// Drops the entries whose answer has been delivered; later arrivals stay queued.
-    fn remove_delivered(&self, ids: &[String]);
+    /// Reserve the entries for this answer. On recovery only saved IDs are eligible.
+    fn snapshot(&self, only: Option<&[String]>) -> Vec<(String, Interjection)>;
+    fn release_claimed(&self, ids: &[String]);
+    fn complete_claimed(&self, ids: &[String]);
 }
 
 pub struct Coordinator {
@@ -447,18 +447,22 @@ impl Coordinator {
             notes_allowed,
             result.annotations.len(),
         );
-        let mut interjection_ids = restored_interjection_ids.unwrap_or_default();
-        if !persisted || result.action != ChannelAction::Send || request.recovery.is_none() {
-            result.interjections.clear();
-        }
-        if let Some(context) = request.recovery.as_ref().filter(|_| !persisted) {
-            if let Some(source) = self
-                .interjection_source
-                .get()
-                .filter(|_| result.action == ChannelAction::Send)
-            {
-                (interjection_ids, result.interjections) = source.snapshot().into_iter().unzip();
+        let source = self
+            .interjection_source
+            .get()
+            .filter(|_| result.action == ChannelAction::Send && request.recovery.is_some());
+        let (interjection_ids, entries): (Vec<_>, Vec<_>) = source
+            .map(|s| s.snapshot(restored_interjection_ids.as_deref()))
+            .unwrap_or_default()
+            .into_iter()
+            .unzip();
+        result.interjections = entries;
+        let release = || {
+            if let Some(source) = source {
+                source.release_claimed(&interjection_ids);
             }
+        };
+        if let Some(context) = request.recovery.as_ref().filter(|_| !persisted) {
             let mut decision = serde_json::json!({
                 "answer": result,
                 "directive": directive,
@@ -479,14 +483,19 @@ impl Coordinator {
                 .decide_with_receipt(&context.id, &decision, receipt)
             {
                 Ok(true) => {}
-                Ok(false) => return false,
+                Ok(false) => {
+                    release();
+                    return false;
+                }
                 Err(error) => {
+                    release();
                     eprintln!("askhuman: cannot save accepted answer: {error}");
                     return false;
                 }
             }
         }
         if !self.terminal.try_set(()) {
+            release();
             return false;
         }
         // A question an Agent left on a todo has no caller waiting: whichever surface the answer came
@@ -670,6 +679,9 @@ impl Coordinator {
             if let Err(error) =
                 crate::development::verification::retain_reply_files(info, &mut result)
             {
+                if let Some(source) = self.interjection_source.get() {
+                    source.release_claimed(&interjection_ids);
+                }
                 self.deliver(RenderOutcome {
                     stdout: String::new(),
                     stderr: Some(error),
@@ -682,9 +694,15 @@ impl Coordinator {
         let (outcome, image_paths, materialized_attachments) =
             super::render_result(&request, &result, Some(&self.project), self.lang);
         // A failed attachment write renders no answer, so leave its interjections queued.
-        if outcome.exit_code == 0 && !result.interjections.is_empty() {
-            if let Some(source) = self.interjection_source.get() {
-                source.remove_delivered(&interjection_ids);
+        if let Some(source) = self
+            .interjection_source
+            .get()
+            .filter(|_| !interjection_ids.is_empty())
+        {
+            if outcome.exit_code == 0 {
+                source.complete_claimed(&interjection_ids);
+            } else {
+                source.release_claimed(&interjection_ids);
             }
         }
         // Record reply history before waking the CLI so an immediate `--show-last` sees the

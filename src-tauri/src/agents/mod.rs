@@ -30,6 +30,7 @@ pub mod external_host;
 pub mod failure;
 pub(crate) mod grok_title;
 pub mod interject;
+pub(crate) mod messenger;
 pub mod model_catalog;
 pub mod native_title;
 pub mod observation;

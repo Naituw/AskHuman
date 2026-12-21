@@ -91,7 +91,7 @@ function remoteInterjectAllowed(): boolean {
   if (props.record.canInterject) {
     return props.record.canInterject.ok ?? props.record.canInterject.allowed ?? false;
   }
-  return props.record.state === "working" && props.record.kind !== "grok";
+  return props.record.state === "working";
 }
 
 function canSend(): boolean {
@@ -101,7 +101,7 @@ function canSend(): boolean {
   }
   return (
     !!props.record.desktop || !!props.record.canMessage || !!direct.value ||
-    (props.record.state === "working" && props.record.kind !== "grok")
+    props.record.state === "working"
   );
 }
 
@@ -360,9 +360,6 @@ onBeforeUnmount(() => unlistenDrop?.());
         <button v-if="(pending || direct) && !busy" class="pending-revoke" type="button" @click="pending = null; direct = null; error = ''">{{ t('desktop.checked') }}</button>
       </div>
     </template>
-    <p v-else-if="record.state === 'working' && record.kind === 'grok'" class="interact-hint">
-      {{ t("console.grokHint") }}
-    </p>
     <p v-else-if="record.state === 'idle'" class="interact-hint">
       {{ t("console.idleHint") }}
       <template v-if="newTaskSupported && record.cwd">

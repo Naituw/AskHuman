@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::AgentKind;
+use super::{messenger::Transport, AgentKind};
 use crate::models::FileAttachment;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,8 @@ pub struct ConsoleMessage {
     pub files: Vec<FileAttachment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StartedControl {
     pub phone_id: String,
     pub operation_id: String,
@@ -83,6 +84,8 @@ pub struct StartedControl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
     pub id: String,
     pub kind: AgentKind,
     pub session_id: String,
@@ -192,7 +195,7 @@ impl ControlStore {
         }
         if matches!(
             operation.status.as_str(),
-            "queued" | "dispatched" | "accepted"
+            "queued" | "dispatched" | "accepted" | "steering"
         ) {
             operation.status = "unknown".into();
             self.persist(&operation)?;
@@ -222,11 +225,17 @@ impl ControlStore {
         if inner.operations.values().any(|other| {
             other.kind == operation.kind
                 && other.session_id == operation.session_id
-                && matches!(other.status.as_str(), "queued" | "dispatched" | "accepted")
+                && matches!(
+                    other.status.as_str(),
+                    "queued" | "dispatched" | "accepted" | "steering"
+                )
         }) {
             bail!("another message is waiting to start");
         }
-        operation.status = "queued".into();
+        // A steer belongs to a running turn. Only idle submissions can be cancelled by a new turn.
+        if operation.status != "steering" {
+            operation.status = "queued".into();
+        }
         self.persist(&operation)?;
         inner
             .operations
@@ -234,15 +243,41 @@ impl ControlStore {
         Ok(operation)
     }
 
+    /// Continue the same operation only after a transport proved it did not submit.
+    pub(crate) fn fallback(&self, id: &str, transport: Transport, status: &str) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        let operation = inner
+            .operations
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("unknown operation"))?;
+        anyhow::ensure!(
+            operation.status == "rejected"
+                && operation.reason.as_deref() != Some("terminalLeftover"),
+            "transport did not reject"
+        );
+        operation.transport = Some(transport);
+        operation.status = status.into();
+        operation.reason = None;
+        operation.turn_id = None;
+        self.persist(operation)
+    }
+
+    /// A native acknowledgement for the existing turn never manufactures a TurnStart.
+    pub fn confirm_mid_turn(&self, id: &str) -> Result<()> {
+        self.finish(id, "confirmed", None)
+    }
+
     pub fn finish(&self, id: &str, status: &str, turn_id: Option<String>) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
         let Some(operation) = inner.operations.get_mut(id) else {
             bail!("unknown control operation");
         };
-        if operation.status == "started" {
+        if matches!(operation.status.as_str(), "started" | "confirmed") {
             return Ok(());
         }
-        if matches!(operation.status.as_str(), "rejected" | "unknown") && status != "started" {
+        if operation.status == "rejected"
+            || operation.status == "unknown" && !matches!(status, "started" | "confirmed")
+        {
             return Ok(());
         }
         operation.status = status.into();
@@ -282,7 +317,7 @@ impl ControlStore {
             .operations
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
-        if operation.status == "started" {
+        if matches!(operation.status.as_str(), "started" | "confirmed") {
             return Ok(());
         }
         operation.status = "rejected".into();
@@ -303,14 +338,13 @@ impl ControlStore {
         let operation = inner.operations.values_mut().find(|operation| {
             operation.kind == kind
                 && operation.session_id == session_id
-                && operation.status != "queued"
-                && operation.status != "rejected"
+                && matches!(
+                    operation.status.as_str(),
+                    "dispatched" | "accepted" | "unknown"
+                )
                 && (id == Some(operation.id.as_str())
                     || turn_id.is_some() && operation.turn_id.as_deref() == turn_id)
         })?;
-        if operation.status == "started" {
-            return None;
-        }
         operation.status = "started".into();
         operation.turn_id = turn_id
             .map(str::to_owned)
@@ -376,7 +410,7 @@ impl ControlStore {
                     && operation.session_id == session_id
                     && matches!(
                         operation.status.as_str(),
-                        "queued" | "dispatched" | "accepted"
+                        "queued" | "dispatched" | "accepted" | "steering"
                     )
             })
     }
@@ -425,7 +459,7 @@ impl ControlStore {
                         && operation.generation.as_deref() != Some(signal.generation.as_str())
                         && matches!(
                             operation.status.as_str(),
-                            "queued" | "dispatched" | "accepted"
+                            "queued" | "dispatched" | "accepted" | "steering"
                         )
                 }) {
                     operation.status = if operation.status == "queued" {
@@ -530,7 +564,7 @@ impl ControlStore {
                 .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
             if !matches!(
                 operation.status.as_str(),
-                "queued" | "dispatched" | "accepted"
+                "queued" | "dispatched" | "accepted" | "steering"
             ) {
                 return Ok(operation);
             }
@@ -540,7 +574,7 @@ impl ControlStore {
                     if let Some(current) = inner.operations.get_mut(id) {
                         if matches!(
                             current.status.as_str(),
-                            "queued" | "dispatched" | "accepted"
+                            "queued" | "dispatched" | "accepted" | "steering"
                         ) {
                             current.status = if current.status == "queued" {
                                 "rejected"
@@ -589,6 +623,7 @@ mod tests {
 
     fn operation(id: String, generation: &str) -> Operation {
         Operation {
+            transport: None,
             id,
             kind: AgentKind::Pi,
             session_id: "s".into(),
@@ -601,6 +636,28 @@ mod tests {
             reason: None,
             turn_id: None,
         }
+    }
+
+    #[test]
+    fn mid_turn_confirmation_survives_a_turn_start_and_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut op = operation(id.clone(), "g");
+        op.status = "steering".into();
+        store.begin(op).unwrap();
+        store.cancel_unsubmitted(AgentKind::Pi, "s");
+        assert!(store
+            .started(AgentKind::Pi, "s", Some(&id), Some("other"))
+            .is_none());
+        store.confirm_mid_turn(&id).unwrap();
+        let recovered = ControlStore::new(dir.path().into())
+            .existing(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.status, "confirmed");
+        assert!(recovered.started_control().is_none());
+        assert!(!store.pending(AgentKind::Pi, "s"));
     }
 
     #[test]

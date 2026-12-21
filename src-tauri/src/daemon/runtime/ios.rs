@@ -402,9 +402,10 @@ impl Host for DaemonHost {
         }
     }
 
-    fn edit_remote_interject(
+    async fn edit_remote_interject(
         &self,
         mode: crate::ios::gateway::QueueEdit,
+        operation_id: &str,
         key: &str,
         text: &str,
         files: Vec<StagedFile>,
@@ -412,7 +413,7 @@ impl Host for DaemonHost {
         let Some(state) = self.state.upgrade() else {
             return InterjectResult::rejected("unavailable");
         };
-        ios_agents::edit_queue(&state, mode, key, text, files)
+        ios_agents::edit_queue(&state, mode, key, text, files, operation_id).await
     }
 
     fn interject_clear(&self, agent_key: &str) -> bool {

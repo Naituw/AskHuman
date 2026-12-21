@@ -1956,15 +1956,8 @@ enum Control {
     /// The resident child of a DeepSeek Harness host checked in: the connection stays and carries
     /// its commands and results (not a keepalive).
     DshHost(crate::dsh_host::CheckIn),
-    /// 插话 composer 窗口连接：接管连接，登记「composer 打开」；断开＝关闭（非保活）。
-    InterjectComposer {
-        session_id: String,
-    },
-    /// 插话 Hold：hook 连接等待 composer 提交/取消（非保活；首帧 Hold 已回，等二帧）。
-    InterjectHold {
-        session_id: String,
-        rx: tokio::sync::oneshot::Receiver<crate::agents::interject::WaitOutcome>,
-    },
+    LegacyComposer,
+    StopGateHold(tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>),
     PassiveClosed,
     Closed,
 }
@@ -2001,16 +1994,22 @@ impl SessionInterjections {
 }
 
 impl crate::app::coordinator::PendingInterjectionSource for SessionInterjections {
-    fn snapshot(&self) -> Vec<(String, crate::models::Interjection)> {
+    fn snapshot(&self, only: Option<&[String]>) -> Vec<(String, crate::models::Interjection)> {
         self.state
             .upgrade()
-            .map(|state| state.interject.snapshot(&self.session_id))
+            .map(|state| state.interject.claim_ids(&self.session_id, only))
             .unwrap_or_default()
     }
 
-    fn remove_delivered(&self, ids: &[String]) {
+    fn release_claimed(&self, ids: &[String]) {
         if let Some(state) = self.state.upgrade() {
-            if let Some(receipts) = state.interject.remove_delivered(&self.session_id, ids) {
+            state.interject.release_claimed(&self.session_id, ids);
+        }
+    }
+
+    fn complete_claimed(&self, ids: &[String]) {
+        if let Some(state) = self.state.upgrade() {
+            if let Some(receipts) = state.interject.complete_claimed(&self.session_id, ids) {
                 interjections_consumed(&state, &self.session_id, receipts);
             }
         }
@@ -2025,17 +2024,21 @@ fn interjections_consumed(state: &Arc<ServerState>, session_id: &str, receipts: 
     spawn_read_receipts(state, session_id, receipts);
 }
 
-/// Answers one interjection poll with its first frame: nothing, a message the human queued, or a
-/// hold while a composer is open. `Some` hands the connection on (the hold, or a closed one when a
-/// message could not be delivered and went back to the queue).
+/// Only a failed socket write returns a batch to the queue.
 async fn answer_interject_poll(
     state: &Arc<ServerState>,
     w: &mut Writer,
     session_id: &str,
+    stop_drain: bool,
 ) -> Option<Control> {
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
-    match state.interject.poll(session_id) {
+    let poll = if stop_drain {
+        state.interject.poll_for_stop(session_id)
+    } else {
+        state.interject.poll(session_id)
+    };
+    match poll {
         PollOutcome::None => {
             let _ = ipc::write_msg(
                 w,
@@ -2076,23 +2079,6 @@ async fn answer_interject_poll(
             }
             interjections_consumed(state, session_id, receipt_channels);
             None
-        }
-        PollOutcome::Hold(rx) => {
-            let _ = ipc::write_msg(
-                w,
-                &ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            )
-            .await;
-            Some(Control::InterjectHold {
-                session_id: session_id.to_string(),
-                rx,
-            })
         }
     }
 }
@@ -2135,12 +2121,8 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
             antigravity_link::handle_sidecar(reader, w, &state, check_in).await
         }
         Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
-        Control::InterjectComposer { session_id } => {
-            handle_interject_composer(reader, w, &state, session_id).await
-        }
-        Control::InterjectHold { session_id, rx } => {
-            handle_interject_hold(reader, w, &state, session_id, rx).await
-        }
+        Control::LegacyComposer => handle_interject_composer(reader, w, &state).await,
+        Control::StopGateHold(rx) => handle_stop_gate_hold(reader, w, &state, rx).await,
         Control::Closed | Control::PassiveClosed => {}
     }
 
@@ -2198,7 +2180,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 return Control::Recover { version, operation }
             }
             ClientMsg::CodexDesktop { operation } => {
-                let result = crate::codex_desktop::shared().execute(operation).await;
+                let result = agent_control::desktop_operation(state, operation).await;
                 let _ = ipc::write_msg(w, &ServerMsg::CodexDesktop { result }).await;
             }
             ClientMsg::CursorDesktop { operation } => {
@@ -2509,6 +2491,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 ts,
                 tool,
                 interject_poll,
+                stop_drain,
                 failed,
                 observation,
                 stop_gate,
@@ -2604,16 +2587,16 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         )
                         .await;
                         match hold {
-                            Some(rx) => return Control::InterjectHold { session_id, rx },
+                            Some(rx) => return Control::StopGateHold(rx),
                             None => continue,
                         }
                     }
-                    // PreToolUse：先回 interject 再做后续（hook 在等，优先解除阻塞）。
-                    // Antigravity's `PreInvocation` can start a turn, and a hook held for an open
-                    // composer must not lose that: it is answered after the event is applied.
+                    // Apply Antigravity's PreInvocation first because it may start a turn.
                     let answer_after = interject_poll && kind == AgentKind::Antigravity;
                     if interject_poll && !answer_after {
-                        if let Some(control) = answer_interject_poll(state, w, &session_id).await {
+                        if let Some(control) =
+                            answer_interject_poll(state, w, &session_id, stop_drain).await
+                        {
                             return control;
                         }
                     }
@@ -2805,7 +2788,9 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         }
                     }
                     if answer_after {
-                        if let Some(control) = answer_interject_poll(state, w, &session_id).await {
+                        if let Some(control) =
+                            answer_interject_poll(state, w, &session_id, stop_drain).await
+                        {
                             return control;
                         }
                     }
@@ -2957,30 +2942,37 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     broadcast_agents_state(state);
                 }
             }
-            // 插话 composer 窗口登记：接管连接（连接断开＝关闭，非保活）。
-            ClientMsg::InterjectComposer { session_id } => {
-                return Control::InterjectComposer { session_id };
-            }
-            // 插话提交（独立连接形态；composer 连接上的提交在 handle_interject_composer 处理）。
+            ClientMsg::InterjectComposer { .. } => return Control::LegacyComposer,
             ClientMsg::InterjectSubmit {
                 session_id,
                 text,
                 attachments,
             } => {
-                interject_submit(state, &session_id, &text, attachments);
+                let result = submit_interjection(
+                    state,
+                    &session_id,
+                    &text,
+                    attachments,
+                    crate::agents::messenger::QueueMode::ReplaceOrdinary,
+                )
+                .await;
+                let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
-            // 插话追加（不覆盖既有待送达；快捷固定插话用）。
             ClientMsg::InterjectAppend {
                 session_id,
                 text,
                 attachments,
             } => {
                 note_requested_ask(state, &session_id, &text);
-                // A session that waits for background work reads nothing queued; its terminal
-                // reads at once what is typed into it.
-                if !agent_control::append_to_parked(state, &session_id, &text, &attachments) {
-                    interject_append(state, &session_id, &text, attachments);
-                }
+                let result = submit_interjection(
+                    state,
+                    &session_id,
+                    &text,
+                    attachments,
+                    crate::agents::messenger::QueueMode::Append,
+                )
+                .await;
+                let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
             // 撤回待送达。
             ClientMsg::InterjectClear { session_id } => {
@@ -2990,16 +2982,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 }
             }
             // 查询待送达全文（composer 预填 / IM 回显）。
-            ClientMsg::InterjectQuery { session_id } => {
-                let _ = ipc::write_msg(
-                    w,
-                    &ServerMsg::InterjectState {
-                        text: state.interject.queued_text(&session_id),
-                        entries: state.interject.pending_count(&session_id),
-                        attachments: state.interject.queued_attachments(&session_id),
-                    },
-                )
-                .await;
+            ClientMsg::InterjectQuery {
+                session_id,
+                editable,
+            } => {
+                let _ = ipc::write_msg(w, &interject_state(state, &session_id, editable)).await;
             }
             // 权限授权管理面板（spec codex-permission-remember §6.3）：daemon 是 rule store 的
             // 唯一写入方；store 操作走文件锁（阻塞），放 blocking 线程执行，完成后回一帧。
@@ -6934,6 +6921,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn codex_stop_drains_a_desktop_send_and_leaves_an_unmute_notice_for_tools() {
+        use crate::agents::messenger::{MessageRequest, Sender};
+        use crate::ipc::{ClientMsg, InterjectAction, ServerMsg};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "session", None, None);
+        let notice = MessageRequest::new(
+            AgentKind::Codex,
+            "session",
+            Sender::SystemNotice {
+                code: "unmute".into(),
+            },
+            "unmuted",
+            vec![],
+        );
+        state.interject.enqueue(&notice).unwrap();
+        let result = super::agent_control::desktop_operation(
+            &state,
+            crate::codex_desktop::Operation::Send {
+                id: uuid::Uuid::new_v4().to_string(),
+                session_id: "session".into(),
+                text: "review this".into(),
+                files: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["delivery"]["tier"], "losslessHook");
+        for (stop, action, expected) in [
+            (true, InterjectAction::Message, "review this"),
+            (true, InterjectAction::None, ""),
+            (false, InterjectAction::Message, "unmuted"),
+        ] {
+            let (mut hook, daemon) = tokio::io::duplex(8192);
+            let (read, write) = tokio::io::split(daemon);
+            let mut reader: super::Reader = Box::new(BufReader::new(read));
+            let mut writer: super::Writer = Box::new(write);
+            let event: ClientMsg = serde_json::from_value(serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":"session",
+                "interject_poll":true,"stop_drain":stop,
+            }))
+            .unwrap();
+            crate::ipc::write_msg(&mut hook, &event).await.unwrap();
+            hook.shutdown().await.unwrap();
+            assert!(matches!(
+                super::control_loop(&mut reader, &mut writer, &state).await,
+                super::Control::Closed
+            ));
+            drop(writer);
+            let Some(ServerMsg::InterjectDecision {
+                action: actual,
+                text,
+                ..
+            }) = crate::ipc::read_msg(&mut BufReader::new(hook))
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!((actual, text.as_str()), (action, expected));
+        }
+        assert_eq!(state.interject.pending_count("session"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_claim_excludes_only_its_own_messages_from_hook_polls() {
+        use crate::agents::interject::PollOutcome;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "session", None, None);
+        let source = super::SessionInterjections::for_task(&state, &interject_task(false)).unwrap();
+        state.interject.append("session", "first", vec![], None);
+        let (id, entry) = source.snapshot(None).pop().unwrap();
+        assert_eq!(entry.message, "first");
+        assert!(matches!(state.interject.poll("session"), PollOutcome::None));
+        state.interject.append("session", "second", vec![], None);
+        assert_eq!(
+            super::subs::agents_snapshot_for_gui(&state)[0]["pendingInterjectCount"],
+            2
+        );
+        let PollOutcome::Message { delivery, .. } = state.interject.poll("session") else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "second");
+        source.complete_claimed(&[id]);
+        assert_eq!(state.interject.pending_count("session"), 0);
+    }
+
+    #[tokio::test]
     async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
         for whats_next in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -6978,7 +7059,8 @@ mod tests {
             let super::ServerMsg::AgentsState { agents, .. } = updates.try_recv().unwrap() else {
                 panic!("expected an agent snapshot");
             };
-            assert!(agents[0].get("pendingInterject").is_none());
+            assert_eq!(agents[0]["pendingInterject"], false);
+            assert_eq!(agents[0]["pendingInterjectCount"], 0);
             assert_eq!(
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]

@@ -106,9 +106,10 @@ pub trait Host: Send + Sync + 'static {
     #[cfg(test)]
     fn capture_trace(&self, _message: &str) {}
 
-    fn edit_remote_interject(
+    async fn edit_remote_interject(
         &self,
         _mode: QueueEdit,
+        _operation_id: &str,
         _agent_key: &str,
         _text: &str,
         _files: Vec<StagedFile>,

@@ -874,11 +874,12 @@ pub enum ClientMsg {
         /// 旧 daemon 忽略此字段（`default`）；旧 report 不带 → `None`。用于 `/status <编号>` 实时「当前工具」。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool: Option<ToolReport>,
-        /// 插话轮询（spec agent-interject D4）：hook 侧仅在 **PreToolUse** 且通过去重的那次上报置 true，
-        /// daemon 须立即回一帧 `InterjectDecision`（none/message/hold）。旧 daemon 忽略此字段不回帧 →
-        /// hook 侧 300ms 超时放行（fail-open）；旧 report 不带 → false（保持即发即走）。
+        /// Request one immediate decision from the hook queue.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interject_poll: bool,
+        /// At a natural Stop only messages that may continue the turn are eligible.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stop_drain: bool,
         /// A `turn-end` that ended in an error (API failure, aborted by a crash) rather than a
         /// normal finish. Drives the iOS "task failed" notification; nothing else reads it. An
         /// old hook never sets it and an old daemon ignores it, so it needs no protocol bump.
@@ -967,21 +968,18 @@ pub enum ClientMsg {
     AgentForceIdle {
         session_id: String,
     },
-    /// 插话 composer 窗口连接登记（spec agent-interject D7）：daemon 接管该连接并把该 session 标记
-    /// 「composer 打开中」（此后到来的 PreToolUse poll 会挂起等待）；**连接断开＝关闭**（杜绝宿主
-    /// 崩溃后的僵尸状态挂起 hook）。同连接上可继续收 `InterjectSubmit` / `InterjectQuery`。非保活。
+    /// Legacy composer stream. Opening it has no effect on hook delivery.
     InterjectComposer {
         session_id: String,
     },
-    /// 插话提交（整体覆盖该 session 的待送达队列，D2）：空文本＝清空。有等待中的 hook 时立即交付。
-    /// 可在 composer 连接上发，也可独立连接即发即走。
+    /// Replace pending ordinary messages. An empty submission clears them.
     InterjectSubmit {
         session_id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
     },
-    /// 插话追加：不覆盖已有待送达条目；有等待中的 hook 时立即交付。用于一键快捷插话。
+    /// Append a message without replacing existing entries.
     InterjectAppend {
         session_id: String,
         text: String,
@@ -995,6 +993,8 @@ pub enum ClientMsg {
     /// 查询该 session 的待送达全文（composer 预填 / IM 回显）。回一帧 `InterjectState`。
     InterjectQuery {
         session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        editable: bool,
     },
     /// 权限授权管理面板操作（设置进程，§6.3）。回一帧 `PermissionRules`。
     PermissionRules {
@@ -1055,11 +1055,11 @@ pub enum ToolPhase {
 pub enum InterjectAction {
     /// 无消息、无等待 → hook 立即放行（首帧）。
     None,
-    /// 交付消息 → hook 输出 deny+消息（首帧或 Hold 后二帧）。
+    /// One batch for the host-specific hook response.
     Message,
-    /// composer 打开中 → hook 保持连接等待二帧（首帧）。
+    /// Antigravity is waiting on its sub-agents.
     Hold,
-    /// 放行（Hold 后二帧：composer 取消/关窗，或消息被并发的另一个 hook 拿走）。
+    /// The waiting Stop hook may raise a confirmation card.
     Release,
     /// Answer to a `stop_gate` query only: this Stop must not raise a card (the conversation is a
     /// sub-agent, or the agent only paused for work that is still running). No peer is ever sent
@@ -1997,6 +1997,7 @@ mod tests {
             interject_poll: false,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
@@ -2005,6 +2006,7 @@ mod tests {
         })
         .unwrap();
         assert!(!out.contains("interject_poll"));
+        assert!(!out.contains("stop_drain"));
         assert!(!out.contains("failed"));
         assert!(!out.contains("clear_title"));
         assert!(!out.contains("session_candidate"));
@@ -2024,6 +2026,7 @@ mod tests {
             interject_poll: true,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
@@ -2063,6 +2066,7 @@ mod tests {
             interject_poll: false,
             failed: true,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
@@ -2104,6 +2108,7 @@ mod tests {
             interject_poll: false,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: Some("Refactor IPC".into()),
             clear_title: false,
@@ -2221,6 +2226,7 @@ mod tests {
                 session_id: "s1".into(),
             },
             ClientMsg::InterjectQuery {
+                editable: false,
                 session_id: "s1".into(),
             },
         ];

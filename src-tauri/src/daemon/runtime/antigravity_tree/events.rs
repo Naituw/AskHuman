@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncWriteExt, BufReader, DuplexStream};
 
-use super::super::subs::handle_interject_hold;
+use super::super::subs::handle_stop_gate_hold;
 use super::super::{control_loop, test_state, Control, Reader, ServerState, Writer};
 use crate::agents::antigravity_hook::{wire, Ask, HookEvent};
 use crate::agents::AgentKind;
@@ -161,9 +161,7 @@ struct Held {
 async fn call_held(state: &Arc<ServerState>, msg: ClientMsg) -> Held {
     let (mut reader, mut writer, mut hook) = connection();
     ipc::write_msg(&mut hook.writer, &msg).await.unwrap();
-    let Control::InterjectHold { session_id, rx } =
-        control_loop(&mut reader, &mut writer, state).await
-    else {
+    let Control::StopGateHold(rx) = control_loop(&mut reader, &mut writer, state).await else {
         panic!("the daemon did not hold the hook");
     };
     assert_eq!(hook.frame().await.0, InterjectAction::Hold);
@@ -172,10 +170,7 @@ async fn call_held(state: &Arc<ServerState>, msg: ClientMsg) -> Held {
         .active
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let state = state.clone();
-    let task =
-        tokio::spawn(
-            async move { handle_interject_hold(reader, writer, &state, session_id, rx).await },
-        );
+    let task = tokio::spawn(async move { handle_stop_gate_hold(reader, writer, &state, rx).await });
     Held { hook, task }
 }
 
@@ -289,79 +284,47 @@ async fn a_queued_message_is_handed_to_the_invocation_that_starts_the_turn() {
 }
 
 #[tokio::test]
-async fn an_open_composer_holds_the_invocation_without_losing_the_turn_start() {
-    let world = world();
-    world.state.interject.composer_opened(ROOT);
-    call(&world.state, world.start(ROOT)).await;
-    let mut held = call_held(&world.state, world.invocation(ROOT, 0, Ask::Interjection)).await;
-    // The event was applied before the hook was held.
-    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
-    world.state.interject.composer_closed(ROOT);
-    assert_eq!(held.hook.frame().await.0, InterjectAction::Release);
-    held.task.await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn closing_during_prefill_releases_the_held_invocation_and_the_next_poll() {
-    use super::super::subs::handle_interject_composer;
-    use crate::client::composer;
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
-
+async fn an_open_legacy_composer_never_blocks_an_invocation() {
     let world = world();
     call(&world.state, world.start(ROOT)).await;
-    let (mut reader, mut writer, mut hook) = connection();
-    // Keep the daemon's reply at the test boundary until the window closes.
-    let (_withheld, client_in) = tokio::io::duplex(1024);
-    let opening = tokio::spawn(composer::open_with(
-        ROOT,
-        composer::begin_open(ROOT),
-        std::future::ready(Ok((BufReader::new(client_in), hook.writer))),
-    ));
-    let Control::InterjectComposer { session_id } =
-        control_loop(&mut reader, &mut writer, &world.state).await
-    else {
-        panic!("the daemon did not recognize the composer");
-    };
-    let state = world.state.clone();
-    state.active.fetch_add(1, Ordering::SeqCst);
-    let daemon = tokio::spawn(async move {
-        handle_interject_composer(reader, writer, &state, session_id).await;
-        state.active.fetch_sub(1, Ordering::SeqCst);
-    });
+    let (mut reader, mut writer, mut composer) = connection();
+    ipc::write_msg(
+        &mut composer.writer,
+        &ClientMsg::InterjectComposer {
+            session_id: ROOT.into(),
+        },
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), hook.reader.read::<ServerMsg>())
-            .await
-            .unwrap()
-            .unwrap(),
-        Some(ServerMsg::InterjectState { .. })
+        control_loop(&mut reader, &mut writer, &world.state).await,
+        Control::LegacyComposer
     ));
-    let mut held = call_held(&world.state, world.invocation(ROOT, 0, Ask::Interjection)).await;
-    composer::close(ROOT);
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), opening)
-            .await
-            .unwrap()
-            .unwrap(),
-        (String::new(), 0, vec![])
-    );
-    tokio::time::timeout(Duration::from_secs(1), daemon)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), held.hook.frame())
-            .await
-            .unwrap()
-            .0,
-        InterjectAction::Release
-    );
-    tokio::time::timeout(Duration::from_secs(1), held.task)
-        .await
-        .unwrap()
-        .unwrap();
-    let next = call(&world.state, world.invocation(ROOT, 1, Ask::Interjection)).await;
-    assert_eq!(next, [(InterjectAction::None, String::new())]);
+    let state = world.state.clone();
+    state
+        .active
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let task = tokio::spawn(async move {
+        super::super::subs::handle_interject_composer(reader, writer, &state).await
+    });
+    ipc::write_msg(
+        &mut composer.writer,
+        &ClientMsg::InterjectQuery {
+            session_id: ROOT.into(),
+            editable: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        composer.reader.read::<ServerMsg>().await.unwrap(),
+        Some(ServerMsg::InterjectState { entries: 0, .. })
+    ));
+    let frames = call(&world.state, world.invocation(ROOT, 0, Ask::Interjection)).await;
+    assert_eq!(frames, [(InterjectAction::None, String::new())]);
+    assert_eq!(world.sessions(), [world.session(ROOT, "working")]);
+    drop(composer);
+    task.await.unwrap();
 }
 
 #[tokio::test]
@@ -372,6 +335,7 @@ async fn the_turn_a_woken_conversation_announces_answers_the_message_waiting_for
     call(&world.state, world.start(ROOT)).await;
     let id = super::super::agent_control::operation_id("phone", "m1");
     let begin = |status: &str| Operation {
+        transport: None,
         id: id.clone(),
         kind: AgentKind::Antigravity,
         session_id: ROOT.into(),
@@ -429,6 +393,7 @@ async fn a_sub_agents_first_invocation_does_not_answer_the_message_waiting_for_i
         .state
         .agent_controls
         .begin(Operation {
+            transport: None,
             id: id.clone(),
             kind: AgentKind::Antigravity,
             session_id: ROOT.into(),

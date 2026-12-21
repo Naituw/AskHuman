@@ -1,20 +1,12 @@
-//! Agent 插话（Interject）队列：daemon 内存中按 session 维护「待送达消息 + composer 状态 +
-//! 等待中的 hook」（spec `docs/specs/agent-interject.md` D2/D3/D4/D8）。
-//!
-//! 性能红线（spec §4）：hook 热路径零文件 IO——队列常驻内存（O(1) 查表）；
-//! `~/.askhuman/state/interject.json` 只在**变更时**由调用方触发原子落盘（`persist`）、
-//! daemon 启动 `load()` 读一次。composer 打开状态是连接态，不持久化。
-//!
-//! 交付语义（D3）：hook poll 时「有消息 → 原子出队（并发只交付一个）；composer 打开 → 挂起等待；
-//! 都没有 → 立即放行」。提交时若有等待中的 hook，**只有一个**拿到消息、其余放行。
+//! Durable per-session hook queues. Hook polls and pending answers share one claim boundary.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use super::messenger::{MessageRequest, QueueMode, Sender};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::oneshot;
 
 use crate::annotations::{self, UserAnnotation};
 use crate::models::{FileAttachment, Interjection};
@@ -47,14 +39,21 @@ impl InterjectReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InterjectEntry {
     id: String,
+    sender: Sender,
+    in_flight: bool,
     text: String,
     attachments: Vec<FileAttachment>,
     reply: Option<InterjectReply>,
 }
 
 impl InterjectEntry {
+    fn editable(&self) -> bool {
+        !self.in_flight && self.reply.is_none() && matches!(self.sender, Sender::Human { .. })
+    }
+
     fn interjection(&self) -> Interjection {
         Interjection {
+            non_human: !matches!(self.sender, Sender::Human { .. }),
             in_reply_to: self.reply.as_ref().map(|reply| reply.in_reply_to.clone()),
             message: self.text.clone(),
             annotations: self
@@ -96,66 +95,51 @@ impl InterjectDelivery {
             .map(InterjectEntry::interjection)
             .collect()
     }
-
-    /// Note replies are checkpointed before transfer to a waiting hook.
-    pub(crate) fn has_note_reply(&self) -> bool {
-        self.entries.iter().any(|entry| {
-            entry
-                .reply
-                .as_ref()
-                .is_some_and(|reply| reply.note_id.is_some())
-        })
-    }
 }
 
-/// Hold 之后等待的结果（daemon 内部：提交/取消唤醒等待中的 hook 连接）。
-#[derive(Debug)]
-pub enum WaitOutcome {
-    /// 有消息 → hook 输出 deny+消息。
-    Message(InterjectDelivery),
-    /// 放行（composer 取消 / 关窗 / 消息被并发的另一个 hook 拿走）。
-    Release,
-    /// A Stop gate hold only (Antigravity): the wait ended without a card to raise, because the
-    /// conversation is running again or a sub-agent's message is still unread.
-    Skip,
-}
-
-/// 一次 hook poll 的即时结果（AgentEvent `interject_poll=true` 的处理产物）。
 pub enum PollOutcome {
-    /// 无消息且 composer 未打开 → hook 立即放行。
     None,
-    /// 有已提交消息 → 原子出队交付（调用方随后 `persist` + 广播徽标变化）。
-    /// `receipt_channels`＝该批插话中「排队等待被消费」时登记的来源渠道（去重）：消费即代表
-    /// agent 已读，调用方逐渠道回推「已阅读」回执后即消（spec agent-interject D9 追加）。
     Message {
         delivery: InterjectDelivery,
         receipt_channels: Vec<String>,
     },
-    /// composer 打开中 → 挂起等待提交/取消（接收端由 hook 连接的处理任务持有）。
-    Hold(oneshot::Receiver<WaitOutcome>),
 }
 
-/// 单 session 的插话状态。
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entry {
-    /// 待送达条目（弹窗提交＝整体覆盖；IM `/msg`＝追加；消费时按空行拼接一次性送达）。
     entries: Vec<InterjectEntry>,
-    /// 待「已阅读」回执的来源渠道（去重，spec agent-interject D9 追加）：仅 IM `/msg` **排队**
-    /// 时登记；被消费（`poll`）时随消息取出、逐渠道回推后清空。不变式：仅当 `entries` 非空时可非空。
+    // Older files registered receipts per session instead of per sender.
     receipt_channels: Vec<String>,
-    /// composer 打开计数（连接态：连接断开＝关闭；正常每 session 至多 1，计数防重入）。
-    composers: usize,
-    /// 等待中的 hook（Hold 状态的连接）。提交时一个拿 Message、其余 Release；取消/关窗全 Release。
-    waiters: Vec<oneshot::Sender<WaitOutcome>>,
 }
 
 impl Entry {
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.composers == 0 && self.waiters.is_empty()
+    fn take(
+        &mut self,
+        eligible: impl Fn(&InterjectEntry) -> bool,
+    ) -> (Vec<InterjectEntry>, Vec<String>) {
+        let taken: Vec<_> = self
+            .entries
+            .extract_if(.., |entry| eligible(entry))
+            .collect();
+        let mut channels = Vec::new();
+        for entry in &taken {
+            if let Sender::Human {
+                receipt_channel: Some(channel),
+                ..
+            } = &entry.sender
+            {
+                if !channels.contains(channel) {
+                    channels.push(channel.clone());
+                }
+            }
+        }
+        if !self.entries.iter().any(|item| !item.sender.is_notice()) {
+            channels.append(&mut self.receipt_channels);
+        }
+        (taken, channels)
     }
 }
 
-/// 持久化形态（只存 entries + 待回执来源渠道；composer/waiter 是连接态）。
 #[derive(Default, Serialize, Deserialize)]
 struct Persisted {
     /// Kept as a string array for backward compatibility with existing `interject.json` files.
@@ -166,6 +150,8 @@ struct Persisted {
     attachments: HashMap<String, Vec<Vec<FileAttachment>>>,
     #[serde(default)]
     ids: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    senders: HashMap<String, Vec<Sender>>,
     #[serde(default)]
     replies: HashMap<String, Vec<Option<InterjectReply>>>,
     /// session → 待「已阅读」回执的来源渠道。老文件无此字段 → 默认空（向后兼容，不动 `sessions` 格式）。
@@ -222,7 +208,7 @@ fn normalize_attachments(attachments: Vec<FileAttachment>) -> Vec<FileAttachment
 impl InterjectStore {
     #[cfg(test)]
     pub fn new() -> Self {
-        Self::at(paths::interject_file())
+        Self::at(PathBuf::new())
     }
 
     fn at(path: PathBuf) -> Self {
@@ -272,6 +258,13 @@ impl InterjectStore {
                             .unwrap_or_else(|| legacy_id(&sid, index, &text, &attachments));
                         InterjectEntry {
                             id,
+                            sender: parsed
+                                .senders
+                                .get(&sid)
+                                .and_then(|items| items.get(index))
+                                .cloned()
+                                .unwrap_or_else(|| Sender::human("legacy")),
+                            in_flight: false,
                             text,
                             attachments,
                             reply,
@@ -294,7 +287,6 @@ impl InterjectStore {
                     Entry {
                         entries,
                         receipt_channels,
-                        ..Entry::default()
                     },
                 );
             }
@@ -322,6 +314,15 @@ impl InterjectStore {
 
     fn snapshot_for_disk(map: &HashMap<String, Entry>) -> Persisted {
         Persisted {
+            senders: map
+                .iter()
+                .map(|(sid, e)| {
+                    (
+                        sid.clone(),
+                        e.entries.iter().map(|entry| entry.sender.clone()).collect(),
+                    )
+                })
+                .collect(),
             sessions: map
                 .iter()
                 .filter(|(_, e)| !e.entries.is_empty())
@@ -387,216 +388,216 @@ impl InterjectStore {
         Ok(())
     }
 
-    /// Replace ordinary composer messages while preserving replies to Agent notes.
-    pub fn submit(&self, session_id: &str, text: &str, attachments: Vec<FileAttachment>) {
-        let text = text.trim();
-        let attachments = normalize_attachments(attachments);
-        let mut map = self.inner.lock().unwrap();
-        let e = map.entry(session_id.to_string()).or_default();
-        // GUI 覆盖会丢弃排队的 IM 插话 → 那些消息永不被消费，清掉其待回执登记（Q2：不回执）。
-        e.entries.retain(|entry| entry.reply.is_some());
-        e.receipt_channels.clear();
-        if !text.is_empty() || !attachments.is_empty() {
-            e.entries.push(InterjectEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                text: text.to_string(),
-                attachments,
-                reply: None,
-            });
-        }
-        Self::try_deliver(e);
-        if e.is_empty() {
-            map.remove(session_id);
-        }
-    }
-
-    /// IM `/msg` 追加一条（D2）。交付语义同 `submit`。返回追加后的待送达条数（0＝已被
-    /// 等待中的 hook 立即消费）。`receipt_channel`＝该条的来源渠道：**排队**（返回 >0）时登记，
-    /// 以便被 agent 消费后回推「已阅读」回执（D9）；即时送达（返回 0）不登记（已有「已送达」回执）。
-    pub fn append(
-        &self,
-        session_id: &str,
-        text: &str,
-        attachments: Vec<FileAttachment>,
-        receipt_channel: Option<&str>,
-    ) -> usize {
-        self.append_pending(session_id, text, attachments, receipt_channel, None)
-    }
-
-    /// Checkpoint the reply before allowing the note to close or handing it to a hook.
-    pub(crate) fn append_with_reply(
-        &self,
-        session_id: &str,
-        text: &str,
-        attachments: Vec<FileAttachment>,
-        reply: InterjectReply,
-    ) -> anyhow::Result<()> {
+    /// A failed checkpoint must leave both the draft and any replaced messages intact.
+    pub(crate) fn enqueue(&self, request: &MessageRequest) -> anyhow::Result<usize> {
+        let sid = &request.session_id;
         let _persist = self.persist_lock.lock().unwrap();
         let mut map = self.inner.lock().unwrap();
-        map.entry(session_id.to_owned())
-            .or_default()
+        let old = map.get(sid).cloned();
+        let e = map.entry(sid.clone()).or_default();
+        let attachments = normalize_attachments(request.attachments.clone());
+        let text = request.attributed_text().trim().to_owned();
+        if let Some(existing) = e
             .entries
-            .push(InterjectEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                text: text.to_owned(),
-                attachments: normalize_attachments(attachments),
-                reply: Some(reply),
-            });
-        let saved = Self::write_snapshot(&self.path, &Self::snapshot_for_disk(&map));
-        let entry = map.get_mut(session_id).unwrap();
-        if saved.is_ok() {
-            Self::try_deliver(entry);
-        } else {
-            entry.entries.pop();
-        }
-        if entry.is_empty() {
-            map.remove(session_id);
-        }
-        saved
-    }
-
-    fn append_pending(
-        &self,
-        session_id: &str,
-        text: &str,
-        attachments: Vec<FileAttachment>,
-        receipt_channel: Option<&str>,
-        reply: Option<InterjectReply>,
-    ) -> usize {
-        let text = text.trim();
-        let attachments = normalize_attachments(attachments);
-        if text.is_empty()
-            && attachments.is_empty()
-            && reply
-                .as_ref()
-                .is_none_or(|reply| reply.annotations.is_empty())
+            .iter()
+            .find(|entry| entry.id == request.operation_id)
         {
-            return self.pending_count(session_id);
+            anyhow::ensure!(
+                existing.text == text
+                    && existing.sender == request.sender
+                    && existing.attachments == attachments
+                    && existing.reply == request.reply_context,
+                "conflicting interjection"
+            );
+            return Ok(e.entries.len());
         }
-        let mut map = self.inner.lock().unwrap();
-        let e = map.entry(session_id.to_string()).or_default();
-        e.entries.push(InterjectEntry {
-            id: uuid::Uuid::new_v4().to_string(),
-            text: text.to_string(),
-            attachments,
-            reply,
-        });
-        Self::try_deliver(e);
-        if e.entries.is_empty() {
-            // 恰有 hook 在等 → 立即送达：不登记回执（即时送达已由「已送达」覆盖，Q1）。
+        if request.queue_mode == QueueMode::ReplaceOrdinary {
+            e.entries.retain(|entry| !entry.editable());
             e.receipt_channels.clear();
-        } else if let Some(ch) = receipt_channel {
-            let ch = ch.trim();
-            if !ch.is_empty() && !e.receipt_channels.iter().any(|c| c == ch) {
-                e.receipt_channels.push(ch.to_string());
+        }
+        if !text.is_empty() || !attachments.is_empty() || request.reply_context.is_some() {
+            e.entries.push(InterjectEntry {
+                id: request.operation_id.clone(),
+                text,
+                attachments,
+                reply: request.reply_context.clone(),
+                sender: request.sender.clone(),
+                in_flight: false,
+            });
+        }
+        let count = e.entries.len();
+        if count == 0 {
+            map.remove(sid);
+        }
+        #[cfg(test)]
+        if self.path.as_os_str().is_empty() {
+            return Ok(count);
+        }
+        if let Err(error) = Self::write_snapshot(&self.path, &Self::snapshot_for_disk(&map)) {
+            if let Some(previous) = old {
+                map.insert(sid.clone(), previous);
+            } else {
+                map.remove(sid);
             }
+            return Err(error);
         }
-        let n = e.entries.len();
-        if e.is_empty() {
-            map.remove(session_id);
-        }
-        n
+        Ok(count)
     }
 
-    /// 撤回：清空该 session 的待送达条目（不动 composer/waiter）。返回是否原有内容（供调用方
-    /// 决定 persist + 广播）。
+    #[cfg(test)]
+    pub fn submit(&self, sid: &str, text: &str, files: Vec<FileAttachment>) {
+        let mut req = MessageRequest::new(
+            super::AgentKind::Claude,
+            sid,
+            Sender::human("test"),
+            text,
+            files,
+        );
+        req.queue_mode = QueueMode::ReplaceOrdinary;
+        self.enqueue(&req).unwrap();
+    }
+
+    #[cfg(test)]
+    pub fn append(
+        &self,
+        sid: &str,
+        text: &str,
+        files: Vec<FileAttachment>,
+        channel: Option<&str>,
+    ) -> usize {
+        let sender = Sender::Human {
+            surface: "test".into(),
+            receipt_channel: channel.map(str::to_owned),
+        };
+        self.enqueue(&MessageRequest::new(
+            super::AgentKind::Claude,
+            sid,
+            sender,
+            text,
+            files,
+        ))
+        .unwrap()
+    }
+
     pub fn clear(&self, session_id: &str) -> bool {
         let mut map = self.inner.lock().unwrap();
         let Some(e) = map.get_mut(session_id) else {
             return false;
         };
-        let had = !e.entries.is_empty();
-        // 撤回＝这些消息不会被消费 → 不回执（Q2）。
-        e.entries.clear();
+        let before = e.entries.len();
+        e.entries
+            .retain(|entry| entry.in_flight || entry.sender.is_notice());
         e.receipt_channels.clear();
-        if e.is_empty() {
+        let changed = e.entries.len() != before;
+        if e.entries.is_empty() {
             map.remove(session_id);
         }
-        had
+        changed
     }
 
-    /// Text of ordinary entries editable by the desktop composer.
-    pub fn full_text(&self, session_id: &str) -> String {
+    /// Read text, count and files under the same lock. A hook can poll during composition.
+    pub fn view(&self, sid: &str, editable: bool) -> (String, usize, Vec<FileAttachment>) {
         let map = self.inner.lock().unwrap();
-        map.get(session_id)
-            .map(|e| join_text(e.entries.iter().filter(|entry| entry.reply.is_none())))
-            .unwrap_or_default()
+        let Some(entry) = map.get(sid) else {
+            return Default::default();
+        };
+        let items = entry.entries.iter().filter(|item| {
+            if editable {
+                item.editable()
+            } else {
+                !item.sender.is_notice()
+            }
+        });
+        let text = join_text(items.clone());
+        let count = items.clone().count();
+        let files = items
+            .flat_map(|item| item.attachments.iter().cloned())
+            .collect();
+        (text, count, files)
     }
 
     pub fn queued_text(&self, session_id: &str) -> String {
         let map = self.inner.lock().unwrap();
         map.get(session_id)
-            .map(|e| join_text(&e.entries))
+            .map(|e| join_text(e.entries.iter().filter(|entry| !entry.sender.is_notice())))
             .unwrap_or_default()
     }
 
-    /// Attachments editable by the desktop composer.
+    #[cfg(test)]
+    pub fn full_text(&self, session_id: &str) -> String {
+        self.view(session_id, true).0
+    }
+
+    #[cfg(test)]
     pub fn attachments(&self, session_id: &str) -> Vec<FileAttachment> {
-        self.attachments_for(session_id, |entry| entry.reply.is_none())
+        self.view(session_id, true).2
     }
 
+    #[cfg(test)]
     pub fn queued_attachments(&self, session_id: &str) -> Vec<FileAttachment> {
-        self.attachments_for(session_id, |_| true)
-    }
-
-    fn attachments_for(
-        &self,
-        session_id: &str,
-        includes: impl Fn(&InterjectEntry) -> bool,
-    ) -> Vec<FileAttachment> {
-        let map = self.inner.lock().unwrap();
-        map.get(session_id)
-            .map(|entry| {
-                entry
-                    .entries
-                    .iter()
-                    .filter(|item| includes(item))
-                    .flat_map(|item| item.attachments.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.view(session_id, false).2
     }
 
     pub fn ordinary_count(&self, session_id: &str) -> usize {
         let map = self.inner.lock().unwrap();
         map.get(session_id).map_or(0, |e| {
-            e.entries
-                .iter()
-                .filter(|entry| entry.reply.is_none())
-                .count()
+            e.entries.iter().filter(|entry| entry.editable()).count()
         })
     }
 
+    /// Select and reserve the same entries under one lock, including during recovery.
+    pub(crate) fn claim_ids(
+        &self,
+        session_id: &str,
+        only: Option<&[String]>,
+    ) -> Vec<(String, Interjection)> {
+        let mut map = self.inner.lock().unwrap();
+        let Some(e) = map.get_mut(session_id) else {
+            return Vec::new();
+        };
+        e.entries
+            .iter_mut()
+            .filter(|item| {
+                !item.in_flight
+                    && !item.sender.is_notice()
+                    && only.is_none_or(|ids| ids.contains(&item.id))
+            })
+            .map(|item| {
+                item.in_flight = true;
+                (item.id.clone(), item.interjection())
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn snapshot(&self, session_id: &str) -> Vec<(String, Interjection)> {
         let map = self.inner.lock().unwrap();
         map.get(session_id)
-            .map(|e| {
-                e.entries
-                    .iter()
-                    .map(|entry| (entry.id.clone(), entry.interjection()))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|e| &e.entries)
+            .filter(|item| !item.sender.is_notice() && !item.in_flight)
+            .map(|item| (item.id.clone(), item.interjection()))
+            .collect()
     }
 
-    /// Returns the session's receipt channels only when removal drains the queue.
-    pub(crate) fn remove_delivered(&self, session_id: &str, ids: &[String]) -> Option<Vec<String>> {
-        let mut map = self.inner.lock().unwrap();
-        let entry = map.get_mut(session_id)?;
-        let before = entry.entries.len();
-        entry.entries.retain(|entry| !ids.contains(&entry.id));
-        if entry.entries.len() == before {
-            return None;
+    pub(crate) fn release_claimed(&self, session_id: &str, ids: &[String]) {
+        if let Some(e) = self.inner.lock().unwrap().get_mut(session_id) {
+            for item in &mut e.entries {
+                if ids.contains(&item.id) {
+                    item.in_flight = false;
+                }
+            }
         }
-        let receipts = if entry.entries.is_empty() {
-            std::mem::take(&mut entry.receipt_channels)
-        } else {
-            Vec::new()
-        };
-        if entry.is_empty() {
+    }
+
+    pub(crate) fn complete_claimed(&self, session_id: &str, ids: &[String]) -> Option<Vec<String>> {
+        let mut map = self.inner.lock().unwrap();
+        let e = map.get_mut(session_id)?;
+        let (entries, receipts) = e.take(|item| item.in_flight && ids.contains(&item.id));
+        if e.entries.is_empty() {
             map.remove(session_id);
         }
-        Some(receipts)
+        (!entries.is_empty()).then_some(receipts)
     }
 
     /// 待送达条数（IM 回执用）。
@@ -614,76 +615,35 @@ impl InterjectStore {
             .collect()
     }
 
-    /// hook poll（D3 三态）：有消息 → 原子出队；composer 打开 → 挂起；都没有 → 放行。
-    /// Message 分支消费了队列，调用方需随后 `persist` + 广播徽标变化。
     pub fn poll(&self, session_id: &str) -> PollOutcome {
+        self.poll_matching(session_id, false)
+    }
+
+    pub fn poll_for_stop(&self, session_id: &str) -> PollOutcome {
+        self.poll_matching(session_id, true)
+    }
+
+    fn poll_matching(&self, session_id: &str, stop: bool) -> PollOutcome {
         let mut map = self.inner.lock().unwrap();
         let Some(e) = map.get_mut(session_id) else {
             return PollOutcome::None;
         };
-        if !e.entries.is_empty() {
-            let delivery = InterjectDelivery::from_entries(std::mem::take(&mut e.entries));
-            // 消费＝agent 已读：取出待回执来源渠道随消息交给调用方回推（D9）。
-            let receipt_channels = std::mem::take(&mut e.receipt_channels);
-            if e.is_empty() {
-                map.remove(session_id);
-            }
-            return PollOutcome::Message {
-                delivery,
-                receipt_channels,
-            };
+        let (entries, receipt_channels) =
+            e.take(|item| !item.in_flight && !(stop && item.sender.is_notice()));
+        if entries.is_empty() {
+            return PollOutcome::None;
         }
-        if e.composers > 0 {
-            // 顺带清理已死的等待者（hook 连接断开后其接收端已 drop）。
-            e.waiters.retain(|w| !w.is_closed());
-            let (tx, rx) = oneshot::channel();
-            e.waiters.push(tx);
-            return PollOutcome::Hold(rx);
-        }
-        PollOutcome::None
-    }
-
-    /// composer 窗口打开（连接登记）。
-    pub fn composer_opened(&self, session_id: &str) {
-        let mut map = self.inner.lock().unwrap();
-        map.entry(session_id.to_string()).or_default().composers += 1;
-    }
-
-    /// composer 窗口关闭（取消 / 关窗 / 连接断开）：放行所有等待中的 hook。
-    pub fn composer_closed(&self, session_id: &str) {
-        let mut map = self.inner.lock().unwrap();
-        let Some(e) = map.get_mut(session_id) else {
-            return;
-        };
-        e.composers = e.composers.saturating_sub(1);
-        if e.composers == 0 {
-            for w in e.waiters.drain(..) {
-                let _ = w.send(WaitOutcome::Release);
-            }
-        }
-        if e.is_empty() {
+        if e.entries.is_empty() {
             map.remove(session_id);
         }
+        PollOutcome::Message {
+            delivery: InterjectDelivery::from_entries(entries),
+            receipt_channels,
+        }
     }
 
-    /// 会话结束：清空条目 + 放行所有等待者。composer 计数是连接态、保留（窗口连接断开时自行归零）。
-    /// 返回是否清掉了待送达条目（供调用方决定 persist + 广播）。
     pub fn remove_session(&self, session_id: &str) -> bool {
-        let mut map = self.inner.lock().unwrap();
-        let Some(e) = map.get_mut(session_id) else {
-            return false;
-        };
-        let had = !e.entries.is_empty();
-        // 会话结束＝残留消息不会被消费 → 不回执（Q2）。
-        e.entries.clear();
-        e.receipt_channels.clear();
-        for w in e.waiters.drain(..) {
-            let _ = w.send(WaitOutcome::Release);
-        }
-        if e.is_empty() {
-            map.remove(session_id);
-        }
-        had
+        self.inner.lock().unwrap().remove(session_id).is_some()
     }
 
     /// 周期清理：不在 `keep` 集合（注册表活动 session）里的会话按 `remove_session` 处理
@@ -719,41 +679,11 @@ impl InterjectStore {
         let mut restored = delivery.entries;
         restored.append(&mut entry.entries);
         entry.entries = restored;
-        let queued_channels = std::mem::take(&mut entry.receipt_channels);
-        for channel in receipt_channels.into_iter().chain(queued_channels) {
-            if !channel.trim().is_empty()
-                && !entry.receipt_channels.iter().any(|value| value == &channel)
-            {
+        for channel in receipt_channels {
+            if !entry.entries.iter().any(|item| matches!(&item.sender, Sender::Human { receipt_channel: Some(c), .. } if c == &channel))
+                && !entry.receipt_channels.contains(&channel) {
                 entry.receipt_channels.push(channel);
             }
-        }
-    }
-
-    /// 若有存活的等待者则把当前队列整体交付给其中一个（其余 Release）并清空队列。
-    /// 无等待者 / 队列为空则不动。
-    fn try_deliver(e: &mut Entry) {
-        if e.entries.is_empty() || e.waiters.is_empty() {
-            // 无可交付内容时也顺带放行等待者？不——等待者由 composer 关闭事件放行；
-            // 空提交（=撤回）不代表 composer 关闭。这里只清理已死连接。
-            e.waiters.retain(|w| !w.is_closed());
-            return;
-        }
-        let delivery = InterjectDelivery::from_entries(e.entries.clone());
-        let mut delivered = false;
-        for w in e.waiters.drain(..) {
-            if !delivered {
-                // send 失败（接收端已 drop）→ 尝试下一个等待者。
-                if w.send(WaitOutcome::Message(delivery.clone())).is_ok() {
-                    delivered = true;
-                }
-            } else {
-                let _ = w.send(WaitOutcome::Release);
-            }
-        }
-        if delivered {
-            // 即时送达（有 hook 在等）走「已送达」回执，不留待「已阅读」回执（Q1）。
-            e.entries.clear();
-            e.receipt_channels.clear();
         }
     }
 }
@@ -768,15 +698,37 @@ mod tests {
         let path = directory.path().join("interject.json");
         std::fs::create_dir(&path).unwrap();
         let store = InterjectStore::at(path);
-        store.append("session", "ordinary", Vec::new(), None);
-        let reply = InterjectReply::new(Some("note".into()), "Original", Vec::new());
+        let mut request = MessageRequest::new(
+            crate::agents::AgentKind::Claude,
+            "session",
+            Sender::human("test"),
+            "reply",
+            vec![],
+        );
+        request.reply_context = Some(InterjectReply::new(
+            Some("note".into()),
+            "Original",
+            Vec::new(),
+        ));
+        assert!(store.enqueue(&request).is_err());
+        assert!(store.snapshot("session").is_empty());
+    }
 
-        assert!(store
-            .append_with_reply("session", "reply", Vec::new(), reply)
-            .is_err());
-        let entries = store.snapshot("session");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].1.message, "ordinary");
+    fn with_reply(
+        store: &InterjectStore,
+        text: &str,
+        files: Vec<FileAttachment>,
+        reply: InterjectReply,
+    ) {
+        let mut request = MessageRequest::new(
+            crate::agents::AgentKind::Claude,
+            "s",
+            Sender::human("test"),
+            text,
+            files,
+        );
+        request.reply_context = Some(reply);
+        store.enqueue(&request).unwrap();
     }
 
     fn attachment(path: &str) -> FileAttachment {
@@ -851,12 +803,11 @@ mod tests {
         let ordinary = attachment("/tmp/ordinary.png");
         let reply_file = attachment("/tmp/reply.png");
         store.append("s", "first", vec![ordinary.clone()], Some("slack"));
-        store.append_pending(
-            "s",
+        with_reply(
+            &store,
             "reply",
             vec![reply_file.clone()],
-            None,
-            Some(InterjectReply::new(None, "note", Vec::new())),
+            InterjectReply::new(None, "note", Vec::new()),
         );
         assert_eq!(store.full_text("s"), "first");
         assert_eq!(store.attachments("s"), vec![ordinary]);
@@ -877,23 +828,64 @@ mod tests {
     }
 
     #[test]
-    fn partial_interjection_removal_leaves_later_entries_and_their_session_receipts() {
+    fn claims_isolate_answers_from_hook_polls_and_release_on_failure() {
         let store = InterjectStore::new();
-        store.append("s", "first", Vec::new(), Some("slack"));
-        let (first_id, _) = store.snapshot("s").pop().unwrap();
-        store.append("s", "later", Vec::new(), Some("ios:phone"));
-        let (later_id, _) = store.snapshot("s").pop().unwrap();
+        store.append("s", "first", vec![], Some("slack"));
+        let (id, _) = store.claim_ids("s", None).pop().unwrap();
+        assert!(store.claim_ids("s", None).is_empty());
+        assert!(matches!(store.poll("s"), PollOutcome::None));
+        store.append("s", "later", vec![], Some("ios:phone"));
+        let PollOutcome::Message {
+            delivery,
+            receipt_channels,
+        } = store.poll("s")
+        else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "later");
+        assert_eq!(receipt_channels, ["ios:phone"]);
+        let ids = [id];
+        store.release_claimed("s", &ids);
+        assert_eq!(store.claim_ids("s", Some(&ids)).len(), 1);
+        assert_eq!(
+            store.complete_claimed("s", &ids),
+            Some(vec!["slack".into()])
+        );
+        assert_eq!(store.complete_claimed("s", &ids), None);
+    }
 
-        assert_eq!(
-            store.remove_delivered("s", std::slice::from_ref(&first_id)),
-            Some(vec![])
-        );
-        assert_eq!(store.remove_delivered("s", &[first_id]), None);
-        assert_eq!(store.queued_text("s"), "later");
-        assert_eq!(
-            store.remove_delivered("s", &[later_id]),
-            Some(vec!["slack".into(), "ios:phone".into()])
-        );
+    #[test]
+    fn notices_survive_edits_and_never_continue_a_turn_or_join_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interject.json");
+        let store = InterjectStore::load_from(&path);
+        store
+            .enqueue(&MessageRequest::new(
+                crate::agents::AgentKind::Codex,
+                "s",
+                Sender::SystemNotice {
+                    code: "unmute".into(),
+                },
+                "notice",
+                vec![attachment("/tmp/internal")],
+            ))
+            .unwrap();
+        let store = InterjectStore::load_from(&path);
+        assert_eq!(store.full_text("s"), "");
+        assert!(store.attachments("s").is_empty());
+        assert_eq!(store.ordinary_count("s"), 0);
+        assert!(store.claim_ids("s", None).is_empty());
+        store.submit("s", "human", vec![]);
+        let PollOutcome::Message { delivery, .. } = store.poll_for_stop("s") else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "human");
+        assert!(matches!(store.poll_for_stop("s"), PollOutcome::None));
+        let PollOutcome::Message { delivery, .. } = store.poll("s") else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "notice");
+        assert!(delivery.interjections()[0].non_human);
     }
 
     #[test]
@@ -902,19 +894,18 @@ mod tests {
         let path = dir.path().join("interject.json");
         let store = InterjectStore::load_from(&path);
         let quote = format!(" a\n  {}", "界".repeat(205));
-        store.append_pending(
-            "s",
+        with_reply(
+            &store,
             "",
-            Vec::new(),
-            None,
-            Some(InterjectReply::new(
+            vec![],
+            InterjectReply::new(
                 Some("note-id".into()),
                 &quote,
                 vec![UserAnnotation {
                     quote: " one\n  line ".into(),
                     note: " why? ".into(),
                 }],
-            )),
+            ),
         );
         store.persist_to(&path).unwrap();
         let snapshot = store.snapshot("s");
@@ -929,93 +920,11 @@ mod tests {
     }
 
     #[test]
-    fn composer_open_holds_then_submit_delivers_one() {
-        let s = InterjectStore::new();
-        s.composer_opened("s1");
-        // 两个并发 hook 都进入等待。
-        let PollOutcome::Hold(rx1) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        let PollOutcome::Hold(rx2) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        // 提交：恰一个拿到消息、另一个被放行；队列被消费。
-        s.submit("s1", "停一下", Vec::new());
-        let o1 = rx1.blocking_recv().unwrap();
-        let o2 = rx2.blocking_recv().unwrap();
-        let (msgs, releases): (Vec<_>, Vec<_>) = [o1, o2]
-            .into_iter()
-            .partition(|o| matches!(o, WaitOutcome::Message(_)));
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(releases.len(), 1);
-        match &msgs[0] {
-            WaitOutcome::Message(delivery) => assert_eq!(delivery.text, "停一下"),
-            _ => unreachable!(),
-        }
-        assert_eq!(s.pending_count("s1"), 0);
-    }
-
-    #[test]
-    fn composer_close_releases_waiters() {
-        let s = InterjectStore::new();
-        s.composer_opened("s1");
-        let PollOutcome::Hold(rx) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        s.composer_closed("s1");
-        assert!(matches!(rx.blocking_recv().unwrap(), WaitOutcome::Release));
-        // 关闭后再 poll → 不再等待。
-        assert!(matches!(s.poll("s1"), PollOutcome::None));
-    }
-
-    #[test]
-    fn dead_waiter_skipped_on_delivery() {
-        let s = InterjectStore::new();
-        s.composer_opened("s1");
-        let PollOutcome::Hold(rx_dead) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        drop(rx_dead); // hook 连接死亡。
-        let PollOutcome::Hold(rx_live) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        s.submit("s1", "msg", Vec::new());
-        // 消息不会丢在死连接上：交付给存活的等待者。
-        match rx_live.blocking_recv().unwrap() {
-            WaitOutcome::Message(delivery) => assert_eq!(delivery.text, "msg"),
-            _ => panic!("expected message"),
-        }
-    }
-
-    #[test]
-    fn submit_without_waiters_stays_queued() {
-        let s = InterjectStore::new();
-        s.composer_opened("s1");
-        s.submit("s1", "留队", Vec::new());
-        s.composer_closed("s1");
-        assert_eq!(s.pending_count("s1"), 1);
-        match s.poll("s1") {
-            PollOutcome::Message { delivery, .. } => assert_eq!(delivery.text, "留队"),
-            _ => panic!("expected message"),
-        }
-    }
-
-    #[test]
-    fn remove_session_clears_and_releases() {
-        let s = InterjectStore::new();
-        s.submit("s1", "x", Vec::new());
-        s.composer_opened("s1");
-        let PollOutcome::Message { .. } = s.poll("s1") else {
-            panic!("expected message")
-        };
-        let PollOutcome::Hold(rx) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        assert!(!s.remove_session("s1")); // 条目已被消费 → 无条目变化，但等待者被放行
-        assert!(matches!(rx.blocking_recv().unwrap(), WaitOutcome::Release));
-        s.submit("s2", "y", Vec::new());
-        assert!(s.remove_session("s2"));
-        assert_eq!(s.pending_count("s2"), 0);
+    fn ending_a_session_drops_the_queue() {
+        let store = InterjectStore::new();
+        store.submit("s", "message", vec![]);
+        assert!(store.remove_session("s"));
+        assert!(matches!(store.poll("s"), PollOutcome::None));
     }
 
     #[test]
@@ -1078,21 +987,6 @@ mod tests {
         }
         // 消费后再 poll 无回执渠道。
         assert!(matches!(s.poll("s1"), PollOutcome::None));
-    }
-
-    #[test]
-    fn immediate_delivery_records_no_receipt() {
-        let s = InterjectStore::new();
-        s.composer_opened("s1");
-        let PollOutcome::Hold(rx) = s.poll("s1") else {
-            panic!("expected hold")
-        };
-        // 有 hook 在等 → 立即送达（返回 0），不登记回执。
-        assert_eq!(s.append("s1", "hi", Vec::new(), Some("feishu")), 0);
-        assert!(matches!(
-            rx.blocking_recv().unwrap(),
-            WaitOutcome::Message(_)
-        ));
     }
 
     #[test]

@@ -356,18 +356,6 @@ pub(super) async fn resolve_msg_target(
         let _ = reply_channel_text(channel_id, config, &text).await;
         return None;
     };
-    // Grok takes no queued messages; it is messaged in its Rex terminal, when it has one.
-    if rec.get("kind").and_then(|v| v.as_str()) == Some("grok")
-        && !super::agent_control::can_send(state, rec).ok
-    {
-        let _ = reply_channel_text(
-            channel_id,
-            config,
-            crate::i18n::tr(lang, "autoChannel.msgGrokUnsupported"),
-        )
-        .await;
-        return None;
-    }
     if require_sendable {
         let can = super::agent_control::can_send(state, rec);
         if !can.ok {
@@ -497,9 +485,7 @@ async fn handle_msg_compose_auto(
     }
 }
 
-/// 追加一条插话并回执文案（`n==0` ⇒ 恰有 hook 挂起等待 → 立即送达）。发送三路径共用
-/// （显式编号 / 无编号直发 / 单选卡点「发送」）。`channel_id`＝来源渠道：排队时登记，供消息被
-/// agent 消费后回推「已阅读」回执（D9）。
+/// IM callers acknowledge submission now and receive the final transport receipt separately.
 pub(super) fn deliver_msg(
     state: &Arc<ServerState>,
     channel_id: &str,
@@ -511,111 +497,54 @@ pub(super) fn deliver_msg(
     let Some(record) = find_agent_by_session(&snapshot, session_id) else {
         return Err(super::agent_control::message_refusal("notFound", lang));
     };
-    let can = super::agent_control::can_send(state, record);
-    if !can.ok {
-        return Err(super::agent_control::message_refusal(
-            can.reason.as_deref().unwrap_or("nativeUnavailable"),
-            lang,
-        ));
+    use crate::agents::messenger::{DeliveryOutcome, MessageRequest, Sender};
+    let channel = channel_id.to_string();
+    let sender = Sender::Human {
+        surface: format!("im:{channel}"),
+        receipt_channel: Some(channel.clone()),
+    };
+    let target = agent_control::messenger(state, record, &agent_control::cached_chat)
+        .ok_or_else(|| agent_control::message_refusal("notFound", lang))?;
+    let first = target
+        .can_send(&sender)
+        .map_err(|reason| agent_control::message_refusal(reason, lang))?;
+    let request = MessageRequest::new(target.kind, session_id, sender, content, vec![]);
+    let queued = move |pending: usize| {
+        crate::i18n::tr(lang, "autoChannel.msgQueued").replace("{n}", &pending.to_string())
+    };
+    match first.send_hook(&request, &state.interject) {
+        Some(DeliveryOutcome::HookQueued { pending, .. }) => {
+            broadcast_agents_state(state);
+            return Ok(queued(pending));
+        }
+        Some(DeliveryOutcome::Rejected { reason }) => {
+            return Err(agent_control::message_refusal(&reason, lang))
+        }
+        _ => {}
     }
-    // A session that waits for background work reads nothing queued for its next hook; its
-    // terminal reads at once what is typed into it. When that fails, the message is queued.
-    let parked = super::agent_control::parked_in_terminal(state, record);
-    if record["state"] != "working" || parked {
-        let kind = record["kind"].as_str().and_then(AgentKind::parse).unwrap();
-        let state = state.clone();
-        let channel = channel_id.to_string();
-        let sid = session_id.to_string();
-        let text = content.to_string();
-        tokio::spawn(async move {
-            let source = format!("im:{channel}");
-            let message_id = uuid::Uuid::new_v4().to_string();
-            let sent = super::agent_control::send(
-                &state,
-                super::agent_control::Message {
-                    phone: &source,
-                    message_id: &message_id,
-                    kind,
-                    sid: &sid,
-                    text: &text,
-                    files: Vec::new(),
-                    expected_result_id: None,
-                    continuation_instruction: None,
-                },
-            )
-            .await;
-            let receipt = match (sent.status, sent.reason.as_deref()) {
-                ("delivered", _) => crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").into(),
-                ("queued", _) => match lang {
-                    Lang::Zh => "消息已加入 Codex App 队列。".into(),
-                    Lang::En => "The message is queued in Codex App.".into(),
-                },
-                (_, Some("controlUnknown" | "desktopUnknown")) => {
-                    super::agent_control::message_unknown(lang)
-                }
-                (_, reason) if parked && super::agent_control::falls_back_to_queue(reason) => {
-                    let n = state
-                        .interject
-                        .append(&sid, &text, Vec::new(), Some(&channel));
-                    state.interject.persist();
-                    broadcast_agents_state(&state);
-                    if n == 0 {
-                        crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").to_string()
-                    } else {
-                        crate::i18n::tr(lang, "autoChannel.msgQueued")
-                            .replace("{n}", &n.to_string())
-                    }
-                }
-                (_, reason) => super::agent_control::message_refusal(
-                    reason.unwrap_or("nativeUnavailable"),
-                    lang,
-                ),
-            };
-            let _ = reply_channel_text(&channel, &state.config_snapshot(), &receipt).await;
-        });
-        return Ok(crate::i18n::tr(lang, "autoChannel.msgSubmitting").into());
-    }
-    if crate::codex_desktop::shared()
-        .session(session_id)
-        .is_some_and(|s| s.connected)
-    {
-        let state = state.clone();
-        let channel = channel_id.to_string();
-        let sid = session_id.to_string();
-        let text = content.to_string();
-        tokio::spawn(async move {
-            let result = crate::codex_desktop::shared()
-                .execute(crate::codex_desktop::Operation::Send {
-                    session_id: sid,
-                    text,
-                    files: vec![],
-                    id: uuid::Uuid::new_v4().to_string(),
-                })
-                .await;
-            let receipt = match result {
-                Ok(_) => {
-                    if lang == Lang::Zh {
-                        "Codex App 已接受消息。".into()
-                    } else {
-                        "Codex App accepted the message.".into()
-                    }
-                }
-                Err(e) => e,
-            };
-            let _ = reply_channel_text(&channel, &state.config_snapshot(), &receipt).await;
-        });
-        return Ok(crate::i18n::tr(lang, "autoChannel.msgSubmitting").into());
-    }
-    let n = state
-        .interject
-        .append(session_id, content, Vec::new(), Some(channel_id));
-    state.interject.persist();
-    broadcast_agents_state(state);
-    Ok(if n == 0 {
-        crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").to_string()
-    } else {
-        crate::i18n::tr(lang, "autoChannel.msgQueued").replace("{n}", &n.to_string())
-    })
+    let state = state.clone();
+    tokio::spawn(async move {
+        let sent = agent_control::deliver(&state, &request, &agent_control::LiveChats).await;
+        let receipt = match sent {
+            DeliveryOutcome::Delivered { .. } => {
+                crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").into()
+            }
+            DeliveryOutcome::NativeQueued { .. } => match lang {
+                Lang::Zh => "消息已加入 Codex App 队列。".into(),
+                Lang::En => "The message is queued in Codex App.".into(),
+            },
+            DeliveryOutcome::HookQueued { pending, .. } => queued(pending),
+            DeliveryOutcome::Rejected { reason } if reason == "controlUnknown" => {
+                agent_control::message_unknown(lang)
+            }
+            DeliveryOutcome::Unknown { .. } => agent_control::message_unknown(lang),
+            DeliveryOutcome::Rejected { reason } => agent_control::message_refusal(&reason, lang),
+        };
+        if let Err(error) = reply_channel_text(&channel, &state.config_snapshot(), &receipt).await {
+            log(&format!("cannot return message receipt: {error}"));
+        }
+    });
+    Ok(crate::i18n::tr(lang, "autoChannel.msgSubmitting").into())
 }
 
 /// 排队插话被消费后，给各来源渠道回推一条「已阅读」回执（编号按当前快照现算）。仅在有待回执

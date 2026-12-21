@@ -171,7 +171,7 @@ fn events_for_version(
     }
 }
 
-/// Explicit timeout for PreToolUse interjection waits, in seconds.
+/// Keep the installed PreToolUse timeout stable for the native hook trust hashes.
 pub const PRE_TOOL_USE_TIMEOUT_SECS: u64 = 86400;
 
 /// Return the explicit lifecycle timeout for an event. Shared Stop handlers are handled separately.
@@ -1337,6 +1337,26 @@ mod tests {
             } else {
                 assert!(cmd.contains(MARKER) && cmd.contains("claude") && cmd.contains(lc));
             }
+        }
+    }
+
+    #[test]
+    fn lossless_hooks_and_stop_drains_are_registered_even_without_version_info() {
+        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok] {
+            let events = events_for_version(kind, None);
+            for phase in ["PreToolUse", "PostToolUse"] {
+                assert!(events.contains(&(phase, "activity")));
+                assert!(
+                    hook_command("app", kind, phase, "activity", false).contains("__agent-hook")
+                );
+            }
+            assert!(events.contains(&("Stop", "turn-end")));
+            let marker = if kind == AgentKind::Grok {
+                "__agent-hook grok turn-end"
+            } else {
+                "__stop-hook"
+            };
+            assert!(hook_command("app", kind, "Stop", "turn-end", false).contains(marker));
         }
     }
 

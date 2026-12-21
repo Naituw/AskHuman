@@ -1141,11 +1141,6 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             }
             if matches!(event, WindowEvent::Destroyed) && gui_host::is_hosted_label(window.label())
             {
-                // 插话窗口销毁 → 关闭其 composer 连接（daemon 视为「composer 关闭」，放行等待 hook）。
-                // 兜底路径：正常取消/提交已由命令关闭，这里覆盖直接关窗/进程内异常。
-                if window.label().starts_with("interject-") {
-                    crate::client::composer::close_by_label(window.label());
-                }
                 // 宿主模式：托管窗口销毁后重算窗口计数（驱动 daemon 续命与宿主退出判定）。
                 let app = window.app_handle();
                 if app.try_state::<gui_host::HostState>().is_some() {
@@ -3138,7 +3133,6 @@ where
 
 /// 创建（或聚焦已存在的）插话 composer 窗口（spec agent-interject D7）：**每 session 全局唯一**
 /// （label 带 session 哈希）。URL 携带 session / agent 家族 / 项目显示名，前端据此渲染头部；
-/// 待送达预填文本由前端经 `interject_init` 向 daemon 查询（连接生命周期与窗口一致）。
 /// `pin_above_popup` 语义同 [`create_settings_window`]。
 pub(crate) fn create_interject_window<R, M>(
     manager: &M,

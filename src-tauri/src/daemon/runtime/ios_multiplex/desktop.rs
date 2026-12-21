@@ -553,7 +553,9 @@ async fn local_interject(
                 &key,
                 &text,
                 vec![],
-            );
+                &op_id,
+            )
+            .await;
             if let Some(reason) = result.reason {
                 return Err(reason);
             }
@@ -566,7 +568,9 @@ async fn local_interject(
                 &key,
                 &text,
                 local_files(files).await?,
-            );
+                &op_id,
+            )
+            .await;
             if let Some(reason) = result.reason {
                 return Err(reason);
             }

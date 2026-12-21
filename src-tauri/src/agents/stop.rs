@@ -44,9 +44,6 @@ pub fn run(args: &[String]) {
 
 fn run_inner(args: &[String]) -> Option<Value> {
     let kind = args.first().and_then(|value| AgentKind::parse(value))?;
-    if kind == AgentKind::Grok {
-        return None;
-    }
     let track = args.get(1).is_some_and(|value| value == "track");
     let confirm = args.iter().skip(1).any(|value| value == "confirm");
     let env = super::detect::env_snapshot();
@@ -110,6 +107,14 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
 
+    if let Some(answer) = drain_stop(
+        kind,
+        &session_id,
+        &input,
+        crate::client::report_agent_event_with_poll,
+    ) {
+        return Some(answer);
+    }
     if !confirm {
         if kind == AgentKind::Cursor {
             let _ = crate::cursor_bg::clean_session(&session_id);
@@ -300,15 +305,58 @@ fn report_turn_end(kind: AgentKind, session_id: String, cwd: Option<String>, inp
     super::report::report_simple_event(kind, LifecycleEvent::TurnEnd, session_id, cwd, input);
 }
 
+/// Drain before any confirmation, quiet marker or turn-end report. No tool was called.
+pub(super) fn drain_stop(
+    kind: AgentKind,
+    session_id: &str,
+    input: &Value,
+    poll: impl FnOnce(crate::ipc::ClientMsg) -> crate::client::InterjectPollOutcome,
+) -> Option<Value> {
+    if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Grok)
+        || !is_natural_stop(kind, input)
+        || super::result::is_subagent_event(kind, input)
+    {
+        return None;
+    }
+    let outcome = poll(crate::ipc::ClientMsg::AgentEvent {
+        agent: kind.as_str().into(),
+        event: "activity".into(),
+        session_id: session_id.into(),
+        tool: None,
+        interject_poll: true,
+        stop_drain: true,
+        stop_gate: false,
+        pid: None,
+        hint_pid: None,
+        cwd: None,
+        transcript_path: None,
+        launch_id: None,
+        prompt_sha256: None,
+        ts: 0,
+        failed: false,
+        observation: None,
+        title: None,
+        clear_title: false,
+        session_candidate: None,
+        mcp_codex_result: false,
+    });
+    match outcome {
+        crate::client::InterjectPollOutcome::Message(entries) => Some(continuation_output(
+            kind,
+            &crate::prompts::stop_interjection_prompt(kind, &entries),
+        )),
+        crate::client::InterjectPollOutcome::Allow => None,
+    }
+}
+
 fn is_natural_stop(kind: AgentKind, input: &Value) -> bool {
     match kind {
         AgentKind::Cursor => input.get("status").and_then(Value::as_str) == Some("completed"),
-        AgentKind::Claude | AgentKind::Codex => input
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok => input
             .get("hook_event_name")
             .or_else(|| input.get("hookEventName"))
             .and_then(Value::as_str)
             .is_some_and(|event| event.eq_ignore_ascii_case("stop")),
-        AgentKind::Grok => false,
         AgentKind::Antigravity => super::antigravity_hook::stop_is_natural(input),
         // The DeepSeek Harness plugin reports the same payload shape as the Pi extension.
         AgentKind::Pi | AgentKind::Dsh => {
@@ -768,10 +816,9 @@ fn parse_ask_decision(lang: Lang, stdout: &str, todos: &[crate::todos::TodoEntry
 fn continuation_output(kind: AgentKind, prompt: &str) -> Value {
     match kind {
         AgentKind::Cursor => json!({ "followup_message": prompt }),
-        AgentKind::Claude | AgentKind::Codex => {
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok => {
             json!({ "decision": "block", "reason": prompt })
         }
-        AgentKind::Grok => json!({}),
         // The host runs another invocation with this as the reason it was not allowed to stop.
         AgentKind::Antigravity => json!({ "decision": "continue", "reason": prompt }),
         AgentKind::Pi | AgentKind::Dsh => json!({ "followup_message": prompt }),
@@ -780,6 +827,37 @@ fn continuation_output(kind: AgentKind, prompt: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn natural_stop_continues_once_with_the_pending_message() {
+        use crate::client::InterjectPollOutcome;
+        for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Grok] {
+            let queue = crate::agents::interject::InterjectStore::new();
+            queue.append("s", "please continue", vec![], None);
+            let poll = |msg| {
+                assert!(
+                    matches!(msg, crate::ipc::ClientMsg::AgentEvent { event, interject_poll:true, stop_drain:true, tool:None,.. } if event=="activity")
+                );
+                match queue.poll_for_stop("s") {
+                    crate::agents::interject::PollOutcome::Message { delivery, .. } => {
+                        InterjectPollOutcome::Message(delivery.interjections())
+                    }
+                    _ => InterjectPollOutcome::Allow,
+                }
+            };
+            assert!(
+                drain_stop(kind, "s", &json!({"hook_event_name":"StopFailure"}), poll).is_none()
+            );
+            let input = json!({"hook_event_name":"Stop","last_assistant_message":crate::prompts::USER_CONFIRMED_END_TURN_MARKER});
+            let result = drain_stop(kind, "s", &input, poll).unwrap();
+            assert_eq!(result["decision"], "block");
+            assert!(result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("please continue"));
+            assert!(drain_stop(kind, "s", &input, poll).is_none());
+        }
+    }
+
     use super::*;
 
     #[test]

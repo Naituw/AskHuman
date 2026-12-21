@@ -72,6 +72,20 @@ pub fn run(args: &[String]) {
     let cwd = resolve_cwd(&env, stdin.as_ref());
     let transcript_path = resolve_transcript_path(&env, stdin.as_ref());
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    // Grok registers Stop through the lifecycle marker, including on existing installations.
+    if intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
+        if let Some(answer) = stdin.as_ref().and_then(|input| {
+            super::stop::drain_stop(
+                intended,
+                &session_id,
+                input,
+                crate::client::report_agent_event_with_poll,
+            )
+        }) {
+            println!("{answer}");
+            return;
+        }
+    }
     if intended == AgentKind::Cursor {
         match event {
             super::LifecycleEvent::TurnStart => {
@@ -134,9 +148,11 @@ pub fn run(args: &[String]) {
         None
     };
 
-    // Poll for queued human interjections only on PreToolUse when not already denied.
-    let interject_poll =
-        cursor_guard_deny.is_none() && polls_for_interjection(intended, event, stdin.as_ref());
+    let poll_phase = polls_for_interjection(
+        intended,
+        event,
+        stdin.as_ref().filter(|_| cursor_guard_deny.is_none()),
+    );
 
     // Only a turn that ended in an error counts: Claude and Grok send `StopFailure`, Cursor a
     // `stop` with `status: error`, Pi a `stop_reason` of `error`.
@@ -175,13 +191,14 @@ pub fn run(args: &[String]) {
         prompt_sha256,
         ts: 0,
         tool,
-        interject_poll,
+        interject_poll: poll_phase.is_some(),
         failed,
         observation: Some(Box::new(super::result::observation(
             intended,
             event,
             stdin.as_ref(),
         ))),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
@@ -198,10 +215,10 @@ pub fn run(args: &[String]) {
     if let Some(deny_val) = cursor_guard_deny {
         crate::client::report_agent_event(msg);
         println!("{deny_val}");
-    } else if interject_poll {
+    } else if let Some(phase) = poll_phase {
         match crate::client::report_agent_event_with_poll(msg) {
-            crate::client::InterjectPollOutcome::Deny(entries) => {
-                print_deny_json(intended, &entries)
+            crate::client::InterjectPollOutcome::Message(entries) => {
+                println!("{}", interjection_json(intended, phase, &entries));
             }
             crate::client::InterjectPollOutcome::Allow => {
                 if let Some(answer) = handback() {
@@ -275,21 +292,27 @@ fn cursor_handback_answer_in(
     crate::cursor_bg::pre_tool_use_handback(state_dir, exe, session_id, cwd, command, timeout_ms)
 }
 
-/// Whether this hook event asks the daemon for the human's queued interjection: a `PreToolUse`
-/// of the session itself, except for Grok (no reliable way to hand it a message).
-///
-/// A sub-agent's tool call is not the session's. The deny that carries the message would land on
-/// the sub-agent, which is not who the human wrote to, and the message would count as delivered
-/// while the main agent never saw it. It stays queued for the main agent's own next tool call.
+/// Only the session's own tool calls may consume its queue.
 fn polls_for_interjection(
     kind: AgentKind,
     event: super::LifecycleEvent,
     input: Option<&Value>,
-) -> bool {
-    matches!(event, super::LifecycleEvent::Activity)
-        && kind != AgentKind::Grok
-        && input.is_some_and(|input| !super::result::is_subagent_event(kind, input))
-        && input.and_then(detect_phase) == Some(ToolPhase::Pre)
+) -> Option<ToolPhase> {
+    let input = input?;
+    if event != super::LifecycleEvent::Activity || super::result::is_subagent_event(kind, input) {
+        return None;
+    }
+    detect_phase(input).filter(|phase| match phase {
+        ToolPhase::Pre => matches!(
+            kind,
+            AgentKind::Claude
+                | AgentKind::Grok
+                | AgentKind::Cursor
+                | AgentKind::Pi
+                | AgentKind::Dsh
+        ),
+        ToolPhase::Post => matches!(kind, AgentKind::Claude | AgentKind::Grok | AgentKind::Codex),
+    })
 }
 
 /// Compatibility-loader deduplication shared by lifecycle and Stop hooks.
@@ -334,6 +357,7 @@ pub(super) fn report_simple_event(
             event,
             Some(input),
         ))),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
@@ -349,13 +373,6 @@ fn initial_prompt(value: Option<&Value>) -> Option<&str> {
         .find_map(|key| value.get(key).and_then(Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-}
-
-/// 输出各家 PreToolUse 的 deny JSON（stdout，随后调用方 exit 0；spec agent-interject D3）。
-/// 消息经 `prompts::interject_deny_reason` 包装（`[USER INTERJECTION]` 协议文案）。
-fn print_deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) {
-    let json = deny_json(kind, entries);
-    println!("{json}");
 }
 
 fn cursor_deny_value(reason: &str) -> Value {
@@ -508,30 +525,29 @@ fn cursor_pre_tool_guard_in(
     CursorPreToolGuard::Allow
 }
 
-/// 构造 deny JSON（纯函数，供单测）。Claude / Codex 同构（`hookSpecificOutput`）；
-/// Cursor 用 `permission` + `user_message`/`agent_message` **双字段同文**：live 实测 + bundle
-/// 静态核对（IDE cursor-agent-exec 与 CLI hooks-exec 的 deny 分支）证实**模型看到的拒绝理由
-/// 取自 `user_message`**（`agent_message` 仅透传 protobuf、未见进模型的消费点，与官方文档
-/// 「fed back to the agent」不符）；两字段都放完整协议文本，兼容未来 Cursor 按文档语义改用
-/// `agent_message`。代价：UI 拦截提示显示整段协议文本（内含用户原话），可接受。
-fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value {
-    let reason = crate::prompts::interject_deny_reason(entries);
+fn interjection_json(
+    kind: AgentKind,
+    phase: ToolPhase,
+    entries: &[crate::models::Interjection],
+) -> Value {
     match kind {
-        AgentKind::Cursor => cursor_deny_value(&reason),
-        // The extension (Pi) and the plugin (DeepSeek Harness) translate this into their own
-        // tool-block decision.
+        AgentKind::Cursor => cursor_deny_value(&crate::prompts::interject_deny_reason(entries)),
         AgentKind::Pi | AgentKind::Dsh => serde_json::json!({
             "block": true,
-            "reason": reason,
+            "reason": crate::prompts::interject_deny_reason(entries),
         }),
-        // Claude / Codex（Grok 不会走到：上游已排除）。
-        _ => serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }),
+        AgentKind::Claude | AgentKind::Grok | AgentKind::Codex => {
+            let event = match phase {
+                ToolPhase::Pre => "PreToolUse",
+                ToolPhase::Post => "PostToolUse",
+            };
+            let context = crate::prompts::hook_context_limit(
+                kind,
+                crate::prompts::interject_lossless_context(entries),
+            );
+            serde_json::json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
+        }
+        AgentKind::Antigravity => unreachable!("Antigravity uses PreInvocation"),
     }
 }
 
@@ -1176,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_sessions_own_pre_tool_use_polls_for_an_interjection() {
+    fn only_the_sessions_own_supported_tool_phases_poll() {
         use super::super::LifecycleEvent::{Activity, TurnEnd};
         let pre = json!({
             "hook_event_name": "PreToolUse",
@@ -1192,40 +1208,35 @@ mod tests {
         let mut inside_a_subagent = pre.clone();
         inside_a_subagent["agent_id"] = json!("ab68");
 
-        assert!(polls_for_interjection(
+        for kind in [
             AgentKind::Claude,
-            Activity,
-            Some(&pre)
-        ));
-        assert!(polls_for_interjection(
             AgentKind::Codex,
-            Activity,
-            Some(&pre)
-        ));
+            AgentKind::Grok,
+            AgentKind::Pi,
+            AgentKind::Cursor,
+            AgentKind::Dsh,
+        ] {
+            assert_eq!(
+                polls_for_interjection(kind, Activity, Some(&pre)),
+                (kind != AgentKind::Codex).then_some(ToolPhase::Pre)
+            );
+            assert_eq!(
+                polls_for_interjection(kind, Activity, Some(&post)),
+                matches!(kind, AgentKind::Claude | AgentKind::Grok | AgentKind::Codex)
+                    .then_some(ToolPhase::Post)
+            );
+        }
         // A sub-agent's tool call belongs to the sub-agent: the message stays queued for the
         // main agent instead of being denied into the wrong conversation.
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            Activity,
-            Some(&inside_a_subagent)
-        ));
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            Activity,
-            Some(&post)
-        ));
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            TurnEnd,
-            Some(&pre)
-        ));
-        assert!(!polls_for_interjection(AgentKind::Claude, Activity, None));
-        // Grok has no reliable way to hand it a message.
-        assert!(!polls_for_interjection(
-            AgentKind::Grok,
-            Activity,
-            Some(&pre)
-        ));
+        assert!(
+            polls_for_interjection(AgentKind::Claude, Activity, Some(&inside_a_subagent)).is_none()
+        );
+        assert!(polls_for_interjection(AgentKind::Claude, TurnEnd, Some(&pre)).is_none());
+        assert!(polls_for_interjection(AgentKind::Claude, Activity, None).is_none());
+        inside_a_subagent["subagentType"] = json!("child");
+        assert!(
+            polls_for_interjection(AgentKind::Grok, Activity, Some(&inside_a_subagent)).is_none()
+        );
     }
 
     #[test]
@@ -1250,29 +1261,47 @@ mod tests {
     }
 
     #[test]
-    fn deny_json_claude_codex_shape() {
-        for kind in [AgentKind::Claude, AgentKind::Codex] {
-            let v = deny_json(
-                kind,
-                &[crate::models::Interjection {
-                    message: "改用方案 B".into(),
-                    ..Default::default()
-                }],
-            );
-            let out = &v["hookSpecificOutput"];
-            assert_eq!(out["hookEventName"], "PreToolUse");
-            assert_eq!(out["permissionDecision"], "deny");
-            let reason = out["permissionDecisionReason"].as_str().unwrap();
-            assert!(reason.starts_with("[USER INTERJECTION]"));
-            assert!(reason.contains("<user_message>\n改用方案 B\n</user_message>"));
-            assert!(v.get("permission").is_none(), "不应混入 Cursor 字段");
+    fn lossless_outputs_match_the_host_schemas() {
+        let entries = [crate::models::Interjection {
+            message: "change direction".into(),
+            ..Default::default()
+        }];
+        for kind in [AgentKind::Claude, AgentKind::Grok, AgentKind::Codex] {
+            for (phase, name) in [
+                (ToolPhase::Pre, "PreToolUse"),
+                (ToolPhase::Post, "PostToolUse"),
+            ] {
+                if kind == AgentKind::Codex && phase == ToolPhase::Pre {
+                    continue;
+                }
+                let context = crate::prompts::interject_lossless_context(&entries);
+                assert!(context.contains("change direction") && !context.contains("blocked"));
+                assert_eq!(
+                    interjection_json(kind, phase, &entries),
+                    json!({"hookSpecificOutput":{"hookEventName":name,"additionalContext":context}})
+                );
+            }
         }
+        let long = [crate::models::Interjection {
+            message: "🌍".repeat(11_000),
+            ..Default::default()
+        }];
+        let result = interjection_json(AgentKind::Grok, ToolPhase::Post, &long);
+        assert_eq!(
+            result["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            10_000
+        );
     }
 
     #[test]
     fn deny_json_cursor_shape() {
-        let v = deny_json(
+        let v = interjection_json(
             AgentKind::Cursor,
+            ToolPhase::Pre,
             &[crate::models::Interjection {
                 message: "停一下".into(),
                 ..Default::default()
@@ -1293,8 +1322,9 @@ mod tests {
 
     #[test]
     fn deny_json_pi_extension_shape() {
-        let value = deny_json(
+        let value = interjection_json(
             AgentKind::Pi,
+            ToolPhase::Pre,
             &[crate::models::Interjection {
                 message: "change direction".into(),
                 ..Default::default()

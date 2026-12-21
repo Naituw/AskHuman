@@ -472,6 +472,9 @@ pub struct ChannelResult {
 /// One queued message, optionally replying to an Agent's note.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interjection {
+    /// Non-human messages carry their own attribution and must not get a user wrapper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_human: bool,
     pub in_reply_to: Option<String>,
     pub message: String,
     pub annotations: Vec<crate::annotations::UserAnnotation>,

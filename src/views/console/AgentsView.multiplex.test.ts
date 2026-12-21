@@ -489,6 +489,28 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     }
   });
 
+  it("refreshes the preview when another message joins a pending queue", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const messages = ["first"];
+    mocks.invoke.mockImplementation(async (cmd: string) => cmd === "interject_peek"
+      ? { text: messages.join(" "), entries: messages.length, attachments: [] }
+      : invoke(cmd));
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const session = { ...localSession, pendingInterject: true };
+    mocks.emitTauri("agents-updated", [{ ...session, pendingInterjectCount: 1 }]);
+    await flushPromises();
+    expect(w.get(".pending-text").text()).toBe("first");
+
+    mocks.invoke.mockClear();
+    messages.push("second");
+    mocks.emitTauri("agents-updated", [{ ...session, pendingInterjectCount: 2 }]);
+    await flushPromises();
+    expect(calls("interject_peek")).toHaveLength(1);
+    expect(w.get(".pending-text").text()).toBe("first second");
+  });
+
   it("keeps unchanged records stable and issues one peek even when switching changes pending state", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
@@ -978,6 +1000,12 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.get('[role="alert"]').text()).toBe("Missing attachment");
     expect(w.get("textarea").element.disabled).toBe(false);
     expect(w.get("textarea").element.value).toBe("check logs");
+
+    await w.get(".ij-footer .btn:not(.btn-primary)").trigger("click");
+    await flushPromises();
+    expect(calls("interject_cancel")).toHaveLength(1);
+    expect(calls("interject_submit")).toHaveLength(1);
+    expect(calls("interject_clear")).toHaveLength(0);
   });
 
   describe("away banner for other Macs", () => {

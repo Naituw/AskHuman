@@ -3,9 +3,10 @@
 use super::agent_control::{LiveChats, NativeChat};
 use super::*;
 use crate::agents::interject::InterjectReply;
+use crate::agents::messenger::{DeliveryOutcome, MessageRequest, Sender};
 use crate::daemon::recovery::{RequestContext, Task};
 use crate::history::{NoteDelivery, NoteReply};
-use crate::models::{Interjection, ReplyMode};
+use crate::models::ReplyMode;
 use anyhow::{Context, Result};
 
 const PREFIX: &str = "note/";
@@ -151,25 +152,16 @@ fn target<'a>(
     let session = entry.agent_session_id.as_deref()?;
     let snapshot = state.agents.snapshot();
     let family = entry.agent_family();
-    let mut record = snapshot
-        .as_array()?
-        .iter()
-        .find(|record| {
-            record["sessionId"] == session
-                && family.is_none_or(|kind| record["kind"] == kind.as_str())
-        })?
-        .clone();
-    let kind = record["kind"].as_str().and_then(AgentKind::parse)?;
-    // Waiting on a question is still work, even if the last lifecycle event said idle.
-    if state.registry.waiting_for_session(session) {
-        record["state"] = serde_json::Value::String("working".into());
-    }
-    let can_send =
-        agent_control::can_send_with(state, &record, &|kind, sid| chats.available(kind, sid));
-    let mode = match (can_send.ok, record["state"].as_str()) {
-        (true, Some("working")) => ReplyMode::Interject,
-        (true, Some("idle" | "ended")) => ReplyMode::Wake,
-        _ => ReplyMode::Off,
+    let record = snapshot.as_array()?.iter().find(|record| {
+        record["sessionId"] == session && family.is_none_or(|kind| record["kind"] == kind.as_str())
+    })?;
+    let messenger =
+        agent_control::messenger(state, record, &|kind, sid| chats.available(kind, sid))?;
+    let kind = messenger.kind;
+    let mode = match messenger.can_send(&Sender::human(NOTE_REPLY_SENDER)) {
+        Err(_) => ReplyMode::Off,
+        Ok(_) if messenger.state.wakes() => ReplyMode::Wake,
+        Ok(_) => ReplyMode::Interject,
     };
     Some(Target {
         session,
@@ -228,11 +220,6 @@ pub(super) async fn route_reply(
 const NOTE_REPLY_SENDER: &str = "popup";
 const REPLY_PREFIX: &str = "note-reply/";
 
-/// Note replies already include their paths inside the shared attachment block.
-pub(super) fn has_formatted_attachments(message: &agent_control::Message<'_>) -> bool {
-    message.phone == NOTE_REPLY_SENDER && message.message_id.starts_with(REPLY_PREFIX)
-}
-
 async fn route_reply_with(
     state: &Arc<ServerState>,
     entry: &RequestEntry,
@@ -277,27 +264,26 @@ async fn route_reply_with(
     let (id, prior_wake) = loop {
         let id = agent_control::operation_id(NOTE_REPLY_SENDER, &message_id);
         let prior = existing(&id)?;
-        if !prior.as_ref().is_some_and(|op| op.status == "rejected") {
+        if !prior.as_ref().is_some_and(|op| {
+            op.status == "rejected" && op.reason.as_deref() != Some("terminalLeftover")
+        }) {
             break (id, prior);
         }
         attempt += 1;
         message_id = format!("{base}/{attempt}");
     };
     let target = if let Some(operation) = &prior_wake {
-        let receipt = agent_control::receipt(operation);
-        if !matches!(receipt.status, "delivered" | "queued") {
-            return Err(native_rejection(
-                receipt.reason.as_deref().unwrap_or("controlUnknown"),
-                lang,
-            ));
+        Target {
+            kind: operation.kind,
+            session: &operation.session_id,
+            mode: ReplyMode::Wake,
         }
-        None
     } else {
         let target = target(state, entry, chats).ok_or(Reject::Unavailable)?;
         match target.mode {
             ReplyMode::Off => return Err(Reject::Unavailable),
             ReplyMode::Wake if !wake => return Err(Reject::NeedsWake),
-            _ => Some(target),
+            _ => target,
         }
     };
 
@@ -323,60 +309,43 @@ async fn route_reply_with(
             "empty", lang,
         )));
     }
-    let reply = NoteReply {
+    let mut reply = NoteReply {
         delivery: NoteDelivery::Wake,
         text,
         attachments,
         annotations: context.annotations.clone(),
     };
-    if let Some(target) = target
-        .as_ref()
-        .filter(|target| target.mode == ReplyMode::Interject)
-    {
-        return queue_reply(state, target.session, reply, context, lang);
-    }
-
-    let body = crate::prompts::interjection_entry_body(&Interjection {
-        in_reply_to: Some(context.in_reply_to.clone()),
-        message: reply.text.clone(),
-        annotations: reply.annotations.clone(),
-        attachments: reply.attachments.clone(),
-    });
-    let Some(target) = target else {
-        return if prior_wake.is_some_and(|operation| operation.text == body) {
+    let mut request = MessageRequest::new(
+        target.kind,
+        target.session,
+        Sender::human(NOTE_REPLY_SENDER),
+        &reply.text,
+        reply.attachments.clone(),
+    );
+    request.reply_context = Some(context);
+    request.operation_id = id;
+    request.allow_wake = wake;
+    match agent_control::deliver(state, &request, chats).await {
+        DeliveryOutcome::HookQueued { .. } => {
+            reply.delivery = NoteDelivery::Interject;
+            Ok(Route::Queued(reply))
+        }
+        DeliveryOutcome::Delivered { .. } | DeliveryOutcome::NativeQueued { .. } => {
             Ok(Route::Woken(reply))
-        } else {
-            Err(Reject::Message(agent_control::message_unknown(lang)))
-        };
-    };
-    let result = agent_control::send_with(
-        state,
-        agent_control::Message {
-            phone: NOTE_REPLY_SENDER,
-            message_id: &message_id,
-            kind: target.kind,
-            sid: target.session,
-            text: &body,
-            files: reply.attachments.clone(),
-            expected_result_id: None,
-            continuation_instruction: None,
-        },
-        chats,
-    )
-    .await;
-    if matches!(result.status, "delivered" | "queued") {
-        return Ok(Route::Woken(reply));
+        }
+        DeliveryOutcome::Unknown { .. } => Err(native_rejection("controlUnknown", lang)),
+        DeliveryOutcome::Rejected { reason } => {
+            if let Some(error) = reason.strip_prefix("queue: ") {
+                return Err(Reject::Message(
+                    crate::i18n::tr(lang, "note.saveReplyFailed").replace("{error}", error),
+                ));
+            }
+            if reason == "notWorking" {
+                return Err(Reject::NeedsWake);
+            }
+            Err(native_rejection(&reason, lang))
+        }
     }
-    let reason = result.reason.as_deref().unwrap_or("controlUnknown");
-    // A preflight refusal leaves no native receipt. If work resumed, the queue is now safe.
-    if reason == "stateChanged"
-        && existing(&id)?.is_none()
-        && self::target(state, entry, chats)
-            .is_some_and(|target| target.mode == ReplyMode::Interject)
-    {
-        return queue_reply(state, target.session, reply, context, lang);
-    }
-    Err(native_rejection(reason, lang))
 }
 
 fn native_rejection(reason: &str, lang: Lang) -> Reject {
@@ -387,35 +356,12 @@ fn native_rejection(reason: &str, lang: Lang) -> Reject {
     })
 }
 
-fn queue_reply(
-    state: &Arc<ServerState>,
-    session: &str,
-    mut reply: NoteReply,
-    context: InterjectReply,
-    lang: Lang,
-) -> std::result::Result<Route, Reject> {
-    state
-        .interject
-        .append_with_reply(session, &reply.text, reply.attachments.clone(), context)
-        .map_err(|error| {
-            log(&format!(
-                "cannot save note reply for interjection: {error:#}"
-            ));
-            Reject::Message(
-                crate::i18n::tr(lang, "note.saveReplyFailed")
-                    .replace("{error}", &format!("{error:#}")),
-            )
-        })?;
-    broadcast_agents_state(state);
-    reply.delivery = NoteDelivery::Interject;
-    Ok(Route::Queued(reply))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::LifecycleEvent;
     use crate::daemon::recovery::{Call, Event, Outcome, OwnedEffect, Request};
+    use crate::models::Interjection;
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
@@ -628,7 +574,7 @@ mod tests {
         }
         let note = card(&state, AgentKind::Grok, "grok");
         event(&state, AgentKind::Grok, LifecycleEvent::TurnStart, "grok");
-        assert_eq!(reply_mode(&state, &note), ReplyMode::Off);
+        assert_eq!(reply_mode(&state, &note), ReplyMode::Interject);
     }
 
     #[tokio::test]
@@ -726,6 +672,7 @@ mod tests {
             &agent_control::operation_id("popup", &format!("note-reply/{}", note.request_id))
         );
         let block = crate::prompts::interjection_entry_body(&Interjection {
+            non_human: false,
             in_reply_to: Some("For later".into()),
             message: "follow up".into(),
             annotations: Vec::new(),

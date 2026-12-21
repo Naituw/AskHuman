@@ -1,6 +1,7 @@
-//! GUI, tray, and Agent subscriptions plus Interject composer and hold connections.
+//! GUI, tray and agent subscriptions, legacy composer streams and Antigravity Stop gates.
 
 use super::*;
+use crate::agents::messenger::{MessageRequest, QueueMode, Sender};
 
 /// What the tray lists for a request held on another Mac: the preview that Mac made of it, else the title of its
 /// session, cut as short as the preview of a request on this Mac, so one submenu does not mix two widths. A Mac that
@@ -28,31 +29,20 @@ pub(super) fn has_agent_subs(state: &Arc<ServerState>) -> bool {
 /// （spec gui-agent-console C7/R2）；IM /status 等其它 snapshot 消费方不注入。
 pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::Value {
     let mut snap = state.agents.snapshot();
-    let pending = state.interject.pending_sessions();
     let waiting = state.registry.in_flight_agent_requests();
-    if !pending.is_empty() || !waiting.is_empty() {
-        if let Some(arr) = snap.as_array_mut() {
-            for rec in arr.iter_mut() {
-                let sid = rec
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if sid.is_empty() {
-                    continue;
-                }
-                if pending.iter().any(|p| p == &sid) {
-                    if let Some(obj) = rec.as_object_mut() {
-                        obj.insert("pendingInterject".to_string(), serde_json::json!(true));
-                    }
-                }
-                if let Some((_, rid, preview)) = waiting.iter().find(|(s, _, _)| s == &sid) {
-                    if let Some(obj) = rec.as_object_mut() {
-                        obj.insert("waitingRequestId".to_string(), serde_json::json!(rid));
-                        if !preview.is_empty() {
-                            obj.insert("waitingPreview".to_string(), serde_json::json!(preview));
-                        }
-                    }
+    if let Some(arr) = snap.as_array_mut() {
+        for rec in arr {
+            let Some(sid) = rec["sessionId"].as_str() else {
+                continue;
+            };
+            let count = state.interject.pending_count(sid);
+            let request = waiting.iter().find(|(s, _, _)| s == sid);
+            rec["pendingInterject"] = (count > 0).into();
+            rec["pendingInterjectCount"] = count.into();
+            if let Some((_, rid, preview)) = request {
+                rec["waitingRequestId"] = serde_json::json!(rid);
+                if !preview.is_empty() {
+                    rec["waitingPreview"] = serde_json::json!(preview);
                 }
             }
         }
@@ -405,132 +395,107 @@ pub(super) async fn handle_tray_sub(mut reader: Reader, w: Writer, state: &Arc<S
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 插话提交的统一处理：覆盖队列（有等待 hook 时立即交付）→ 落盘 → 刷新徽标。
-pub(super) fn interject_submit(
-    state: &Arc<ServerState>,
-    session_id: &str,
-    text: &str,
-    attachments: Vec<crate::models::FileAttachment>,
-) {
-    state.interject.submit(session_id, text, attachments);
-    state.interject.persist();
-    broadcast_agents_state(state);
+pub(super) fn interject_state(state: &ServerState, sid: &str, editable: bool) -> ServerMsg {
+    let (text, entries, attachments) = state.interject.view(sid, editable);
+    ServerMsg::InterjectState {
+        text,
+        entries,
+        attachments,
+    }
 }
 
-/// 插话追加的统一处理：保留既有队列，追加一条消息；若有等待 hook 则立即交付。
-pub(super) fn interject_append(
+pub(super) async fn submit_interjection(
     state: &Arc<ServerState>,
-    session_id: &str,
+    sid: &str,
     text: &str,
     attachments: Vec<crate::models::FileAttachment>,
-) {
-    state.interject.append(session_id, text, attachments, None);
-    state.interject.persist();
-    broadcast_agents_state(state);
+    mode: QueueMode,
+) -> Result<serde_json::Value, String> {
+    let snapshot = state.agents.snapshot();
+    let record = inbound::find_agent_by_session(&snapshot, sid).ok_or("notFound")?;
+    let kind = record["kind"]
+        .as_str()
+        .and_then(AgentKind::parse)
+        .ok_or("notFound")?;
+    let surface = if mode == QueueMode::Append {
+        "console"
+    } else {
+        "interject"
+    };
+    let mut request = MessageRequest::new(kind, sid, Sender::human(surface), text, attachments);
+    request.queue_mode = mode;
+    let verdict = agent_control::deliver(state, &request, &agent_control::LiveChats).await;
+    Ok(agent_control::console_receipt(verdict, Lang::current()))
 }
 
-/// 插话 composer 窗口连接（spec agent-interject D7）：登记「composer 打开」（此后到来的
-/// PreToolUse poll 挂起等待），同连接上处理提交/查询；**连接断开＝关闭**（放行所有等待 hook）。
-///
-/// **非保活**（同 `handle_tray_sub` 抵消法）：composer 可能开着放几个小时，不能借此续命 daemon。
+/// Pre-upgrade clients keep a stream open. No hook state is attached to it.
 pub(super) async fn handle_interject_composer(
     mut reader: Reader,
     mut w: Writer,
     state: &Arc<ServerState>,
-    session_id: String,
 ) {
     state.active.fetch_sub(1, Ordering::SeqCst);
-    state.interject.composer_opened(&session_id);
-
-    loop {
-        match ipc::read_msg::<_, ClientMsg>(&mut reader).await {
-            Ok(Some(ClientMsg::InterjectSubmit {
-                session_id: sid,
+    while let Ok(Some(request)) = ipc::read_msg::<_, ClientMsg>(&mut reader).await {
+        match request {
+            ClientMsg::InterjectSubmit {
+                session_id,
                 text,
                 attachments,
-            })) => {
-                interject_submit(state, &sid, &text, attachments);
+            } => {
+                match submit_interjection(
+                    state,
+                    &session_id,
+                    &text,
+                    attachments,
+                    QueueMode::ReplaceOrdinary,
+                )
+                .await
+                {
+                    Ok(receipt) if receipt["status"] == "accepted" => {}
+                    Ok(receipt) => log(&format!("legacy composer: {}", receipt["message"])),
+                    Err(error) => log(&format!("legacy composer: {error}")),
+                }
             }
-            Ok(Some(ClientMsg::InterjectClear { session_id: sid })) => {
-                if state.interject.clear(&sid) {
+            ClientMsg::InterjectClear { session_id } => {
+                if state.interject.clear(&session_id) {
                     state.interject.persist();
                     broadcast_agents_state(state);
                 }
             }
-            Ok(Some(ClientMsg::InterjectQuery { session_id: sid })) => {
-                let _ = ipc::write_msg(
-                    &mut w,
-                    &ServerMsg::InterjectState {
-                        text: state.interject.full_text(&sid),
-                        entries: state.interject.ordinary_count(&sid),
-                        attachments: state.interject.attachments(&sid),
-                    },
-                )
-                .await;
+            ClientMsg::InterjectQuery { session_id, .. } => {
+                if let Err(error) =
+                    ipc::write_msg(&mut w, &interject_state(state, &session_id, true)).await
+                {
+                    log(&format!("legacy composer query: {error}"));
+                    break;
+                }
             }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => break, // 关窗 / 取消 / 宿主崩溃：连接断开即关闭。
+            _ => {}
         }
     }
-
-    state.interject.composer_closed(&session_id);
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 插话 Hold：hook 连接已收到首帧 `hold`，在此等待 composer 提交/取消后回二帧
-/// `message`/`release`（spec agent-interject D3/D4）。hook 断开（自身超时/被杀）则放弃；
-/// 若消息已交付到本连接但写回失败，重新入队（不丢消息）。
-///
-/// **非保活**（同 `handle_tray_sub` 抵消法）：等待可长达数小时，不能借此续命 daemon。
-pub(super) async fn handle_interject_hold(
+/// An Antigravity Stop waits only for its child tasks or the hook disconnecting.
+pub(super) async fn handle_stop_gate_hold(
     mut reader: Reader,
     mut w: Writer,
     state: &Arc<ServerState>,
-    session_id: String,
-    rx: tokio::sync::oneshot::Receiver<crate::agents::interject::WaitOutcome>,
+    rx: tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>,
 ) {
-    use crate::agents::interject::WaitOutcome;
     use crate::ipc::InterjectAction;
-
     state.active.fetch_sub(1, Ordering::SeqCst);
     tokio::select! {
         outcome = rx => {
-            let (action, delivery) = match outcome {
-                Ok(WaitOutcome::Message(delivery)) => (InterjectAction::Message, Some(delivery)),
-                Ok(WaitOutcome::Skip) => (InterjectAction::Skip, None),
-                // Release / 发送端消失（会话清理）→ 放行。
-                _ => (InterjectAction::Release, None),
+            let action = match outcome {
+                Ok(antigravity_tree::StopGateOutcome::Skip) => InterjectAction::Skip,
+                _ => InterjectAction::Release,
             };
-            let text = delivery.as_ref().map(|value| value.text.clone()).unwrap_or_default();
-            let attachments = delivery
-                .as_ref()
-                .map(|value| value.attachments.clone())
-                .unwrap_or_default();
-            let interjections = delivery
-                .as_ref()
-                .map(|value| value.interjections())
-                .unwrap_or_default();
-            let delivered = ipc::write_msg(
-                &mut w,
-                &ServerMsg::InterjectDecision { control: None, action, text, attachments, interjections },
-            )
-            .await
-            .is_ok();
-            if !delivered {
-                if let Some(delivery) = delivery {
-                // 极端竞态：交付瞬间 hook 恰好断开 → 消息回队，等下一次工具调用送达。
-                    state.interject.requeue_front(&session_id, delivery, Vec::new());
-                    state.interject.persist();
-                    broadcast_agents_state(state);
-                }
-            } else if delivery.is_some_and(|delivery| delivery.has_note_reply()) {
-                state.interject.persist();
-            }
+            let _ = ipc::write_msg(&mut w, &ServerMsg::InterjectDecision {
+                control:None, action, text:String::new(), attachments:vec![], interjections:vec![]
+            }).await;
         }
-        _ = wait_cli_eof(&mut reader) => {
-            // hook 侧放弃（超时 fail-open / 进程被杀）：丢弃接收端即可——
-            // 交付时发送端 send 失败会自动跳过本等待者（消息不丢）。
-        }
+        _ = wait_cli_eof(&mut reader) => {}
     }
     state.active.fetch_add(1, Ordering::SeqCst);
 }

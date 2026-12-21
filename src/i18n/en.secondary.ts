@@ -1636,7 +1636,6 @@ export default {
     pendingCount: "{n} queued",
     pendingAttachments: "{n} attachment(s)",
     revoke: "Revoke",
-    grokHint: "Grok does not support messaging",
     idleHint: "The message channel is unavailable. Open the original session in the Agent to continue.",
     endedHint: "The message channel is unavailable. Open the original session in the Agent to continue.",
     elapsed: "active {t}",
@@ -2090,7 +2089,7 @@ export default {
   },
   interject: {
     title: "Message to Agent",
-    hint: "Delivered at the Agent's next tool call. While this window is open, the Agent pauses and waits for you.",
+    hint: "Messages are sent immediately through the Agent’s native channel or terminal when available. Otherwise, they’re queued for the next hook.",
     placeholder: "Type the message to send to this Agent…",
     overwriteNote: "{n} queued message(s) prefilled — submitting overwrites them",
     addAttachment: "Add attachment",

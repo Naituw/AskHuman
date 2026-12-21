@@ -246,6 +246,7 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
         interject_poll: ask == Ask::Interjection,
         failed: report.failed,
         observation: Some(Box::new(observation)),
+        stop_drain: false,
         stop_gate: ask == Ask::StopGate,
         title: None,
         clear_title: false,
@@ -329,7 +330,7 @@ pub fn pre_invocation(input: &Value) -> Option<Value> {
     let report = report_for(HookEvent::PreInvocation, input)?;
     super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
     match crate::client::report_agent_event_with_poll(message(report, input, Ask::Interjection)) {
-        crate::client::InterjectPollOutcome::Deny(entries) => Some(injection_output(&entries)),
+        crate::client::InterjectPollOutcome::Message(entries) => Some(injection_output(&entries)),
         crate::client::InterjectPollOutcome::Allow => None,
     }
 }

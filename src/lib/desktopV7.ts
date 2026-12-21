@@ -212,6 +212,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     endedAt: state === "ended" ? lastActivity : null,
     currentTool: view.currentTool ? { name: view.currentTool, at: lastActivity } : null,
     pendingInterject: (view.pendingInterject ?? 0) > 0,
+    pendingInterjectCount: view.pendingInterject,
     waitingRequestId: view.waitingRequestId ?? null,
     waitingPreview: view.waitingPreview ?? null,
     activeElapsedSecs: view.activeElapsedSecs ?? null,

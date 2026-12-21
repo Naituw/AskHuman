@@ -29,9 +29,14 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{broadcast_agents_state, ServerState};
-use crate::agents::interject::WaitOutcome;
 use crate::agents::result::{Observation, TurnResult};
 use crate::agents::{AgentKind, LifecycleEvent};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopGateOutcome {
+    Release,
+    Skip,
+}
 
 /// A conversation that reported nothing for this long no longer counts as running: the host died
 /// or the conversation was dropped, and nothing will say so. The registry gives up on a silent
@@ -86,7 +91,7 @@ pub(super) enum Gate {
     /// again by a message it has not read.
     Skip,
     /// A sub-agent is still running: wait for the answer.
-    Hold(oneshot::Receiver<WaitOutcome>),
+    Hold(oneshot::Receiver<StopGateOutcome>),
 }
 
 struct Node {
@@ -107,7 +112,7 @@ struct Node {
     /// A root's last `Stop` left sub-agent work running: how its turn ends once that work is done.
     end: Option<TurnResult>,
     /// `Stop` hooks waiting at the gate for the tree to go idle.
-    holds: Vec<oneshot::Sender<WaitOutcome>>,
+    holds: Vec<oneshot::Sender<StopGateOutcome>>,
 }
 
 impl Node {
@@ -128,7 +133,7 @@ impl Node {
     }
 
     /// Ends every waiting hook with `outcome`; returns how many were still listening.
-    fn release(&mut self, outcome: impl Fn() -> WaitOutcome) -> usize {
+    fn release(&mut self, outcome: impl Fn() -> StopGateOutcome) -> usize {
         self.holds
             .drain(..)
             .map(|hold| hold.send(outcome()).is_ok())
@@ -279,9 +284,9 @@ impl Inner {
             }
             let outcome = || {
                 if unread || tasks {
-                    WaitOutcome::Skip
+                    StopGateOutcome::Skip
                 } else {
-                    WaitOutcome::Release
+                    StopGateOutcome::Release
                 }
             };
             if node.release(outcome) > 0 {
@@ -508,12 +513,12 @@ impl Trees {
                     node.last_running = Some(now);
                     node.generation = node.generation.wrapping_add(1);
                     node.end = None;
-                    node.release(|| WaitOutcome::Skip);
+                    node.release(|| StopGateOutcome::Skip);
                 }
                 Seen::Final => {
                     node.generation = node.generation.wrapping_add(1);
                     node.end = None;
-                    node.release(|| WaitOutcome::Skip);
+                    node.release(|| StopGateOutcome::Skip);
                 }
             }
             node.generation
@@ -543,7 +548,7 @@ impl Trees {
         };
         if has_tasks {
             node.end = None;
-            node.release(|| WaitOutcome::Skip);
+            node.release(|| StopGateOutcome::Skip);
         } else if wait_for_subagents {
             node.end = Some(end.clone());
         } else {
@@ -1363,7 +1368,7 @@ mod tests {
         trees.record(CHILD, Seen::Final);
         // The root did not settle: the hook that was waiting asks the human, and decides.
         assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(WaitOutcome::Release)));
+        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Release)));
         // Nothing is left to settle behind the card's back.
         assert!(trees.settle(ROOT).is_none());
     }
@@ -1380,7 +1385,7 @@ mod tests {
         trees.apply(CHILD, found(&[], &[ROOT], &[]), 10, false);
         trees.record(CHILD, Seen::Final);
         assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(WaitOutcome::Skip)));
+        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
         // The root's own end is not settled yet: it wakes for the message first.
         assert!(trees.settle(ROOT).is_none());
     }
@@ -1394,7 +1399,7 @@ mod tests {
             panic!("a sub-agent is still running");
         };
         trees.record(ROOT, Seen::Running);
-        assert!(matches!(wait.try_recv(), Ok(WaitOutcome::Skip)));
+        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
     }
 
     #[test]
@@ -1613,7 +1618,7 @@ mod tests {
         trees.apply(ROOT, started, 10, false);
         trees.record(CHILD, Seen::Final);
         assert!(trees.settle(ROOT).is_none());
-        assert!(matches!(wait.try_recv(), Ok(WaitOutcome::Skip)));
+        assert!(matches!(wait.try_recv(), Ok(StopGateOutcome::Skip)));
     }
 
     #[test]

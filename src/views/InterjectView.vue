@@ -133,7 +133,6 @@ async function send(): Promise<void> {
       attachments.filePaths.value,
       attachments.pastedImages.value,
     );
-    // 后端提交后即关窗；此处无需善后。
   } catch (err) {
     submitError.value = err instanceof Error ? err.message : String(err);
     sending.value = false;
@@ -141,12 +140,9 @@ async function send(): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
-  if (isRemote) {
-    await getCurrentWebviewWindow().close().catch(() => {});
-    return;
-  }
   try {
-    await interjectCancel(session);
+    if (isRemote) await getCurrentWebviewWindow().close();
+    else await interjectCancel(session);
   } catch (err) {
     console.warn("interject cancel failed", err);
   }
@@ -268,7 +264,7 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="ij-body">
-      <p v-if="submitError" class="attachment-error" role="alert">{{ submitError }}</p>
+      <p v-if="submitError" class="ij-error" role="alert">{{ submitError }}</p>
       <p class="ij-hint">{{ t("interject.hint") }}</p>
       <div class="answer-composer ij-composer">
         <div class="input-wrap">

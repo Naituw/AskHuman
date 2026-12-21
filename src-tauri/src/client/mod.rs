@@ -3,7 +3,6 @@
 //! Phase 0：仅提供连通性原语（ensure_running / request_status / request_stop）。
 //! 任务提交（submit）将在 Phase 1 接入。
 
-pub mod composer;
 pub mod diagnostics;
 pub(crate) mod recovery;
 
@@ -1246,6 +1245,7 @@ pub fn agent_control_request(
             control: Some(Box::new(signal)),
             ..Default::default()
         })),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
@@ -1320,6 +1320,7 @@ pub fn set_session_title(
         interject_poll: false,
         failed: false,
         observation: None,
+        stop_drain: false,
         stop_gate: false,
         clear_title: title.is_none(),
         title,
@@ -1433,19 +1434,15 @@ pub async fn claim_side_channel_binding(
 /// 插话轮询产物（hook 侧视角，spec agent-interject D3/D4）。
 #[derive(Debug, PartialEq, Eq)]
 pub enum InterjectPollOutcome {
-    /// 放行（无消息 / composer 取消 / daemon 不可达 / 旧 daemon 无回帧 / 任何失败）。
     Allow,
-    /// deny + 用户插话消息（hook 侧按家族输出 deny JSON）。
-    Deny(Vec<crate::models::Interjection>),
+    Message(Vec<crate::models::Interjection>),
 }
 
 /// 首帧读取超时：旧 daemon 不认识 `interject_poll`、不会回帧，超时即放行（fail-open），
 /// 插话绝不拖慢正常工具调用（spec agent-interject D4）。
 const INTERJECT_FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// 带插话轮询的生命周期上报（PreToolUse 专用，spec agent-interject D4）：与 `report_agent_event`
-/// 同一连接语义，但发送后读回裁决帧——首帧 300ms 超时放行；`hold` 则无限期等二帧
-/// （composer 打开中，等待受 hook 自身 timeout=86400 兜底）。全程 best-effort，失败＝放行。
+/// Ordinary hooks only wait for the first decision, even from older daemons.
 pub fn report_agent_event_with_poll(msg: ClientMsg) -> InterjectPollOutcome {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1527,30 +1524,22 @@ where
         Some((InterjectAction::Skip, _)) => StopGate::Skip,
         Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
             Some((InterjectAction::Release, _)) => StopGate::Card { held: true },
+            Some((InterjectAction::Skip, _)) => StopGate::Skip,
             _ => StopGate::Unanswered,
         },
         _ => StopGate::Unanswered,
     }
 }
 
-/// 裁决帧读取逻辑（与传输解耦，内存流可单测）：首帧带超时（none/message/hold），
-/// hold 后二帧不限时（message/release）。忽略穿插的其它帧；EOF/解析错误＝放行。
 async fn interject_read_frames<R>(reader: &mut R, first_timeout: Duration) -> InterjectPollOutcome
 where
     R: tokio::io::AsyncBufRead + Unpin,
 {
-    use crate::ipc::InterjectAction;
-    let first = match tokio::time::timeout(first_timeout, read_interject_decision(reader)).await {
-        Ok(v) => v,
-        Err(_) => return InterjectPollOutcome::Allow, // 超时：旧 daemon / 慢回帧 → 放行
-    };
-    match first {
-        Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
-        Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
-            Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
-            _ => InterjectPollOutcome::Allow, // release / EOF（daemon 退出等）→ 放行
-        },
-        _ => InterjectPollOutcome::Allow, // none / release / EOF / 意外帧
+    match tokio::time::timeout(first_timeout, read_interject_decision(reader)).await {
+        Ok(Some((crate::ipc::InterjectAction::Message, entries))) => {
+            InterjectPollOutcome::Message(entries)
+        }
+        _ => InterjectPollOutcome::Allow,
     }
 }
 
@@ -1588,6 +1577,84 @@ where
     }
 }
 
+async fn interject_exchange(request: ClientMsg) -> Result<ServerMsg, String> {
+    if !background_peer_ready().await {
+        return Err("daemon is unavailable".into());
+    }
+    let (mut reader, mut writer) = connect_split().await.map_err(|e| e.to_string())?;
+    ipc::write_msg(&mut writer, &request)
+        .await
+        .map_err(|e| e.to_string())?;
+    within(
+        Duration::from_secs(60),
+        "interjection reply",
+        ipc::read_msg(&mut reader),
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Missing delivery receipt. Check the chat before retrying.".into())
+}
+
+pub async fn interject_init(
+    session_id: String,
+) -> Result<(String, usize, Vec<crate::models::FileAttachment>), String> {
+    match interject_exchange(ClientMsg::InterjectQuery {
+        session_id,
+        editable: true,
+    })
+    .await?
+    {
+        ServerMsg::InterjectState {
+            text,
+            entries,
+            attachments,
+        } => Ok((text, entries, attachments)),
+        _ => Err("Unexpected queue response".into()),
+    }
+}
+
+async fn interject_send(request: ClientMsg) -> Result<(), String> {
+    let ServerMsg::AgentMessage { result } = interject_exchange(request).await? else {
+        return Err("Missing delivery receipt. Check the chat before retrying.".into());
+    };
+    let value = result?;
+    if value["status"] == "accepted" {
+        Ok(())
+    } else {
+        Err(value["message"]
+            .as_str()
+            .or_else(|| value["reason"].as_str())
+            .unwrap_or("Unknown delivery status")
+            .to_owned())
+    }
+}
+
+pub async fn interject_submit(
+    session_id: String,
+    text: String,
+    attachments: Vec<crate::models::FileAttachment>,
+) -> Result<(), String> {
+    interject_send(ClientMsg::InterjectSubmit {
+        session_id,
+        text,
+        attachments,
+    })
+    .await
+}
+
+pub async fn interject_append(
+    session_id: String,
+    text: String,
+    attachments: Vec<crate::models::FileAttachment>,
+) -> Result<(), String> {
+    interject_send(ClientMsg::InterjectAppend {
+        session_id,
+        text,
+        attachments,
+    })
+    .await
+}
+
 /// 查询某 session 的待送达插话全文、条目数与附件（控制台气泡，spec gui-agent-console C3）：
 /// 一问一答。daemon 未运行时**不拉起**（无 daemon 即无待送达），连不上 / 超时 → 空状态。
 pub async fn interject_peek(
@@ -1595,9 +1662,15 @@ pub async fn interject_peek(
 ) -> (String, usize, Vec<crate::models::FileAttachment>) {
     let query = async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
-        ipc::write_msg(&mut writer, &ClientMsg::InterjectQuery { session_id })
-            .await
-            .ok()?;
+        ipc::write_msg(
+            &mut writer,
+            &ClientMsg::InterjectQuery {
+                session_id,
+                editable: false,
+            },
+        )
+        .await
+        .ok()?;
         loop {
             match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
                 Ok(Some(ServerMsg::InterjectState {
@@ -2413,6 +2486,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_stop_gate_can_skip_the_card() {
+        assert_eq!(
+            gate_frames(
+                vec![InterjectAction::Hold, InterjectAction::Skip],
+                true,
+                Duration::from_millis(300)
+            )
+            .await,
+            StopGate::Skip
+        );
+    }
+
+    #[tokio::test]
     async fn a_stop_gate_without_a_usable_answer_is_unanswered() {
         let wait = Duration::from_millis(50);
         // An older daemon sends nothing at all.
@@ -2456,7 +2542,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_frame_message_denies() {
+    async fn first_frame_delivers_legacy_text_and_files() {
         let attachment = crate::models::FileAttachment {
             path: "/tmp/screenshot.png".into(),
             name: "screenshot.png".into(),
@@ -2477,7 +2563,7 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+            InterjectPollOutcome::Message(vec![crate::models::Interjection {
                 message: "改用方案 B".into(),
                 attachments: vec![attachment],
                 ..Default::default()
@@ -2486,7 +2572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interject_hook_prefers_the_structured_entries_after_hold() {
+    async fn interject_hook_prefers_structured_entries() {
         let entry = crate::models::Interjection {
             in_reply_to: Some("the Agent's note".into()),
             annotations: vec![crate::annotations::UserAnnotation {
@@ -2496,91 +2582,22 @@ mod tests {
             ..Default::default()
         };
         let outcome = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Message,
-                    text: "legacy fallback".into(),
-                    attachments: Vec::new(),
-                    interjections: vec![entry.clone()],
-                },
-            ],
-            true,
-            Duration::from_millis(300),
-        )
-        .await;
-        assert_eq!(outcome, InterjectPollOutcome::Deny(vec![entry]));
-    }
-
-    #[tokio::test]
-    async fn hold_then_message_denies() {
-        let out = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Message,
-                    text: "停一下".into(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            ],
-            true,
-            Duration::from_millis(300),
-        )
-        .await;
-        assert_eq!(
-            out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
-                message: "停一下".into(),
+            vec![ServerMsg::InterjectDecision {
+                control: None,
+                action: InterjectAction::Message,
+                text: "legacy fallback".into(),
                 attachments: Vec::new(),
-                ..Default::default()
-            }])
-        );
-    }
-
-    #[tokio::test]
-    async fn hold_then_release_allows() {
-        let out = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Release,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            ],
+                interjections: vec![entry.clone()],
+            }],
             true,
             Duration::from_millis(300),
         )
         .await;
-        assert_eq!(out, InterjectPollOutcome::Allow);
+        assert_eq!(outcome, InterjectPollOutcome::Message(vec![entry]));
     }
 
     #[tokio::test]
-    async fn hold_then_eof_allows() {
-        // daemon 在 Hold 后退出（drain）：EOF → 放行。
+    async fn a_legacy_hold_never_waits_for_another_frame() {
         let out = run_frames(
             vec![ServerMsg::InterjectDecision {
                 control: None,
@@ -2622,16 +2639,6 @@ mod tests {
                 },
                 ServerMsg::InterjectDecision {
                     control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::Warn {
-                    text: "noise2".into(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
                     action: InterjectAction::Message,
                     text: "msg".into(),
                     attachments: Vec::new(),
@@ -2644,7 +2651,7 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+            InterjectPollOutcome::Message(vec![crate::models::Interjection {
                 message: "msg".into(),
                 attachments: Vec::new(),
                 ..Default::default()

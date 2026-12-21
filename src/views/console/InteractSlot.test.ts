@@ -38,17 +38,32 @@ afterEach(() => {
 });
 
 describe("local working-session interjects", () => {
-  function composer() {
+  function composer(session = record) {
     const localSend = vi.fn(async () => {});
     const wrapper = mount(InteractSlot, {
       props: {
-        record, localSend, submitBareEnter: true, pendingText: "",
+        record: session, localSend, submitBareEnter: true, pendingText: "",
         pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false,
       },
       global: { plugins: [i18n] },
     });
     return { wrapper, localSend, input: wrapper.get("textarea"), send: wrapper.get(".send") };
   }
+
+  it("offers the working Grok composer locally and honors remote capabilities", async () => {
+    const grok = { ...record, kind: "grok" } as const;
+    const { wrapper, input, send, localSend } = composer(grok);
+    await input.setValue("check logs");
+    await send.trigger("click");
+    await flushPromises();
+    expect(localSend).toHaveBeenCalledWith("check logs", [], []);
+    const remote = { ...grok, hostId: "mac-a" };
+    await wrapper.setProps({ record: remote, hostOnline: true });
+    expect(wrapper.find("textarea").exists()).toBe(true);
+    await wrapper.setProps({ record: { ...remote, canInterject: { ok: false } } });
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    wrapper.unmount();
+  });
 
   it("locks the draft during the write and keeps the text, file and pasted image for retry on failure", async () => {
     const { wrapper, localSend, input, send } = composer();

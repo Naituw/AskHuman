@@ -413,32 +413,67 @@ pub fn interject_deny_reason(entries: &[Interjection]) -> String {
     )
 }
 
-/// The same interjection for a host that injects it as a user message instead of blocking a tool
-/// call (Antigravity's `PreInvocation`): nothing was blocked, so the sentence about it is gone.
-pub fn interject_injection(entries: &[Interjection]) -> String {
+pub fn format_agent_sender_header(
+    kind: AgentKind,
+    session_id: &str,
+    title: Option<&str>,
+) -> String {
+    let short: String = session_id.chars().take(8).collect();
+    let title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!(" ({t})"))
+        .unwrap_or_default();
+    format!("[Message from Agent {}:{short}{title}]", kind.as_str())
+}
+
+pub fn interject_lossless_context(entries: &[Interjection]) -> String {
     interject_text("\n", entries)
 }
 
-/// A message the user sent from the phone, IM or console to an Antigravity conversation that is
-/// idle, delivered through `agentapi send-message`. Antigravity hands it to the model as a system
-/// message "not actually sent by the user" from `sender=system`, so the text itself says whose it
-/// is. Measured: without this the model still answers, but it has no way to tell the user's own
-/// instruction from a notice.
-pub fn antigravity_idle_message(message: &str) -> String {
-    format!(
-        r#"[USER MESSAGE] The user sent you the message below. It is the user's own instruction, not a system notice.
+pub fn stop_interjection_prompt(kind: AgentKind, entries: &[Interjection]) -> String {
+    let prompt = format!(
+        "Continue this turn to address the following messages.\n\n{}",
+        interject_lossless_context(entries)
+    );
+    hook_context_limit(kind, prompt)
+}
 
-<user_message>
-{message}
-</user_message>
+pub(crate) fn hook_context_limit(kind: AgentKind, mut context: String) -> String {
+    if kind == AgentKind::Grok {
+        if let Some((end, _)) = context.char_indices().nth(10_000) {
+            context.truncate(end);
+        }
+    }
+    context
+}
 
-If anything is unclear, ask the user as instructed."#
-    )
+/// The same interjection for a host that injects it as a user message instead of blocking a tool
+/// call (Antigravity's `PreInvocation`): nothing was blocked, so the sentence about it is gone.
+pub fn interject_injection(entries: &[Interjection]) -> String {
+    interject_lossless_context(entries)
 }
 
 /// The shared body of both interjection texts: `delivery_note` goes between the first sentence
 /// and the message, and ends with the blank line before it.
 fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
+    if entries.iter().any(|entry| entry.non_human) {
+        return entries
+            .iter()
+            .map(|entry| {
+                if !entry.non_human {
+                    return interject_text(delivery_note, std::slice::from_ref(entry));
+                }
+                let mut text = entry.message.clone();
+                if !entry.attachments.is_empty() {
+                    text.push('\n');
+                    text.push_str(&interjection_attachments(&entry.attachments));
+                }
+                text
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
     let mut prompt = format!(
         "[USER INTERJECTION] The user sent you the message below while you were working.\n{delivery_note}"
     );
@@ -704,17 +739,6 @@ mod tests {
         assert!(p.contains("the tool is not forbidden"));
         assert!(p.contains("ask the user as instructed"));
         // 不点名具体提问工具（用户定案）。
-        assert!(!p.contains("AskHuman"));
-    }
-
-    #[test]
-    fn an_idle_antigravity_message_says_it_is_the_users() {
-        let p = antigravity_idle_message("run the tests again");
-        assert!(p.starts_with("[USER MESSAGE]"));
-        assert!(p.contains("<user_message>\nrun the tests again\n</user_message>"));
-        assert!(p.contains("not a system notice"));
-        assert!(p.contains("ask the user as instructed"));
-        // Like the interjection texts, it never names the asking tool.
         assert!(!p.contains("AskHuman"));
     }
 

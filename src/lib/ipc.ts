@@ -738,11 +738,11 @@ export const focusAgentTerminal = (
 export const agentForceIdle = (sessionId: string) =>
   invoke<void>("agent_force_idle", { sessionId });
 
-/** 插话窗口初始化：登记 composer 打开 + 取待送达预填全文。 */
+/** Load window settings and the editable queue snapshot. */
 export const interjectInit = (sessionId: string) =>
   invoke<InterjectInit>("interject_init", { sessionId });
 
-/** 提交插话（整体覆盖待送达队列；空文本＝清空），随后后端关连接、关窗口。 */
+/** Submit the draft or clear the queue with an empty draft. */
 export const interjectSubmit = (
   sessionId: string,
   text: string,
@@ -750,7 +750,7 @@ export const interjectSubmit = (
   pastedImages: ImageAttachment[] = [],
 ) => invoke<void>("interject_submit", { sessionId, text, filePaths, pastedImages });
 
-/** 取消插话（队列不动），后端关连接、关窗口。 */
+/** Close the window without changing the queue. */
 export const interjectCancel = (sessionId: string) =>
   invoke<void>("interject_cancel", { sessionId });
 

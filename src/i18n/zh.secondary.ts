@@ -1619,7 +1619,6 @@ export default {
     pendingCount: "待送达 {n} 条",
     pendingAttachments: "{n} 个附件",
     revoke: "撤回",
-    grokHint: "Grok 不支持发送消息",
     idleHint: "消息通道当前不可用，请在 Agent 中打开原会话继续。",
     endedHint: "消息通道当前不可用，请在 Agent 中打开原会话继续。",
     elapsed: "累计工作 {t}",
@@ -2064,7 +2063,7 @@ export default {
   },
   interject: {
     title: "给 Agent 发消息",
-    hint: "消息将在该 Agent 下一次工具调用时送达；本窗口打开期间 Agent 会暂停等待。",
+    hint: "有可用的原生通道或终端时，消息会立即发送。否则，消息将排队等待下一次 Hook 触发时送达。",
     placeholder: "输入要发给该 Agent 的消息…",
     overwriteNote: "已预填 {n} 条待送达消息，提交将整体覆盖",
     addAttachment: "添加附件",

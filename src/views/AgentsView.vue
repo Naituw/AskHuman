@@ -1031,7 +1031,12 @@ async function onRemoteSend(
 
 // A switch can change both the key and the pending flag in the same snapshot.
 watch(
-  [() => sel.value && recordSelectionKey(sel.value), () => !!sel.value?.pendingInterject, selHostOnline],
+  [
+    () => sel.value && recordSelectionKey(sel.value),
+    () => !!sel.value?.pendingInterject,
+    selHostOnline,
+    () => sel.value?.pendingInterjectCount,
+  ],
   ([key, , online], [previous]) => {
     if (key !== previous || !online) {
       pendingText.value = "";
