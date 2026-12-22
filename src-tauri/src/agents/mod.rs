@@ -15,6 +15,7 @@
 
 pub mod activity;
 pub mod antigravity_hook;
+pub(crate) mod antigravity_presence;
 pub mod antigravity_workspaces;
 pub mod codex_cli;
 pub mod codex_heartbeat;

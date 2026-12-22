@@ -261,20 +261,38 @@ impl ControlStore {
     /// Continue the same operation only after a transport proved it did not submit.
     pub(crate) fn fallback(&self, id: &str, transport: Transport, status: &str) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        let (kind, session_id) = {
+            let operation = inner
+                .operations
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("unknown operation"))?;
+            anyhow::ensure!(
+                operation.status == "rejected"
+                    && operation.reason.as_deref() != Some("terminalLeftover"),
+                "transport did not reject"
+            );
+            (operation.kind, operation.session_id.clone())
+        };
+        if inner.operations.values().any(|other| {
+            other.id != id
+                && other.kind == kind
+                && other.session_id == session_id
+                && other.pending()
+        }) {
+            bail!("another message is waiting to start");
+        }
         let operation = inner
             .operations
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown operation"))?;
-        anyhow::ensure!(
-            operation.status == "rejected"
-                && operation.reason.as_deref() != Some("terminalLeftover"),
-            "transport did not reject"
-        );
-        operation.transport = Some(transport);
-        operation.status = status.into();
-        operation.reason = None;
-        operation.turn_id = None;
-        self.persist(operation)
+        let mut next = operation.clone();
+        next.transport = Some(transport);
+        next.status = status.into();
+        next.reason = None;
+        next.turn_id = None;
+        self.persist(&next)?;
+        *operation = next;
+        Ok(())
     }
 
     /// A native acknowledgement for the existing turn never manufactures a TurnStart.
@@ -366,22 +384,31 @@ impl ControlStore {
     /// to start. `false` when it is not queued any more (a turn that started on its own cancelled
     /// it, see [`ControlStore::cancel_unsubmitted`]): such a message must not be sent.
     pub fn dispatch(&self, id: &str, turn_id: &str) -> bool {
+        self.dispatch_optional(id, Some(turn_id)).unwrap_or(false)
+    }
+
+    /// Transitions a still-`queued` operation to `dispatched`. Returns `Ok(false)` when another
+    /// event already moved it out of `queued`, and `Err` (retiring the in-memory reservation to
+    /// `unknown` so the session cannot wedge on a permanently pending `queued` receipt) if
+    /// persisting the transition fails.
+    pub fn dispatch_optional(&self, id: &str, turn_id: Option<&str>) -> Result<bool> {
         let mut inner = self.inner.lock().unwrap();
         let Some(operation) = inner.operations.get_mut(id) else {
-            return false;
+            return Ok(false);
         };
         if operation.status != "queued" {
-            return false;
+            return Ok(false);
         }
         operation.status = "dispatched".into();
-        operation.turn_id = Some(turn_id.into());
-        if self.persist(operation).is_err() {
-            operation.status = "queued".into();
+        operation.turn_id = turn_id.map(str::to_owned);
+        if let Err(err) = self.persist(operation) {
+            operation.status = "unknown".into();
             operation.turn_id = None;
-            return false;
+            self.changed.notify_waiters();
+            return Err(err);
         }
         self.changed.notify_waiters();
-        true
+        Ok(true)
     }
 
     pub fn reject(&self, id: &str, reason: &str) -> Result<()> {
@@ -398,6 +425,25 @@ impl ControlStore {
         self.persist(operation)?;
         self.changed.notify_waiters();
         Ok(())
+    }
+
+    /// Rejects `id` only while it is still `queued` (never overwriting a `dispatched` or
+    /// `started` operation). Returns `Ok(true)` if the operation transitioned to `rejected`.
+    pub fn reject_if_queued(&self, id: &str, reason: &str) -> Result<bool> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(operation) = inner.operations.get_mut(id) else {
+            return Ok(false);
+        };
+        if operation.status != "queued" {
+            return Ok(false);
+        }
+        let mut next = operation.clone();
+        next.status = "rejected".into();
+        next.reason = Some(reason.into());
+        self.persist(&next)?;
+        *operation = next;
+        self.changed.notify_waiters();
+        Ok(true)
     }
 
     pub fn started(
@@ -953,6 +999,59 @@ mod tests {
         assert!(!store.dispatch(&id, "turn-3"));
         assert_eq!(store.existing(&id).unwrap().unwrap().status, "rejected");
         assert!(!store.dispatch("not-an-operation", "turn"));
+    }
+
+    #[test]
+    fn failed_dispatch_write_releases_the_pending_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("receipts");
+        let store = ControlStore::new(root.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        let op = store.begin(operation(id.clone(), "g")).unwrap();
+        assert!(store.pending(op.kind, &op.session_id));
+        std::fs::rename(&root, dir.path().join("saved")).unwrap();
+        std::fs::write(&root, b"blocked").unwrap();
+
+        assert!(store.dispatch_optional(&id, Some("turn")).is_err());
+        let receipt = store.existing(&id).unwrap().unwrap();
+        assert_eq!(receipt.status, "unknown");
+        assert!(receipt.turn_id.is_none());
+        assert!(!store.pending(op.kind, &op.session_id));
+
+        // A failed fallback write must leave the prior rejected receipt intact (not pending).
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().join("receipts");
+        let store2 = ControlStore::new(root2.clone());
+        let id2 = uuid::Uuid::new_v4().to_string();
+        let op2 = store2.begin(operation(id2.clone(), "g")).unwrap();
+        store2.reject(&id2, "nativeUnavailable").unwrap();
+        std::fs::rename(&root2, dir2.path().join("saved")).unwrap();
+        std::fs::write(&root2, b"blocked").unwrap();
+
+        assert!(store2.fallback(&id2, Transport::Rex, "queued").is_err());
+        let receipt2 = store2.existing(&id2).unwrap().unwrap();
+        assert_eq!(receipt2.status, "rejected");
+        assert_eq!(receipt2.reason.as_deref(), Some("nativeUnavailable"));
+        assert!(!store2.pending(op2.kind, &op2.session_id));
+
+        // Fallback must also refuse to re-arm while a competing operation is already pending.
+        let dir3 = tempfile::tempdir().unwrap();
+        let store3 = ControlStore::new(dir3.path().into());
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        store3.begin(operation(first.clone(), "g")).unwrap();
+        store3.reject(&first, "nativeUnavailable").unwrap();
+        store3.begin(operation(second.clone(), "g")).unwrap();
+        assert!(store3.fallback(&first, Transport::Rex, "queued").is_err());
+        assert_eq!(store3.existing(&first).unwrap().unwrap().status, "rejected");
+
+        // `reject_if_queued` leaves an already-dispatched operation untouched.
+        assert!(store3.dispatch(&second, "turn-1"));
+        assert!(!store3.reject_if_queued(&second, "stateChanged").unwrap());
+        assert_eq!(
+            store3.existing(&second).unwrap().unwrap().status,
+            "dispatched"
+        );
     }
 
     #[test]

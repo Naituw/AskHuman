@@ -1,5 +1,6 @@
 //! Antigravity local LanguageServerService Connect-RPC client (SendUserCascadeMessage).
 
+use crate::agents::antigravity_presence::{self, Ownership};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -7,7 +8,6 @@ use std::{fs, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SurfaceHint {
-    Any,
     Cli,
     App,
 }
@@ -28,6 +28,7 @@ pub(crate) struct LsSendRequest<'a> {
     pub text: &'a str,
     pub strategy: DeliveryStrategy,
     pub surface: SurfaceHint,
+    pub owner_pid: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +41,8 @@ struct Discovery {
 }
 
 struct Endpoint {
+    is_shared: bool,
+    pid: u32,
     port: u16,
     token: String,
 }
@@ -47,73 +50,132 @@ struct Endpoint {
 fn discover_endpoints_in(
     root: &Path,
     surface: SurfaceHint,
+    session_id: &str,
+    owner_pid: Option<u32>,
     alive: impl Fn(u32) -> bool,
+    inspect_presence: impl Fn(u32, &str) -> Ownership,
+    holds_db: impl Fn(u32, &str) -> bool,
 ) -> Vec<Endpoint> {
-    let cli = ("antigravity-cli/daemon", "cli_");
-    let app = ("antigravity/daemon", "hub_");
-    let order = match surface {
-        SurfaceHint::App => [app, cli],
-        SurfaceHint::Cli | SurfaceHint::Any => [cli, app],
+    let (dir, prefix, owner) = match surface {
+        SurfaceHint::App => ("antigravity/daemon", "hub_", None),
+        SurfaceHint::Cli => {
+            let Some(owner) = owner_pid.filter(|&pid| alive(pid)) else {
+                return Vec::new();
+            };
+            ("antigravity-cli/daemon", "cli_", Some(owner))
+        }
+    };
+    let Ok(entries) = fs::read_dir(root.join(dir)) else {
+        return Vec::new();
     };
     let mut endpoints = Vec::new();
-    for (dir, prefix) in order {
-        let Ok(entries) = fs::read_dir(root.join(dir)) else {
+    let mut shared = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_shared = surface == SurfaceHint::Cli && name == "cli-server.json";
+        if !(is_shared || name.starts_with(prefix) && name.ends_with(".json")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(entry.path()) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !(name.starts_with(prefix) && name.ends_with(".json")
-                || prefix == "cli_" && name == "cli-server.json")
-            {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o077 != 0 {
-                    continue;
-                }
-            }
-            let Ok(bytes) = fs::read(entry.path()) else {
-                continue;
-            };
-            let Ok(record) = serde_json::from_slice::<Discovery>(&bytes) else {
-                continue;
-            };
-            let Some(port) = record
-                .http_port
-                .filter(|p| *p != 0)
-                .or(record.port)
-                .filter(|p| *p != 0)
-            else {
-                continue;
-            };
-            if record.pid > 0 && !record.csrf_token.trim().is_empty() && alive(record.pid as u32) {
-                endpoints.push(Endpoint {
-                    port,
-                    token: record.csrf_token,
-                });
-            }
+        let Ok(record) = serde_json::from_slice::<Discovery>(&bytes) else {
+            continue;
+        };
+        let Some(port) = record
+            .http_port
+            .filter(|p| *p != 0)
+            .or(record.port)
+            .filter(|p| *p != 0)
+        else {
+            continue;
+        };
+        if record.pid <= 0 || record.csrf_token.trim().is_empty() || !alive(record.pid as u32) {
+            continue;
+        }
+        let endpoint = Endpoint {
+            is_shared,
+            pid: record.pid as u32,
+            port,
+            token: record.csrf_token,
+        };
+        if is_shared {
+            shared = Some(endpoint);
+        } else if owner.is_none_or(|pid| pid == endpoint.pid) {
+            endpoints.push(endpoint);
+        }
+    }
+    let Some(owner) = owner else { return endpoints };
+    if endpoints.is_empty() {
+        endpoints.extend(shared);
+    }
+    // All embedded candidates belong to the same PID.
+    if let Some(endpoint) = endpoints.first() {
+        if !cli_endpoint_allowed(owner, endpoint, session_id, &inspect_presence, &holds_db) {
+            return Vec::new();
         }
     }
     endpoints
 }
 
-fn discover(surface: SurfaceHint) -> Vec<Endpoint> {
+fn cli_endpoint_allowed(
+    owner: u32,
+    endpoint: &Endpoint,
+    session_id: &str,
+    inspect_presence: &impl Fn(u32, &str) -> Ownership,
+    holds_db: &impl Fn(u32, &str) -> bool,
+) -> bool {
+    if !endpoint.is_shared {
+        return endpoint.pid == owner
+            && matches!(
+                inspect_presence(owner, session_id),
+                Ownership::OwnedByPid | Ownership::Unknown
+            );
+    }
+    if owner != endpoint.pid && holds_db(owner, session_id) {
+        return false;
+    }
+    match inspect_presence(owner, session_id) {
+        Ownership::OwnedByPid | Ownership::Unknown => true,
+        Ownership::OwnedBySharedServer(pid) => pid == endpoint.pid,
+        Ownership::PidOwnsOther { .. } => false,
+        Ownership::LockedByOther => {
+            inspect_presence(endpoint.pid, session_id) == Ownership::OwnedByPid
+        }
+    }
+}
+
+fn discover(surface: SurfaceHint, session_id: &str, owner_pid: Option<u32>) -> Vec<Endpoint> {
+    let root = crate::paths::integration_home().join(".gemini");
     discover_endpoints_in(
-        &crate::paths::integration_home().join(".gemini"),
+        &root,
         surface,
+        session_id,
+        owner_pid,
         crate::agents::detect::pid_alive,
+        |pid, sid| antigravity_presence::inspect_in(&root, pid, sid),
+        |pid, sid| antigravity_presence::pid_holds_conversation_db_in(&root, pid, sid),
     )
 }
 
-pub(crate) fn has_live_discovery(surface: SurfaceHint) -> bool {
-    !discover(surface).is_empty()
+pub(crate) fn has_live_discovery(
+    surface: SurfaceHint,
+    session_id: &str,
+    owner_pid: Option<u32>,
+) -> bool {
+    !discover(surface, session_id, owner_pid).is_empty()
 }
 
 impl Endpoint {
@@ -149,16 +211,18 @@ impl Endpoint {
             .or_else(|| body.get("conversationMetadata"))
             .unwrap_or(&body)
             .as_object()?;
-        if metadata.contains_key("error")
-            || metadata
+        if body.get("error").is_some()
+            || metadata.contains_key("error")
+            || body
                 .get("conversationId")
+                .or_else(|| metadata.get("conversationId"))
                 .is_some_and(|id| id != session)
         {
             return None;
         }
         Some(
-            metadata
-                .get("numSteps")
+            body.get("numSteps")
+                .or_else(|| metadata.get("numSteps"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         )
@@ -205,10 +269,37 @@ impl Endpoint {
 }
 
 pub(crate) async fn send(req: LsSendRequest<'_>) -> LsSendOutcome {
-    send_to(discover(req.surface), req).await
+    let sid = req.session_id;
+    let owner = req.owner_pid;
+    let endpoints = discover(req.surface, sid, owner);
+    match req.surface {
+        SurfaceHint::App => send_to(endpoints, req, |_| true).await,
+        SurfaceHint::Cli => {
+            let root = crate::paths::integration_home().join(".gemini");
+            send_to(endpoints, req, |endpoint| {
+                owner.is_some_and(|pid| {
+                    crate::agents::detect::pid_alive(pid)
+                        && cli_endpoint_allowed(
+                            pid,
+                            endpoint,
+                            sid,
+                            &|pid, sid| antigravity_presence::inspect_in(&root, pid, sid),
+                            &|pid, sid| {
+                                antigravity_presence::pid_holds_conversation_db_in(&root, pid, sid)
+                            },
+                        )
+                })
+            })
+            .await
+        }
+    }
 }
 
-async fn send_to(endpoints: Vec<Endpoint>, req: LsSendRequest<'_>) -> LsSendOutcome {
+async fn send_to(
+    endpoints: Vec<Endpoint>,
+    req: LsSendRequest<'_>,
+    confirm_owner: impl Fn(&Endpoint) -> bool,
+) -> LsSendOutcome {
     use LsSendOutcome::*;
     const UNAVAILABLE: LsSendOutcome = NotSent("nativeUnavailable");
     // The discovery token must never reach a proxy or redirect target.
@@ -231,6 +322,9 @@ async fn send_to(endpoints: Vec<Endpoint>, req: LsSendRequest<'_>) -> LsSendOutc
             "deliveryStrategy": req.strategy,
             "clientMessageId": req.operation_id,
         });
+        if !confirm_owner(&endpoint) {
+            return UNAVAILABLE;
+        }
         // Only a definite refusal permits fallback. Never try another owner after admission.
         let response = match endpoint
             .post(&client, "SendUserCascadeMessage", body)
@@ -270,22 +364,22 @@ mod tests {
         sync::mpsc,
     };
 
+    fn write(dir: &Path, name: &str, body: Value) {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        fs::write(&path, body.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     #[test]
-    fn discovery_filters_records_and_orders_surfaces() {
+    fn discovery_filters_records_and_isolates_surfaces() {
         let root = tempfile::tempdir().unwrap();
         let cli = root.path().join("antigravity-cli/daemon");
         let app = root.path().join("antigravity/daemon");
-        fs::create_dir_all(&cli).unwrap();
-        fs::create_dir_all(&app).unwrap();
-        let write = |dir: &Path, name: &str, body: Value| {
-            let path = dir.join(name);
-            fs::write(&path, body.to_string()).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-            }
-        };
         write(
             &cli,
             "cli_a.json",
@@ -311,22 +405,138 @@ mod tests {
         ] {
             write(&cli, name, json!({"pid":pid,"port":port,"csrfToken":token}));
         }
-        for hint in [SurfaceHint::Any, SurfaceHint::Cli, SurfaceHint::App] {
-            let mut ports: Vec<_> = discover_endpoints_in(root.path(), hint, |pid| pid == 1)
-                .into_iter()
-                .map(|e| e.port)
-                .collect();
-            assert_eq!(
-                ports.remove(if matches!(hint, SurfaceHint::App) {
-                    0
-                } else {
-                    2
-                }),
-                1003
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write(
+                &cli,
+                "cli_public.json",
+                json!({"pid":1,"port":1008,"csrfToken":"x"}),
             );
-            ports.sort();
-            assert_eq!(ports, [1001, 1002]);
+            fs::set_permissions(
+                cli.join("cli_public.json"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
         }
+        for (hint, expected) in [(SurfaceHint::Cli, 1001), (SurfaceHint::App, 1003)] {
+            let ports: Vec<_> = discover_endpoints_in(
+                root.path(),
+                hint,
+                "session",
+                Some(1),
+                |pid| pid == 1,
+                |_, _| Ownership::Unknown,
+                |_, _| false,
+            )
+            .into_iter()
+            .map(|e| e.port)
+            .collect();
+            assert_eq!(ports, [expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_probes_only_the_live_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("antigravity-cli/daemon");
+        let (other, skipped) = server(200, 200, Some(json!([echo()]))).await;
+        let (owner, calls) = server(200, 200, Some(json!([echo()]))).await;
+        for (pid, port) in [(100, other.port), (200, owner.port)] {
+            write(
+                &cli,
+                &format!("cli_{pid}.json"),
+                json!({"pid":pid,"port":port,"csrfToken":"a"}),
+            );
+        }
+        for owner_pid in [None, Some(300), Some(400), Some(200)] {
+            let req = LsSendRequest {
+                surface: SurfaceHint::Cli,
+                owner_pid,
+                ..request(DeliveryStrategy::WhenIdle)
+            };
+            let endpoints = discover_endpoints_in(
+                root.path(),
+                req.surface,
+                req.session_id,
+                req.owner_pid,
+                |pid| pid != 400,
+                |_, _| Ownership::Unknown,
+                |_, _| false,
+            );
+            let outcome = send_to(endpoints, req, |_| true).await;
+            if owner_pid == Some(200) {
+                assert_eq!(outcome, LsSendOutcome::Delivered);
+                assert_eq!(calls.len(), 3);
+            } else {
+                assert_eq!(outcome, LsSendOutcome::NotSent("nativeUnavailable"));
+                assert!(calls.is_empty());
+            }
+            assert!(skipped.is_empty());
+        }
+    }
+
+    #[test]
+    fn cli_shared_server_requires_an_attached_owner_and_compatible_presence() {
+        use Ownership::*;
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("antigravity-cli/daemon");
+        write(
+            &cli,
+            "cli-server.json",
+            json!({"pid":300,"port":1003,"csrfToken":"shared"}),
+        );
+        write(
+            &cli,
+            "cli_other.json",
+            json!({"pid":100,"port":1001,"csrfToken":"other"}),
+        );
+        let discover = |presence: Ownership, server_presence: Ownership, holds: bool| {
+            discover_endpoints_in(
+                root.path(),
+                SurfaceHint::Cli,
+                "session",
+                Some(200),
+                |_| true,
+                |pid, sid| {
+                    assert_eq!(sid, "session");
+                    match pid {
+                        200 => presence.clone(),
+                        300 => server_presence.clone(),
+                        _ => unreachable!(),
+                    }
+                },
+                |pid, sid| {
+                    assert_eq!((pid, sid), (200, "session"));
+                    holds
+                },
+            )
+            .into_iter()
+            .map(|e| e.pid)
+            .collect::<Vec<_>>()
+        };
+        let other = PidOwnsOther {
+            others: vec!["other".into()],
+            session_locked_elsewhere: false,
+        };
+        assert_eq!(discover(OwnedBySharedServer(300), Unknown, false), [300]);
+        assert!(discover(OwnedBySharedServer(999), Unknown, false).is_empty());
+        assert_eq!(discover(Unknown, Unknown, false), [300]);
+        assert_eq!(discover(OwnedByPid, Unknown, false), [300]);
+        assert!(discover(Unknown, Unknown, true).is_empty());
+        assert!(discover(other.clone(), OwnedByPid, false).is_empty());
+        assert!(discover(LockedByOther, Unknown, false).is_empty());
+        assert_eq!(discover(LockedByOther, OwnedByPid, false), [300]);
+
+        write(
+            &cli,
+            "cli_owner.json",
+            json!({"pid":200,"port":1002,"csrfToken":"owner"}),
+        );
+        assert!(discover(OwnedBySharedServer(300), Unknown, false).is_empty());
+        assert_eq!(discover(OwnedByPid, Unknown, true), [200]);
+        assert!(discover(other, OwnedByPid, false).is_empty());
+        assert!(discover(LockedByOther, OwnedByPid, false).is_empty());
     }
 
     struct Call {
@@ -340,6 +550,15 @@ mod tests {
         probe: u16,
         send: u16,
         steps: Option<Value>,
+    ) -> (Endpoint, mpsc::UnboundedReceiver<Call>) {
+        server_with_metadata(probe, send, steps, json!({"numSteps":42})).await
+    }
+
+    async fn server_with_metadata(
+        probe: u16,
+        send: u16,
+        steps: Option<Value>,
+        metadata: Value,
     ) -> (Endpoint, mpsc::UnboundedReceiver<Call>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -373,7 +592,7 @@ mod tests {
                 let mut bytes = vec![0; size];
                 stream.read_exact(&mut bytes).await.unwrap();
                 let (status, body) = match method.as_str() {
-                    "GetConversationMetadata" => (probe, json!({"numSteps":42})),
+                    "GetConversationMetadata" => (probe, metadata.clone()),
                     "SendUserCascadeMessage" => (send, json!({})),
                     "GetCascadeTrajectorySteps" => (200, json!({"steps":steps})),
                     _ => panic!("unexpected method {method}"),
@@ -398,6 +617,8 @@ mod tests {
         });
         (
             Endpoint {
+                is_shared: false,
+                pid: 1,
                 port,
                 token: "test-token".into(),
             },
@@ -411,12 +632,31 @@ mod tests {
             operation_id: "op",
             text: "hello",
             strategy,
-            surface: SurfaceHint::Any,
+            surface: SurfaceHint::App,
+            owner_pid: None,
         }
     }
 
     fn echo() -> Value {
         json!({"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"source":"CORTEX_STEP_SOURCE_USER_EXPLICIT"},"userInput":{"clientMessageId":"op"}})
+    }
+
+    #[tokio::test]
+    async fn cli_session_switch_during_probe_prevents_submission() {
+        let (endpoint, mut calls) = server(200, 200, Some(json!([echo()]))).await;
+        let req = LsSendRequest {
+            surface: SurfaceHint::Cli,
+            owner_pid: Some(endpoint.pid),
+            ..request(DeliveryStrategy::WhenIdle)
+        };
+        let result = send_to(vec![endpoint], req, |_| {
+            assert_eq!(calls.len(), 1);
+            false
+        })
+        .await;
+        assert_eq!(result, LsSendOutcome::NotSent("nativeUnavailable"));
+        assert_eq!(calls.try_recv().unwrap().method, "GetConversationMetadata");
+        assert!(calls.is_empty());
     }
 
     #[tokio::test]
@@ -426,7 +666,8 @@ mod tests {
         assert_eq!(
             send_to(
                 vec![wrong, owner],
-                request(DeliveryStrategy::NextInvocation)
+                request(DeliveryStrategy::NextInvocation),
+                |_| true
             )
             .await,
             LsSendOutcome::Delivered
@@ -455,7 +696,7 @@ mod tests {
     async fn idle_payload_and_connect_headers() {
         let (owner, mut calls) = server(200, 200, Some(json!([echo()]))).await;
         assert_eq!(
-            send_to(vec![owner], request(DeliveryStrategy::WhenIdle)).await,
+            send_to(vec![owner], request(DeliveryStrategy::WhenIdle), |_| true).await,
             LsSendOutcome::Delivered
         );
         let probe = calls.try_recv().unwrap();
@@ -487,7 +728,12 @@ mod tests {
         wrong_type["type"] = json!("other");
         let (owner, calls) = server(200, 200, Some(json!([other, sdk, wrong_type]))).await;
         assert_eq!(
-            send_to(vec![owner], request(DeliveryStrategy::NextInvocation)).await,
+            send_to(
+                vec![owner],
+                request(DeliveryStrategy::NextInvocation),
+                |_| true
+            )
+            .await,
             LsSendOutcome::Accepted
         );
         assert!(calls.len() > 2);
@@ -497,7 +743,10 @@ mod tests {
     async fn no_owner_never_sends() {
         let (endpoint, mut calls) = server(404, 200, Some(json!([]))).await;
         assert_eq!(
-            send_to(vec![endpoint], request(DeliveryStrategy::WhenIdle)).await,
+            send_to(vec![endpoint], request(DeliveryStrategy::WhenIdle), |_| {
+                true
+            })
+            .await,
             LsSendOutcome::NotSent("nativeUnavailable")
         );
         assert_eq!(calls.try_recv().unwrap().method, "GetConversationMetadata");
@@ -509,7 +758,7 @@ mod tests {
         for status in [400, 401, 403, 404] {
             let (owner, calls) = server(200, status, Some(json!([]))).await;
             assert_eq!(
-                send_to(vec![owner], request(DeliveryStrategy::WhenIdle)).await,
+                send_to(vec![owner], request(DeliveryStrategy::WhenIdle), |_| true).await,
                 LsSendOutcome::NotSent("nativeUnavailable")
             );
             assert_eq!(calls.len(), 2);
@@ -524,13 +773,59 @@ mod tests {
             assert_eq!(
                 send_to(
                     vec![owner, other],
-                    request(DeliveryStrategy::NextInvocation)
+                    request(DeliveryStrategy::NextInvocation),
+                    |_| true
                 )
                 .await,
                 LsSendOutcome::Unknown
             );
             assert_eq!(calls.len(), 2);
             assert!(skipped.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_uses_top_level_num_steps_from_agy_wire_format() {
+        let (endpoint, mut calls) = server_with_metadata(
+            200,
+            200,
+            Some(json!([echo()])),
+            json!({
+                "metadata": {"rootConversationId": "session"},
+                "numSteps": 91,
+                "trajectoryId": "traj-1"
+            }),
+        )
+        .await;
+        assert_eq!(
+            send_to(
+                vec![endpoint],
+                request(DeliveryStrategy::NextInvocation),
+                |_| true
+            )
+            .await,
+            LsSendOutcome::Delivered
+        );
+        calls.try_recv().unwrap();
+        calls.try_recv().unwrap();
+        let check = calls.try_recv().unwrap();
+        assert_eq!(check.method, "GetCascadeTrajectorySteps");
+        assert_eq!(check.body["stepOffset"], 91);
+    }
+
+    #[tokio::test]
+    async fn probe_checks_both_envelopes_and_prefers_top_level_steps() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        for (body, expected) in [
+            (json!({"metadata":{"numSteps":17}}), Some(17)),
+            (json!({"numSteps":23,"metadata":{"numSteps":17}}), Some(23)),
+            (json!({"error":"missing","metadata":{}}), None),
+            (json!({"metadata":{"error":"missing"}}), None),
+            (json!({"conversationId":"other","metadata":{}}), None),
+            (json!({"metadata":{"conversationId":"other"}}), None),
+        ] {
+            let (endpoint, _calls) = server_with_metadata(200, 200, Some(json!([])), body).await;
+            assert_eq!(endpoint.probe(&client, "session").await, expected);
         }
     }
 }

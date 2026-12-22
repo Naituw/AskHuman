@@ -12,13 +12,18 @@
 //! 条路径**。打断 / 关窗（Codex 无对应 hook，同 Claude）靠 `working_backstop_sweep` 超时兜底降级。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(not(test))]
+use super::antigravity_presence::inspect as inspect_presence;
+use super::antigravity_presence::Ownership;
 use super::detect::pid_alive;
+#[cfg(not(test))]
+use super::detect::pid_alive as presence_pid_alive;
 use super::result::{Observation, TurnResult};
 use super::title::clean_title;
 #[cfg(test)]
@@ -209,6 +214,16 @@ pub struct AgentRegistry {
     pid_cache: Mutex<std::collections::HashMap<(String, u32), Option<u32>>>,
 }
 
+#[cfg(test)]
+fn inspect_presence(_: u32, _: &str) -> Ownership {
+    Ownership::Unknown
+}
+
+#[cfg(test)]
+fn presence_pid_alive(_: u32) -> bool {
+    false
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -278,6 +293,35 @@ fn clear_process_terminal(rec: &mut AgentRecord) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PidBinding {
+    Keep(Option<u32>),
+    Strip,
+}
+
+impl PidBinding {
+    fn pid(self) -> Option<u32> {
+        match self {
+            Self::Keep(pid) => pid,
+            Self::Strip => None,
+        }
+    }
+
+    // Activity and tool reports can fill a missing PID, but only lifecycle events
+    // transfer a session from one process to another.
+    fn fill_or_strip(self, record: &mut AgentRecord) -> bool {
+        match self {
+            Self::Keep(Some(pid)) if record.pid.is_none() => record.pid = Some(pid),
+            Self::Strip if record.pid.is_some() => {
+                record.pid = None;
+                clear_process_terminal(record);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// Revives an ended `(kind, session_id)` record into `active`, sanitizing its PID so revival never
 /// re-attaches a process already owned by another session (and, for `upsert_working`, never keeps
 /// a dead process while awaiting async PID resolution).
@@ -286,12 +330,12 @@ fn revive_ended(
     inner: &mut Inner,
     kind: AgentKind,
     session_id: &str,
-    pid: Option<u32>,
+    binding: PidBinding,
     cwd: Option<String>,
     now: u64,
     reason: &str,
     overwrite_cwd: bool,
-    clear_dead_pid: bool,
+    reuse_pid: impl Fn(u32) -> bool,
 ) -> Option<usize> {
     let pos = inner
         .ended
@@ -303,7 +347,7 @@ fn revive_ended(
     r.ended_at = None;
     r.active_since = None;
     let prev_pid = r.pid;
-    if let Some(new_pid) = pid {
+    if let Some(new_pid) = binding.pid() {
         r.pid = Some(new_pid);
     } else if let Some(old_pid) = r.pid {
         // DeepSeek Harness shares one host PID across live sessions; other agents own one PID.
@@ -312,7 +356,7 @@ fn revive_ended(
                 .active
                 .iter()
                 .any(|active| active.pid == Some(old_pid) && active.session_id != session_id);
-        if owned_elsewhere || (clear_dead_pid && !pid_alive(old_pid)) {
+        if matches!(binding, PidBinding::Strip) || owned_elsewhere || !reuse_pid(old_pid) {
             r.pid = None;
         }
     }
@@ -617,11 +661,147 @@ impl AgentRegistry {
         ts: u64,
         observation: Option<&Observation>,
     ) -> AppliedObservation {
+        self.apply_observed_with_presence(
+            kind,
+            event,
+            session_id,
+            pid,
+            cwd,
+            ts,
+            observation,
+            inspect_presence,
+            presence_pid_alive,
+        )
+    }
+
+    // Keep the guard on the common path so the binding cannot change before the update.
+    // Only ambiguous Antigravity bindings need OS inspection, always outside the lock.
+    fn lock_for_event(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+        inspect_presence: impl Fn(u32, &str) -> Ownership,
+        pid_alive: impl Fn(u32) -> bool,
+    ) -> Option<(MutexGuard<'_, Inner>, PidBinding)> {
+        let mut inner = self.inner.lock().unwrap();
+        let keep = PidBinding::Keep(pid);
+        let Some(event_pid) = pid.filter(|_| kind == AgentKind::Antigravity) else {
+            return Some((inner, keep));
+        };
+        let current_pid = |inner: &Inner| {
+            inner
+                .active
+                .iter()
+                .find(|r| r.kind == kind && r.session_id == session_id)
+                .and_then(|r| r.pid)
+        };
+        let others_on_pid = |inner: &Inner| {
+            inner
+                .active
+                .iter()
+                .filter(|r| r.pid == pid && (r.kind != kind || r.session_id != session_id))
+                .map(|r| (r.kind, r.session_id.clone()))
+                .collect::<Vec<_>>()
+        };
+        let short_id = || session_id.chars().take(8).collect::<String>();
+        for _ in 0..4 {
+            let before_self = current_pid(&inner);
+            let before_others = others_on_pid(&inner);
+            if before_self == pid && before_others.is_empty() {
+                return Some((inner, keep));
+            }
+            drop(inner);
+            let ownership = inspect_presence(event_pid, session_id);
+            let previous_alive = matches!(
+                ownership,
+                Ownership::PidOwnsOther {
+                    session_locked_elsewhere: false,
+                    ..
+                } | Ownership::OwnedBySharedServer(_)
+            ) && before_self
+                .filter(|&p| p != event_pid)
+                .is_some_and(&pid_alive);
+
+            inner = self.inner.lock().unwrap();
+            if current_pid(&inner) != before_self || others_on_pid(&inner) != before_others {
+                continue;
+            }
+            return match ownership {
+                Ownership::OwnedByPid | Ownership::Unknown => Some((inner, keep)),
+                Ownership::OwnedBySharedServer(_) => {
+                    if before_others.is_empty() && !previous_alive {
+                        Some((inner, keep))
+                    } else if previous_alive {
+                        drop(inner);
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: shared-server event from process {event_pid} ignored while session belongs to another live process",
+                            short_id()
+                        ));
+                        None
+                    } else {
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: shared-server event from process {event_pid} stripped of process binding to protect active session(s) on that PID",
+                            short_id()
+                        ));
+                        Some((inner, PidBinding::Strip))
+                    }
+                }
+                Ownership::LockedByOther => {
+                    drop(inner);
+                    note(format_args!(
+                        "antigravity:{} split_brain_detected: event from process {event_pid} ignored because another process holds its presence lock",
+                        short_id()
+                    ));
+                    None
+                }
+                Ownership::PidOwnsOther {
+                    others,
+                    session_locked_elsewhere,
+                } => {
+                    if session_locked_elsewhere || previous_alive {
+                        drop(inner);
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: event from process {event_pid} (foreground {others:?}) ignored while session belongs to another live process",
+                            short_id()
+                        ));
+                        return None;
+                    }
+                    note(format_args!(
+                        "antigravity:{} split_brain_detected: event from process {event_pid} (foreground {others:?}) stripped of process binding",
+                        short_id()
+                    ));
+                    Some((inner, PidBinding::Strip))
+                }
+            };
+        }
+        // Repeated handoffs invalidated every inspection. Never rotate on stale evidence.
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_observed_with_presence(
+        &self,
+        kind: AgentKind,
+        event: LifecycleEvent,
+        session_id: &str,
+        event_pid: Option<u32>,
+        cwd: Option<String>,
+        ts: u64,
+        observation: Option<&Observation>,
+        inspect_presence: impl Fn(u32, &str) -> Ownership,
+        pid_alive: impl Fn(u32) -> bool,
+    ) -> AppliedObservation {
         if session_id.is_empty() {
             return AppliedObservation::default();
         }
         let now = if ts == 0 { now_secs() } else { ts };
-        let mut inner = self.inner.lock().unwrap();
+        let pid = event_pid.filter(|_| observation.is_none_or(|o| !o.subagent));
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, pid_alive)
+        else {
+            return AppliedObservation::default();
+        };
 
         // Cursor Molten tool hooks emit `rootSessionId` (when hooks run in the daemon) or a
         // per-retry `requestId` as `generation_id`, neither of which equals the turn ID emitted by
@@ -775,6 +955,7 @@ impl AgentRegistry {
         // nothing about one session replacing another; the host's exit still ends them all
         // through the liveness check.
         let mut changed = false;
+        let pid = binding.pid();
         let mut rotated = Vec::new();
         if let Some(pid) = pid.filter(|_| kind != AgentKind::Dsh) {
             for mut r in drain_where(&mut inner.active, |r| {
@@ -814,6 +995,8 @@ impl AgentRegistry {
                         ));
                     }
                     r.pid = pid;
+                } else {
+                    changed |= binding.fill_or_strip(r);
                 }
                 if cwd.is_some() {
                     r.cwd = cwd;
@@ -830,12 +1013,12 @@ impl AgentRegistry {
                     &mut inner,
                     kind,
                     session_id,
-                    pid,
+                    binding,
                     cwd.clone(),
                     now,
                     "an event arrived after it had ended",
                     true,
-                    false,
+                    |_| true,
                 ) {
                     idx
                 } else {
@@ -1139,16 +1322,18 @@ impl AgentRegistry {
             return false;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return false;
+        };
         if let Some(r) = inner
             .active
             .iter_mut()
             .find(|r| r.session_id == session_id && r.kind == kind)
         {
             r.last_activity = now;
-            if r.pid.is_none() && pid.is_some() {
-                r.pid = pid;
-            }
+            binding.fill_or_strip(r);
             true
         } else {
             false
@@ -1192,7 +1377,11 @@ impl AgentRegistry {
             return;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return;
+        };
         if let Some(r) = inner
             .active
             .iter_mut()
@@ -1201,9 +1390,7 @@ impl AgentRegistry {
             r.state = AgentState::Working;
             r.last_activity = now;
             start_active(r, now);
-            if r.pid.is_none() && pid.is_some() {
-                r.pid = pid;
-            }
+            binding.fill_or_strip(r);
             r.current_tool = Some(CurrentTool {
                 name,
                 object,
@@ -1246,7 +1433,26 @@ impl AgentRegistry {
             return false;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        // A stripped event must not inherit an ended record's process. For a genuinely
+        // PID-less request, check the old process outside the registry lock.
+        let reusable_pid = if pid.is_none() {
+            let old = self
+                .inner
+                .lock()
+                .unwrap()
+                .ended
+                .iter()
+                .find(|r| r.kind == kind && r.session_id == session_id)
+                .and_then(|r| r.pid);
+            old.filter(|&p| pid_alive(p))
+        } else {
+            None
+        };
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return false;
+        };
         let existing = inner
             .active
             .iter()
@@ -1257,12 +1463,12 @@ impl AgentRegistry {
                     &mut inner,
                     kind,
                     session_id,
-                    pid,
+                    binding,
                     cwd.clone(),
                     now,
                     "an AskHuman request arrived after it had ended",
                     false,
-                    true,
+                    |old| Some(old) == reusable_pid,
                 )
                 .map(|idx| (idx, true))
             });
@@ -1278,16 +1484,13 @@ impl AgentRegistry {
             if !was_working && r.active_turn_id.is_none() {
                 result_cleared = r.last_turn_result.take().is_some();
             }
-            if !revived {
-                if r.pid.is_none() && pid.is_some() {
-                    r.pid = pid;
-                }
-                if r.cwd.is_none() && cwd.is_some() {
-                    r.cwd = cwd;
-                }
+            let binding_changed = !revived && binding.fill_or_strip(r);
+            if !revived && r.cwd.is_none() && cwd.is_some() {
+                r.cwd = cwd;
             }
-            revived || !was_working || timing_changed || result_cleared
+            revived || binding_changed || !was_working || timing_changed || result_cleared
         } else {
+            let pid = binding.pid();
             let seq = inner.alloc_seq();
             let explicit_entry =
                 crate::development::session::native_binding_allowed(kind, session_id)
@@ -3741,6 +3944,256 @@ mod tests {
             100,
         );
         assert_eq!(r.working_count(), 1);
+    }
+
+    const AGY: AgentKind = AgentKind::Antigravity;
+
+    fn agy_start(r: &AgentRegistry, sid: &str, pid: u32) {
+        r.apply_event(AGY, LifecycleEvent::SessionStart, sid, Some(pid), None, 100);
+    }
+
+    fn agy_other(session_locked_elsewhere: bool) -> Ownership {
+        Ownership::PidOwnsOther {
+            others: vec!["7bab4aea".into()],
+            session_locked_elsewhere,
+        }
+    }
+
+    fn agy_turn(
+        r: &AgentRegistry,
+        sid: &str,
+        pid: u32,
+        ownership: Ownership,
+        live: Option<u32>,
+    ) -> AppliedObservation {
+        r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(pid),
+            None,
+            200,
+            None,
+            |p, id| {
+                assert_eq!((p, id), (pid, sid));
+                assert!(r.inner.try_lock().is_ok());
+                ownership.clone()
+            },
+            |prev| {
+                assert!(r.inner.try_lock().is_ok());
+                assert_eq!(Some(prev), live);
+                true
+            },
+        )
+    }
+
+    fn assert_agy_active(
+        r: &AgentRegistry,
+        sid: &str,
+        pid: Option<u32>,
+        state: AgentState,
+        ts: u64,
+    ) {
+        let inner = r.inner.lock().unwrap();
+        let record = inner.active.iter().find(|r| r.session_id == sid).unwrap();
+        assert_eq!(
+            (record.pid, record.state, record.last_activity),
+            (pid, state, ts)
+        );
+    }
+
+    #[test]
+    fn antigravity_ghost_cannot_rotate_foreground_or_change_live_session() {
+        for (ownership, live) in [
+            (agy_other(true), None),
+            (agy_other(false), Some(15229)),
+            (Ownership::LockedByOther, None),
+        ] {
+            let r = reg();
+            agy_start(&r, "7bab4aea", 16184);
+            agy_start(&r, "8d6b04cd", 15229);
+            let applied = agy_turn(&r, "8d6b04cd", 16184, ownership, live);
+            assert_eq!(applied, AppliedObservation::default());
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+            assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Idle, 100);
+        }
+    }
+
+    #[test]
+    fn antigravity_rechecks_new_foreground_binding_before_rotation() {
+        let r = reg();
+        let calls = std::cell::Cell::new(0);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "4872d752",
+            Some(16184),
+            None,
+            200,
+            None,
+            |pid, _| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    agy_start(&r, "7bab4aea", pid);
+                    Ownership::OwnedByPid
+                } else {
+                    agy_other(false)
+                }
+            },
+            |_| panic!("no previous owner"),
+        );
+        assert_eq!(calls.get(), 2);
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_drops_stale_event_after_repeated_session_handoffs() {
+        let r = reg();
+        let calls = std::cell::Cell::new(0);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "8d6b04cd",
+            Some(16184),
+            None,
+            200,
+            None,
+            |_, sid| {
+                calls.set(calls.get() + 1);
+                agy_start(&r, sid, 20000 + calls.get());
+                Ownership::OwnedByPid
+            },
+            |_| panic!("confirmed ownership needs no liveness check"),
+        );
+        assert_eq!(calls.get(), 4);
+        assert_eq!(applied, AppliedObservation::default());
+        assert_agy_active(&r, "8d6b04cd", Some(20004), AgentState::Idle, 100);
+    }
+
+    #[test]
+    fn antigravity_headless_turn_clears_dead_active_pid() {
+        let r = reg();
+        agy_start(&r, "7bab4aea", 16184);
+        agy_start(&r, "8d6b04cd", 15229);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "8d6b04cd",
+            Some(16184),
+            None,
+            200,
+            None,
+            |_, _| agy_other(false),
+            |prev| {
+                assert_eq!(prev, 15229);
+                false
+            },
+        );
+        assert!(applied.accepted && applied.changed && applied.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "8d6b04cd", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_shared_server_binds_thin_client_pid_without_hijacking_other_sessions() {
+        let r = reg();
+        let applied = agy_turn(
+            &r,
+            "8d6b04cd",
+            15229,
+            Ownership::OwnedBySharedServer(300),
+            None,
+        );
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Working, 200);
+
+        // An unrelated thin client hosting another session must neither rotate that foreground
+        // session nor steal 8d6b04cd's live PID.
+        agy_start(&r, "7bab4aea", 16184);
+        let ignored = agy_turn(
+            &r,
+            "8d6b04cd",
+            16184,
+            Ownership::OwnedBySharedServer(300),
+            Some(15229),
+        );
+        assert_eq!(ignored, AppliedObservation::default());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Working, 200);
+
+        // Even when a session has no prior PID, OwnedBySharedServer must not rotate an active
+        // session already bound to event_pid; it strips the process binding instead.
+        let stripped = agy_turn(
+            &r,
+            "4872d752",
+            16184,
+            Ownership::OwnedBySharedServer(300),
+            None,
+        );
+        assert!(stripped.accepted && stripped.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_headless_turn_has_no_process_binding_even_on_revival() {
+        for ended in [false, true] {
+            let r = reg();
+            agy_start(&r, "7bab4aea", 16184);
+            if ended {
+                agy_start(&r, "4872d752", 15229);
+                r.apply_event(
+                    AGY,
+                    LifecycleEvent::SessionEnd,
+                    "4872d752",
+                    Some(15229),
+                    None,
+                    110,
+                );
+            }
+            let applied = agy_turn(&r, "4872d752", 16184, agy_other(false), None);
+            assert!(applied.accepted && applied.rotated.is_empty());
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+            assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+        }
+    }
+
+    #[test]
+    fn antigravity_fork_rotates_with_confirmed_or_unknown_presence() {
+        for ownership in [Ownership::OwnedByPid, Ownership::Unknown] {
+            let r = reg();
+            agy_start(&r, "4872d752", 16184);
+            let applied = agy_turn(&r, "7bab4aea", 16184, ownership, None);
+            assert_eq!(applied.rotated, [(AGY, "4872d752".into(), false)]);
+            assert_eq!(
+                r.inner.lock().unwrap().ended.back().unwrap().state,
+                AgentState::Ended
+            );
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Working, 200);
+        }
+    }
+
+    #[test]
+    fn antigravity_resume_transfers_pid_and_subsequent_hooks_skip_inspection() {
+        let r = reg();
+        agy_start(&r, "8d6b04cd", 15229);
+        let applied = agy_turn(&r, "8d6b04cd", 20000, Ownership::OwnedByPid, None);
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "8d6b04cd", Some(20000), AgentState::Working, 200);
+        r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::Activity,
+            "8d6b04cd",
+            Some(20000),
+            None,
+            210,
+            None,
+            |_, _| panic!("stable binding should skip inspection"),
+            |_| panic!("stable binding should skip liveness check"),
+        );
+        assert_agy_active(&r, "8d6b04cd", Some(20000), AgentState::Working, 210);
     }
 
     #[test]

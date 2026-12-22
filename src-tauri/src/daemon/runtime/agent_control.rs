@@ -205,7 +205,15 @@ pub(super) trait NativeChat {
     async fn send_pi_host(&self, _command: pi_host::Command) -> pi_host::Delivery {
         NativeDelivery::NotSent("nativeUnavailable")
     }
-    fn antigravity_ls_available(&self, _surface: SurfaceHint) -> bool {
+    fn antigravity_presence_conflict(&self, _sid: &str, _owner_pid: u32) -> bool {
+        false
+    }
+    fn antigravity_ls_available(
+        &self,
+        _surface: SurfaceHint,
+        _sid: &str,
+        _owner_pid: Option<u32>,
+    ) -> bool {
         false
     }
     async fn send_antigravity_ls(&self, _request: LsSendRequest<'_>) -> NativeDelivery {
@@ -303,12 +311,17 @@ fn codex_home(sid: &str) -> Option<std::path::PathBuf> {
     )
 }
 
-fn antigravity_surface(rec: &Value) -> SurfaceHint {
+fn antigravity_surface(rec: &Value, owner: Option<u32>) -> Option<SurfaceHint> {
     use crate::agents::antigravity_hook::{surface, Surface};
     match surface(rec["transcriptPath"].as_str()) {
-        Surface::App => SurfaceHint::App,
-        Surface::Cli => SurfaceHint::Cli,
-        _ => SurfaceHint::Any,
+        Surface::App => Some(SurfaceHint::App),
+        Surface::Cli => Some(SurfaceHint::Cli),
+        Surface::Acp | Surface::Ide => None,
+        Surface::Unknown => Some(if owner.is_some() {
+            SurfaceHint::Cli
+        } else {
+            SurfaceHint::App
+        }),
     }
 }
 
@@ -357,8 +370,19 @@ impl NativeChat for LiveChats {
         pi_host::deliver(pi_host::manager(), command, pi_host::COMMAND_TIMEOUT).await
     }
 
-    fn antigravity_ls_available(&self, surface: SurfaceHint) -> bool {
-        system_chats_allowed() && crate::antigravity_desktop::has_live_discovery(surface)
+    fn antigravity_presence_conflict(&self, sid: &str, owner_pid: u32) -> bool {
+        system_chats_allowed()
+            && crate::agents::antigravity_presence::inspect(owner_pid, sid).is_conflict()
+    }
+
+    fn antigravity_ls_available(
+        &self,
+        surface: SurfaceHint,
+        sid: &str,
+        owner_pid: Option<u32>,
+    ) -> bool {
+        system_chats_allowed()
+            && crate::antigravity_desktop::has_live_discovery(surface, sid, owner_pid)
     }
 
     async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
@@ -598,9 +622,12 @@ fn resolve_messenger(
             }
             _ => false,
         };
+    let owner = rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
     let rex = (live || effective == EffectiveState::Parked)
         && !legacy_desktop
-        && terminal_offered(kind, rec);
+        && terminal_offered(kind, rec)
+        && !(kind == AgentKind::Antigravity
+            && owner.is_some_and(|pid| chats.antigravity_presence_conflict(sid, pid)));
     Some(AgentMessenger {
         kind,
         state: effective,
@@ -614,7 +641,10 @@ fn resolve_messenger(
             && state.agent_controls.pi_generation(sid).is_some(),
         antigravity_ls: kind == AgentKind::Antigravity
             && effective != EffectiveState::WaitingHuman
-            && chats.antigravity_ls_available(antigravity_surface(rec)),
+            && antigravity_surface(rec, owner).is_some_and(|surface| {
+                !(surface == SurfaceHint::Cli && effective == EffectiveState::Ended)
+                    && chats.antigravity_ls_available(surface, sid, owner)
+            }),
         codex_cli: kind == AgentKind::Codex
             && live
             && !legacy_desktop
@@ -774,6 +804,16 @@ pub(super) async fn deliver_agent_message(
     deliver_checked(state, request, &LiveChats, Some(expected), gate).await
 }
 
+fn wake_still_eligible(state: &ServerState, kind: AgentKind, sid: &str) -> bool {
+    state.agents.snapshot().as_array().is_some_and(|records| {
+        records.iter().any(|rec| {
+            rec["kind"] == kind.as_str()
+                && rec["sessionId"] == sid
+                && effective_state(state, rec).wakes()
+        })
+    })
+}
+
 async fn deliver_checked(
     state: &Arc<ServerState>,
     request: &MessageRequest,
@@ -833,44 +873,80 @@ async fn deliver_checked(
     let outcome = target
         .send(request, &state.interject, |adapter| {
             let target = &target;
-            let status = if target.state == EffectiveState::Working {
-                "steering"
-            } else {
-                "queued"
-            };
-            let reservation = if let Some(guard) = guard.take() {
-                let operation = Operation {
-                    transport: Some(adapter),
-                    id: id.clone(),
-                    kind,
-                    session_id: sid.clone(),
-                    phone_id: request.sender.surface().into(),
-                    generation: (kind == AgentKind::Pi && !target.pi_host)
-                        .then(|| store.pi_generation(sid))
-                        .flatten(),
-                    text: operation_text(request),
-                    files: request.attachments.clone(),
-                    expected_result_id: request.expected_result_id.clone(),
-                    status: status.into(),
-                    reason: None,
-                    turn_id: None,
-                };
-                let result = store.begin(operation).map(|_| ());
-                drop(guard);
-                result
-            } else {
-                store.fallback(id, adapter, status)
-            };
+            let initial_guard = guard.take();
             async move {
+                if target.state.wakes() && !wake_still_eligible(state, kind, sid) {
+                    if initial_guard.is_none() {
+                        let _ = store.reject(id, "stateChanged");
+                    }
+                    drop(initial_guard);
+                    return AdapterResult::Final(DeliveryOutcome::rejected("stateChanged"));
+                }
+                let status = if target.state == EffectiveState::Working
+                    || (target.state == EffectiveState::Parked && adapter != Transport::Rex)
+                {
+                    "steering"
+                } else {
+                    "queued"
+                };
+                let reservation = if let Some(guard) = initial_guard {
+                    let operation = Operation {
+                        transport: Some(adapter),
+                        id: id.clone(),
+                        kind,
+                        session_id: sid.clone(),
+                        phone_id: request.sender.surface().into(),
+                        generation: (kind == AgentKind::Pi && !target.pi_host)
+                            .then(|| store.pi_generation(sid))
+                            .flatten(),
+                        text: operation_text(request),
+                        files: request.attachments.clone(),
+                        expected_result_id: request.expected_result_id.clone(),
+                        status: status.into(),
+                        reason: None,
+                        turn_id: None,
+                    };
+                    let result = store.begin(operation).map(|_| ());
+                    drop(guard);
+                    result
+                } else {
+                    store.fallback(id, adapter, status)
+                };
                 if let Err(error) = reservation {
                     log(&format!("cannot reserve delivery: {error:#}"));
                     return AdapterResult::Unknown;
+                }
+                // Re-verify wake eligibility after reservation closes the window where a
+                // competing TurnStart ran before the operation became cancellable (`queued`),
+                // without clobbering an op already picked up by legacy Pi polling.
+                if target.state.wakes() && !wake_still_eligible(state, kind, sid) {
+                    let cancelled = match store.reject_if_queued(id, "stateChanged") {
+                        Ok(true) => true,
+                        Ok(false) => matches!(
+                            store.existing(id),
+                            Ok(Some(op)) if op.status == "rejected"
+                        ),
+                        Err(error) => {
+                            log(&format!("cannot cancel stale wake: {error:#}"));
+                            return AdapterResult::Unknown;
+                        }
+                    };
+                    if cancelled {
+                        return AdapterResult::Final(DeliveryOutcome::rejected("stateChanged"));
+                    }
                 }
                 match deliver_immediate(state, request, chats, adapter, target, rec, snapshot).await
                 {
                     Ok(op) => match saved_outcome(state, &op) {
                         DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
                             AdapterResult::Leftover
+                        }
+                        // A wake cancelled because the session already started a turn must not
+                        // fall back to another wake adapter.
+                        DeliveryOutcome::Rejected { reason }
+                            if target.state.wakes() && reason == "stateChanged" =>
+                        {
+                            AdapterResult::Final(DeliveryOutcome::Rejected { reason })
                         }
                         DeliveryOutcome::Rejected { reason } => AdapterResult::NotSent(reason),
                         outcome => AdapterResult::Final(outcome),
@@ -1005,11 +1081,19 @@ async fn deliver_immediate(
     if !legacy_pi && adapter != Transport::Rex && !mid_turn {
         let turn_id =
             (adapter == Transport::AntigravityApp).then(|| uuid::Uuid::new_v4().to_string());
-        store.finish(id, "dispatched", turn_id)?;
+        if !store.dispatch_optional(id, turn_id.as_deref())? {
+            return store
+                .existing(id)?
+                .ok_or_else(|| anyhow::anyhow!("control receipt disappeared"));
+        }
     }
     match adapter {
         Transport::Rex => {
-            if let Some(pid) = owner.filter(|_| !shares_process(snapshot, rec)) {
+            if let Some(pid) = owner.filter(|&pid| {
+                !shares_process(snapshot, rec)
+                    && !(kind == AgentKind::Antigravity
+                        && chats.antigravity_presence_conflict(sid, pid))
+            }) {
                 let mode = match effective {
                     EffectiveState::Idle => DeliveryMode::Idle,
                     EffectiveState::Parked => DeliveryMode::Parked,
@@ -1018,7 +1102,7 @@ async fn deliver_immediate(
                         unreachable!("Rex is unavailable")
                     }
                 };
-                return send_to_terminal(state, id, kind, sid, pid, &text, mode).await;
+                return send_to_terminal(state, chats, request, pid, &text, mode).await;
             }
             store.reject(id, "terminalUnavailable")?;
         }
@@ -1033,19 +1117,25 @@ async fn deliver_immediate(
             record_native(state, id, chats.send_pi_host(command).await)?;
         }
         Transport::AntigravityLs => {
-            let result = chats
-                .send_antigravity_ls(LsSendRequest {
-                    session_id: sid,
-                    operation_id: id,
-                    text: &text,
-                    strategy: if mid_turn {
-                        DeliveryStrategy::NextInvocation
-                    } else {
-                        DeliveryStrategy::WhenIdle
-                    },
-                    surface: antigravity_surface(rec),
-                })
-                .await;
+            let result = match antigravity_surface(rec, owner) {
+                Some(surface) => {
+                    chats
+                        .send_antigravity_ls(LsSendRequest {
+                            session_id: sid,
+                            operation_id: id,
+                            text: &text,
+                            strategy: if mid_turn {
+                                DeliveryStrategy::NextInvocation
+                            } else {
+                                DeliveryStrategy::WhenIdle
+                            },
+                            surface,
+                            owner_pid: owner,
+                        })
+                        .await
+                }
+                None => NativeDelivery::NotSent("nativeUnavailable"),
+            };
             record_native(state, id, result)?;
         }
         Transport::CodexCli => {
@@ -1184,9 +1274,8 @@ fn start_window(kind: AgentKind) -> Duration {
 /// UserPromptSubmit without reserving a new turn.
 async fn send_to_terminal(
     state: &Arc<ServerState>,
-    id: &str,
-    kind: AgentKind,
-    sid: &str,
+    chats: &impl NativeChat,
+    request: &MessageRequest,
     pid: u32,
     text: &str,
     mode: DeliveryMode,
@@ -1194,10 +1283,16 @@ async fn send_to_terminal(
     use rex_terminal::Outcome;
     use sha2::{Digest, Sha256};
 
+    let id = &request.operation_id;
+    let kind = request.kind;
+    let sid = &request.session_id;
     let store = &state.agent_controls;
     let steering = mode == DeliveryMode::WorkingSteer;
     let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
     let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
+        if kind == AgentKind::Antigravity && chats.antigravity_presence_conflict(sid, pid) {
+            return false;
+        }
         if !steering {
             return store.dispatch(id, &uuid::Uuid::new_v4().to_string());
         }
@@ -1662,6 +1757,9 @@ mod tests {
         sent: StdMutex<Vec<(String, String, String)>>,
         /// Whether an Antigravity conversation can be messaged, and what the route answers.
         antigravity_exists: bool,
+        switch_after_ls: bool,
+        turn_on_ls_lookup: Option<Arc<ServerState>>,
+        turn_on_ls_send: Option<Arc<ServerState>>,
         antigravity_reply: StdMutex<Option<AntigravitySend>>,
         antigravity_sent: StdMutex<Vec<(String, String, Option<String>)>>,
         /// Whether a DeepSeek Harness host is connected, and what it answers.
@@ -1674,7 +1772,7 @@ mod tests {
     enum Call {
         DshSteer,
         Pi(PiSendMode),
-        Antigravity(DeliveryStrategy, SurfaceHint),
+        Antigravity(DeliveryStrategy, SurfaceHint, Option<u32>),
         Codex(EffectiveState),
         Grok(EffectiveState),
     }
@@ -1691,6 +1789,9 @@ mod tests {
                 reply: StdMutex::new(reply),
                 sent: Default::default(),
                 antigravity_exists: false,
+                switch_after_ls: false,
+                turn_on_ls_lookup: None,
+                turn_on_ls_send: None,
                 antigravity_reply: StdMutex::new(None),
                 antigravity_sent: Default::default(),
                 dsh_exists: false,
@@ -1752,12 +1853,26 @@ mod tests {
             self.record(Call::Pi(mode), &text)
         }
 
-        fn antigravity_ls_available(&self, _: SurfaceHint) -> bool {
-            self.native.is_some()
+        fn antigravity_presence_conflict(&self, _: &str, _: u32) -> bool {
+            self.switch_after_ls && !self.calls.lock().unwrap().is_empty()
+        }
+        fn antigravity_ls_available(
+            &self,
+            surface: SurfaceHint,
+            sid: &str,
+            owner: Option<u32>,
+        ) -> bool {
+            if let Some(state) = &self.turn_on_ls_lookup {
+                turn_starts(state, AgentKind::Antigravity, sid, None);
+            }
+            self.native.is_some() && (surface == SurfaceHint::App || owner.is_some())
         }
         async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
+            if let Some(state) = &self.turn_on_ls_send {
+                turn_starts(state, AgentKind::Antigravity, request.session_id, None);
+            }
             self.record(
-                Call::Antigravity(request.strategy, request.surface),
+                Call::Antigravity(request.strategy, request.surface, request.owner_pid),
                 request.text,
             )
         }
@@ -1870,6 +1985,88 @@ mod tests {
         super::super::test_state(directory)
     }
 
+    #[test]
+    fn antigravity_ls_respects_surface_owner_and_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let chat = Chat::native(NativeDelivery::Delivered);
+        for (surface, lifecycle, pid, available) in [
+            ("antigravity-cli", "ended", Some(4242), false),
+            ("antigravity", "ended", Some(4242), true),
+            ("antigravity-acp", "idle", Some(4242), false),
+            ("antigravity-ide", "idle", Some(4242), false),
+            ("antigravity-cli", "idle", None, false),
+            ("antigravity-cli", "idle", Some(4242), true),
+            ("unknown", "ended", Some(4242), false),
+            ("unknown", "ended", None, true),
+        ] {
+            let rec = json!({
+                "kind":"antigravity", "sessionId":"s", "state":lifecycle, "pid":pid,
+                "transcriptPath":format!("/example/{surface}/brain/s/log")
+            });
+            let target = messenger_for(&state, &rec, &chat).unwrap();
+            assert_eq!(target.antigravity_ls, available, "{rec}");
+        }
+    }
+
+    #[tokio::test]
+    async fn competing_turn_before_idle_dispatch_prevents_ls_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Antigravity;
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::SessionStart, "ag", None, None, 0);
+        let snapshot = state.agents.snapshot();
+        let rec = &snapshot[0];
+        let chat = Chat::native(NativeDelivery::Delivered);
+        let target = messenger_for(&state, rec, &chat).unwrap();
+        assert_eq!(target.state, EffectiveState::Idle);
+        assert!(target.antigravity_ls);
+        let request = MessageRequest::new(kind, "ag", Sender::human("console"), "wake", vec![]);
+        let adapter = Transport::AntigravityLs;
+        state
+            .agent_controls
+            .begin(Operation {
+                transport: Some(adapter),
+                id: request.operation_id.clone(),
+                kind,
+                session_id: request.session_id.clone(),
+                phone_id: request.sender.surface().into(),
+                generation: None,
+                text: operation_text(&request),
+                files: vec![],
+                expected_result_id: None,
+                status: "queued".into(),
+                reason: None,
+                turn_id: None,
+            })
+            .unwrap();
+        turn_starts(&state, kind, "ag", None);
+        let receipt = deliver_immediate(&state, &request, &chat, adapter, &target, rec, &snapshot)
+            .await
+            .unwrap();
+        assert_eq!(receipt.status, "rejected");
+        assert_eq!(receipt.reason.as_deref(), Some("stateChanged"));
+        assert!(chat.calls.lock().unwrap().is_empty());
+
+        // End-to-end through `deliver`: a `stateChanged` rejection on an idle wake must stop
+        // routing instead of falling back to AntigravityApp.
+        let dir2 = tempfile::tempdir().unwrap();
+        let state2 = super::super::test_state(dir2.path());
+        state2
+            .agents
+            .apply_event(kind, LifecycleEvent::SessionStart, "ag2", None, None, 0);
+        let chat2 = Chat::native(NativeDelivery::NotSent("stateChanged"))
+            .antigravity(true, Some(AntigravitySend::Delivered));
+        let req2 = MessageRequest::new(kind, "ag2", Sender::human("console"), "wake", vec![]);
+        assert_eq!(
+            deliver(&state2, &req2, &chat2).await,
+            DeliveryOutcome::rejected("stateChanged")
+        );
+        assert!(chat2.antigravity_sent().is_empty());
+    }
+
     #[tokio::test]
     async fn native_steers_return_without_a_turn_start_and_replay_the_actual_receipt() {
         use crate::agents::messenger::DeliveryTier::*;
@@ -1883,13 +2080,21 @@ mod tests {
                 Antigravity,
                 Working,
                 "antigravityLs",
-                Call::Antigravity(DeliveryStrategy::NextInvocation, SurfaceHint::Cli),
+                Call::Antigravity(
+                    DeliveryStrategy::NextInvocation,
+                    SurfaceHint::Cli,
+                    Some(4242),
+                ),
             ),
             (
                 Antigravity,
                 Parked,
                 "antigravityLs",
-                Call::Antigravity(DeliveryStrategy::NextInvocation, SurfaceHint::Cli),
+                Call::Antigravity(
+                    DeliveryStrategy::NextInvocation,
+                    SurfaceHint::Cli,
+                    Some(4242),
+                ),
             ),
             (Codex, Working, "codexCli", Call::Codex(Working)),
             (Grok, Working, "grokRpc", Call::Grok(Working)),
@@ -1898,9 +2103,14 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let state = state(dir.path());
                 let sid = "session";
-                state
-                    .agents
-                    .apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 0);
+                state.agents.apply_event(
+                    kind,
+                    LifecycleEvent::TurnStart,
+                    sid,
+                    (kind == Antigravity).then_some(4242),
+                    None,
+                    0,
+                );
                 if kind == Antigravity {
                     state.agents.set_transcript_path(
                         kind,
@@ -1965,7 +2175,7 @@ mod tests {
             (Pi, Call::Pi(PiSendMode::Idle)),
             (
                 Antigravity,
-                Call::Antigravity(DeliveryStrategy::WhenIdle, SurfaceHint::App),
+                Call::Antigravity(DeliveryStrategy::WhenIdle, SurfaceHint::App, None),
             ),
             (Codex, Call::Codex(EffectiveState::Idle)),
             (Grok, Call::Grok(EffectiveState::Idle)),
@@ -3857,9 +4067,173 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn antigravity_presence_switch_blocks_rex_fallback_and_future_offers() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Antigravity;
+            in_rex(&state, kind, "ag", REX_PID);
+            let rex = fake::install(Some(Script::new(submitted())));
+            let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+            chat.switch_after_ls = true;
+            let rec = record(&state, "ag");
+            assert!(messenger_for(&state, &rec, &chat).unwrap().rex);
+
+            let request = MessageRequest::new(kind, "ag", Sender::human("console"), "wake", vec![]);
+            assert_eq!(
+                deliver(&state, &request, &chat).await,
+                DeliveryOutcome::rejected("terminalUnavailable")
+            );
+            assert_eq!(chat.calls.lock().unwrap().len(), 1);
+            assert!(rex.typed().is_empty());
+            assert!(!messenger_for(&state, &rec, &chat).unwrap().rex);
+
+            // A same-PID conversation switch during typing must abort before pressing Enter.
+            struct ConflictFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl NativeChat for ConflictFlag {
+                fn available(&self, _: AgentKind, _: &str) -> bool {
+                    false
+                }
+                fn antigravity_presence_conflict(&self, _: &str, _: u32) -> bool {
+                    self.0.load(std::sync::atomic::Ordering::SeqCst)
+                }
+                async fn send_cursor(&self, _: &str, _: &str, _: &str) -> MessageResult {
+                    unreachable!()
+                }
+                async fn send_antigravity(
+                    &self,
+                    _: &str,
+                    _: &str,
+                    _: Option<&str>,
+                ) -> AntigravitySend {
+                    unreachable!()
+                }
+                async fn send_dsh(
+                    &self,
+                    _: &str,
+                    _: &str,
+                    _: &str,
+                    _: Option<u32>,
+                ) -> crate::dsh_host::Delivery {
+                    unreachable!()
+                }
+            }
+            let dir2 = tempfile::tempdir().unwrap();
+            let state2 = super::super::test_state(dir2.path());
+            in_rex(&state2, kind, "ag2", REX_PID);
+            let conflict = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            rex.script(Script::new(submitted()).while_typing({
+                let conflict = conflict.clone();
+                move || conflict.store(true, std::sync::atomic::Ordering::SeqCst)
+            }));
+            let req2 = MessageRequest::new(kind, "ag2", Sender::human("console"), "wake", vec![]);
+            assert_eq!(
+                deliver(&state2, &req2, &ConflictFlag(conflict)).await,
+                DeliveryOutcome::rejected("terminalNotReady")
+            );
+            assert_eq!(rex.typed().len(), 1);
+            assert!(!rex.typed()[0].entered);
+        }
+
+        #[tokio::test]
+        async fn competing_idle_turn_stops_initial_reservation_or_ls_fallback() {
+            for before_reservation in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let kind = AgentKind::Antigravity;
+                in_rex(&state, kind, "ag", REX_PID);
+                let rex = fake::install(Some(Script::new(submitted())));
+                let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"))
+                    .antigravity(true, None);
+                if before_reservation {
+                    chat.turn_on_ls_lookup = Some(state.clone());
+                } else {
+                    chat.turn_on_ls_send = Some(state.clone());
+                }
+                let request =
+                    MessageRequest::new(kind, "ag", Sender::human("console"), "wake", vec![]);
+                assert_eq!(
+                    deliver(&state, &request, &chat).await,
+                    DeliveryOutcome::rejected("stateChanged")
+                );
+                let receipt = state
+                    .agent_controls
+                    .existing(&request.operation_id)
+                    .unwrap();
+                if before_reservation {
+                    assert!(receipt.is_none());
+                } else {
+                    let receipt = receipt.unwrap();
+                    assert_eq!(receipt.status, "rejected");
+                    assert_eq!(receipt.reason.as_deref(), Some("stateChanged"));
+                }
+                assert_eq!(
+                    chat.calls.lock().unwrap().len(),
+                    usize::from(!before_reservation)
+                );
+                assert!(chat.antigravity_sent().is_empty());
+                assert!(rex.typed().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn parked_antigravity_ls_turn_start_must_not_fall_back_to_rex() {
+            for outcome in [
+                NativeDelivery::Delivered,
+                NativeDelivery::Accepted,
+                NativeDelivery::Unknown,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                parked_conversation(&state);
+                let rex = fake::install(Some(Script::new(submitted())));
+                let mut chat = Chat::native(outcome);
+                chat.turn_on_ls_send = Some(state.clone());
+                let request = MessageRequest::new(
+                    AgentKind::Antigravity,
+                    "ag",
+                    Sender::human("console"),
+                    "wake up",
+                    vec![],
+                );
+                let delivered = deliver(&state, &request, &chat).await;
+                assert!(
+                    matches!(
+                        (outcome, &delivered),
+                        (
+                            NativeDelivery::Delivered,
+                            DeliveryOutcome::Delivered {
+                                transport: "antigravityLs",
+                                started_control: None,
+                                ..
+                            }
+                        ) | (
+                            NativeDelivery::Unknown,
+                            DeliveryOutcome::Unknown {
+                                transport: "antigravityLs",
+                                ..
+                            }
+                        ) | (
+                            NativeDelivery::Accepted,
+                            DeliveryOutcome::NativeQueued {
+                                transport: "antigravityLs",
+                                ..
+                            }
+                        )
+                    ),
+                    "outcome={outcome:?} delivered={delivered:?}"
+                );
+                assert!(
+                    rex.typed().is_empty(),
+                    "Rex must not double-deliver after AntigravityLs woke the parked session ({outcome:?})"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn only_a_definite_ls_refusal_can_reach_a_parked_terminal() {
             for (answer, fallback) in [
                 (NativeDelivery::NotSent("stateChanged"), true),
+                (NativeDelivery::NotSent("nativeUnavailable"), true),
                 (NativeDelivery::Unknown, false),
             ] {
                 let dir = tempfile::tempdir().unwrap();
@@ -3883,9 +4257,11 @@ mod tests {
                         outcome,
                         DeliveryOutcome::Delivered {
                             transport: "rexTerminal",
+                            started_control: Some(_),
                             ..
                         }
                     ));
+                    assert_eq!(rex.typed()[0].mode, DeliveryMode::Parked);
                 } else {
                     assert!(matches!(
                         outcome,
