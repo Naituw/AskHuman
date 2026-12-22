@@ -10,14 +10,20 @@ import peekCss from "./InboxPeekView.vue?raw";
 
 const native = vi.hoisted(() => ({
   workspace: vi.fn(),
+  globalListen: vi.fn(),
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 vi.mock("./inboxWorkspace", () => ({ workspace: native.workspace }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (name: string, fn: (event: { payload: unknown }) => void) => {
-    native.handlers.set(name, fn);
-    return () => native.handlers.delete(name);
-  },
+  listen: native.globalListen,
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    listen: async (name: string, fn: (event: { payload: unknown }) => void) => {
+      native.handlers.set(name, fn);
+      return () => native.handlers.delete(name);
+    },
+  }),
 }));
 
 const row: PeekRow = {
@@ -39,6 +45,8 @@ const fading = () => view.get(".inbox-peek").classes().includes("fading");
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   native.workspace.mockClear();
+  native.globalListen.mockClear();
+  native.handlers.clear();
   history.replaceState(null, "", "?view=popup-peek&slot=2");
   view = mount(InboxPeekView, { global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] } });
   await flushPromises();
@@ -74,7 +82,7 @@ it("prepares a hairline row, opens an empty socket and catches the unread badge"
   await advance(1100);
   await state("caught", { kind: "note", noteCount: 3, reportCount: 1 });
   expect(view.findAll(".inbox-tag").map(tag => tag.attributes("data-kind"))).toEqual(["report", "note"]);
-  await advance(399);
+  await advance(899);
   expect(fading()).toBe(false);
   await advance(1);
   expect(fading()).toBe(true);
@@ -101,9 +109,30 @@ it("keeps the socket aligned to a partially scrolled row", async () => {
   expect(view.get<HTMLElement>(".inbox-entry").element.style.top).toBe("0px");
 });
 
-it.each(["DOM", "AppKit"])("pauses the remaining dwell on %s hover and rescues a fading row", async source => {
-  const hover = (inside: boolean) => source === "AppKit" ? emit("pointer", inside)
-    : view.get(".inbox-peek").trigger(inside ? "pointerenter" : "pointerleave");
+it("scopes all peek listeners to the current webview window rather than EventTarget::Any", () => {
+  expect(native.globalListen).not.toHaveBeenCalled();
+  expect([...native.handlers.keys()].sort()).toEqual([
+    "popup-peek-clear",
+    "popup-peek-pointer",
+    "popup-peek-state",
+  ]);
+});
+
+it("ignores synthetic WebKit DOM pointerenter events so reused peek windows still dismiss", async () => {
+  await state("waiting");
+  await view.get(".inbox-peek").trigger("pointerenter");
+  expect(view.get(".inbox-peek").classes()).not.toContain("hovered");
+  await state("caught");
+  await advance(1999);
+  expect(fading()).toBe(false);
+  await advance(1);
+  expect(fading()).toBe(true);
+  await advance(400);
+  expect(ended()).toEqual([[{ kind: "peekEnded", id: "request" }]]);
+});
+
+it("pauses the remaining dwell on AppKit hover and rescues a fading row", async () => {
+  const hover = (inside: boolean) => emit("pointer", inside);
   await state("waiting");
   await hover(true);
   await state("caught");
@@ -114,7 +143,7 @@ it.each(["DOM", "AppKit"])("pauses the remaining dwell on %s hover and rescues a
   await advance(2000);
   expect(ended()).toHaveLength(0);
   await hover(false);
-  await advance(899);
+  await advance(1399);
   expect(fading()).toBe(false);
   await advance(160);
   expect(fading()).toBe(true);
@@ -132,7 +161,7 @@ it.each(["DOM", "AppKit"])("pauses the remaining dwell on %s hover and rescues a
 
 it("resumes with zero delay when hover beats an overdue dwell callback", async () => {
   await state("caught");
-  vi.spyOn(performance, "now").mockReturnValueOnce(1600);
+  vi.spyOn(performance, "now").mockReturnValueOnce(2100);
   await emit("pointer", true);
   const schedule = vi.spyOn(globalThis, "setTimeout");
   await emit("pointer", false);
@@ -145,12 +174,12 @@ it("clears the timer on dismissal and selects the latest folded representative o
   await state("caught");
   await emit("clear");
   expect(view.find(".inbox-row").exists()).toBe(false);
-  await advance(2000);
+  await advance(2500);
   await state("caught");
   await state("caught", { id: "replacement", unread: false });
   expect(view.find(".inbox-dot.unread").exists()).toBe(false);
   await view.get(".inbox-row").trigger("click");
   expect(native.workspace).toHaveBeenLastCalledWith({ kind: "select", id: "replacement" });
-  await advance(2000);
+  await advance(2500);
   expect(ended()).toHaveLength(0);
 });

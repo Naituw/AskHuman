@@ -245,16 +245,63 @@ impl Peek {
         Some((index, hidden))
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    fn live_state(&self, slot: usize, id: &str) -> Option<PeekStateEvent> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(slot)
+            .and_then(Option::as_ref)
+            .filter(|s| s.state.id == id && s.state.phase != PeekPhase::Hidden)
+            .map(|s| s.state.clone())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn slot_phase(&self, slot: usize) -> Option<PeekPhase> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|s| s.state.phase)
+    }
+
     fn reveal(&self, app: &AppHandle, id: &str, phase: PeekPhase) -> tauri::Result<()> {
         let Some((index, hidden)) = self.advance(id, phase) else {
             return Ok(());
         };
-        if hidden {
-            if let Some(window) = app.get_webview_window(&label(index)) {
-                window.show()?;
-            }
+        #[cfg(target_os = "macos")]
+        {
+            let app_handle = app.clone();
+            let id = id.to_owned();
+            // Serialize show/hide on the AppKit main thread and re-check live assignment so a
+            // dismissal on activation or Space change cannot be resurrected by a queued reveal.
+            app.run_on_main_thread(move || {
+                let Some(state) = app_handle
+                    .state::<super::inbox_window::Mini>()
+                    .peek
+                    .live_state(index, &id)
+                else {
+                    return;
+                };
+                let label = label(index);
+                if hidden {
+                    if let Some(window) = app_handle.get_webview_window(&label) {
+                        let _ = window.show();
+                    }
+                }
+                let _ = app_handle.emit_to(label.as_str(), "popup-peek-state", state);
+            })
         }
-        self.sync(app, index)
+        #[cfg(not(target_os = "macos"))]
+        {
+            if hidden {
+                if let Some(window) = app.get_webview_window(&label(index)) {
+                    window.show()?;
+                }
+            }
+            self.sync(app, index)
+        }
     }
 
     pub(super) fn show(&self, app: &AppHandle, id: &str) -> tauri::Result<()> {
@@ -293,6 +340,30 @@ impl Peek {
     }
 
     fn hide(app: &AppHandle, slots: Vec<usize>) {
+        if slots.is_empty() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let app_handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let peek = &app_handle.state::<super::inbox_window::Mini>().peek;
+                for index in slots {
+                    let phase = peek.slot_phase(index);
+                    if matches!(phase, Some(PeekPhase::Waiting | PeekPhase::Caught)) {
+                        continue;
+                    }
+                    let label = label(index);
+                    if let Some(window) = app_handle.get_webview_window(&label) {
+                        let _ = window.hide();
+                        if phase.is_none() {
+                            let _ = app_handle.emit_to(label.as_str(), "popup-peek-clear", ());
+                        }
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
         for index in slots {
             let label = label(index);
             if let Some(window) = app.get_webview_window(&label) {
@@ -487,5 +558,39 @@ mod tests {
             assert!(!state.row.unread);
         }
         assert_eq!(peek.reconcile(&[], &[]), (vec![0], vec![]));
+    }
+
+    #[test]
+    fn queued_reveal_and_hide_check_live_slot_ownership() {
+        let peek = Peek::default();
+        assign(&peek, "a", "a");
+        assert_eq!(peek.slot_phase(0), Some(PeekPhase::Hidden));
+        assert!(peek.live_state(0, "a").is_none());
+        assert_eq!(peek.advance("a", PeekPhase::Waiting), Some((0, true)));
+        assert_eq!(peek.slot_phase(0), Some(PeekPhase::Waiting));
+        assert_eq!(
+            peek.live_state(0, "a").map(|s| s.phase),
+            Some(PeekPhase::Waiting)
+        );
+        assert!(peek.live_state(0, "other").is_none());
+        assert_eq!(peek.invalidate(), [0]);
+        assert_eq!(peek.slot_phase(0), None);
+        assert!(peek.live_state(0, "a").is_none());
+        assign(&peek, "b", "b");
+        assert_eq!(peek.slot_phase(0), Some(PeekPhase::Hidden));
+        assert!(peek.live_state(0, "a").is_none());
+        assert_eq!(peek.advance("b", PeekPhase::Waiting), Some((0, true)));
+        assert_eq!(peek.slot_phase(0), Some(PeekPhase::Waiting));
+        assert_eq!(
+            peek.live_state(0, "b").map(|s| s.phase),
+            Some(PeekPhase::Waiting)
+        );
+        assert!(peek.live_state(0, "a").is_none());
+        assert_eq!(peek.advance("b", PeekPhase::Caught), Some((0, false)));
+        assert_eq!(peek.slot_phase(0), Some(PeekPhase::Caught));
+        assert_eq!(
+            peek.live_state(0, "b").map(|s| s.phase),
+            Some(PeekPhase::Caught)
+        );
     }
 }

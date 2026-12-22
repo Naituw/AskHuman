@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import InboxFadeText from "./InboxFadeText.vue";
@@ -28,11 +29,14 @@ function agentLabel({ agentKind, agent }: PeekRow) {
   return agentKind ? t(`agents.kind.${agentKind}`, agentKind) : agent;
 }
 function dwell() {
+  clearTimeout(timer);
   started = performance.now();
   timer = setTimeout(() => {
     fading.value = true;
     started = performance.now();
-    timer = setTimeout(() => void workspace({ kind: "peekEnded", id: state.value!.id }), fadeMs);
+    timer = setTimeout(() => {
+      if (state.value) void workspace({ kind: "peekEnded", id: state.value.id });
+    }, fadeMs);
   }, remaining);
 }
 function pointer(inside: boolean) {
@@ -62,7 +66,7 @@ function update(next: PeekState) {
   const landed = next.phase === "caught" && !caught.value;
   state.value = next;
   if (landed) {
-    remaining = 1500;
+    remaining = 2000;
     if (!hovered.value) dwell();
   }
 }
@@ -72,10 +76,13 @@ function select(id: string) {
 }
 const listeners: UnlistenFn[] = [];
 onMounted(async () => {
+  // Scope listeners to this slot's window: global listen() registers EventTarget::Any, so emit_to()
+  // targeting another peek slot would overwrite this slot's state and cancel its dwell timer.
+  const current = getCurrentWebviewWindow();
   listeners.push(...await Promise.all([
-    listen<PeekState>("popup-peek-state", ({ payload }) => update(payload)),
-    listen("popup-peek-clear", clear),
-    listen<boolean>("popup-peek-pointer", ({ payload }) => pointer(payload)),
+    current.listen<PeekState>("popup-peek-state", ({ payload }) => update(payload)),
+    current.listen("popup-peek-clear", clear),
+    current.listen<boolean>("popup-peek-pointer", ({ payload }) => pointer(payload)),
   ]));
   await workspace({ kind: "peekReady", slot });
 });
@@ -86,8 +93,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- Hover is driven solely by AppKit NSTrackingArea (popup-peek-pointer): a reused WKWebView
+       synthesizes DOM pointerenter at its previous click/hover coordinate when the row remounts. -->
   <div v-if="state && row" class="inbox-peek inbox-workspace" :class="[state.phase, { fading, hovered }]"
-    :style="{ '--fade-ms': fadeMs + 'ms' }" @pointerenter="pointer(true)" @pointerleave="pointer(false)">
+    :style="{ '--fade-ms': fadeMs + 'ms' }">
     <div class="inbox-entry" :style="{ top: -(state.clipTop ?? 0) + 'px' }">
       <button class="inbox-row" :class="{ flash: caught }" :title="row.title" @click="select(row.id)">
         <span class="inbox-avatar-slot has-meta">
@@ -127,7 +136,12 @@ onBeforeUnmount(() => {
 @keyframes peek-in { from { opacity: 0; } to { opacity: 1; } }
 .inbox-entry { position: absolute; inset: 0; }
 .inbox-row { height: 100%; }
-.inbox-peek.hovered .inbox-row {
+.inbox-peek:not(.hovered) .inbox-row:not(.selected):hover {
+  background: transparent;
+  --inbox-cutout: var(--ws-soft);
+}
+.inbox-peek.hovered .inbox-row,
+.inbox-peek.hovered .inbox-row:not(.selected):hover {
   background: color-mix(in srgb, #2685e8 12%, transparent);
   --inbox-cutout: color-mix(in srgb, #2685e8 12%, var(--ws-soft));
 }
