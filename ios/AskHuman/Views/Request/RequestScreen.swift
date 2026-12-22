@@ -679,10 +679,7 @@ struct RequestHeader: View {
         .contentShape(.rect)
         .onTapGesture { showSessionInfo = true }
         .sessionMarkMenu(SessionMarkTarget(request: item), hidden: item.view == nil)
-        .sheet(isPresented: $showSessionInfo) {
-            SessionInfoSheet(detail: SessionInfoDetail(item: item))
-                .coversFind()
-        }
+        .sessionInfoSheet(isPresented: $showSessionInfo, detail: SessionInfoDetail(item: item))
     }
 
     @ViewBuilder

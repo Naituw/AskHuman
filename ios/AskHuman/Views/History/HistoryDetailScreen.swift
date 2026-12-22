@@ -69,10 +69,7 @@ struct HistoryDetailScreen: View {
             readonlyMarksByAssetId: readonlyMarksByAssetId,
             tapped: $tapped
         )
-        .sheet(isPresented: $showSessionInfo) {
-            SessionInfoSheet(detail: SessionInfoDetail(entry: entry))
-                .coversFind()
-        }
+        .sessionInfoSheet(isPresented: $showSessionInfo, detail: SessionInfoDetail(entry: entry))
     }
 
     private var header: some View {

@@ -26,12 +26,24 @@ extension SessionMarkTarget {
             title: SessionTitle.clean(entry.request.sessionTitle)
         )
     }
+
+    init?(detail: SessionInfoDetail, currentTitle: String? = nil) {
+        guard let key = detail.agentKey, !key.isEmpty else { return nil }
+        self.init(
+            macId: detail.macId, macName: detail.macName, agentKey: key, agent: detail.agent,
+            title: currentTitle ?? detail.sessionTitle
+        )
+    }
 }
 
 /// The entries a session's menu offers for its mark and title: open the editor, and clear the mark. A session the Mac
-/// cannot change from here still gets the entry, disabled and saying why, so a long press never answers with nothing.
+/// cannot change from here still gets the entry, disabled and saying why, so a tap or long press never answers with nothing.
 struct SessionMarkMenuContent: View {
     let target: SessionMarkTarget?
+    /// Custom editor presentation hook (used by `SessionInfoSheet` to dismiss itself before opening the root editor sheet).
+    var onEdit: ((SessionMarkTarget) -> Void)? = nil
+    /// Custom error surface when clearing fails inside a presented sheet (where the root banner sits behind the sheet).
+    var onClearError: ((String) -> Void)? = nil
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -40,7 +52,9 @@ struct SessionMarkMenuContent: View {
                 Button {} label: { Label(block.menuTitle, systemImage: "tag.slash") }
                     .disabled(true)
             } else {
-                Button { store.markEditor = target } label: { Label("Edit Mark and Title…", systemImage: "tag") }
+                Button {
+                    if let onEdit { onEdit(target) } else { store.markEditor = target }
+                } label: { Label("Edit Mark and Title…", systemImage: "tag") }
                 if store.mark(macId: target.macId, agentKey: target.agentKey) != nil {
                     Button(role: .destructive) {
                         clear(target)
@@ -58,8 +72,56 @@ struct SessionMarkMenuContent: View {
             do {
                 try await store.setMark(nil, macId: target.macId, agentKey: target.agentKey)
             } catch {
-                store.show(Banner(kind: .warning, title: String(localized: "The mark could not be cleared"), subtitle: error.markEditMessage))
+                if let onClearError {
+                    onClearError(error.markEditMessage)
+                } else {
+                    store.show(Banner(kind: .warning, title: String(localized: "The mark could not be cleared"), subtitle: error.markEditMessage))
+                }
             }
+        }
+    }
+}
+
+/// Tappable avatar opening the lightweight session mark/title menu without adding extra visual chrome.
+struct SessionMarkAvatarMenu: View {
+    let agent: AgentRef
+    let size: CGFloat
+    let mark: MarkView?
+    let cutout: Color
+    let target: SessionMarkTarget?
+    let accessibilityIdentifier: String
+    var onEdit: ((SessionMarkTarget) -> Void)? = nil
+    var onClearError: ((String) -> Void)? = nil
+
+    var body: some View {
+        Menu {
+            SessionMarkMenuContent(target: target, onEdit: onEdit, onClearError: onClearError)
+        } label: {
+            AgentBadge(agent: agent, size: size, mark: mark, cutout: cutout)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Edit Mark and Title")
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// Tappable mark label pill opening the same lightweight session mark/title menu as the avatar.
+struct SessionMarkPillMenu: View {
+    let mark: MarkView
+    let target: SessionMarkTarget?
+    var onEdit: ((SessionMarkTarget) -> Void)? = nil
+    var onClearError: ((String) -> Void)? = nil
+
+    var body: some View {
+        if let label = mark.spokenLabel {
+            Menu {
+                SessionMarkMenuContent(target: target, onEdit: onEdit, onClearError: onClearError)
+            } label: {
+                MarkLabelPill(mark: mark)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
         }
     }
 }

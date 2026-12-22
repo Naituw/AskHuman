@@ -12,6 +12,8 @@ struct SessionInfoDetail: Equatable {
     let projectName: String
     let sessionTitle: String?
     let agentKey: String?
+    /// False while a request's full payload has not arrived yet (so whether it belongs to an Agent session is still unknown).
+    let sessionKnown: Bool
     let info: RequestSessionInfo?
 
     init(item: InboxItem) {
@@ -21,6 +23,7 @@ struct SessionInfoDetail: Equatable {
         self.projectName = item.summary.project.name
         self.sessionTitle = item.sessionTitle
         self.agentKey = item.view?.agentKey
+        self.sessionKnown = item.view != nil
         self.info = item.view?.sessionInfo
     }
 
@@ -31,6 +34,7 @@ struct SessionInfoDetail: Equatable {
         self.projectName = entry.request.project.name
         self.sessionTitle = SessionTitle.clean(entry.request.sessionTitle)
         self.agentKey = entry.request.agentKey
+        self.sessionKnown = true
         self.info = entry.request.sessionInfo
     }
 
@@ -80,13 +84,33 @@ struct SessionInfoDisclosureButton: View {
 }
 
 /// Half-sheet with full session metadata (model, effort, speed, Max mode, context usage, workspace
-/// path, session ID) and a jump link to the live Agent detail view when available.
+/// path, session ID), a jump link to the live Agent detail view, and session mark/title editing.
 struct SessionInfoSheet: View {
     let detail: SessionInfoDetail
+    /// Called when the user asks to edit the session's mark and title; the presenter dismisses this sheet first
+    /// so `RootView`'s mark editor sheet never collides with the outgoing sheet transition.
+    let onEditMark: (SessionMarkTarget) -> Void
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var copiedField: String?
     @State private var showsAllTitles = false
+    @State private var clearProblem: String?
+
+    /// Prefers the live Agent's current title (then the latest fetched title history row) over the historical snapshot
+    /// so opening the editor after a rename starts from the session's current title.
+    private var currentSessionTitle: String? {
+        if let key = detail.agentKey, let live = store.state.agent(macId: detail.macId, agentKey: key) {
+            if let liveTitle = SessionTitle.clean(live.view.title) { return liveTitle }
+        }
+        if let currentRow = titleTimeline?.rows.first(where: \.isCurrent) {
+            return currentRow.title
+        }
+        return detail.sessionTitle
+    }
+
+    private var markTarget: SessionMarkTarget? {
+        SessionMarkTarget(detail: detail, currentTitle: currentSessionTitle)
+    }
 
     /// How many titles the list shows before it offers the rest.
     private static let titleRowsShown = 6
@@ -123,15 +147,33 @@ struct SessionInfoSheet: View {
                 if let timeline = titleTimeline, timeline.hasHistory {
                     titleHistorySection(timeline)
                 }
-                if let key = liveAgentKey {
+                if liveAgentKey != nil || markTarget != nil {
                     Section {
-                        Button {
-                            dismiss()
-                            store.openAgent(macId: detail.macId, agentKey: key)
-                        } label: {
-                            Label("View Live Agent", systemImage: "waveform.path.ecg")
+                        if let key = liveAgentKey {
+                            Button {
+                                dismiss()
+                                store.openAgent(macId: detail.macId, agentKey: key)
+                            } label: {
+                                Label("View Live Agent", systemImage: "waveform.path.ecg")
+                            }
+                            .accessibilityIdentifier("session-info-open-agent")
                         }
-                        .accessibilityIdentifier("session-info-open-agent")
+                        if let target = markTarget {
+                            if let block = store.sessionEditBlock(macId: target.macId) {
+                                Button {} label: {
+                                    Label(block.menuTitle, systemImage: "tag.slash")
+                                }
+                                .disabled(true)
+                                .accessibilityIdentifier("session-info-edit-mark")
+                            } else {
+                                Button {
+                                    onEditMark(target)
+                                } label: {
+                                    Label("Edit Mark and Title…", systemImage: "tag")
+                                }
+                                .accessibilityIdentifier("session-info-edit-mark")
+                            }
+                        }
                     }
                 }
             }
@@ -148,6 +190,11 @@ struct SessionInfoSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("session-info-sheet")
+        .alert("The mark could not be cleared", isPresented: Binding(get: { clearProblem != nil }, set: { if !$0 { clearProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: clearProblem ?? "")
+        }
         .task(id: detail.agentKey) {
             await store.refreshTitleTimeline(macId: detail.macId, agentKey: detail.agentKey)
         }
@@ -157,14 +204,38 @@ struct SessionInfoSheet: View {
         Section {
             HStack(alignment: .top, spacing: 12) {
                 let mark = store.mark(macId: detail.macId, agentKey: detail.agentKey)
-                AgentBadge(agent: detail.agent, size: 40, mark: mark, cutout: Color(.secondarySystemGroupedBackground))
+                if detail.sessionKnown {
+                    SessionMarkAvatarMenu(
+                        agent: detail.agent,
+                        size: 40,
+                        mark: mark,
+                        cutout: Color(.secondarySystemGroupedBackground),
+                        target: markTarget,
+                        accessibilityIdentifier: "session-info-mark-avatar",
+                        onEdit: onEditMark,
+                        onClearError: { clearProblem = $0 }
+                    )
+                } else {
+                    AgentBadge(agent: detail.agent, size: 40, mark: mark, cutout: Color(.secondarySystemGroupedBackground))
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(verbatim: detail.sessionTitle ?? detail.agent.label)
                             .font(.headline)
                             .textSelection(.enabled)
                             .accessibilityIdentifier("session-info-title")
-                        if let mark { MarkLabelPill(mark: mark) }
+                        if let mark {
+                            if detail.sessionKnown {
+                                SessionMarkPillMenu(
+                                    mark: mark,
+                                    target: markTarget,
+                                    onEdit: onEditMark,
+                                    onClearError: { clearProblem = $0 }
+                                )
+                            } else {
+                                MarkLabelPill(mark: mark)
+                            }
+                        }
                     }
                     Text(verbatim: originLine)
                         .font(.footnote)
@@ -339,5 +410,34 @@ struct SessionInfoSheet: View {
             try? await Task.sleep(for: .seconds(1.5))
             if copiedField == field { copiedField = nil }
         }
+    }
+}
+
+private struct SessionInfoSheetPresenter: ViewModifier {
+    @Binding var isPresented: Bool
+    let detail: SessionInfoDetail
+    @Environment(AppStore.self) private var store
+    @State private var pendingMarkEditor: SessionMarkTarget?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented, onDismiss: {
+            if let target = pendingMarkEditor {
+                pendingMarkEditor = nil
+                store.markEditor = target
+            }
+        }) {
+            SessionInfoSheet(detail: detail) { target in
+                pendingMarkEditor = target
+                isPresented = false
+            }
+            .coversFind()
+        }
+    }
+}
+
+extension View {
+    /// Presents `SessionInfoSheet` and hands off cleanly to `RootView`'s mark editor sheet on dismissal.
+    func sessionInfoSheet(isPresented: Binding<Bool>, detail: SessionInfoDetail) -> some View {
+        modifier(SessionInfoSheetPresenter(isPresented: isPresented, detail: detail))
     }
 }
