@@ -302,6 +302,7 @@ fn waiting_badge_tick(state: &Arc<ServerState>) {
             return;
         }
         *last = waiting;
+        state.collab_notify.notify_waiters();
     }
     broadcast_agents_state(state);
 }
@@ -328,11 +329,19 @@ fn gui_focus_tick(state: &Arc<ServerState>) {
             .and_then(|r| r.get("seq").and_then(|v| v.as_u64()))
             .unwrap_or(0);
         let frame = crate::watch::build_frame(seq, rec, waiting.contains(&session_id));
-        let sig = crate::watch::detail_signature(&frame);
+        let kind = rec
+            .and_then(|r| r["kind"].as_str())
+            .and_then(AgentKind::parse);
+        let revision = kind.map_or(0, |k| state.activity_timeline.signature(k, &session_id));
+        let sig = format!("{}:{revision}", crate::watch::detail_signature(&frame));
         if sig == last_sig {
             continue;
         }
-        let detail = frame_detail_json(&session_id, &frame);
+        let mut detail = frame_detail_json(&session_id, &frame);
+        if let Some(kind) = kind {
+            detail["activityTimeline"] =
+                serde_json::json!(state.activity_timeline.recent(kind, &session_id, 10));
+        }
         let mut focus = state.gui_focus.lock().unwrap();
         // 表可能已被并发更新（重设焦点 / 断开）：按下标 + session 双重校验后就地更新。
         let Some(f) = focus.get_mut(idx).filter(|f| f.session_id == session_id) else {
@@ -408,6 +417,7 @@ pub(super) fn frame_detail_json(
         .collect();
     serde_json::json!({
         "type": "watchFrame",
+        "activityTimeline": [],
         "sessionId": session_id,
         "seq": f.seq,
         "kindLabel": f.kind_label,
@@ -1594,6 +1604,11 @@ mod gui_focus_tests {
         assert_eq!(frame["seq"], 2);
         assert_eq!(frame["project"], "SampleApp");
         assert!(frame["activeElapsedSecs"].is_u64());
+        state
+            .activity_timeline
+            .message(kind, "focused", "sent", "peer".into(), "hello", 10);
+        let (_, frame) = next();
+        assert_eq!(frame["activityTimeline"][0]["brief"], "hello");
         state.agents.set_current_tool(
             kind,
             "focused",

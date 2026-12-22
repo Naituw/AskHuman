@@ -14,6 +14,10 @@ import {
   agentForceIdle,
   awayApply,
   awayCached,
+  collabAdoptSession,
+  collabDetachSession,
+  collabPromoteSupervisedRequest,
+  collabReadSupervisorInbox,
   codexDesktop,
   agentsFocus,
   agentsInit,
@@ -45,10 +49,12 @@ import type {
   AgentDetailFrame,
   AgentKind,
   AgentRecord,
+  SupervisorInboxItem,
   AwaySessionSetting,
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
+import { withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -57,6 +63,8 @@ import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
+import AdoptModal from "./console/AdoptModal.vue";
+import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
 import InteractSlot from "./console/InteractSlot.vue";
@@ -398,7 +406,7 @@ const macOptions = computed<MacOption[]>(() => {
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
   const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
-  const source = allAgents.value.filter(a => inHostFilter(a) && passFilter(a));
+  const source = allAgents.value.filter(inHostFilter);
   for (const a of source) {
     const hostId = a.hostId ?? "local";
     const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
@@ -438,7 +446,8 @@ const groups = computed<ProjectGroup[]>(() => {
   const result: ProjectGroup[] = [];
   for (const { group, items } of map.values()) {
     items.sort(compareSessions);
-    group.items = items;
+    group.items = filter.value === "all" ? items : withAncestors(items, passFilter);
+    if (!group.items.length) continue;
     result.push(group);
   }
   result.sort(compareProjectGroups);
@@ -491,6 +500,90 @@ const sel = computed<AgentRecord | null>(
   () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+
+const collaboration = computed(() => {
+  const current = sel.value;
+  if (!current) return null;
+  const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
+  const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
+  const children = sessionId ? peers.filter(a => a.supervisorSessionId === sessionId && a.state !== "ended").length : 0;
+  if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
+  const links = [];
+  for (const role of ["parent", "supervisor"] as const) {
+    const id = role === "parent" ? parentSessionId : supervisorSessionId;
+    if (!id || (role === "supervisor" && id === parentSessionId)) continue;
+    const target = peers.find(a => a.sessionId === id);
+    links.push({ role, target, label: target?.title || id.slice(0, 8) });
+  }
+  return { links, children, placementLabel };
+});
+
+const collaborationEnabled = ref(false);
+const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
+  !sel.value.supervisorSessionId && sel.value.state !== "ended");
+const adopting = ref(false);
+const supervisionError = ref("");
+const supervisionBusy = ref(false);
+const inbox = shallowRef<SupervisorInboxItem[]>([]);
+const inboxRefresh = ref(0);
+const inboxError = ref("");
+const supervisorName = computed(() => {
+  const id = sel.value?.supervisorSessionId;
+  return agents.value.find(a => a.sessionId === id)?.title || id?.slice(0, 8) || t("console.tree.supervisor");
+});
+
+watch([selectedId, canAdopt], () => { adopting.value = false; });
+watch(selectedId, () => { supervisionError.value = ""; });
+watch([selectedId, () => sel.value?.kind, () => sel.value?.pendingInboxCount, inboxRefresh],
+  async (_, __, onCleanup) => {
+    const a = sel.value;
+    inbox.value = [];
+    inboxError.value = "";
+    if (!a || isRemoteSel.value || !a.pendingInboxCount) return;
+    let active = true;
+    onCleanup(() => { active = false; });
+    try {
+      const items = await collabReadSupervisorInbox(a.kind, a.sessionId);
+      if (active) inbox.value = items;
+    } catch (error) {
+      if (active) inboxError.value = String(error);
+    }
+  });
+
+function selectChild(kind: AgentKind, sessionId: string) {
+  const child = agents.value.find(a => a.kind === kind && a.sessionId === sessionId);
+  if (child) selectSession(recordSelectionKey(child));
+}
+
+async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
+  const a = sel.value;
+  if (!a || isRemoteSel.value || supervisionBusy.value) return;
+  supervisionBusy.value = true;
+  supervisionError.value = "";
+  try {
+    await edit(a);
+    if (selectedId.value === recordSelectionKey(a)) inboxRefresh.value++;
+  } catch (error) {
+    if (selectedId.value === recordSelectionKey(a)) supervisionError.value = String(error);
+  } finally {
+    supervisionBusy.value = false;
+  }
+}
+
+function detach() {
+  return editSupervision(a => collabDetachSession(a.kind, a.sessionId));
+}
+function overrideRequest(id: string) {
+  return editSupervision(() => collabPromoteSupervisedRequest(id));
+}
+function openAdopt() {
+  headMenu.value = null;
+  adopting.value = true;
+}
+function adopt(supervisor: AgentRecord) {
+  adopting.value = false;
+  return editSupervision(a => collabAdoptSession(a.kind, a.sessionId, supervisor.kind, supervisor.sessionId));
+}
 
 // The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
 const { markOf } = useSessionMarks();
@@ -676,8 +769,9 @@ watch(selHostOnline, (online, wasOnline) => {
 });
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
-const flatVisible = computed<string[]>(() =>
-  groups.value.flatMap((g) => g.items.map((a) => recordSelectionKey(a)))
+const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
+const flatVisible = computed(() => sidebar.value?.visibleKeys ??
+  groups.value.flatMap(g => g.items.map(recordSelectionKey))
 );
 
 function navigate(delta: number): void {
@@ -689,6 +783,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (adopting.value) return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -1410,6 +1505,9 @@ onMounted(() => {
     followAppearance(init),
     subscribe("history-updated", reloadTitles),
     subscribe("history-titles-updated", reloadTitles),
+    subscribe<{ enabled?: boolean }>("agent-collaboration-updated", ({ payload }) => {
+      collaborationEnabled.value = Boolean(payload?.enabled);
+    }),
   ]).catch(err => console.warn("agents listener failed", err));
 
   const initialAway = away.value;
@@ -1420,6 +1518,7 @@ onMounted(() => {
     if (unmounted) return;
     newTaskSupported.value = settings.newTaskSupported;
     submitBareEnter.value = settings.popupSubmitKey === "enter";
+    collaborationEnabled.value = Boolean(settings.agentCollaborationEnabled);
   }).catch(() => {});
   void connectV7();
   void loadRecentProjects();
@@ -1484,6 +1583,7 @@ onBeforeUnmount(() => {
       <div v-if="sidebarLoading" class="ws-list-note"><span class="ws-spinner" /></div>
       <template v-else>
         <Sidebar
+          ref="sidebar"
           :groups="groups"
           :locate-request="locateRequest"
           :recent="recent"
@@ -1670,6 +1770,28 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <div v-if="collaboration" class="collab-strip">
+          <button
+            v-for="link in collaboration.links"
+            :key="link.role"
+            type="button"
+            :title="link.label"
+            :disabled="!link.target"
+            @click="link.target && selectSession(recordSelectionKey(link.target))"
+          >{{ t('console.tree.' + link.role) }} {{ link.label }}</button>
+          <span v-if="collaboration.placementLabel" class="placement" :title="collaboration.placementLabel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+            <span>{{ collaboration.placementLabel }}</span>
+          </span>
+          <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
+          <button v-if="!isRemoteSel && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l-3 3a4.24 4.24 0 0 0 6 6l3-3m-2-10 3-3a4.24 4.24 0 0 1 6 6l-3 3M7 3v3M3 7h3m11 11v3m1-4h3" /></svg>
+            {{ t("console.supervision.detach") }}
+          </button>
+          <button v-else-if="canAdopt" type="button" :disabled="supervisionBusy" @click="openAdopt">
+            {{ t("console.supervision.assign") }}
+          </button>
+        </div>
         <InboxRowMenu v-if="headMenu" v-bind="headMenu" menu-class="ws-menu" :row-actions="false" @close="headMenu = null">
           <button
             v-if="sel.sessionId"
@@ -1683,6 +1805,10 @@ onBeforeUnmount(() => {
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01" /></svg>
             <span>{{ t("sessionMarks.edit") }}</span>
+          </button>
+          <button v-if="canAdopt" class="irm-item adopt" type="button" role="menuitem" :disabled="supervisionBusy" @click="openAdopt">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4" /><path d="M2 21v-2a7 7 0 0 1 13-3m4-6v8m-4-4h8" /></svg>
+            <span>{{ t("console.supervision.adopt") }}</span>
           </button>
           <button v-if="!isRemoteSel && sel.forkReady" class="irm-item" type="button" role="menuitem" data-testid="console-fork" @click="onMenuFork">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v1M6 3a2 2 0 1 0 0 .01M18 21a2 2 0 1 0 0-.01M6 21v-6" /></svg>
@@ -1737,6 +1863,8 @@ onBeforeUnmount(() => {
           </template>
         </InboxRowMenu>
 
+        <AdoptModal v-if="adopting && canAdopt" :target="sel" :candidates="agents" @choose="adopt" @close="adopting = false" />
+        <p v-if="supervisionError || inboxError" class="ws-notice warn interact-error" role="alert">{{ supervisionError || inboxError }}</p>
         <div v-if="isRemoteSel && !selHostOnline" class="ws-notice" role="status" data-testid="remote-host-offline-banner">
           <span>{{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}</span>
         </div>
@@ -1757,7 +1885,21 @@ onBeforeUnmount(() => {
           <button class="ws-btn primary" type="button" @click="onGoAnswer(sel)">{{ t("console.goAnswer") }}</button>
         </div>
 
+        <div v-else-if="!isRemoteSel && sel.waitingSupervisor && sel.waitingSupervisorRequestId" class="supervisor-wait">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4zM8 9h8m-8 4h5" /></svg>
+          <span class="ws-wait-main">
+            <span class="ws-wait-title">{{ t("console.supervision.waiting", { name: supervisorName }) }}</span>
+            <span v-if="sel.waitingSupervisorPreview" class="ws-wait-q">{{ sel.waitingSupervisorPreview }}</span>
+          </span>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="overrideRequest(sel.waitingSupervisorRequestId)">
+            {{ t("console.supervision.answer") }}
+          </button>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="detach">{{ t("console.supervision.detachAnswer") }}</button>
+        </div>
+
         <div v-if="viewMode === 'latest'" class="ws-body ws-selectable">
+          <SupervisorInboxCard v-if="inbox.length" :items="inbox" :busy="supervisionBusy"
+            @select-child="selectChild" @override-request="overrideRequest" />
           <WatchPane :frame="frame" :remote="isRemoteSel" />
         </div>
         <TranscriptPane
@@ -1823,6 +1965,62 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.supervisor-wait {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 12px var(--ws-gutter) 6px; padding: 11px 12px; border-radius: var(--ws-radius);
+  background: color-mix(in srgb, #7375ef 12%, var(--ws-group));
+  color: color-mix(in srgb, #7375ef 65%, var(--text-primary));
+}
+.supervisor-wait .ws-wait-main { flex: 1 1 140px; }
+.supervisor-wait .ws-wait-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.supervisor-wait svg, .irm-item.adopt svg, .detach svg {
+  width: 17px; height: 17px; flex: none; stroke: currentColor; stroke-width: 1.75;
+  fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.collab-strip .detach { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.detach svg { width: 13px; height: 13px; }
+.collab-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--ws-gutter) 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.collab-strip button,
+.placement span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.collab-strip button,
+.placement {
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 5px;
+  background: var(--ws-hover);
+  color: inherit;
+  font: inherit;
+}
+.collab-strip button:enabled { cursor: pointer; }
+.collab-strip button:enabled:hover { color: var(--accent); }
+.placement {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.placement svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .ws-list-note {
   flex: 1 1 auto;
   min-height: 0;

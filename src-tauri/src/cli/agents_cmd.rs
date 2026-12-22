@@ -37,11 +37,39 @@ pub fn dispatch(args: &[String], lang: Lang) {
     // 无子命令 → 打印 help（与 channel/config 一致；不再默认开状态窗口）。
     let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = &args[args.len().min(1)..];
+    let collab_enabled = crate::config::AppConfig::agent_collaboration_enabled();
+    let is_collab_sub = matches!(
+        sub,
+        "list"
+            | "read"
+            | "wait"
+            | "send"
+            | "spawn"
+            | "inbox"
+            | "reply"
+            | "adopt"
+            | "detach"
+            | "history"
+    );
+    if is_collab_sub && !collab_enabled {
+        if rest.iter().any(|arg| arg == "--json") {
+            print_line(r#"{"code":"agentCollaborationDisabled","ok":false}"#);
+        } else {
+            eprintln!(
+                "{}{}",
+                err_prefix(lang),
+                super::agents_collab_cmd::disabled_message(lang)
+            );
+        }
+        exit(1);
+    }
     let r = match sub {
         _ if super::help::has_help_flag(rest) => {
             print_line(&subcommand_help(sub, lang));
             Ok(())
         }
+        "list" | "read" | "wait" | "send" | "spawn" | "inbox" | "reply" | "adopt" | "detach"
+        | "history" => super::agents_collab_cmd::run(sub, rest, lang),
         "monitor" => monitor(rest, lang),
         "title" => title_cmd(rest, lang),
         "find" => super::title_history_cmd::find_cmd(rest, lang),
@@ -77,6 +105,7 @@ fn subcommand_help(sub: &str, lang: Lang) -> String {
         "title" => return title_usage(lang),
         "find" => return super::title_history_cmd::find_usage(lang),
         "profile" | "profiles" => return profile_help(lang),
+        "list" | "read" | "wait" | "send" | "spawn" | "inbox" | "reply" | "adopt" | "detach" | "history" => return super::agents_collab_cmd::usage(sub, lang),
         "monitor" => "monitor [--json|--text]",
         "mode" => "mode <agent> [none|cli|mcp]\n       AskHuman agents mode codex mcp [--env NAME=VALUE]...",
         "update" => "update [<agent>]",
@@ -1481,11 +1510,28 @@ fn hook_state(installed: bool, needs_update: bool, yes: &str, no: &str, upd: &st
 }
 
 fn help(lang: Lang) -> String {
-    cfgio::t(
+    help_with_collab(
         lang,
-        "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
+        crate::config::AppConfig::agent_collaboration_enabled(),
+    )
+}
+
+fn help_with_collab(lang: Lang, collab: bool) -> String {
+    let collab_line_en = if collab {
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  Inspect sessions, wait for progress, send messages, spawn or supervise agents, or review delivery. See agents <command> --help.\n"
+    } else {
+        ""
+    };
+    let collab_line_zh = if collab {
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  查看会话、等待进展、发送消息、创建或监督子 Agent 或查阅投递记录。用 agents <命令> --help 查看用法。\n"
+    } else {
+        ""
+    };
+    match lang {
+        Lang::En => format!(
+            "AskHuman agents — agent status + integrations (cursor | claude | codex | grok | pi | antigravity | dsh)\n\
 \n\
-  agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
+{collab_line_en}  agents monitor [--json|--text]     Live agent status (opens a window when a GUI is available)\n\
   agents title [-v] [--dry-run] [--] <title>  Name the current conversation: the title AskHuman shows, the Rex / tmux / Zellij / terminal title around the Agent, and the Agent's own list where it takes one (needs Settings → Agents → Session titles; never fails the Agent)\n\
   agents title --clear [-v]          Drop the title set this way\n\
   agents title --history [--json]    How the current session's title changed over time\n\
@@ -1508,10 +1554,12 @@ fn help(lang: Lang) -> String {
   Antigravity supports none | cli | mcp on Unix as one AskHuman plugin shared by the app and agy; MCP is recommended; lifecycle tracking uses the plugin's hooks.\n\
   DeepSeek Harness (dsh) supports none | cli | mcp as one AskHuman plugin that every dsh host sharing the same dsh home loads (verified with dsh web); lifecycle tracking, messages into a session and new tasks all go through the plugin.\n\
   Codex receives its protocol from a SessionStart hook (no AGENTS.md block); delegated runs such as `codex exec` stay silent unless `agents delegated codex on`.\n\
-  Legacy install/uninstall and per-artifact write flags have been removed.",
-        "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
+  Legacy install/uninstall and per-artifact write flags have been removed."
+        ),
+        Lang::Zh => format!(
+            "AskHuman agents —— agent 状态 + 集成（cursor | claude | codex | grok | pi | antigravity | dsh）\n\
 \n\
-  agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
+{collab_line_zh}  agents monitor [--json|--text]     实时 agent 状态（有 GUI 时开窗）\n\
   agents title [-v] [--dry-run] [--] <标题>  为当前会话命名：AskHuman 展示的标题、Agent 外层的 Rex / tmux / Zellij / 终端标题，以及 Agent 自身界面（有接收方式时）（需「设置 → Agents → 会话标题」开启；绝不让 Agent 报错）\n\
   agents title --clear [-v]          撤销这样设置的标题\n\
   agents title --history [--json]    当前会话的标题变更历史\n\
@@ -1534,8 +1582,19 @@ fn help(lang: Lang) -> String {
   Antigravity 在 Unix 支持 none | cli | mcp，以一个 AskHuman 插件的形式供 App 与 agy 共用；推荐 MCP；生命周期追踪走插件的 hooks。\n\
   DeepSeek Harness（dsh）支持 none | cli | mcp，以一个 AskHuman 插件的形式供共用同一 dsh 主目录的宿主加载（已在 dsh web 上验证）；生命周期追踪、向会话发消息与新建任务都经由该插件。\n\
   Codex 通过 SessionStart hook 注入协议（不再写 AGENTS.md 区块）；委派运行（如 codex exec）默认静默，可用 `agents delegated codex on` 放行。\n\
-  旧 install/uninstall 与逐产物写 flags 已移除。",
-    )
+  旧 install/uninstall 与逐产物写 flags 已移除。"
+        ),
+    }
+}
+
+#[test]
+fn agents_help_hides_collaboration_commands_when_disabled() {
+    for lang in [Lang::En, Lang::Zh] {
+        let off = help_with_collab(lang, false);
+        let on = help_with_collab(lang, true);
+        assert!(!off.contains("agents list|read|wait|send|spawn"));
+        assert!(on.contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"));
+    }
 }
 
 fn print_line(s: &str) {

@@ -70,6 +70,40 @@ final class MessageFixtureTests: XCTestCase {
         }
     }
 
+    func testAgentViewLineageRoundTrips() throws {
+        let samples = try XCTUnwrap(Fixtures.json("messages.json")["samples"] as? [[String: Any]])
+        let snapshot = samples.first { $0["type"] as? String == AgentsSnapshot.type }
+        let body = try XCTUnwrap(snapshot?["body"] as? [String: Any])
+        let agents = try XCTUnwrap(body["agents"] as? [[String: Any]])
+        var json = try XCTUnwrap(agents.first)
+
+        func roundTrip(_ object: [String: Any]) throws -> AgentView {
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let view = try AHJSON.decoder.decode(AgentView.self, from: data)
+            XCTAssertEqual(try AHJSON.tree(view), try AHJSON.decoder.decode(JSONValue.self, from: data))
+            return view
+        }
+
+        let legacy = try roundTrip(json)
+        XCTAssertNil(legacy.parentSessionId)
+        XCTAssertNil(legacy.spawnLabel)
+        XCTAssertNil(legacy.supervisorSessionId)
+        XCTAssertFalse(legacy.waitingSupervisor)
+        XCTAssertNil(legacy.placementLabel)
+
+        json["parentSessionId"] = "parent"
+        json["spawnLabel"] = "Review"
+        json["supervisorSessionId"] = "supervisor"
+        json["waitingSupervisor"] = true
+        json["placementLabel"] = "Split"
+        let child = try roundTrip(json)
+        XCTAssertEqual(child.parentSessionId, "parent")
+        XCTAssertEqual(child.spawnLabel, "Review")
+        XCTAssertEqual(child.supervisorSessionId, "supervisor")
+        XCTAssertTrue(child.waitingSupervisor)
+        XCTAssertEqual(child.placementLabel, "Split")
+    }
+
     func testOptionalFieldsAreOmittedOnTheWire() throws {
         let ack = AnswerAck(clientMsgId: "c", requestId: "r", status: "accepted", reason: nil)
         XCTAssertEqual(

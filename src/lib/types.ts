@@ -1303,6 +1303,8 @@ export interface AgentsInit {
   popupSubmitKey: PopupSubmitKey;
   /** Whether a supported platform terminal is available for creating Agent tasks. */
   newTaskSupported: boolean;
+  /** Whether the Labs Agent-collaboration master switch is currently enabled. */
+  agentCollaborationEnabled?: boolean;
 }
 
 export type AgentKind = "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity" | "dsh";
@@ -1351,6 +1353,23 @@ export interface AgentRecord {
   cwd?: string | null;
   /** Direct parent session for a branch created by AskHuman's native Fork flow. */
   forkedFromSessionId?: string | null;
+  /** Immutable birth parent session when created via `agents spawn` (D3). */
+  parentSessionId?: string | null;
+  parentKind?: AgentKind | null;
+  spawnLabel?: string | null;
+  spawnDepth?: number | null;
+  /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
+  supervisorSessionId?: string | null;
+  supervisorKind?: AgentKind | null;
+  /** Short terminal placement hint (e.g. `Rex · split`, `Terminal.app · tab`, D11). */
+  placementLabel?: string | null;
+  /** Pending AskHuman request routed to a Supervisor Agent instead of the human (Phase 3). */
+  waitingSupervisor?: boolean;
+  /** Pending supervised request summary (Phase 3). */
+  waitingSupervisorRequestId?: string | null;
+  waitingSupervisorPreview?: string | null;
+  /** Count of pending supervised requests in this session's inbox (Phase 3). */
+  pendingInboxCount?: number;
   /** AskHuman-created terminal task UUID; required for exact Windows Terminal focus. */
   launchId?: string | null;
   /** Runtime-probed native Fork capability for this active source session. */
@@ -1385,13 +1404,6 @@ export interface AgentRecord {
   canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
   /** Display project name from remote Origin (may differ from local basename). */
   projectName?: string;
-  /** Optional collaboration lineage & supervision metadata (D3/D13 forward compatibility). */
-  parentSessionId?: string | null;
-  parentKind?: AgentKind | null;
-  spawnLabel?: string | null;
-  spawnDepth?: number | null;
-  supervisorSessionId?: string | null;
-  supervisorKind?: AgentKind | null;
   quiescence?: AgentQuiescence | null;
   detached?: boolean;
   adopted?: boolean;
@@ -1482,6 +1494,18 @@ export interface LatestAgentText {
   at?: number | null;
 }
 
+export interface ActivityTimelineItem {
+  seq: number;
+  at: number;
+  kind: "tool" | "turn" | "message" | "ask" | "error" | string;
+  name: string;
+  target?: string | null;
+  status: "running" | "ok" | "error" | string;
+  durationMs?: number | null;
+  brief: string;
+  count?: number;
+}
+
 /** 焦点会话详情帧（tagged，daemon 签名变化才推；spec gui-agent-console C8/R5）。 */
 export interface AgentDetailFrame {
   type: "watchFrame" | string;
@@ -1496,6 +1520,8 @@ export interface AgentDetailFrame {
   steps: DetailStep[];
   stepsOmitted: number;
   todos: DetailTodo[];
+  /** Live in-memory high-signal turn activity timeline pushed by the daemon (D8). */
+  activityTimeline?: ActivityTimelineItem[];
   activeElapsedSecs?: number | null;
   at?: number | null;
 }
@@ -1930,6 +1956,51 @@ export interface AppConfig {
   experimental: ExperimentalConfig;
   todoSync?: TodoSyncConfig;
   sessionTitle?: SessionTitleConfig;
+  agentCollaboration?: AgentCollaborationConfig;
+}
+
+export type CollabPolicy = "allow" | "ask" | "deny";
+export type RexPlacementMode = "auto" | "split" | "float" | "tab";
+
+export interface SupervisorInboxOption {
+  label: string;
+  recommended: boolean;
+}
+
+export interface SupervisorInboxQuestion {
+  index: number;
+  question: string;
+  options: SupervisorInboxOption[];
+}
+
+/** One live pending supervised AskHuman request shown on the Supervisor's Console detail pane (D12/D13). */
+export interface SupervisorInboxItem {
+  requestId: string;
+  childKind: AgentKind;
+  childSessionId: string;
+  childTitle?: string | null;
+  kind: "ask" | "whatsNext" | string;
+  reworkRound?: number;
+  maxReworkRounds?: number;
+  single: boolean;
+  selectOnly: boolean;
+  message: string;
+  questions: SupervisorInboxQuestion[];
+  files: string[];
+  createdAt: number;
+}
+
+/** Agent Collaboration API settings (Rust `config::AgentCollaborationConfig`). */
+export interface AgentCollaborationConfig {
+  enabled: boolean;
+  defaultPolicy: CollabPolicy;
+  targets: Partial<Record<AgentId, CollabPolicy>>;
+  pairs: Record<string, CollabPolicy>;
+  adoptPolicy: CollabPolicy;
+  maxDepth: number;
+  maxChildrenPerParent: number;
+  allowYoloSpawn: boolean;
+  rexPlacement: RexPlacementMode;
 }
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */

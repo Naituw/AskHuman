@@ -532,3 +532,103 @@ describe("Agent console Sidebar", () => {
     });
   });
 });
+
+describe("console collaboration rows", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    i18n.global.locale.value = "zh";
+  });
+
+  function render(items: AgentRecord[]) {
+    return mount(Sidebar, {
+      props: {
+        groups: [{ key: "/project", label: "project", path: "/project", items }],
+        recent: [], selectedId: null, newTaskSupported: false, todoCounts: {}, nowMs: 1_700_000_020_000,
+      },
+      global: { plugins: [i18n] },
+    });
+  }
+  const child = (sessionId: string, parent = "parent-session", patch: Partial<AgentRecord> = {}) =>
+    record({ sessionId, title: sessionId, parentSessionId: parent, supervisorSessionId: parent, ...patch });
+
+  it("marks detached roots and draws dashed adopted edges only under the supervisor", () => {
+    const wrapper = render([
+      record({}), child("adopted", "parent-session", { supervisorSessionId: "new" }),
+      child("detached", "parent-session", { supervisorSessionId: null }), record({ sessionId: "new" }),
+    ]);
+    const [parent, detached, supervisor, adopted] = wrapper.findAll(".sess-item");
+    expect(parent.find(".tree-toggle").exists()).toBe(false);
+    expect(detached.get(".detached").text()).toBe("来自父树");
+    expect(detached.find(".detached svg").exists()).toBe(true);
+    expect(detached.find(".tree-guide").exists()).toBe(false);
+    expect(supervisor.find(".tree-toggle").exists()).toBe(true);
+    expect(adopted.find(".tree-guide.adopted").exists()).toBe(true);
+    expect(adopted.get(".supervised").text()).toBe("托管");
+    expect((adopted.element as HTMLElement).style.marginLeft).toBe("14px");
+  });
+
+  it("tags an independent session adopted by another project without drawing a local edge", async () => {
+    const wrapper = render([record({ sessionId: "adopted", supervisorSessionId: "outside" })]);
+    await wrapper.setProps({
+      groups: [
+        ...wrapper.props("groups"),
+        { key: "/other", label: "other", path: "/other", items: [record({ sessionId: "outside" })] },
+      ],
+    });
+    const [adopted, supervisor] = wrapper.findAll(".sess-item");
+    expect(adopted.get(".tree-tag.supervised").text()).toBe("托管");
+    expect(adopted.find(".tree-guide").exists()).toBe(false);
+    expect(supervisor.find(".tree-tag.supervised").exists()).toBe(false);
+  });
+
+  it("persists parent folds without selecting and tallies the whole hidden subtree", async () => {
+    const items = [record({}), child("mid", "parent-session", { state: "idle" }), child("leaf", "mid")];
+    const wrapper = render(items);
+    expect(wrapper.findAll(".tree-guide.edge:not(.adopted)")).toHaveLength(2);
+    await wrapper.get(".tree-toggle").trigger("click");
+    expect(wrapper.emitted("select")).toBeUndefined();
+    expect(wrapper.findAll(".sess")).toHaveLength(1);
+    expect(wrapper.get(".tally").text()).toBe("2 子 · 1 活");
+    const later = render(items);
+    expect(later.get(".tree-toggle").attributes("aria-expanded")).toBe("false");
+    await later.get(".tree-toggle").trigger("click");
+    expect(later.findAll(".sess")).toHaveLength(3);
+    expect(later.find(".tally").exists()).toBe(false);
+  });
+
+  it("keeps the ancestor chain of working children in a collapsed project", async () => {
+    const wrapper = render([
+      record({ state: "idle" }), child("mid", "parent-session", { state: "idle" }), child("leaf", "mid"),
+      record({ sessionId: "quiet", state: "idle" }),
+    ]);
+    await wrapper.get(".proj-toggle").trigger("click");
+    expect(wrapper.findAll(".sess-title").map(el => el.text())).toEqual(["Same native title", "mid", "leaf"]);
+  });
+
+  it("separates supervisor bubbles and inbox counts from human bells", () => {
+    const wrapper = render([
+      record({ pendingInboxCount: 2 }), child("agent", "parent-session", { waitingSupervisor: true }),
+      child("human", "parent-session", { waitingRequestId: "request" }),
+    ]);
+    const [parent, agent, human] = wrapper.findAll(".sess");
+    expect(parent.get(".inbox").text()).toBe("2");
+    expect(parent.find(".inbox svg").exists()).toBe(true);
+    expect(agent.find(".sess-status-dot.supervisor").exists()).toBe(true);
+    expect(agent.find(".sess-state.supervisor svg.bubble").exists()).toBe(true);
+    expect(agent.find(".bell").exists()).toBe(false);
+    expect(human.find(".sess-status-dot.waiting").exists()).toBe(true);
+    expect(human.find(".ind.waiting .bell").exists()).toBe(true);
+    expect(human.find(".bubble").exists()).toBe(false);
+  });
+
+  it("keeps flat rows plain and uses no emoji or dingbats in either locale", () => {
+    const flat = render([record({})]);
+    expect(flat.find(".tree-guide, .tree-toggle, .tree-tag, .bubble").exists()).toBe(false);
+    for (const locale of ["zh", "en"] as const) {
+      i18n.global.locale.value = locale;
+      const wrapper = render([record({ pendingInboxCount: 1, pendingInterject: true }), child("detached", "parent-session", { supervisorSessionId: null })]);
+      const copy = JSON.stringify(i18n.global.tm("console.tree"));
+      expect(copy + wrapper.text()).not.toMatch(/[\p{Extended_Pictographic}\u2700-\u27bf]/u);
+    }
+  });
+});

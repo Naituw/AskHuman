@@ -47,6 +47,28 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
         } => arm_launch_mark(state, agent, &launch_id, &mark),
         // The Mac that owns the session applies it: the answer comes back in the same shape.
         Op::OnMac { host_id, edit } => super::ios_marks::edit_on_mac(state, &host_id, *edit).await,
+        Op::DetachSession { agent, session_id } => {
+            Ok(collab::gui_detach_session(state, agent, &session_id))
+        }
+        Op::AdoptSession {
+            target_agent,
+            target_session_id,
+            supervisor_agent,
+            supervisor_session_id,
+        } => Ok(collab::gui_adopt_session(
+            state,
+            target_agent,
+            &target_session_id,
+            supervisor_agent,
+            &supervisor_session_id,
+        )),
+        Op::PromoteSupervisedRequest { request_id } => {
+            Ok(collab::gui_promote_supervised_request(state, &request_id))
+        }
+        Op::ReadSupervisorInbox { agent, session_id } => {
+            Ok(collab::gui_read_supervisor_inbox(state, agent, &session_id))
+        }
+        Op::Collab { request } => super::collab::handle(state, request).await,
     }
 }
 

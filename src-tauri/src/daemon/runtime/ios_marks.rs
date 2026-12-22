@@ -276,7 +276,13 @@ pub(super) async fn edit_on_mac(
             None,
             Some(title),
         ),
-        Op::ArmLaunchMark { .. } | Op::OnMac { .. } => {
+        Op::ArmLaunchMark { .. }
+        | Op::OnMac { .. }
+        | Op::Collab { .. }
+        | Op::DetachSession { .. }
+        | Op::AdoptSession { .. }
+        | Op::PromoteSupervisedRequest { .. }
+        | Op::ReadSupervisorInbox { .. } => {
             return Err("only a mark or a title can be changed on another Mac".into())
         }
     };

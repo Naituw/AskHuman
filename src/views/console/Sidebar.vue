@@ -19,6 +19,7 @@ import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import { indState, stateWeight, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import { buildSessionTree, withAncestors } from "./tree";
 import type { MacOption } from "./sidebarTypes";
 
 const { t } = useI18n();
@@ -98,26 +99,30 @@ function editMark(): void {
 
 // 分组折叠（localStorage 持久化；key = 分组 key）。
 const COLLAPSE_KEY = "askhuman.console.collapsed";
-function loadCollapsed(): Set<string> {
+const FOLD_KEY = "askhuman.console.foldedSessions";
+function loadCollapsed(storageKey: string): Set<string> {
   try {
-    const v = localStorage.getItem(COLLAPSE_KEY);
+    const v = localStorage.getItem(storageKey);
     if (v) return new Set(JSON.parse(v) as string[]);
   } catch {
     /* 忽略 */
   }
   return new Set();
 }
-const collapsed = ref<Set<string>>(loadCollapsed());
-function toggleCollapse(key: string): void {
-  const next = new Set(collapsed.value);
+const collapsed = ref<Set<string>>(loadCollapsed(COLLAPSE_KEY));
+const folded = ref(loadCollapsed(FOLD_KEY));
+function toggleCollapse(key: string, session = false): void {
+  const target = session ? folded : collapsed;
+  const next = new Set(target.value);
   if (next.has(key)) next.delete(key);
   else next.add(key);
-  saveCollapsed(next);
+  saveCollapsed(next, session);
 }
-function saveCollapsed(next: Set<string>): void {
-  collapsed.value = next;
+function saveCollapsed(next: Set<string>, session = false): void {
+  if (session) folded.value = next;
+  else collapsed.value = next;
   try {
-    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...next]));
+    localStorage.setItem(session ? FOLD_KEY : COLLAPSE_KEY, JSON.stringify([...next]));
   } catch {
     /* 忽略持久化失败 */
   }
@@ -138,6 +143,14 @@ watch(() => props.locateRequest?.seq, async () => {
   next.delete(group.key);
   next.delete(`host:${group.hostId || "local"}`);
   if (next.size !== collapsed.value.size) saveCollapsed(next);
+  if (folded.value.size) {
+    const nextFolded = new Set(folded.value);
+    for (const ancestor of withAncestors(group.items, item => recordSelectionKey(item) === key)) {
+      const ancestorKey = recordSelectionKey(ancestor);
+      if (ancestorKey !== key) nextFolded.delete(ancestorKey);
+    }
+    if (nextFolded.size !== folded.value.size) saveCollapsed(nextFolded, true);
+  }
 
   window.clearTimeout(locateTimer);
   locatedKey.value = null;
@@ -156,11 +169,12 @@ watch(() => props.locateRequest?.seq, async () => {
 
 const RECENT_KEY = "__recent__";
 
-/** 组收起时仍显示工作中的会话（含等待回答；用户定案）——只收起安静的。 */
-function visibleItems(g: ProjectGroup): AgentRecord[] {
-  if (!collapsed.value.has(g.key)) return g.items;
-  return g.items.filter((a) => stateWeight(a) === 0);
-}
+const rowsByGroup = computed(() => new Map(props.groups.map(group => {
+  const visible = collapsed.value.has(group.key)
+    ? withAncestors(group.items, a => stateWeight(a) === 0)
+    : group.items;
+  return [group.key, buildSessionTree(visible, folded.value)];
+})));
 
 /** The head of a Mac when the window shows more than one: who it is, how it is, and what runs on it. */
 interface DeviceHead {
@@ -239,6 +253,12 @@ const sections = computed<Section[]>(() => {
   return result;
 });
 
+const visibleKeys = computed(() => sections.value.flatMap(section =>
+  section.device && collapsed.value.has(section.device.key) ? [] :
+    section.groups.flatMap(group => rowsByGroup.value.get(group.key)!.map(row => recordSelectionKey(row.record))),
+));
+defineExpose({ visibleKeys });
+
 /** What the head calls a Mac. This one is "this Mac", as in Rex, however its owner named it; its own name is in the tooltip. */
 function deviceLabel(device: DeviceHead): string {
   return device.isLocal ? t("console.macs.thisMac") : device.name;
@@ -290,9 +310,15 @@ function rowTime(a: AgentRecord): string {
   return relativeTime(a.state === "ended" ? a.endedAt : a.lastActivity);
 }
 
+function rowState(a: AgentRecord) {
+  const state = indState(a);
+  return a.waitingSupervisor && state !== "waiting" && state !== "ended" ? "supervisor" : state;
+}
+
 /** The word under a title: what the session is doing, in the colour of its status dot. */
 function stateText(a: AgentRecord): string {
-  const state = indState(a);
+  const state = rowState(a);
+  if (state === "supervisor") return t("console.tree.waitingSupervisor");
   return state === "waiting" ? t("console.state.waiting") : t(`agents.state.${state}`);
 }
 
@@ -392,7 +418,7 @@ function forkParentLabel(a: AgentRecord): string {
                 :title="t('agents.openTodos')"
                 :aria-label="t('agents.openTodos')"
                 @click.stop="emit('todos', g.path)"
-              >☑{{ todoCount(g) }}</span>
+              ><svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><path d="m7 12 3 3 7-7" /></svg>{{ todoCount(g) }}</span>
             </button>
             <button
               v-if="newTaskSupported && g.path && g.online !== false"
@@ -405,8 +431,29 @@ function forkParentLabel(a: AgentRecord): string {
               <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8" /></svg>
             </button>
           </div>
-          <ul v-show="visibleItems(g).length || !collapsed.has(g.key)" class="sess-list">
-            <li v-for="a in visibleItems(g)" :key="recordSelectionKey(a)" class="sess-item">
+          <ul v-show="rowsByGroup.get(g.key)?.length || !collapsed.has(g.key)" class="sess-list">
+            <li
+              v-for="{ record: a, ...row } in rowsByGroup.get(g.key)"
+              :key="recordSelectionKey(a)"
+              class="sess-item"
+              :style="row.visualDepth ? { marginLeft: row.visualDepth * 14 + 'px' } : undefined"
+            >
+              <template v-if="row.depth">
+                <template v-for="(show, i) in row.ancestorGuides.slice(0, 2)" :key="i">
+                  <span v-if="show" class="tree-guide" :style="{ left: (i - row.visualDepth) * 14 + 7 + 'px' }" aria-hidden="true" />
+                </template>
+                <span class="tree-guide edge" :class="{ adopted: row.isAdoptedEdge, last: row.isLastSibling }" aria-hidden="true" />
+              </template>
+              <button
+                v-if="row.hasChildren"
+                class="tree-toggle"
+                type="button"
+                :aria-expanded="!row.folded"
+                :aria-label="t(row.folded ? 'console.tree.expand' : 'console.tree.collapse', { title: a.title || t('agents.untitled') })"
+                @click="toggleCollapse(recordSelectionKey(a), true)"
+              >
+                <svg class="tree-icon chevron" :class="{ closed: row.folded }" viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2.5 4 3.5-4 3.5" /></svg>
+              </button>
               <button
                 class="sess"
                 type="button"
@@ -416,7 +463,7 @@ function forkParentLabel(a: AgentRecord): string {
                 @click="emit('select', recordSelectionKey(a))"
                 @contextmenu="openMarkMenu($event, a)"
               >
-                <span class="sess-avatar" :class="indState(a)" :title="kindLabel(a.kind)">
+                <span class="sess-avatar" :class="rowState(a)" :title="kindLabel(a.kind)">
                   <BrandBadge
                     :id="resolveAgentBadgeId(a.kind)"
                     size="compact"
@@ -425,12 +472,24 @@ function forkParentLabel(a: AgentRecord): string {
                   <span
                     v-if="indState(a) !== 'ended'"
                     class="sess-status-dot"
-                    :class="indState(a)"
-                    :data-status="indState(a)"
+                    :class="rowState(a)"
+                    :data-status="rowState(a)"
                     aria-hidden="true"
                   />
                 </span>
                 <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
+                <span v-if="row.isDetachedFromParent" class="tree-tag detached">
+                  <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 7.5V21m0-12c0 6 12 0 12 6.5" /></svg>
+                  {{ t("console.tree.detached") }}
+                </span>
+                <span v-if="row.isAdoptedEdge || row.isCrossProjectSupervised" class="tree-tag supervised">{{ t("console.tree.supervised") }}</span>
+                <span v-if="row.folded" class="tree-tag tally">
+                  {{ t("console.tree.tally", { total: row.descendantCount, active: row.activeDescendantCount }) }}
+                </span>
+                <span v-if="a.pendingInboxCount && a.pendingInboxCount > 0" class="tree-tag inbox" :title="t('console.tree.inbox', { n: a.pendingInboxCount })">
+                  <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 13 3-9h12l3 9v7H3zm0 0h5l2 3h4l2-3h5" /></svg>
+                  {{ a.pendingInboxCount }}
+                </span>
                 <MarkLabelPill :mark="markFor(a)" />
                 <span v-if="!hasAgentBadge(a.kind)" class="sess-kind">{{ kindLabel(a.kind) }}</span>
                 <span
@@ -441,7 +500,7 @@ function forkParentLabel(a: AgentRecord): string {
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="8" r="2.2" /><path d="M6 7.2v9.6M18 10.2c0 3.6-3.4 4.6-8.4 5.4" /></svg>
                 </span>
-                <span v-if="a.pendingInterject" class="ij-mini" :title="t('agents.pendingInterject')">✉</span>
+                <span v-if="a.pendingInterject" class="ij-mini" :title="t('agents.pendingInterject')"><svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3" /><path d="m3 7 9 6 9-6" /></svg></span>
                 <!-- Only sessions that were set on their own carry a glyph (spec special-replies D25). -->
                 <span
                   v-if="awayModes?.[recordSelectionKey(a)]"
@@ -456,8 +515,12 @@ function forkParentLabel(a: AgentRecord): string {
                 </span>
                 <!-- The end of the line is where the state is shown, as on the rows of Rex: an animation while the session works, a bell
                      while it waits for an answer, and when it is quiet the time of its last word. -->
-                <span class="sess-state" :class="indState(a)" :title="stateTitle(a)">
-                  <StatusInd v-if="indState(a) === 'working' || indState(a) === 'waiting'" :state="indState(a)" class="sess-ind" />
+                <span class="sess-state" :class="rowState(a)" :title="stateTitle(a)">
+                  <svg v-if="rowState(a) === 'supervisor'" class="tree-icon bubble" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-7l-6 3v-5a4 4 0 0 1-1-2V8a4 4 0 0 1 4-4Z" />
+                    <path d="M8 9h8m-8 4h5" />
+                  </svg>
+                  <StatusInd v-else-if="indState(a) === 'working' || indState(a) === 'waiting'" :state="indState(a)" class="sess-ind" />
                   <time v-else class="sess-time">{{ rowTime(a) }}</time>
                   <span class="sr-only">{{ stateText(a) }}</span>
                 </span>
@@ -791,8 +854,75 @@ function forkParentLabel(a: AgentRecord): string {
   gap: 1px;
 }
 .sess-item {
-  display: block;
+  position: relative;
+  --tree-indigo: color-mix(in srgb, #7375ef 80%, var(--text-primary));
 }
+.tree-guide {
+  position: absolute;
+  top: -1px;
+  bottom: 0;
+  left: -7px;
+  --rail: 1px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+  border-left: var(--rail);
+  pointer-events: none;
+}
+.tree-guide.edge::after {
+  content: "";
+  position: absolute;
+  top: 16px;
+  width: 7px;
+  border-top: var(--rail);
+}
+.tree-guide.last { bottom: 50%; }
+.tree-guide.adopted {
+  --rail: 1px dashed var(--tree-indigo);
+  opacity: 0.68;
+}
+.tree-toggle {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  left: 0;
+  width: 16px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.tree-toggle:hover { background: var(--ws-hover); }
+.tree-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  font-size: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.tree-tag:is(.tally, .inbox) {
+  padding: 1px 4px;
+  background: var(--ws-hover);
+  border-radius: 5px;
+}
+.tree-icon {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tree-icon.bubble {
+  width: 16px;
+  height: 16px;
+  color: var(--tree-indigo);
+}
+.sess-status-dot.supervisor { background: var(--tree-indigo); }
 .sess {
   /* The row contains its own screen-reader text (`.sr-only` is absolute). Without a positioned row that text is laid
      out against the sidebar frame, outside the scrolling list, so it is not clipped by the list and makes the whole
@@ -851,6 +981,9 @@ function forkParentLabel(a: AgentRecord): string {
 }
 .sess.ended {
   opacity: 0.55;
+}
+.tree-toggle + .sess {
+  padding-left: 18px;
 }
 .material-translucent .sess {
   --sess-cutout: color-mix(in srgb, var(--ws-paper) 16%, var(--ws-soft));

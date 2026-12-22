@@ -1,0 +1,318 @@
+use super::{ActivityEntry, ActivityKind as Kind, ActivityStatus as Status, AgentKind};
+use crate::{
+    agents::LifecycleEvent,
+    ipc::{ToolPhase, ToolReport},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct Timeline {
+    revision: u64,
+    entries: VecDeque<ActivityEntry>,
+}
+
+impl Timeline {
+    fn push(
+        &mut self,
+        at: u64,
+        kind: Kind,
+        name: &str,
+        target: Option<String>,
+        status: Status,
+        brief: &str,
+    ) {
+        if self.entries.len() == 20 {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(ActivityEntry {
+            seq: self.revision,
+            at,
+            kind,
+            name: name.into(),
+            target,
+            status,
+            duration_ms: None,
+            brief: brief.into(),
+            count: 1,
+        });
+    }
+
+    fn tool(&mut self, at: u64, tool: &ToolReport, status: Status) {
+        let name = tool.name.as_str();
+        if tool.phase == ToolPhase::Post {
+            if let Some(step) = self.entries.iter_mut().rev().find(|e| {
+                e.kind == Kind::Tool
+                    && e.status == Status::Running
+                    && (name.is_empty() || e.name == name)
+                    && (tool.object.is_none() || tool.object == e.target)
+            }) {
+                finish(step, at, status);
+            } else if status == Status::Error {
+                self.push(at, Kind::Tool, name, tool.object.clone(), status, name);
+            }
+            return;
+        }
+        if let Some(prev) = self.entries.back_mut() {
+            if prev.kind == Kind::Tool
+                && prev.status != Status::Error
+                && prev.name == name
+                && prev.target.is_some()
+                && prev.target == tool.object
+                && matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "read_file"
+                        | "read"
+                        | "readfile"
+                        | "cat"
+                        | "rg"
+                        | "grep"
+                        | "glob"
+                        | "ls"
+                        | "list_dir"
+                        | "search_files"
+                        | "view_file"
+                )
+            {
+                prev.count += 1;
+                prev.at = at;
+                prev.status = Status::Running;
+                prev.duration_ms = None;
+                return;
+            }
+        }
+        self.push(
+            at,
+            Kind::Tool,
+            name,
+            tool.object.clone(),
+            Status::Running,
+            name,
+        );
+    }
+}
+
+fn finish(step: &mut ActivityEntry, at: u64, status: Status) {
+    step.status = status;
+    step.duration_ms = Some(at.saturating_sub(step.at));
+}
+
+pub struct ActivityTimelineStore {
+    sessions: Mutex<HashMap<(AgentKind, String), Timeline>>,
+    notify_change: Arc<Notify>,
+}
+
+impl ActivityTimelineStore {
+    pub fn new(notify_change: Arc<Notify>) -> Self {
+        Self {
+            sessions: Mutex::default(),
+            notify_change,
+        }
+    }
+    fn update(&self, kind: AgentKind, id: &str, f: impl FnOnce(&mut Timeline)) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let timeline = sessions.entry((kind, id.into())).or_default();
+        timeline.revision += 1;
+        f(timeline);
+        drop(sessions);
+        self.notify_change.notify_waiters();
+    }
+
+    pub fn record(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        ev: LifecycleEvent,
+        tool: Option<&ToolReport>,
+        failed: bool,
+        at: u64,
+    ) {
+        let status = if failed { Status::Error } else { Status::Ok };
+        self.update(kind, id, |t| {
+            if ev == LifecycleEvent::TurnStart {
+                t.entries.clear();
+                t.push(
+                    at,
+                    Kind::Turn,
+                    "TurnStart",
+                    None,
+                    Status::Ok,
+                    "Turn started",
+                );
+            }
+            if let Some(tool) = tool {
+                t.tool(at, tool, status);
+            }
+            if matches!(ev, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+                for step in t.entries.iter_mut().filter(|e| e.status == Status::Running) {
+                    finish(step, at, status);
+                }
+                let name = if ev == LifecycleEvent::TurnEnd {
+                    "TurnEnd"
+                } else {
+                    "SessionEnd"
+                };
+                t.push(at, Kind::Turn, name, None, status, name);
+            }
+        });
+    }
+
+    pub fn message(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        direction: &str,
+        peer: String,
+        brief: &str,
+        at: u64,
+    ) {
+        self.update(kind, id, |t| {
+            t.push(at, Kind::Message, direction, Some(peer), Status::Ok, brief)
+        });
+    }
+
+    pub fn ask(&self, kind: AgentKind, id: &str, request: &str, status: Status, at: u64) {
+        self.update(kind, id, |t| {
+            if status != Status::Running {
+                if let Some(step) = t
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.kind == Kind::Ask && e.target.as_deref() == Some(request))
+                {
+                    finish(step, at, status);
+                    return;
+                }
+            }
+            t.push(
+                at,
+                Kind::Ask,
+                "AskHuman",
+                Some(request.into()),
+                status,
+                "AskHuman",
+            );
+        });
+    }
+
+    pub fn recent(&self, kind: AgentKind, id: &str, limit: usize) -> Vec<ActivityEntry> {
+        let sessions = self.sessions.lock().unwrap();
+        let Some(t) = sessions.get(&(kind, id.into())) else {
+            return vec![];
+        };
+        t.entries
+            .iter()
+            .skip(t.entries.len().saturating_sub(limit))
+            .cloned()
+            .collect()
+    }
+
+    pub fn signature(&self, kind: AgentKind, id: &str) -> u64 {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&(kind, id.into()))
+            .map_or(0, |t| t.revision)
+    }
+
+    pub fn retain(&self, listed: &[(AgentKind, String)]) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|key, _| listed.contains(key));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn probes_fold_without_hiding_errors_and_wake_waiters() {
+        let signal = Arc::new(Notify::new());
+        let store = ActivityTimelineStore::new(signal.clone());
+        let k = AgentKind::Pi;
+        let record = |phase, failed, at| {
+            store.record(
+                k,
+                "a",
+                LifecycleEvent::Activity,
+                Some(&ToolReport {
+                    name: "Read".into(),
+                    object: Some("file".into()),
+                    phase,
+                }),
+                failed,
+                at,
+            )
+        };
+        let notified = signal.notified();
+        record(ToolPhase::Pre, false, 10);
+        notified.await;
+        record(ToolPhase::Post, false, 20);
+        let revision = store.signature(k, "a");
+        record(ToolPhase::Pre, false, 30);
+        record(ToolPhase::Post, true, 45);
+        record(ToolPhase::Pre, false, 50);
+        let entries = store.recent(k, "a", 10);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].duration_ms, Some(15));
+        assert_eq!(entries[0].count, 2);
+        assert_eq!(entries[0].status, Status::Error);
+        assert!(store.signature(k, "a") > revision);
+        store.record(k, "a", LifecycleEvent::TurnEnd, None, false, 60);
+        assert_eq!(store.recent(k, "a", 2)[0].status, Status::Ok);
+    }
+    #[test]
+    fn answers_and_parallel_tools_close_the_matching_step() {
+        let store = ActivityTimelineStore::new(Arc::default());
+        let kind = AgentKind::Pi;
+        for (name, phase, at) in [
+            ("Write", ToolPhase::Pre, 1),
+            ("Read", ToolPhase::Pre, 2),
+            ("Write", ToolPhase::Post, 4),
+        ] {
+            store.record(
+                kind,
+                "a",
+                LifecycleEvent::Activity,
+                Some(&ToolReport {
+                    name: name.into(),
+                    object: None,
+                    phase,
+                }),
+                false,
+                at,
+            );
+        }
+        store.ask(kind, "a", "q1", Status::Running, 5);
+        store.ask(kind, "a", "q2", Status::Running, 6);
+        store.ask(kind, "a", "q1", Status::Ok, 15);
+        let steps = store.recent(kind, "a", 20);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].duration_ms, Some(3));
+        assert_eq!(steps[1].status, Status::Running);
+        assert_eq!(steps[2].duration_ms, Some(10));
+        assert_eq!(steps[3].status, Status::Running);
+    }
+
+    #[test]
+    fn bounded_independent_sessions() {
+        let store = ActivityTimelineStore::new(Arc::default());
+        for i in 0..25 {
+            store.message(AgentKind::Pi, "s", "sent", "peer".into(), "hello", i);
+        }
+        assert_eq!(store.recent(AgentKind::Pi, "s", 30)[0].at, 5);
+        assert!(store.recent(AgentKind::Codex, "s", 10).is_empty());
+        store.record(
+            AgentKind::Pi,
+            "s",
+            LifecycleEvent::TurnStart,
+            None,
+            false,
+            30,
+        );
+        assert_eq!(store.recent(AgentKind::Pi, "s", 10).len(), 1);
+    }
+}

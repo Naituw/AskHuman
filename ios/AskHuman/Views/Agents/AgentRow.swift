@@ -14,7 +14,8 @@ struct AgentRow: View {
     private var mark: MarkView? { store.mark(of: item) }
 
     private var statusDotColor: Color? {
-        switch item.view.state {
+        if item.view.waitingSupervisor && !isWaiting { return .indigo }
+        return switch item.view.state {
         case "working": .green
         case "waiting": .orange
         case "idle": Color(.systemGray)
@@ -81,6 +82,19 @@ struct AgentRow: View {
                         Chip(text: title, tint: item.resultColor)
                     }
                     Chip(text: item.stateTitle, tint: item.stateColor)
+                    if item.view.waitingSupervisor {
+                        Chip(text: "Waiting for parent", systemImage: "bubble.left", tint: .indigo)
+                    }
+                    switch (item.view.parentSessionId, item.view.supervisorSessionId) {
+                    case (nil, .some):
+                        Chip(text: "Supervised", systemImage: "link", tint: .indigo)
+                    case (.some, nil):
+                        Chip(text: "From parent", systemImage: "arrow.triangle.branch")
+                    case (.some, .some):
+                        Chip(verbatim: item.view.spawnLabel ?? "Sub-agent", systemImage: "arrow.turn.down.right")
+                    case (nil, nil):
+                        EmptyView()
+                    }
                     if store.isEscalatedWaiting(item) {
                         Chip(text: "Escalated while away", systemImage: "moon.fill", tint: .orange)
                     }

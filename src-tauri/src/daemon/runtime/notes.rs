@@ -50,13 +50,19 @@ pub(super) fn intercept(
     if !is_submission(task) {
         return Ok(None);
     }
+    let id = context
+        .map(|context| context.id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if collab::child_note(state, task, &id) {
+        if let Some(key) = ask_dedup::conversation_key(task) {
+            state.replay.lock().unwrap().invalidate(&key);
+        }
+        return Ok(Some(id));
+    }
     let runtime = state
         .recovery
         .as_ref()
         .context("recovery storage is unavailable")?;
-    let id = context
-        .map(|context| context.id.clone())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let key = format!("{PREFIX}{id}");
     let mut card = task.clone();
     card.native_request_id = Some(key.clone());

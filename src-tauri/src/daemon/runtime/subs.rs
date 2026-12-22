@@ -29,7 +29,9 @@ pub(super) fn has_agent_subs(state: &Arc<ServerState>) -> bool {
 /// （spec gui-agent-console C7/R2）；IM /status 等其它 snapshot 消费方不注入。
 pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::Value {
     let mut snap = state.agents.snapshot();
-    let waiting = state.registry.in_flight_agent_requests();
+    let waiting = state.registry.in_flight_human_agent_requests();
+    let supervised = state.registry.in_flight_supervised_agent_requests();
+    let counts = state.registry.pending_inbox_counts();
     if let Some(arr) = snap.as_array_mut() {
         for rec in arr {
             let Some(sid) = rec["sessionId"].as_str() else {
@@ -37,6 +39,16 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
             };
             let count = state.interject.pending_count(sid);
             let request = waiting.iter().find(|(s, _, _)| s == sid);
+            let pending = counts.get(sid).copied().unwrap_or_default();
+            let child = supervised.iter().find(|(s, ..)| s == sid);
+            if let Some((_, rid, preview, _, _)) = child {
+                rec["waitingSupervisor"] = true.into();
+                rec["waitingSupervisorRequestId"] = serde_json::json!(rid);
+                rec["waitingSupervisorPreview"] = serde_json::json!(preview);
+            }
+            if pending > 0 {
+                rec["pendingInboxCount"] = pending.into();
+            }
             rec["pendingInterject"] = (count > 0).into();
             rec["pendingInterjectCount"] = count.into();
             if let Some((_, rid, preview)) = request {

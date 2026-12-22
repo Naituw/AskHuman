@@ -669,10 +669,61 @@ const SELF_CALL_TITLE_FLAGS: &[&str] = &[
     "--",
 ];
 
-/// Ask-style usages only (D49): free-form ask, `--whats-next`, `--agent-help`,
-/// `--show-last`, `help html`, `todo add`, and `agents title` (naming the conversation, which the
-/// interaction protocol asks agents to do on every new task). Config / daemon / dev subcommands
-/// never ride the whitelist.
+/// Keep collaboration calls on the daemon's semantic permission path. Never grant
+/// a general exemption to the integration management commands under the same prefix.
+fn collaboration_usage_allowed(sub: &str, args: &[String]) -> bool {
+    match sub {
+        "list" | "read" | "wait" | "send" | "history" => {
+            return matches!(args, [a] if matches!(a.as_str(), "-h" | "--help"))
+                || crate::cli::agents_collab_cmd::valid_usage(sub, args)
+        }
+        "help" => return args.is_empty(),
+        "spawn" | "reply" | "adopt" | "detach" | "inbox" => {}
+        _ => return false,
+    }
+    let mut words = args.iter().map(String::as_str);
+    let mut positional = 0;
+    let mut stdin = false;
+    let mut answer = false;
+    while let Some(word) = words.next() {
+        match (sub, word) {
+            (_, "--json") | ("inbox", "--full") | ("spawn", "--keep-open" | "--detached") => {}
+            ("spawn" | "reply", "--stdin") => stdin = true,
+            ("spawn" | "reply", "--") => return positional == 1 && !stdin && words.len() == 1,
+            ("reply", "--approve-end") => answer = true,
+            ("inbox", "--req")
+            | (
+                "spawn",
+                "--cwd" | "--title" | "--label" | "--model" | "--effort" | "--permission"
+                | "--placement",
+            )
+            | ("reply", "-o" | "-a" | "--answers-json" | "-f" | "--escalate") => {
+                let Some(value) = words
+                    .next()
+                    .filter(|s| !s.starts_with('-') && !s.trim().is_empty())
+                else {
+                    return false;
+                };
+                if word == "--permission" && !matches!(value, "default" | "yolo" | "read-only") {
+                    return false;
+                }
+                if word == "--placement" && !matches!(value, "auto" | "split" | "float" | "tab") {
+                    return false;
+                }
+                answer |= sub == "reply";
+            }
+            _ if !word.starts_with('-') && !word.trim().is_empty() => positional += 1,
+            _ => return false,
+        }
+    }
+    match sub {
+        "inbox" => positional == 0,
+        "spawn" | "reply" => (positional == 1 && (stdin || answer)) || (positional == 2 && !stdin),
+        _ => positional == 1,
+    }
+}
+
+/// Ask-style and collaboration calls only. Config, daemon and dev commands need approval.
 fn self_call_usage_allowed(args: &[String]) -> bool {
     fn flags_ok(args: &[String], allowed: &[&str]) -> bool {
         args.iter()
@@ -698,11 +749,11 @@ fn self_call_usage_allowed(args: &[String]) -> bool {
                 && args.len() >= 3
                 && args[2..].iter().all(|arg| !arg.starts_with('-'))
         }
-        Some("agents") => {
-            args.get(1).map(String::as_str) == Some("title")
-                && args.len() >= 3
-                && flags_ok(&args[2..], SELF_CALL_TITLE_FLAGS)
-        }
+        Some("agents") => match args.get(1).map(String::as_str) {
+            Some("title") => args.len() >= 3 && flags_ok(&args[2..], SELF_CALL_TITLE_FLAGS),
+            Some(sub) => collaboration_usage_allowed(sub, &args[2..]),
+            None => false,
+        },
         Some("--whats-next") => flags_ok(&args[1..], SELF_CALL_WHATS_NEXT_FLAGS),
         Some(first) => {
             // A leading positional is the ask message. A bare command-like token
@@ -809,6 +860,24 @@ fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
         | "mcp__askhuman__whats_next"
         | "mcp__askhuman__todo_add"
         | "mcp__askhuman__set_session_title" => true,
+        "mcp__askhuman__agents" => matches!(
+            tool_input
+                .and_then(|input| input.get("action"))
+                .and_then(Value::as_str),
+            Some(
+                "list"
+                    | "read"
+                    | "wait"
+                    | "send"
+                    | "history"
+                    | "spawn"
+                    | "inbox"
+                    | "reply"
+                    | "adopt"
+                    | "detach"
+                    | "help"
+            )
+        ),
         "mcp__askhuman__todo" => matches!(
             tool_input
                 .and_then(|input| input.get("action"))
@@ -2264,12 +2333,77 @@ mod tests {
         assert!(!ok(&["daemon", "stop"]));
         assert!(!ok(&["config", "set", "x"]));
         assert!(!ok(&["-q", "x", "--unknown-flag"]));
-        // Only `agents title` is ask-style; the rest of `agents` changes configuration.
+        // Integration management stays outside the collaboration whitelist.
         assert!(!ok(&["agents"]));
         assert!(!ok(&["agents", "title"]));
         assert!(!ok(&["agents", "mode", "claude", "none"]));
         assert!(!ok(&["agents", "update"]));
         assert!(!ok(&["agents", "title", "--bogus", "x"]));
+    }
+
+    #[test]
+    fn shell_self_call_collaboration_requires_a_known_command_and_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let exe = fake_exe(&root, "AskHuman");
+        let allowed = |args: &str| {
+            shell_self_call_at(
+                &format!("AskHuman agents {args}"),
+                &root.to_string_lossy(),
+                &exe,
+                Some(root.as_os_str()),
+            )
+        };
+        for args in [
+            "list --tree --title demo --all --limit 5 --json",
+            "read abc --full --max-chars 200",
+            "wait --any --timeout 300",
+            "send abc -f sample.txt --no-wake --dry-run -- hello",
+            "send --history --session abc",
+            "history --limit 3",
+            "spawn codex --permission read-only --placement tab --stdin",
+            "inbox --req abc --full",
+            "reply abc -o 1",
+            "adopt abc",
+            "detach abc",
+            "help",
+        ] {
+            assert!(allowed(args), "{args}");
+        }
+        for args in [
+            "mode codex none",
+            "cleanup",
+            "install",
+            "update",
+            "list --full",
+            "read abc --all",
+            "send abc --force hello",
+            "wait abc --any",
+            "send --history --dry-run",
+            "history --tree",
+            "reply abc --permission yolo",
+            "spawn codex --bogus task",
+            "adopt abc --cwd x",
+            "help --bogus",
+            "list && echo x",
+        ] {
+            assert!(!allowed(args), "{args}");
+        }
+        for action in [
+            "list", "read", "wait", "send", "history", "help", "spawn", "inbox", "reply", "adopt",
+            "detach",
+        ] {
+            assert!(is_askhuman_self_tool(
+                "mcp__askhuman__agents",
+                Some(&json!({"action":action}))
+            ));
+        }
+        for action in ["mode", "cleanup", "update", "install"] {
+            assert!(!is_askhuman_self_tool(
+                "mcp__askhuman__agents",
+                Some(&json!({"action":action}))
+            ));
+        }
     }
 
     #[test]
@@ -2378,6 +2512,13 @@ mod tests {
         };
 
         write_config(&exe.to_string_lossy(), "");
+        assert!(mcp_self_call_at(
+            "mcp__askhuman__agents",
+            &json!({"action":"send","target":"abc","message":"hello"}),
+            &cwd,
+            &codex_home,
+            &exe
+        ));
         assert!(mcp_self_call_at(
             "mcp__askhuman__ask",
             &Value::Null,

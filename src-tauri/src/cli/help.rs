@@ -62,7 +62,9 @@ const NO_REPLY_OPTION_LINE: &str = "  --no-reply ";
 ///
 /// `notes` is the Agent-notes switch (`experimental.agentNotes`, docs/specs/agent-notes.md D24):
 /// while it is off nothing here mentions `--no-reply`, which is what the text said before notes existed.
-pub fn help_text(lang: Lang, notes: bool) -> String {
+/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): while it is off,
+/// neither `agents` nor `mcp` mentions Agent collaboration.
+pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();
     match lang {
         Lang::En => [
@@ -99,11 +101,21 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  popup reload [--force]  Reload the active Popup Host with a newer binary while preserving unsent drafts".to_string(),
             "  update prepare          Windows: drain background processes before a manual update".to_string(),
             "  agents mode codex mcp [--env NAME=VALUE]  Merge explicit MCP environment overrides (repeatable)".to_string(),
-            "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo, and set_session_title".to_string(),
+            if collab {
+                "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo, agents and set_session_title when enabled"
+            } else {
+                "  mcp                     Run as an MCP server over STDIO, exposing ask, show_last, todo and set_session_title"
+            }
+            .to_string(),
             "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / note <todo> / ask-later <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
             "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
             "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
-            "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')".to_string(),
+            if collab {
+                "  agents <sub>            Agent status, collaboration, session title & integrations (monitor/title/mode/show/update; see 'agents help')"
+            } else {
+                "  agents <sub>            Agent status, session title & integrations (monitor/title/mode/show/update; see 'agents help')"
+            }
+            .to_string(),
             "  cursor [-- <args>]      Launch Cursor CLI; the Node-based CLI gets experimental session protection (macOS)".to_string(),
             "  cursor shortcut <name> Create a terminal shortcut for AskHuman cursor (macOS)".to_string(),
             "  config <sub>            Generic config key/value fallback (show/get/set/unset/path; see 'config help')".to_string(),
@@ -152,11 +164,21 @@ pub fn help_text(lang: Lang, notes: bool) -> String {
             "  daemon <子命令>          管理后台 daemon：status/stop/restart/start/logs（stop/restart 默认等在途请求完结；--force 立即终止）".to_string(),
             "  popup reload [--force]  无损重新加载已更新版本的弹窗进程并保留当前未提交草稿".to_string(),
             "  update prepare          Windows：手动更新前排空并关闭后台进程".to_string(),
-            "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last、todo 与 set_session_title".to_string(),
+            if collab {
+                "  mcp                     以 MCP server（STDIO）运行，按配置暴露 ask、show_last、todo、agents 与 set_session_title"
+            } else {
+                "  mcp                     以 MCP server（STDIO）运行，暴露 ask、show_last、todo 与 set_session_title"
+            }
+            .to_string(),
             "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / note <待办> / ask-later <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
             "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
             "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
-            "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）".to_string(),
+            if collab {
+                "  agents <子命令>          Agent 状态、协作、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）"
+            } else {
+                "  agents <子命令>          Agent 状态、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）"
+            }
+            .to_string(),
             "  cursor [-- <参数>]     启动 Cursor CLI；基于 Node 的旧版 CLI 附带实验性会话防护（macOS）".to_string(),
             "  cursor shortcut <名称> 生成 AskHuman cursor 的终端快捷命令（macOS）".to_string(),
             "  config <子命令>          通用配置键值兜底（show/get/set/unset/path；见 'config help'）".to_string(),
@@ -260,7 +282,9 @@ fn exit_code_lines(lang: Lang) -> Vec<String> {
 ///
 /// `notes` is the Agent-notes switch (docs/specs/agent-notes.md D24): the `--no-reply` section is
 /// only written while it is on, so with it off this is the text from before notes existed.
-pub fn agent_help_text(lang: Lang, notes: bool) -> String {
+/// `collab` is the Labs Agent-collaboration switch (`agentCollaboration.enabled`): the collaboration
+/// line is omitted while it is off.
+pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
     let prog = program_name();
     let mut out: Vec<String> = Vec::new();
     match lang {
@@ -325,6 +349,12 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  To mention a todo in a message to the user, paste the `ref` that {prog} todo list --ids, show or claim prints, a link like [label](askhuman://todo/<id>): the user sees a chip that opens the todo. A link like that from the user points at a todo: read it with {prog} todo show <id from the link>."
             ));
             out.push(format!("  More: {prog} todo help"));
+
+            if collab {
+                out.push(format!(
+                    "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"
+                ));
+            }
             out.push(String::new());
             out.push("End-of-task handoff (--whats-next):".to_string());
             out.push("  Explicit background-check exceptions in the applicable interaction protocol do not require this handoff.".to_string());
@@ -437,6 +467,12 @@ pub fn agent_help_text(lang: Lang, notes: bool) -> String {
                 "  在给用户的消息里提到某条待办时，把 {prog} todo list --ids / show / claim 打印的 `ref`（形如 [标签](askhuman://todo/<id>)）原样贴进去，用户会看到可点开的标签；用户发给你的这种链接指向一条待办，用 {prog} todo show <链接里的 id> 读取。"
             ));
             out.push(format!("  更多：{prog} todo help"));
+
+            if collab {
+                out.push(format!(
+                    "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"
+                ));
+            }
             out.push(String::new());
             out.push("任务完成后的交接（--whats-next）:".to_string());
             out.push("  当前交互协议明确豁免的后台检查不需要这项交接。".to_string());
@@ -690,10 +726,10 @@ mod tests {
 
     #[test]
     fn help_localized_by_lang() {
-        let en = help_text(Lang::En, true);
+        let en = help_text(Lang::En, true, false);
         assert!(en.contains("<message>"));
         assert!(en.contains("Human-in-the-loop interaction tool"));
-        let zh = help_text(Lang::Zh, true);
+        let zh = help_text(Lang::Zh, true, false);
         assert!(zh.contains("用法:"));
     }
 
@@ -701,7 +737,7 @@ mod tests {
     fn agent_help_markers_match_output() {
         // agent-help 文档里的标记必须与 output.rs 实际输出常量一致（恒英文）。
         for lang in [Lang::En, Lang::Zh] {
-            let h = agent_help_text(lang, true);
+            let h = agent_help_text(lang, true, false);
             assert!(h.contains(output::MARKER_SELECTED_OPTIONS));
             assert!(h.contains(output::MARKER_USER_INPUT));
             assert!(h.contains(output::MARKER_FILES));
@@ -724,7 +760,7 @@ mod tests {
 
     #[test]
     fn help_has_three_sections() {
-        let en = help_text(Lang::En, true);
+        let en = help_text(Lang::En, true, false);
         assert!(en.contains("Asking"));
         assert!(en.contains("Management:"));
         assert!(en.contains("--scripting-help"));
@@ -735,10 +771,10 @@ mod tests {
         // spec todo-whats-next D4/D6：--help 列出 --whats-next 与 todo 子命令；
         // --agent-help 只说用法与语义，不描述输出结构（第 19 轮定案：复用 Ask 标准区块）。
         for lang in [Lang::En, Lang::Zh] {
-            let h = help_text(lang, true);
+            let h = help_text(lang, true, false);
             assert!(h.contains("--whats-next"));
             assert!(h.contains("todo "));
-            let ah = agent_help_text(lang, true);
+            let ah = agent_help_text(lang, true, false);
             assert!(ah.contains("--whats-next"));
             assert!(ah.contains("todo add"));
             // 旧「固定英文结束句」已废除，不应再出现在 help 里。
@@ -749,7 +785,7 @@ mod tests {
     #[test]
     fn inbox_help_names_the_local_settings_in_both_languages() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = help_text(lang, false);
+            let help = help_text(lang, false, false);
             for key in [
                 "--inbox",
                 "general.newWindowDesign",
@@ -766,7 +802,7 @@ mod tests {
     #[test]
     fn help_lists_the_setup_subcommand_first_in_management() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = help_text(lang, true);
+            let help = help_text(lang, true, false);
             let setup = help.find("setup [--text]").expect("setup is listed");
             let settings = help.find("--settings").expect("settings is listed");
             assert!(setup < settings, "{help}");
@@ -776,7 +812,7 @@ mod tests {
     #[test]
     fn help_lists_the_away_subcommand() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = help_text(lang, true);
+            let help = help_text(lang, true, false);
             assert!(help.contains("away "));
             assert!(help.contains("--session"));
             assert!(help.contains("--here"));
@@ -786,8 +822,8 @@ mod tests {
     #[test]
     fn help_and_agent_help_cover_context_recovery_in_both_languages() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = help_text(lang, true);
-            let agent = agent_help_text(lang, true);
+            let help = help_text(lang, true, false);
+            let agent = agent_help_text(lang, true, false);
             assert!(help.contains("--show-last [N] [--full]"));
             assert!(show_last_usage(lang).contains("--show-last [N] [--full]"));
             assert!(help.contains("-m, --message <text>"));
@@ -799,13 +835,13 @@ mod tests {
 
     #[test]
     fn agent_help_distinguishes_project_todos_from_internal_plans() {
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("user asks or defers a concrete task"));
         assert!(en.contains("not your internal work plan"));
         assert!(en.contains("one actionable sentence"));
         assert!(en.contains("no more than 100 characters"));
 
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("用户要求添加或明确延后具体任务时使用"));
         assert!(zh.contains("不是 Agent 的内部工作计划"));
         assert!(zh.contains("一个可执行的句子"));
@@ -814,7 +850,7 @@ mod tests {
 
     #[test]
     fn agent_help_has_agents_claim_a_todo_before_working_on_it_and_leave_reminders_alone() {
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("todo claim <todo>"));
         assert!(en.contains("todo release <todo>"));
         assert!(en.contains("Leave todos another agent has claimed alone"));
@@ -822,7 +858,7 @@ mod tests {
         assert!(en.contains("a todo you claimed complete"));
         assert!(en.contains("never claim or complete a reminder meant for the user"));
 
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("todo claim <待办>"));
         assert!(zh.contains("todo release <待办>"));
         assert!(zh.contains("别的 Agent 已认领的待办不要碰"));
@@ -834,7 +870,7 @@ mod tests {
     #[test]
     fn agent_help_quotes_shell_arguments_and_shows_the_heredoc() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = agent_help_text(lang, true);
+            let help = agent_help_text(lang, true, false);
             for fragment in [
                 "'<Message>'",
                 "-q '",
@@ -855,13 +891,13 @@ mod tests {
 
     #[test]
     fn agent_help_teaches_notes_and_questions_that_need_no_answer_now() {
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("todo note <todo> '<text>'"));
         assert!(en.contains("todo ask-later <todo> -q '<question>'"));
         assert!(en.contains("cannot be claimed until they answer"));
         assert!(en.contains("the answer is in "));
 
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("todo note <待办> '<文字>'"));
         assert!(zh.contains("todo ask-later <待办> -q '<问题>'"));
         assert!(zh.contains("等待人类回复"));
@@ -870,10 +906,10 @@ mod tests {
 
     #[test]
     fn agent_help_teaches_how_to_mention_a_todo() {
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("[label](askhuman://todo/<id>)"));
         assert!(en.contains("todo show <id from the link>"));
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("[标签](askhuman://todo/<id>)"));
         assert!(zh.contains("todo show <链接里的 id>"));
     }
@@ -881,7 +917,7 @@ mod tests {
     #[test]
     fn help_lists_the_todo_subcommands_and_the_one_todo_tool() {
         for lang in [Lang::En, Lang::Zh] {
-            let help = help_text(lang, true);
+            let help = help_text(lang, true, false);
             assert!(help.contains(" / show "), "{help}");
             assert!(help.contains(" / claim "), "{help}");
             assert!(help.contains(" / release "), "{help}");
@@ -897,13 +933,13 @@ mod tests {
 
     #[test]
     fn agent_help_frames_whats_next_as_end_of_task_handoff() {
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("End-of-task handoff (--whats-next)"));
         assert!(en.contains("only after the current task is fully complete"));
         assert!(en.contains("-o/-o! work as above and give your suggested next\n  tasks; never add an end/stop option because ending is built in"));
         assert!(!en.contains("Omit them when there are no"));
 
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("任务完成后的交接（--whats-next）"));
         assert!(zh.contains("仅在当前任务完全完成后运行"));
         assert!(zh.contains(
@@ -916,7 +952,7 @@ mod tests {
     fn agent_help_says_what_no_reply_messages_are_for() {
         // docs/specs/agent-notes.md §4.4: the section says what the flag is for and what it does. It lists
         // no prohibitions and no option limits: the parser rejects the options that cannot go with --no-reply.
-        let en = agent_help_text(Lang::En, true);
+        let en = agent_help_text(Lang::En, true, false);
         assert!(en.contains("Non-blocking message (--no-reply):"));
         assert!(en.contains("--no-reply '<message>' [-f '<file>' ...] [--stdin]"));
         assert!(en.contains("Tell the user something while you keep working"));
@@ -932,7 +968,7 @@ mod tests {
         let away = en.find("Away mode:").expect("away section");
         assert!(handoff < note && note < away, "{en}");
 
-        let zh = agent_help_text(Lang::Zh, true);
+        let zh = agent_help_text(Lang::Zh, true, false);
         assert!(zh.contains("非阻塞留言（--no-reply）:"));
         assert!(zh.contains("--no-reply '<消息>' [-f '<文件>' ...] [--stdin]"));
         assert!(zh.contains("在继续工作的同时告诉用户一件事"));
@@ -948,7 +984,7 @@ mod tests {
 
         for lang in [Lang::En, Lang::Zh] {
             assert!(
-                help_text(lang, true).contains("  --no-reply "),
+                help_text(lang, true, false).contains("  --no-reply "),
                 "--help lists the flag"
             );
         }
@@ -982,8 +1018,11 @@ mod tests {
         // docs/specs/agent-notes.md D24: off is the text from before notes existed, so an Agent reads no
         // trace of the option, and switching it on only adds the option's own lines.
         for lang in [Lang::En, Lang::Zh] {
-            let agent = (agent_help_text(lang, true), agent_help_text(lang, false));
-            let help = (help_text(lang, true), help_text(lang, false));
+            let agent = (
+                agent_help_text(lang, true, false),
+                agent_help_text(lang, false, false),
+            );
+            let help = (help_text(lang, true, false), help_text(lang, false, false));
             for off in [&agent.1, &help.1] {
                 assert!(!off.contains("--no-reply"), "{off}");
                 assert!(!off.contains("--async"), "{off}");
@@ -999,12 +1038,33 @@ mod tests {
     }
 
     #[test]
+    fn with_collab_off_the_help_texts_hide_agent_collaboration() {
+        for lang in [Lang::En, Lang::Zh] {
+            let agent_off = agent_help_text(lang, true, false);
+            let agent_on = agent_help_text(lang, true, true);
+            assert!(!agent_off.contains("agents list|read|wait|send|spawn"));
+            assert!(!agent_off.contains("Agent collaboration:"));
+            assert!(!agent_off.contains("Agent 协作："));
+            assert!(agent_on
+                .contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"));
+
+            let help_off = help_text(lang, true, false);
+            let help_on = help_text(lang, true, true);
+            assert!(!help_off.contains("collaboration"));
+            assert!(!help_off.contains("协作"));
+            assert!(!help_off.contains("todo, agents"));
+            assert!(!help_off.contains("todo、agents"));
+            assert!(help_on.contains("todo, agents") || help_on.contains("todo、agents"));
+        }
+    }
+
+    #[test]
     fn help_documents_escalate_for_away_mode() {
         // docs/specs/special-replies.md D4: --help lists the flag, --agent-help says when to use it
         // (only when an away reply asks for it) and the scripting help documents the new action.
         for lang in [Lang::En, Lang::Zh] {
-            assert!(help_text(lang, true).contains("--escalate"));
-            let agent = agent_help_text(lang, true);
+            assert!(help_text(lang, true, false).contains("--escalate"));
+            let agent = agent_help_text(lang, true, false);
             assert!(agent.contains("--escalate"));
             assert!(agent.contains("escalate: \""));
             let scripting = scripting_help_text(lang);

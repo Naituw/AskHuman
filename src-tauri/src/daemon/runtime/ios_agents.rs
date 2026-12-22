@@ -133,11 +133,13 @@ fn agent_view_with(
     if session_id.is_empty() {
         return None;
     }
-    let waiting_request_id = rec
-        .get("waitingRequestId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
+    let optional_text = |key: &str| {
+        rec.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let waiting_request_id = optional_text("waitingRequestId");
     let state = match text(rec, "state") {
         "ended" => "ended",
         _ if waiting_request_id.is_some() => "waiting",
@@ -191,6 +193,11 @@ fn agent_view_with(
             .and_then(|value| serde_json::from_value(value).ok()),
         can_interject,
         followed: false,
+        parent_session_id: optional_text("parentSessionId"),
+        spawn_label: optional_text("spawnLabel"),
+        supervisor_session_id: optional_text("supervisorSessionId"),
+        waiting_supervisor: rec["waitingSupervisor"].as_bool().unwrap_or_default(),
+        placement_label: optional_text("placementLabel"),
     })
 }
 

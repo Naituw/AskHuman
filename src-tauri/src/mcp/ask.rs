@@ -34,6 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::agents::{AgentsParams, AGENTS_DESCRIPTION};
 use super::todo::{
     TodoAddParams, TodoCompleteParams, TodoListParams, TodoParams, TodoUpdateParams,
     TODO_DESCRIPTION,
@@ -654,17 +655,6 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
     Ok(())
 }
 
-/// Whether this MCP process offers `set_session_title`: the "allow Agents to update the session
-/// title" switch decides at start, like `no_reply` on `ask`, so a disabled feature costs the model no
-/// tool schema. Unit tests run wherever the developer runs them, so the real config must never
-/// decide what their server offers.
-fn this_process_offers_session_title() -> bool {
-    cfg!(test)
-        || crate::config::AppConfig::load_without_secrets()
-            .session_title
-            .enabled()
-}
-
 /// Takes `set_session_title` out of the catalog.
 fn withdraw_session_title(router: &mut ToolRouter<AskServer>) {
     router.map.remove(SET_SESSION_TITLE_TOOL);
@@ -718,10 +708,21 @@ impl AskServer {
             this_process_is_delegated_exec(),
             this_process_offers_notes(),
         );
-        if !this_process_offers_session_title() {
-            withdraw_session_title(&mut server.tool_router);
+        // Apply both switches to one snapshot. Tests choose their own catalog.
+        if !cfg!(test) {
+            let config = crate::config::AppConfig::load_without_secrets();
+            if !config.session_title.enabled() {
+                withdraw_session_title(&mut server.tool_router);
+            }
+            server.configure_collaboration(config.agent_collaboration.enabled);
         }
         server
+    }
+
+    pub(super) fn configure_collaboration(&mut self, enabled: bool) {
+        if !enabled {
+            self.tool_router.map.remove("agents");
+        }
     }
 
     fn with_features(hidden: bool, notes: bool) -> Self {
@@ -965,6 +966,15 @@ Call after context summarization/compaction or when prior details are uncertain.
                 error.to_string(),
             )])),
         }
+    }
+
+    #[tool(name = "agents", description = AGENTS_DESCRIPTION)]
+    async fn agents(
+        &self,
+        Parameters(params): Parameters<AgentsParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run_agents(params, &context).await
     }
 
     /// The project's todo queue (same queue as CLI `AskHuman todo`); the `action` picks what to do.
@@ -2281,7 +2291,7 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        for expected in ["ask", "show_last", "todo", "set_session_title"] {
+        for expected in ["ask", "show_last", "todo", "set_session_title", "agents"] {
             assert!(
                 names.contains(&expected),
                 "{expected} missing from {names:?}"
@@ -2853,7 +2863,23 @@ mod tests {
         // work) is 1851 bytes of the 10529 the catalog measures with it; the budget leaves about 2% of
         // room.
         const BUDGET: usize = 10750;
-        let size = listed_tools_size(&AskServer::with_features(false, true));
+        let mut server = AskServer::with_features(false, true);
+        server.configure_collaboration(true);
+        let enabled = listed_tools_size(&server);
+        let tool = server.tool_router.get("agents").unwrap();
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        assert_eq!(schema["required"], json!(["action"]));
+        assert!(!schema
+            .to_string()
+            .contains(crate::context_binding::HIDDEN_TOKEN_FIELD));
+        server.configure_collaboration(false);
+        assert!(!server
+            .listed_tools()
+            .iter()
+            .any(|tool| tool.name == "agents"));
+        let size = listed_tools_size(&server);
+        let overhead = enabled - size;
+        assert!(overhead <= 1250, "agents adds {overhead} bytes");
         assert!(
             size <= BUDGET,
             "tools/list is {size} bytes, budget {BUDGET}"
@@ -3347,7 +3373,7 @@ tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the end
             &schema,
             "/properties/whats_next/properties/options/description",
         );
-        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true)
+        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true, false)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");

@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import type { AgentRecord } from "../../lib/types";
+import sidebarSource from "./Sidebar.vue?raw";
+import agentsSource from "../AgentsView.vue?raw";
+import { buildSessionTree, withAncestors } from "./tree";
+
+function session(sessionId: string, parent?: string, patch: Partial<AgentRecord> = {}): AgentRecord {
+  return {
+    kind: "codex", sessionId, startedAt: 1, lastActivity: 2, state: "idle",
+    parentSessionId: parent, supervisorSessionId: parent, ...patch,
+  };
+}
+const project = (items: AgentRecord[], ...folded: string[]) => buildSessionTree(items, new Set(folded));
+
+describe("console session tree", () => {
+  it("preserves root and sibling order and caps indentation without losing depth", () => {
+    const rows = project([
+      session("d", "c"), session("a", "root"), session("other"), session("root"),
+      session("b", "a"), session("c", "b"), session("last", "root"),
+    ]);
+    expect(rows.map(r => r.record.sessionId)).toEqual(["other", "root", "a", "b", "c", "d", "last"]);
+    expect(rows.map(r => r.depth)).toEqual([0, 0, 1, 2, 3, 4, 1]);
+    expect(rows.map(r => r.visualDepth)).toEqual([0, 0, 1, 2, 3, 3, 1]);
+    expect(rows[2]).toMatchObject({ isLastSibling: false, isAdoptedEdge: false });
+    expect(rows[5].ancestorGuides).toEqual([true, false, false]);
+    expect(rows[6].isLastSibling).toBe(true);
+  });
+
+  it("promotes detached children and moves adopted sessions away from their birth parent", () => {
+    const rows = project([
+      session("parent"), session("detached", "parent", { supervisorSessionId: null }),
+      session("adopted", "parent", { supervisorSessionId: "new" }), session("new"),
+      session("independent", undefined, { supervisorSessionId: "new" }),
+    ]);
+    expect(rows[0].hasChildren).toBe(false);
+    expect(rows[1]).toMatchObject({ depth: 0, isDetachedFromParent: true });
+    expect(rows[2].descendantCount).toBe(2);
+    for (const r of rows.slice(3)) expect(r).toMatchObject({ depth: 1, isAdoptedEdge: true, isDetachedFromParent: false });
+  });
+
+  it("keeps cross-project supervision visible at the root", () => {
+    const rows = project([
+      session("independent", undefined, { supervisorSessionId: "outside" }),
+      session("born", "outside"), session("local"), session("child", "local"),
+    ]);
+    expect(rows.map(r => [r.depth, r.isCrossProjectSupervised])).toEqual([
+      [0, true], [0, true], [0, false], [1, false],
+    ]);
+  });
+
+  it("counts hidden descendants across nested folds and scopes keys to the host", () => {
+    const items = [session("root"), session("a", "root"), session("b", "a", { state: "working" })]
+      .map(a => ({ ...a, hostId: "remote" }));
+    expect(project(items, "root")).toHaveLength(3);
+    const rows = project(items, "remote::root", "remote::a");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ folded: true, descendantCount: 2, activeDescendantCount: 1 });
+  });
+
+  it("keeps missing parents, self edges and cycles at the root", () => {
+    const items = [session("a", "b"), session("b", "a"), session("self", "self"), session("missing", "outside")];
+    const rows = project(items);
+    expect(rows.map(r => r.record)).toEqual(items);
+    expect(rows.every(r => r.depth === 0 && !r.hasChildren)).toBe(true);
+  });
+
+  it("bounds supervision walks at sixteen hops", () => {
+    const rows = project(Array.from({ length: 18 }, (_, i) => session(String(i), i ? String(i - 1) : undefined)));
+    expect(rows[16].depth).toBe(16);
+    expect(rows[17].depth).toBe(0);
+  });
+
+  it.each(["working", "idle"] as const)("retains only matching sessions and their ancestors for %s", state => {
+    const other = state === "working" ? "idle" : "working";
+    const items = [
+      session("a", undefined, { state: other }), session("b", "a", { state: other }),
+      session("c", "b", { state }), session("sibling", "a", { state: other }),
+    ];
+    expect(withAncestors(items, a => a.state === state)).toEqual(items.slice(0, 3));
+  });
+});
+
+it("uses no emoji or dingbats in the console templates or styles", () => {
+  for (const source of [sidebarSource, agentsSource]) {
+    expect(source.slice(source.indexOf("<template>"))).not.toMatch(/[\p{Extended_Pictographic}\u2700-\u27bf]/u);
+  }
+});

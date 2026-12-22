@@ -1,4 +1,5 @@
 pub mod agents_cmd;
+pub(crate) mod agents_collab_cmd;
 mod antigravity_sidecars;
 pub mod args;
 pub mod away_cmd;
@@ -104,6 +105,11 @@ fn notes_on() -> bool {
     crate::config::AppConfig::agent_notes_enabled()
 }
 
+/// Whether the Labs Agent-collaboration switch is on (`agentCollaboration.enabled`).
+fn collab_on() -> bool {
+    crate::config::AppConfig::agent_collaboration_enabled()
+}
+
 /// The flags that send a note (`--async` is the old name of `--no-reply`).
 const NOTE_FLAGS: &[&str] = &["--no-reply", "--async"];
 
@@ -198,7 +204,7 @@ fn is_settings_place(arg: &str) -> bool {
 fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
     use help::{HelpRequest, HelpTopic};
     match request {
-        HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on())),
+        HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on(), collab_on())),
         HelpRequest::HtmlGuide => print_line(html_guide::text(lang)),
         HelpRequest::Topic { topic, rest } => {
             // Run the subcommand as if `<subcommand> help [more…]` had been typed, so what it
@@ -324,7 +330,7 @@ pub fn dispatch() {
             "{}\n",
             i18n::tr(lang, "cli.seeAgentHelp").replace("{prog}", &help::program_name())
         );
-        print_line(&help::help_text(lang, notes_on()));
+        print_line(&help::help_text(lang, notes_on(), collab_on()));
         // A person at a terminal who has not connected any Agent yet gets one line pointing to
         // `setup`; an Agent's call (no terminal) never sees it. The exit code stays 1.
         setup_cmd::print_welcome_if_due(lang);
@@ -431,7 +437,7 @@ pub fn dispatch() {
             }
         }
         "--help" | "-h" => {
-            print_line(&help::help_text(lang, notes_on()));
+            print_line(&help::help_text(lang, notes_on(), collab_on()));
             exit(0);
         }
         "--version" | "-v" => {
@@ -439,7 +445,7 @@ pub fn dispatch() {
             exit(0);
         }
         "--agent-help" => {
-            print_line(&help::agent_help_text(lang, notes_on()));
+            print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
             exit(0);
         }
         "--show-last" => {
@@ -850,7 +856,7 @@ pub fn dispatch() {
                 i18n::err_prefix(lang),
                 i18n::tr(lang, "cli.unknownOption").replace("{opt}", first)
             );
-            print_line(&help::agent_help_text(lang, notes_on()));
+            print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
             exit(1);
         }
         _ => match parse_ask_with_stdin(&argv[1..], lang) {
@@ -1030,7 +1036,7 @@ pub fn dispatch() {
             }
             Err(e) => {
                 eprintln!("{}{}\n", i18n::err_prefix(lang), e);
-                print_line(&help::agent_help_text(lang, notes_on()));
+                print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
                 exit(1);
             }
         },

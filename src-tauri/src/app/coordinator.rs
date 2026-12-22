@@ -36,6 +36,23 @@ pub(crate) trait PendingInterjectionSource: Send + Sync {
     fn complete_claimed(&self, ids: &[String]);
 }
 
+/// The supervisor answers through the collaboration API. No external card needs finalization.
+pub(crate) struct SupervisorChannel;
+
+impl Channel for SupervisorChannel {
+    fn id(&self) -> &str {
+        "supervisor"
+    }
+    fn start(
+        &self,
+        _: &AskRequest,
+        _: &crate::channels::ConversationOrigin,
+        _: crate::channels::ResultSink,
+    ) {
+    }
+    fn interrupt(&self, _: &Interruption) {}
+}
+
 pub struct Coordinator {
     inner: Mutex<Inner>,
     winner_device: Mutex<Option<crate::history::WinnerDevice>>,
@@ -102,6 +119,7 @@ struct Inner {
 }
 
 struct AcceptedAnswer {
+    attribution: Option<String>,
     result: ChannelResult,
     interjection_ids: Vec<String>,
     note_reply: Option<crate::history::NoteReply>,
@@ -199,16 +217,26 @@ impl Coordinator {
         )
     }
 
+    /// Replace the virtual surface atomically before opening delivery to external channels.
+    pub(crate) fn promote_supervisor(&self, popup: Arc<dyn Channel>) {
+        let mut inner = self.inner.lock().unwrap();
+        self.surfaces_settled.store(false, Ordering::SeqCst);
+        inner
+            .channels
+            .retain(|channel| channel.id() != "supervisor");
+        inner.channels.push(popup);
+    }
+
     pub fn register(&self, channel: Arc<dyn Channel>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if inner
             .channels
             .iter()
-            .any(|existing| existing.id() == channel.id())
+            .any(|existing| existing.id() == channel.id() || existing.id() == "supervisor")
         {
             return false;
         }
-        if channel.id() != "popup" {
+        if !matches!(channel.id(), "popup" | "supervisor") {
             if let Some(context) = &inner.request.recovery {
                 if let Err(error) = context.remember_channel(channel.id()) {
                     eprintln!("askhuman: cannot save request delivery routes: {error}");
@@ -221,7 +249,13 @@ impl Coordinator {
 
     pub(crate) fn suspend(&self) {
         self.surfaces_settled.store(false, Ordering::SeqCst);
-        let channels = std::mem::take(&mut self.inner.lock().unwrap().channels);
+        let channels: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .channels
+            .extract_if(.., |channel| channel.id() != "supervisor")
+            .collect();
         for channel in channels {
             channel.interrupt(&Interruption::Handoff);
         }
@@ -333,7 +367,15 @@ impl Coordinator {
     /// request without treating a rejected or stale answer as a new human decision.
     pub fn try_submit(self: &Arc<Self>, result: ChannelResult) -> bool {
         let directive = self.directive.lock().unwrap().clone();
-        self.try_submit_inner(result, None, None, directive, None)
+        self.try_submit_inner(result, None, None, directive, None, None)
+    }
+
+    pub(crate) fn submit_attributed_answer(
+        self: &Arc<Self>,
+        result: ChannelResult,
+        attribution: String,
+    ) -> bool {
+        self.try_submit_inner(result, None, None, None, None, Some(attribution))
     }
 
     pub(crate) fn try_submit_with_directive(
@@ -341,7 +383,7 @@ impl Coordinator {
         result: ChannelResult,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, directive, None)
+        self.try_submit_inner(result, None, None, directive, None, None)
     }
 
     /// Records the note's routed reply with its acknowledgement in one durable decision.
@@ -351,7 +393,7 @@ impl Coordinator {
         directive: Option<crate::daemon::away::Directive>,
         reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, directive, reply)
+        self.try_submit_inner(result, None, None, directive, reply, None)
     }
 
     pub(crate) fn recovery(&self) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
@@ -365,7 +407,7 @@ impl Coordinator {
         directive: Option<crate::daemon::away::Directive>,
         note_reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, Some(receipt), directive, note_reply)
+        self.try_submit_inner(result, None, Some(receipt), directive, note_reply, None)
     }
 
     /// Continue a decision that was saved before the preceding daemon could finish delivery.
@@ -396,7 +438,8 @@ impl Coordinator {
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?
             .flatten();
-        Ok(self.try_submit_inner(result, Some(ids), None, directive, note_reply))
+        let attribution = decision["answered_by"].as_str().map(str::to_owned);
+        Ok(self.try_submit_inner(result, Some(ids), None, directive, note_reply, attribution))
     }
 
     fn try_submit_inner(
@@ -406,6 +449,7 @@ impl Coordinator {
         receipt: Option<&crate::daemon::recovery::Receipt>,
         directive: Option<crate::daemon::away::Directive>,
         note_reply: Option<crate::history::NoteReply>,
+        attribution: Option<String>,
     ) -> bool {
         let _submission = self.submit_lock.lock().unwrap();
         if self.terminal.is_set() {
@@ -467,6 +511,9 @@ impl Coordinator {
                 "answer": result,
                 "directive": directive,
             });
+            if let Some(label) = &attribution {
+                decision["answered_by"] = label.clone().into();
+            }
             if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
                 decision["macWinner"] = true.into();
                 decision["winnerDevice"] =
@@ -532,6 +579,7 @@ impl Coordinator {
             *self.winner.lock().unwrap() = Some(source.clone());
             *self.winner_action.lock().unwrap() = Some(action);
             *self.result.lock().unwrap() = Some(AcceptedAnswer {
+                attribution,
                 result,
                 interjection_ids,
                 note_reply,
@@ -555,7 +603,10 @@ impl Coordinator {
                 .filter(|c| c.id() != source)
                 .cloned()
                 .collect();
-            let pending = losers.iter().filter(|c| c.id() != "popup").count();
+            let pending = losers
+                .iter()
+                .filter(|c| !matches!(c.id(), "popup" | "supervisor"))
+                .count();
             // Store the finalizer count before interrupting channels so a fast finalizer cannot
             // decrement against zero.
             self.pending.store(pending, Ordering::SeqCst);
@@ -593,7 +644,7 @@ impl Coordinator {
         let pending_count = inner
             .channels
             .iter()
-            .filter(|channel| channel.id() != "popup")
+            .filter(|channel| !matches!(channel.id(), "popup" | "supervisor"))
             .count();
         // Caller disconnect cancellation has no result waiter to keep the request handler alive.
         // Count IM finalizers before interrupting them so the daemon can retain the coordinator
@@ -621,6 +672,15 @@ impl Coordinator {
         // must come after the popup channel's own, which keeps the draft; the host ends a card on
         // the first `Cancel` it hears.
         self.finalizing.store(true, Ordering::SeqCst);
+        drop(inner);
+        // A SessionEnd can arrive while the submit socket (and coalesced callers) is still open.
+        if source_channel_id == "childExited" {
+            self.emit(RenderOutcome {
+                stdout: String::new(),
+                stderr: Some("AskHuman: the supervised session ended.".into()),
+                exit_code: 3,
+            });
+        }
     }
 
     /// Wait for interrupted IM channels to finish their terminal card updates.
@@ -668,6 +728,7 @@ impl Coordinator {
         let request = self.inner.lock().unwrap().request.clone();
         let result = self.result.lock().unwrap().take();
         let Some(AcceptedAnswer {
+            attribution,
             mut result,
             interjection_ids,
             note_reply,
@@ -691,8 +752,26 @@ impl Coordinator {
             }
         }
         // Render once (images and annotated PNG copies are written once) and record history.
-        let (outcome, image_paths, materialized_attachments) =
+        let (mut outcome, image_paths, materialized_attachments) =
             super::render_result(&request, &result, Some(&self.project), self.lang);
+        if let Some(label) = attribution.filter(|_| outcome.exit_code == 0) {
+            if request.output_format == crate::models::OutputFormat::Json {
+                // The normal handoff renderer always emits text. Use the same answer JSON as ask.
+                let json = if request.whats_next {
+                    crate::cli::output::render_json(&request, &result, &image_paths, self.lang)
+                } else {
+                    outcome.stdout
+                };
+                let mut object: serde_json::Value =
+                    serde_json::from_str(&json).expect("rendered answer JSON");
+                object["answered_by"] = label.into();
+                outcome.stdout = serde_json::to_string_pretty(&object).unwrap();
+            } else {
+                outcome
+                    .stdout
+                    .insert_str(0, &format!("[answered_by: {label}]\n"));
+            }
+        }
         // A failed attachment write renders no answer, so leave its interjections queued.
         if let Some(source) = self
             .interjection_source

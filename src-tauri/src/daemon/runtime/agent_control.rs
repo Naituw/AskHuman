@@ -759,7 +759,29 @@ pub(super) async fn deliver(
     request: &MessageRequest,
     chats: &impl NativeChat,
 ) -> DeliveryOutcome {
-    let mut guard = Some(state.agent_controls.send_gate.lock().await);
+    let gate = state.agent_controls.send_gate.lock().await;
+    deliver_checked(state, request, chats, None, gate).await
+}
+
+/// Keep a collaboration decision bound to the state observed before authorization,
+/// even when another send held the gate or a human took time to answer.
+pub(super) async fn deliver_agent_message(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    expected: EffectiveState,
+    gate: tokio::sync::MutexGuard<'_, ()>,
+) -> DeliveryOutcome {
+    deliver_checked(state, request, &LiveChats, Some(expected), gate).await
+}
+
+async fn deliver_checked(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    chats: &impl NativeChat,
+    expected_state: Option<EffectiveState>,
+    gate: tokio::sync::MutexGuard<'_, ()>,
+) -> DeliveryOutcome {
+    let mut guard = Some(gate);
     let store = &state.agent_controls;
     let id = &request.operation_id;
     let sid = &request.session_id;
@@ -794,6 +816,9 @@ pub(super) async fn deliver(
     let Some(target) = messenger_for(state, rec, chats) else {
         return DeliveryOutcome::rejected("notFound");
     };
+    if expected_state.is_some_and(|expected| expected != target.state) {
+        return DeliveryOutcome::rejected("stateChanged");
+    }
     if let Some(expected) = request.expected_result_id.as_deref() {
         if !target.state.wakes() {
             return DeliveryOutcome::rejected("stateChanged");
@@ -1439,11 +1464,27 @@ pub(super) fn apply(
     if state.closing.load(Ordering::SeqCst) {
         return;
     }
+    let ended_while_working =
+        event == LifecycleEvent::SessionEnd && state.agents.session_working(kind, sid);
     let applied = state
         .agents
         .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
+    let failed = observation
+        .result
+        .as_ref()
+        .is_some_and(|r| r.outcome.needs_attention());
+    let reported = applied.accepted
+        && super::collab::observe_lifecycle(state, kind, sid, event, failed || ended_while_working);
     if applied.changed {
         state.agents.persist();
+        if applied.accepted {
+            state
+                .activity_timeline
+                .record(kind, sid, event, None, failed, super::now_ms());
+            state.watch.notify.notify_one();
+        } else {
+            state.collab_notify.notify_waiters();
+        }
     }
     if applied.accepted && event == LifecycleEvent::TurnStart {
         state.agent_controls.cancel_unsubmitted(kind, sid);
@@ -1452,7 +1493,9 @@ pub(super) fn apply(
         release_todo_claims(kind, sid);
     }
     if applied.accepted || event == LifecycleEvent::TurnEnd && started_control.is_some() {
-        failure_confirmation::observe(state, kind, sid, event);
+        if !reported {
+            failure_confirmation::observe(state, kind, sid, event);
+        }
         if let Some(gateway) = ios_gateway(state) {
             gateway.agent_event(AgentEventInfo {
                 agent_key: ios_agents::agent_key(kind, sid),
@@ -4043,6 +4086,63 @@ mod tests {
                 assert!(!zh.contains(reason) && !en.contains(reason), "{reason}");
             }
         }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn observed_desktop_completion_notifies_the_supervisor_once_and_exit_cleans_up() {
+        use crate::agents::collab::supervision::{NoticeKind, INBOX_TAG};
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "observed_desktop_completion_notifies_the_supervisor_once_and_exit_cleans_up",
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let supervisor = (AgentKind::Claude, "parent".to_owned());
+        let child = AgentKind::Codex;
+        let sid = "desktop";
+        state
+            .agents
+            .upsert_working(supervisor.0, &supervisor.1, None, None);
+        state.agents.upsert_working(child, sid, None, None);
+        state
+            .agents
+            .set_supervisor(child, sid, supervisor.0, &supervisor.1)
+            .unwrap();
+        let session = crate::codex_desktop::Session {
+            connected: true,
+            meta: Some(crate::codex_desktop::SessionMeta {
+                id: sid.into(),
+                title: "Chat".into(),
+                manual_title: None,
+                cwd: "/tmp/project".into(),
+            }),
+            state: Arc::new(json!({"turnHistory":{"kind":"canonical", "history":{
+                "islands":[{"entries":[{"value":"tail"}]}],
+                "entitiesByKey":{"tail":{"turnId":"turn","status":"completed","items":[]}}
+            }}})),
+            ..Default::default()
+        };
+        observe_desktop(&state, sid, &session);
+        observe_desktop(&state, sid, &session);
+        let notices = state.collab_supervision.notices(&supervisor);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, NoticeKind::TurnEnd);
+        assert!(state.interject.has_tagged_notice(&supervisor.1, INBOX_TAG));
+        apply(
+            &state,
+            child,
+            sid,
+            LifecycleEvent::SessionEnd,
+            Observation::default(),
+            None,
+        );
+        assert!(state.collab_supervision.notices(&supervisor).is_empty());
+        assert!(!state.interject.has_tagged_notice(&supervisor.1, INBOX_TAG));
     }
 
     #[tokio::test]

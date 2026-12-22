@@ -3,7 +3,7 @@
 //! Phase 1 仅挂 popup adapter：提交时建 Coordinator（Ipc 退出）、注册弹窗 adapter、分配一次性 token；
 //! GUI Helper 连上后凭 token 找到该请求、收 `show`、回 `answer`。IM 渠道在 Phase 2 接入。
 
-use crate::agents::AgentKind;
+use crate::agents::{collab::supervision::Session, AgentKind};
 use crate::app::confirm_coordinator::{ConfirmCoordinator, ConfirmOutcome};
 use crate::app::coordinator::Coordinator;
 use crate::app::RenderOutcome;
@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 
 /// GUI 连接的发送端槽位：Helper 连上后填入，供 popup adapter 下发 `cancel`。
 pub type GuiSlot = Arc<Mutex<Option<UnboundedSender<ServerMsg>>>>;
+type RequestCleanup = Box<dyn Fn(&RequestEntry) + Send + Sync>;
 
 /// 异步解析出的调用方 agent 信息（方案5/b）：daemon 从 `caller_pid` 向上 walk 进程树后填入，
 /// 经 `ServerMsg::AgentResolved` 后推弹窗 badge；helper 连接时若已就绪也会随握手补发（覆盖竞态）。
@@ -32,6 +33,11 @@ pub struct ResolvedAgent {
 
 /// 一个活动请求的共享状态。
 pub struct RequestEntry {
+    pub supervised_by: Mutex<Option<Session>>,
+    pub escalation_note: Mutex<Option<String>>,
+    pub human_dispatched: AtomicBool,
+    human_request: std::sync::OnceLock<AskRequest>,
+    pub on_remove: std::sync::OnceLock<RequestCleanup>,
     pub request_id: String,
     /// Acceptance order, including notes retained before their cards were presented.
     pub seq: u64,
@@ -97,7 +103,17 @@ impl RequestEntry {
         self.coordinator.take_directive()
     }
 
+    pub fn present_escalation(&self, note: String) {
+        let mut request = self.request().clone();
+        request.message.text = format!("{note}\n\n{}", request.message.text);
+        *self.escalation_note.lock().unwrap() = Some(note);
+        let _ = self.human_request.set(request);
+    }
+
     pub fn request(&self) -> &AskRequest {
+        if let Some(request) = self.human_request.get() {
+            return request;
+        }
         self.show
             .interaction
             .ask()
@@ -215,7 +231,13 @@ impl InteractionEntry {
     pub fn show(&self) -> ShowPayload {
         match self {
             Self::Remote(entry) => entry.show(),
-            Self::Ask(entry) => entry.show.clone(),
+            Self::Ask(entry) => {
+                let mut show = entry.show.clone();
+                if let Some(ask) = entry.human_request.get() {
+                    show.interaction = InteractionRequest::Ask(ask.clone());
+                }
+                show
+            }
             Self::Confirm(entry) => entry.show.clone(),
         }
     }
@@ -687,6 +709,7 @@ impl RequestRegistry {
 
     /// `create` for a question that reached the user although away mode is on: the reason travels
     /// with the request so every surface can say why it came through.
+    #[cfg(test)]
     pub fn create_escalated(
         &self,
         task: TaskRequest,
@@ -698,11 +721,12 @@ impl RequestRegistry {
             agent_console_session_id,
             escalated,
             None,
-            (self.reserve_sequence(), None),
+            (self.reserve_sequence(), None, None),
             None,
         )
     }
 
+    #[cfg(test)]
     pub fn create_recoverable(
         &self,
         task: TaskRequest,
@@ -711,6 +735,35 @@ impl RequestRegistry {
         recovery: Arc<super::recovery::RequestContext>,
         interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
     ) -> anyhow::Result<(Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>)> {
+        self.create_routed(
+            task,
+            agent_console_session_id,
+            escalated,
+            Some(recovery),
+            interjection_source,
+            None,
+        )
+    }
+
+    pub fn create_routed(
+        &self,
+        task: TaskRequest,
+        agent_console_session_id: Option<String>,
+        escalated: Option<crate::models::EscalationReason>,
+        recovery: Option<Arc<super::recovery::RequestContext>>,
+        interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
+        supervisor: Option<Session>,
+    ) -> anyhow::Result<(Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>)> {
+        let Some(recovery) = recovery else {
+            return Ok(self.create_ask(
+                task,
+                agent_console_session_id,
+                escalated,
+                None,
+                (self.reserve_sequence(), None, supervisor),
+                interjection_source,
+            ));
+        };
         let mut saved = recovery
             .store
             .request(&recovery.id)?
@@ -733,7 +786,7 @@ impl RequestRegistry {
             agent_console_session_id,
             escalated,
             Some(recovery.clone()),
-            (seq, restored),
+            (seq, restored, supervisor),
             interjection_source,
         );
         saved.show = Some(entry.show.clone());
@@ -750,7 +803,7 @@ impl RequestRegistry {
         agent_console_session_id: Option<String>,
         escalated: Option<crate::models::EscalationReason>,
         recovery: Option<Arc<super::recovery::RequestContext>>,
-        (seq, restored): (u64, Option<ShowPayload>),
+        (seq, restored, supervisor): (u64, Option<ShowPayload>, Option<Session>),
         interjection_source: Option<Arc<dyn crate::app::coordinator::PendingInterjectionSource>>,
     ) -> (Arc<RequestEntry>, UnboundedReceiver<RenderOutcome>) {
         let request_id = recovery
@@ -853,10 +906,14 @@ impl RequestRegistry {
         }
 
         let gui: GuiSlot = Arc::new(Mutex::new(None));
-        coordinator.register(Arc::new(GuiHelperPopupChannel::new(
-            request_id.clone(),
-            gui.clone(),
-        )));
+        if supervisor.is_some() {
+            coordinator.register(Arc::new(crate::app::coordinator::SupervisorChannel));
+        } else {
+            coordinator.register(Arc::new(GuiHelperPopupChannel::new(
+                request_id.clone(),
+                gui.clone(),
+            )));
+        }
 
         let show_agent_session_id = task.agent_session_id.clone();
         let show_mcp_instance_id = task.mcp_instance_id.clone();
@@ -896,6 +953,11 @@ impl RequestRegistry {
         }
 
         let entry = Arc::new(RequestEntry {
+            supervised_by: Mutex::new(supervisor),
+            escalation_note: Default::default(),
+            human_request: Default::default(),
+            human_dispatched: AtomicBool::new(false),
+            on_remove: Default::default(),
             request_id: request_id.clone(),
             seq,
             token: token.clone(),
@@ -1149,6 +1211,10 @@ impl RequestRegistry {
         let mut inner = self.inner.lock().unwrap();
         if let Some(entry) = inner.by_id.remove(request_id) {
             inner.by_token.remove(&entry.token);
+            drop(inner);
+            if let Some(cleanup) = entry.on_remove.get() {
+                cleanup(&entry);
+            }
         }
     }
 
@@ -1300,16 +1366,94 @@ impl RequestRegistry {
             .any(|entry| entry.agent_session_id == session && !entry.coordinator.is_terminal())
     }
 
+    pub fn supervised_requests_for(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
+        let mut entries = self.in_flight_entries();
+        entries.retain(|e| {
+            !e.coordinator.is_finalizing()
+                && e.supervised_by
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(k, s)| *k == kind && s == id)
+        });
+        entries.sort_by_key(|e| e.seq);
+        entries
+    }
+
+    pub fn in_flight_for_session(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
+        let mut entries = self.in_flight_entries();
+        entries.retain(|e| {
+            // Daemon-held notes and failure cards have no waiting session to cancel.
+            !e.held
+                && e.agent_session_id.as_deref() == Some(id)
+                && e.agent_family() == Some(kind)
+                && !e.coordinator.is_finalizing()
+        });
+        entries.sort_by_key(|e| e.seq);
+        entries
+    }
+
+    pub fn supervised_for_child(&self, kind: AgentKind, id: &str) -> Vec<Arc<RequestEntry>> {
+        let mut entries = self.in_flight_for_session(kind, id);
+        entries.retain(|e| e.supervised_by.lock().unwrap().is_some());
+        entries
+    }
+
+    pub fn in_flight_supervised_agent_requests(
+        &self,
+    ) -> Vec<(String, String, String, AgentKind, String)> {
+        let mut entries = self.in_flight_entries();
+        entries.sort_by_key(|e| e.seq);
+        entries
+            .into_iter()
+            .filter(|e| !e.coordinator.is_finalizing())
+            .filter_map(|e| {
+                let (kind, id) = e.supervised_by.lock().unwrap().clone()?;
+                Some((
+                    e.agent_session_id.clone()?,
+                    e.request_id.clone(),
+                    preview_of(e.request()),
+                    kind,
+                    id,
+                ))
+            })
+            .collect()
+    }
+
+    pub fn pending_inbox_counts(&self) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        for entry in self.in_flight_entries() {
+            if !entry.coordinator.is_finalizing() {
+                if let Some((_, sid)) = &*entry.supervised_by.lock().unwrap() {
+                    *counts.entry(sid.clone()).or_default() += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub fn in_flight_human_agent_requests(&self) -> Vec<(String, String, String)> {
+        self.agent_requests(true)
+    }
+
     /// 在途请求的 `(agent session_id, request_id, 预览)` 映射（同 session 多请求取最早登记的）。
     /// 供状态窗口快照注入 `waitingRequestId`/`waitingPreview`（spec gui-agent-console C7/R2）：
     /// 边栏 🙋 徽标 + 等待横幅摘要 + 「去回答」精确聚焦对应弹窗。
     pub fn in_flight_agent_requests(&self) -> Vec<(String, String, String)> {
+        self.agent_requests(false)
+    }
+
+    fn agent_requests(&self, human_only: bool) -> Vec<(String, String, String)> {
         let mut rows: Vec<(u64, (String, String, String))> = {
             let inner = self.inner.lock().unwrap();
             inner
                 .by_id
                 .values()
-                .filter(|entry| !entry.is_note)
+                .filter(|entry| {
+                    !entry.is_note
+                        && !entry.coordinator.is_finalizing()
+                        && (!human_only || entry.supervised_by.lock().unwrap().is_none())
+                })
                 .filter_map(|entry| {
                     entry
                         .agent_session_id
@@ -1330,7 +1474,9 @@ impl RequestRegistry {
                     inner
                         .confirm_by_id
                         .values()
-                        .filter(|entry| !entry.agent_session_id.is_empty())
+                        .filter(|entry| {
+                            !entry.agent_session_id.is_empty() && !entry.coordinator.is_terminal()
+                        })
                         .map(|entry| {
                             (
                                 entry.seq,
@@ -1364,6 +1510,7 @@ impl RequestRegistry {
             inner
                 .by_id
                 .values()
+                .filter(|entry| entry.supervised_by.lock().unwrap().is_none())
                 .map(|entry| {
                     (
                         entry.seq,

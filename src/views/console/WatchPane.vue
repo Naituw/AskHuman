@@ -3,6 +3,7 @@
 // 足迹时间线 + TODO 面板。帧由 daemon 按签名推送（`agent-detail` 事件，父级转发）。
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import ActivityRail from "./ActivityRail.vue";
 import LatestAgentText from "./LatestAgentText.vue";
 import type { AgentDetailFrame, DetailStep } from "../../lib/types";
 
@@ -36,8 +37,11 @@ const todoSummary = computed(() => {
     <span class="spinner" />
   </div>
   <template v-else>
+    <ActivityRail v-if="frame.activityTimeline?.length" :key="'rail-' + frame.sessionId" :entries="frame.activityTimeline" />
     <LatestAgentText :key="frame.sessionId" :candidate="frame.latestText" :legacy-text="frame.text" :remote="remote" />
-    <p v-if="!frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">{{ t("console.noActivity") }}</p>
+    <p v-if="!frame.activityTimeline?.length && !frame.latestText?.text && !frame.text && !frame.steps.length" class="act-none">
+      {{ t("console.noActivity") }}
+    </p>
 
     <div v-if="frame.steps.length" class="steps">
       <div v-if="frame.stepsOmitted > 0" class="step omitted">
