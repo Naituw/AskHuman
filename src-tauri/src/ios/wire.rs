@@ -743,6 +743,10 @@ pub struct ConfirmInputView {
     /// Choice index that makes the input visible; `None` means always visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_when_index: Option<usize>,
+    /// Optional list of choice indices that make the input visible. Additive: older phones ignore
+    /// this field and fall back to `visible_when_index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_indices: Vec<usize>,
     /// Whether a non-empty value is required when the input is visible.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,

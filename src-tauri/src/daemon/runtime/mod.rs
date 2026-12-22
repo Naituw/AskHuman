@@ -2304,8 +2304,8 @@ async fn control_loop_from(
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
-            ClientMsg::SessionEdit { mut op } => {
-                if let crate::agents::session_edit::Op::Collab { request } = &mut op {
+            ClientMsg::SessionEdit { op } => match op {
+                crate::agents::session_edit::Op::Collab { mut request } => {
                     if peer_pid.as_ref().ok() != Some(&request.caller.pid) {
                         if let Err(e) = &peer_pid {
                             log(&format!("Cannot identify collaboration peer: {e}"));
@@ -2313,10 +2313,21 @@ async fn control_loop_from(
                         // The handler checks the master switch before refusing an unknown caller.
                         request.caller.pid = 0;
                     }
+                    // Cancel any in-flight approval card immediately if the CLI/MCP caller drops
+                    // or times out so a late click can never trigger an orphaned spawn/wake/adopt.
+                    let result = tokio::select! {
+                        result = collab::handle(state, request) => result,
+                        _ = wait_cli_eof(reader) => {
+                            return Control::Closed;
+                        }
+                    };
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
                 }
-                let result = session_edit::handle(state, op).await;
-                let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
-            }
+                other => {
+                    let result = session_edit::handle(state, other).await;
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+            },
             ClientMsg::Hello(hello) => {
                 // 已在排空：一律回 Draining（客户端等下线后用新二进制拉起重试）。
                 if state.draining.load(Ordering::SeqCst) {
@@ -3652,6 +3663,221 @@ async fn handle_submit_confirm_recoverable(
     }
     state.watch.notify.notify_one();
     log(&format!("confirmation request {request_id} done"));
+}
+
+/// Drops an in-flight collaboration confirmation cleanly if the caller disconnects or its task is
+/// cancelled before the human submits a decision.
+struct CollabConfirmGuard {
+    state: Arc<ServerState>,
+    entry: Arc<request::ConfirmEntry>,
+    finished: bool,
+}
+
+impl Drop for CollabConfirmGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.entry.coordinator.cancel();
+        self.entry.mark_deliveries_terminal();
+        if self.entry.pairing.is_none() {
+            if let Some(gateway) = ios_gateway(&self.state) {
+                gateway.record_mac_outcome(
+                    &self.entry.request_id,
+                    crate::ios::gateway::requests::Resolution::Abandoned {
+                        by: String::new(),
+                        reason: "caller_disconnected",
+                    },
+                );
+            }
+        }
+        update_popup_focus(&self.state, |focus| focus.terminal(&self.entry.request_id));
+        self.entry.cancel.notify_waiters();
+        self.state.registry.remove_confirm(&self.entry.request_id);
+        self.state.collab_notify.notify_waiters();
+        broadcast_agents_state(&self.state);
+    }
+}
+
+/// Run an in-process multi-surface confirmation for Agent collaboration (Desktop Popup, iOS, and
+/// IM channels). Dropping the future cancels and withdraws the card across every surface.
+async fn run_internal_collab_confirm(
+    state: &Arc<ServerState>,
+    mut task: ConfirmTask,
+    agent_session_title: Option<String>,
+    ttl: Duration,
+) -> Result<Option<crate::models::ConfirmResult>, String> {
+    if state.draining.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let project = crate::project::for_session(
+        Some(&task.agent_kind),
+        Some(&task.agent_session_id),
+        std::path::Path::new(task.caller_cwd.as_deref().unwrap_or(&task.project)),
+    );
+    if !project.is_empty() {
+        task.project = project;
+    }
+    let agent_console_session_id = AgentKind::parse(&task.agent_kind).and_then(|kind| {
+        state
+            .agents
+            .has_active_session(kind, &task.agent_session_id)
+            .then(|| task.agent_session_id.clone())
+    });
+    let (entry, mut final_rx) = state.registry.create_collab_confirm(
+        task,
+        agent_session_title,
+        agent_console_session_id,
+        ttl,
+    )?;
+    let request_id = entry.request_id.clone();
+    let mut guard = CollabConfirmGuard {
+        state: state.clone(),
+        entry: entry.clone(),
+        finished: false,
+    };
+
+    broadcast_agents_state(state);
+    state.collab_notify.notify_waiters();
+    state.watch.notify.notify_one();
+
+    let config = state.config_snapshot();
+    let popup_enabled = development_popup_enabled(&config, None, has_display());
+    let im_candidates = confirm_im_candidates(&entry, state, &config, popup_enabled);
+    if popup_enabled {
+        entry.start_delivery("popup");
+    }
+    for channel in &im_candidates {
+        entry.declare_delivery(*channel);
+    }
+    if !popup_enabled && im_candidates.is_empty() {
+        entry
+            .coordinator
+            .fallback(ConfirmFallbackReason::NoAvailableChannel);
+    }
+
+    if popup_enabled {
+        refresh_inbox_config_if_disk_changed(state);
+        if !dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false)
+            && entry.mark_failed("popup", "failed to spawn popup helper")
+        {
+            entry
+                .coordinator
+                .fallback(ConfirmFallbackReason::NoAvailableChannel);
+        }
+    }
+    if !popup_enabled
+        && config.channels.auto_activation
+        && im_candidates.contains(&"ios")
+        && im_candidates.len() > 1
+    {
+        attach_confirm_im_channels(&entry, state, &config, &["ios"]).await;
+        let desktop_candidates = confirm_im_candidates(&entry, state, &config, true);
+        let selected =
+            if desktop_candidates.len() == 1 && mac_admitted(state, &entry.request_id).await {
+                desktop_candidates
+            } else {
+                im_candidates.clone()
+            };
+        let mut remaining = Vec::new();
+        for &id in &im_candidates {
+            if id != "ios" {
+                if selected.contains(&id) {
+                    remaining.push(id);
+                } else {
+                    entry.mark_starting_failed(id, "remote desktop admitted this request");
+                }
+            }
+        }
+        attach_confirm_im_channels(&entry, state, &config, &remaining).await;
+    } else {
+        attach_confirm_im_channels(&entry, state, &config, &im_candidates).await;
+    }
+    for channel in &im_candidates {
+        mark_watch_disturbed(state, channel);
+    }
+    ensure_inbound_listeners(state).await;
+
+    let outcome = tokio::select! {
+        outcome = final_rx.recv() => outcome,
+        _ = tokio::time::sleep_until(entry.deadline) => {
+            entry.coordinator.fallback(ConfirmFallbackReason::Expired);
+            final_rx.recv().await
+        }
+    };
+
+    if config.channels.auto_activation {
+        if let Some(winner) = entry.coordinator.winner_channel_id() {
+            if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
+                inbound::activate_slot(state, "popup", false).await;
+            } else {
+                set_active_channel(state, &winner).await;
+            }
+        }
+    }
+    entry.mark_deliveries_terminal();
+    if let Some(gateway) = ios_gateway(state) {
+        let lang = crate::i18n::Lang::resolve(&entry.lang);
+        let resolution = match entry.coordinator.terminal_kind() {
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result))
+                if result.source_channel_id == "ios" =>
+            {
+                crate::ios::gateway::requests::Resolution::Answered
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result)) => {
+                crate::ios::gateway::requests::Resolution::AnsweredElsewhere(
+                    crate::app::coordinator::display_name(&result.source_channel_id, lang),
+                )
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(
+                ConfirmFallbackReason::Expired,
+            )) => crate::ios::gateway::requests::Resolution::Expired,
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Cancelled) => {
+                crate::ios::gateway::requests::Resolution::Abandoned {
+                    by: String::new(),
+                    reason: "caller_disconnected",
+                }
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::DaemonStopped) => {
+                crate::ios::gateway::requests::Resolution::Abandoned {
+                    by: String::new(),
+                    reason: "daemon_stop",
+                }
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(_)) | None => {
+                crate::ios::gateway::requests::Resolution::Cancelled(String::new())
+            }
+        };
+        gateway.record_mac_outcome(&request_id, resolution);
+    }
+    update_popup_focus(state, |focus| focus.terminal(&request_id));
+    entry.cancel.notify_waiters();
+    state.registry.remove_confirm(&request_id);
+    state.collab_notify.notify_waiters();
+    broadcast_agents_state(state);
+    for channel in ["feishu", "telegram", "slack", "dingding"] {
+        if entry.has_delivery(channel) {
+            for subscription in state
+                .watch
+                .subs
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .filter(|subscription| subscription.channel == channel)
+            {
+                subscription.last_move_ms = 0;
+            }
+        }
+    }
+    state.watch.notify.notify_one();
+    guard.finished = true;
+    log(&format!(
+        "collaboration confirmation request {request_id} done"
+    ));
+    Ok(match outcome {
+        Some(ConfirmOutcome::Final(result)) => Some(result),
+        _ => None,
+    })
 }
 
 /// Whether a submission registers its Agent as working (the "send on demand" bookkeeping). The

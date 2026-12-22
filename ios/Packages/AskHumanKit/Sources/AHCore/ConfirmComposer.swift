@@ -28,6 +28,10 @@ public final class ConfirmComposer {
     /// The input field, when it applies to the current choice.
     public var visibleInput: ConfirmInputView? {
         guard let field = confirm.input else { return nil }
+        if let indices = field.visibleWhenIndices, !indices.isEmpty {
+            guard let selected = selectedWireIndex else { return nil }
+            return indices.contains(selected) ? field : nil
+        }
         guard let required = field.visibleWhenIndex else { return field }
         return selectedWireIndex == required ? field : nil
     }

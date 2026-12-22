@@ -555,6 +555,9 @@ pub struct ChoiceVariant {
 pub struct ConfirmInput {
     pub id: String,
     pub visible_when_action_id: String,
+    /// Additional action IDs (beyond `visible_when_action_id`) that also reveal this input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_action_ids: Vec<String>,
     /// Keep the input visible for every action while still using
     /// `visible_when_action_id` as the action that requires text.
     #[serde(default)]
@@ -572,6 +575,16 @@ pub struct ConfirmInput {
 }
 
 impl ConfirmInput {
+    /// Whether this optional input is shown and accepted for `action_id`.
+    pub fn is_visible_for(&self, action_id: &str) -> bool {
+        self.always_visible
+            || self.visible_when_action_id == action_id
+            || self
+                .visible_when_action_ids
+                .iter()
+                .any(|id| id == action_id)
+    }
+
     /// Preserve the original long task-input contract for older serialized requests while
     /// allowing an explicitly always-visible input to be optional for non-manual actions.
     pub fn requires_value(&self) -> bool {
@@ -748,6 +761,7 @@ pub struct ChoiceFormInput {
 pub enum ChoiceFormInputVisibility {
     Always,
     WhenIndex(usize),
+    WhenIndices(Vec<usize>),
 }
 
 impl ChoiceFormView {
@@ -825,6 +839,11 @@ impl ConfirmSpec {
             if !choice_ids.contains(input.visible_when_action_id.as_str()) {
                 return Err("confirm input action must reference a confirm choice".to_string());
             }
+            for extra_id in &input.visible_when_action_ids {
+                if !choice_ids.contains(extra_id.as_str()) {
+                    return Err("confirm input action must reference a confirm choice".to_string());
+                }
+            }
         }
 
         let mut field_ids = std::collections::HashSet::new();
@@ -879,16 +898,33 @@ impl ConfirmRequest {
             self.choices
                 .iter()
                 .position(|c| c.id == input.visible_when_action_id)
-                .map(|visible_when_index| ChoiceFormInput {
-                    id: input.id.clone(),
-                    visibility: if input.always_visible {
+                .map(|visible_when_index| {
+                    let visibility = if input.always_visible {
                         ChoiceFormInputVisibility::Always
-                    } else {
+                    } else if input.visible_when_action_ids.is_empty() {
                         ChoiceFormInputVisibility::WhenIndex(visible_when_index)
-                    },
-                    label: input.label.clone(),
-                    placeholder: input.placeholder.clone(),
-                    max_chars: input.max_chars,
+                    } else {
+                        let mut indices = vec![visible_when_index];
+                        for extra_id in &input.visible_when_action_ids {
+                            if let Some(idx) = self.choices.iter().position(|c| c.id == *extra_id) {
+                                if !indices.contains(&idx) {
+                                    indices.push(idx);
+                                }
+                            }
+                        }
+                        if indices.len() == 1 {
+                            ChoiceFormInputVisibility::WhenIndex(visible_when_index)
+                        } else {
+                            ChoiceFormInputVisibility::WhenIndices(indices)
+                        }
+                    };
+                    ChoiceFormInput {
+                        id: input.id.clone(),
+                        visibility,
+                        label: input.label.clone(),
+                        placeholder: input.placeholder.clone(),
+                        max_chars: input.max_chars,
+                    }
                 })
         });
         ChoiceFormView {
@@ -923,7 +959,7 @@ impl ConfirmRequest {
             .get(choice_index)
             .ok_or_else(|| "confirm choice index out of range".to_string())?;
         let comment = match self.presentation.input() {
-            Some(input) if input.always_visible || input.visible_when_action_id == choice.id => {
+            Some(input) if input.is_visible_for(&choice.id) => {
                 let value = comment.unwrap_or_default().trim().to_string();
                 let prefix_chars = input
                     .prefix_chars_by_action_id
@@ -1237,6 +1273,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "reason".into(),
                     visible_when_action_id: "deny".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: false,
                     prefix_chars_by_action_id: Default::default(),
@@ -1435,6 +1472,57 @@ mod tests {
         assert!(!input.always_visible);
         assert!(!input.required);
         assert!(input.requires_value());
+    }
+
+    #[test]
+    fn confirm_input_supports_multiple_visible_action_ids() {
+        let mut spec = confirm_spec();
+        spec.choices.push(ConfirmChoice {
+            id: "deny_pair".into(),
+            label: "Always deny".into(),
+            description: String::new(),
+            role: crate::confirm::ActionRole::Destructive,
+            variant: None,
+        });
+        match &mut spec.presentation {
+            ConfirmPresentation::SingleSelectSubmit { input, .. } => {
+                input.as_mut().unwrap().visible_when_action_ids = vec!["deny_pair".into()];
+            }
+        }
+        let req = spec.into_request("req-multi".into(), 1, 2).unwrap();
+        assert_eq!(
+            req.choice_form_view().input.unwrap().visibility,
+            ChoiceFormInputVisibility::WhenIndices(vec![1, 2])
+        );
+        // Comment is accepted on both deny (1) and deny_pair (2), ignored on allow (0).
+        assert_eq!(
+            req.resolve_submission(0, Some("ignored".into()), "popup")
+                .unwrap()
+                .comment,
+            None
+        );
+        assert_eq!(
+            req.resolve_submission(1, Some("  not needed  ".into()), "popup")
+                .unwrap()
+                .comment
+                .as_deref(),
+            Some("not needed")
+        );
+        assert_eq!(
+            req.resolve_submission(2, Some("always handle locally".into()), "popup")
+                .unwrap()
+                .comment
+                .as_deref(),
+            Some("always handle locally")
+        );
+
+        let mut invalid = confirm_spec();
+        match &mut invalid.presentation {
+            ConfirmPresentation::SingleSelectSubmit { input, .. } => {
+                input.as_mut().unwrap().visible_when_action_ids = vec!["missing".into()];
+            }
+        }
+        assert!(invalid.validate().is_err());
     }
 
     #[test]

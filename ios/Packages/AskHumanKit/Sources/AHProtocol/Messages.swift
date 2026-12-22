@@ -544,17 +544,21 @@ public struct ConfirmInputView: Codable, Equatable, Hashable, Sendable {
     public var maxChars: Int
     /// Choice index that makes the input visible; `nil` means always visible.
     public var visibleWhenIndex: Int?
+    /// Optional list of choice indices that make the input visible (takes precedence when non-empty).
+    public var visibleWhenIndices: [Int]?
     /// Whether a non-empty value is required when the input is visible.
     @OmitFalse public var required: Bool
 
     public init(
-        id: String, label: String, placeholder: String, maxChars: Int, visibleWhenIndex: Int? = nil, required: Bool = false
+        id: String, label: String, placeholder: String, maxChars: Int, visibleWhenIndex: Int? = nil,
+        visibleWhenIndices: [Int]? = nil, required: Bool = false
     ) {
         self.id = id
         self.label = label
         self.placeholder = placeholder
         self.maxChars = maxChars
         self.visibleWhenIndex = visibleWhenIndex
+        self.visibleWhenIndices = visibleWhenIndices
         self.required = required
     }
 }

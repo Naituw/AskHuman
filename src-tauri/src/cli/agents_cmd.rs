@@ -1523,7 +1523,7 @@ fn help_with_collab(lang: Lang, collab: bool) -> String {
         ""
     };
     let collab_line_zh = if collab {
-        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  查看会话、等待进展、发送消息、创建或监督子 Agent 或查阅投递记录。用 agents <命令> --help 查看用法。\n"
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  查看会话、等待进展、发送消息、创建或监督子会话或查阅投递记录。用 agents <命令> --help 查看用法。\n"
     } else {
         ""
     };

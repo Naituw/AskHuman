@@ -21,13 +21,14 @@ use crate::agents::{
     transcript_full::{self, TranscriptEvent},
 };
 use crate::config::{AgentCollaborationConfig, CollabPolicy};
-use crate::models::{AskRequest, ChannelAction, ChannelResult, QuestionAnswer};
-use crate::models::{MessagePrompt, OptionItem, OutputFormat, Question};
+use crate::models::{AskRequest, ChannelAction, ChannelResult, OutputFormat, QuestionAnswer};
+#[cfg(test)]
+use crate::models::{OptionItem, Question};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -59,6 +60,13 @@ impl VerifiedCaller {
             Self::Agent {
                 kind, session_id, ..
             } => Some((*kind, session_id.clone())),
+            Self::HumanScript => None,
+        }
+    }
+
+    fn title(&self) -> Option<&str> {
+        match self {
+            Self::Agent { title, .. } => title.as_deref().filter(|s| !s.trim().is_empty()),
             Self::HumanScript => None,
         }
     }
@@ -376,6 +384,13 @@ fn error(code: &str) -> Value {
     json!({"ok":false,"code":code})
 }
 
+fn denied_error(reason: Option<&str>) -> Value {
+    match reason.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(reason) => json!({"ok":false,"code":"policyDenied","reason":reason}),
+        None => error("policyDenied"),
+    }
+}
+
 async fn wait(
     state: &ServerState,
     caller: &VerifiedCaller,
@@ -484,41 +499,601 @@ enum Approval {
     DenyPair,
 }
 
+impl Approval {
+    fn action_id(self) -> &'static str {
+        match self {
+            Self::AllowOnce => "allow_once",
+            Self::AllowPair => "allow_pair",
+            Self::AllowTarget => "allow_target",
+            Self::Deny => "deny",
+            Self::DenyPair => "deny_pair",
+        }
+    }
+
+    fn from_action_id(id: &str) -> Option<Self> {
+        match id {
+            "allow_once" => Some(Self::AllowOnce),
+            "allow_pair" => Some(Self::AllowPair),
+            "allow_target" => Some(Self::AllowTarget),
+            "deny" => Some(Self::Deny),
+            "deny_pair" => Some(Self::DenyPair),
+            _ => None,
+        }
+    }
+
+    fn role(self) -> crate::confirm::ActionRole {
+        use crate::confirm::ActionRole;
+        match self {
+            Self::AllowOnce => ActionRole::Primary,
+            Self::AllowPair | Self::AllowTarget => ActionRole::Default,
+            Self::Deny | Self::DenyPair => ActionRole::Destructive,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthDecision {
+    allowed: bool,
+    reason: Option<String>,
+}
+
+enum ApprovalAction<'a> {
+    Spawn {
+        permission: SpawnPermission,
+        label: Option<&'a str>,
+        title: Option<&'a str>,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+        detached: bool,
+        task: &'a str,
+    },
+    Send {
+        target_title: Option<&'a str>,
+        target_session_id: &'a str,
+        message: &'a str,
+        attachments: &'a [String],
+    },
+    Adopt {
+        target_title: Option<&'a str>,
+        target_session_id: &'a str,
+    },
+}
+
+struct ApprovalContext<'a> {
+    from_kind: AgentKind,
+    from_session_id: &'a str,
+    from_title: Option<&'a str>,
+    to_kind: AgentKind,
+    cwd: &'a str,
+    action: ApprovalAction<'a>,
+}
+
+const MAX_APPROVAL_BODY_CHARS: usize = 4000;
+
 fn approval_options(
     lang: Lang,
     from: AgentKind,
     to: AgentKind,
     adopting: bool,
-) -> Vec<(Approval, String)> {
+) -> Vec<(Approval, String, String)> {
     use Approval::*;
-    let to = to.as_str();
-    let pair = format!("{} → {to}", from.as_str());
+    let from_name = from.label();
+    let to_name = to.label();
+    let pair = format!("{from_name} → {to_name}");
     let mut options = match lang {
         Lang::Zh => vec![
-            (AllowOnce, "仅本次允许".into()),
-            (AllowPair, format!("总是允许 {pair}（创建、唤醒和托管）")),
-            (AllowTarget, format!("总是允许所有 → {to}（创建和唤醒）")),
-            (Deny, "拒绝".into()),
-            (DenyPair, format!("总是拒绝 {pair}（创建、唤醒和托管）")),
-        ],
-        Lang::En => vec![
-            (AllowOnce, "Allow once".into()),
+            (AllowOnce, "仅本次允许".into(), String::new()),
             (
                 AllowPair,
-                format!("Always allow {pair} (spawn, wake, adopt)"),
+                format!("总是允许 {pair}"),
+                "包含创建、唤醒与托管".into(),
             ),
             (
                 AllowTarget,
-                format!("Always allow all → {to} (spawn, wake)"),
+                format!("总是允许任意 Agent → {to_name}"),
+                "包含创建与唤醒（不含托管）".into(),
             ),
-            (Deny, "Deny".into()),
-            (DenyPair, format!("Always deny {pair} (spawn, wake, adopt)")),
+            (
+                Deny,
+                "拒绝".into(),
+                "本次不执行，可在下方填写原因告知发起会话".into(),
+            ),
+            (
+                DenyPair,
+                format!("总是拒绝 {pair}"),
+                "之后自动拒绝此类协作，可在下方填写原因".into(),
+            ),
+        ],
+        Lang::En => vec![
+            (AllowOnce, "Allow once".into(), String::new()),
+            (
+                AllowPair,
+                format!("Always allow {pair}"),
+                "Covers spawn, wake, and supervision".into(),
+            ),
+            (
+                AllowTarget,
+                format!("Always allow any Agent → {to_name}"),
+                "Covers spawn and wake (not supervision)".into(),
+            ),
+            (
+                Deny,
+                "Deny".into(),
+                "Decline this request; add an optional reason below for the requesting session"
+                    .into(),
+            ),
+            (
+                DenyPair,
+                format!("Always deny {pair}"),
+                "Automatically deny future requests from this pair; add an optional reason below"
+                    .into(),
+            ),
         ],
     };
     if adopting {
-        options.retain(|(choice, _)| *choice != AllowTarget);
+        options.retain(|(choice, _, _)| *choice != AllowTarget);
     }
     options
+}
+
+fn short_id(id: &str) -> &str {
+    match id.char_indices().nth(8) {
+        Some((idx, _)) => &id[..idx],
+        None => id,
+    }
+}
+
+fn markdown_inline_code(text: &str) -> String {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    if text.starts_with('`') || text.ends_with('`') || text.starts_with(' ') || text.ends_with(' ')
+    {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn markdown_blockquote(text: &str, lang: Lang) -> String {
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    let body = if total > MAX_APPROVAL_BODY_CHARS {
+        let clipped: String = trimmed.chars().take(MAX_APPROVAL_BODY_CHARS).collect();
+        let omitted = total - MAX_APPROVAL_BODY_CHARS;
+        match lang {
+            Lang::Zh => format!("{clipped}\n…（已省略剩余 {omitted} 字）"),
+            Lang::En => format!("{clipped}\n… ({omitted} more characters omitted)"),
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    body.lines()
+        .map(|line| {
+            if line.is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_agent_ref(kind: AgentKind, title: Option<&str>, session_id: Option<&str>) -> String {
+    let mut out = format!("**{}**", kind.label());
+    if let Some(title) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(" · ");
+        out.push_str(title);
+    }
+    if let Some(id) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(" (");
+        out.push_str(&markdown_inline_code(short_id(id)));
+        out.push(')');
+    }
+    out
+}
+
+fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::ConfirmSpec {
+    use crate::models::{
+        ConfirmChoice, ConfirmDetail, ConfirmField, ConfirmFieldKind, ConfirmInput,
+        ConfirmPresentation, ConfirmSpec,
+    };
+    let zh = lang == Lang::Zh;
+    let from_name = ctx.from_kind.label();
+    let to_name = ctx.to_kind.label();
+    let caller_summary_ref = match ctx.from_title.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(title) if zh => format!("{from_name}（{title}）"),
+        Some(title) => format!("{from_name} ({title})"),
+        None => from_name.to_owned(),
+    };
+    let adopting = matches!(ctx.action, ApprovalAction::Adopt { .. });
+    let cwd_display = if ctx.cwd.trim().is_empty() {
+        "-"
+    } else {
+        ctx.cwd.trim()
+    };
+    let project_name = crate::project::display_name(cwd_display);
+    let project_name = if project_name.trim().is_empty() {
+        "-".to_owned()
+    } else {
+        project_name
+    };
+
+    let (title, summary, tool_header, permission_mode, body_md) = match &ctx.action {
+        ApprovalAction::Spawn {
+            permission,
+            label,
+            title: child_title,
+            model,
+            effort,
+            detached,
+            task,
+        } => {
+            let (perm_short, perm_desc, perm_mode) = match permission {
+                SpawnPermission::ReadOnly => (
+                    if zh { "只读" } else { "Read-only" },
+                    if zh {
+                        "只读（不改文件、不执行有副作用命令）"
+                    } else {
+                        "Read-only (no file changes or commands with side effects)"
+                    },
+                    "read-only",
+                ),
+                SpawnPermission::AgentDefault => (
+                    if zh { "默认权限" } else { "Default" },
+                    if zh {
+                        "默认（遵循 Agent 自身权限策略）"
+                    } else {
+                        "Default (uses the Agent's own permission policy)"
+                    },
+                    "default",
+                ),
+                SpawnPermission::Yolo => (
+                    if zh {
+                        "⚠️ YOLO 全自动"
+                    } else {
+                        "⚠️ YOLO"
+                    },
+                    if zh {
+                        "⚠️ **YOLO（跳过权限确认，自动执行）**"
+                    } else {
+                        "⚠️ **YOLO (skips permission prompts and runs automatically)**"
+                    },
+                    "yolo",
+                ),
+            };
+            let (sup_short, sup_desc) = if *detached {
+                (
+                    if zh { "独立运行" } else { "Detached" },
+                    if zh {
+                        "独立运行（子会话直接向你提问）"
+                    } else {
+                        "Detached (child session asks you directly)"
+                    },
+                )
+            } else {
+                (
+                    if zh { "受控托管" } else { "Supervised" },
+                    if zh {
+                        "受控托管（子会话的 AskHuman 提问将先由父会话回答）"
+                    } else {
+                        "Supervised (child session AskHuman prompts go to the parent session first)"
+                    },
+                )
+            };
+            let title = if zh {
+                format!("允许 {from_name} 创建 {to_name} 子会话？")
+            } else {
+                format!("Allow {from_name} to start a {to_name} child session?")
+            };
+            let summary = if zh {
+                format!("{caller_summary_ref} 需要创建 {to_name} 子会话协助完成以下任务")
+            } else {
+                format!(
+                    "{caller_summary_ref} wants to start a {to_name} child session for the task below"
+                )
+            };
+            let tool_header = if zh {
+                format!("创建子会话 · {to_name}（{perm_short} · {sup_short}）")
+            } else {
+                format!("New Child Session · {to_name} ({perm_short} · {sup_short})")
+            };
+
+            let mut target_meta = format_agent_ref(ctx.to_kind, *child_title, None);
+            let mut tags = vec![if zh {
+                "新建子会话"
+            } else {
+                "New child session"
+            }
+            .to_owned()];
+            if let Some(lbl) = label.map(str::trim).filter(|s| !s.is_empty()) {
+                tags.push(if zh {
+                    format!("标签 {}", markdown_inline_code(lbl))
+                } else {
+                    format!("label {}", markdown_inline_code(lbl))
+                });
+            }
+            if zh {
+                target_meta.push_str(&format!("（{}）", tags.join(" · ")));
+            } else {
+                target_meta.push_str(&format!(" ({})", tags.join(" · ")));
+            }
+
+            let mut lines = vec![
+                format!(
+                    "- **{}**：{}",
+                    if zh { "发起方" } else { "From" },
+                    format_agent_ref(ctx.from_kind, ctx.from_title, Some(ctx.from_session_id))
+                ),
+                format!(
+                    "- **{}**：{target_meta}",
+                    if zh { "目标" } else { "Target" }
+                ),
+                format!(
+                    "- **{}**：{}",
+                    if zh { "工作目录" } else { "Workspace" },
+                    markdown_inline_code(cwd_display)
+                ),
+                format!(
+                    "- **{}**：{perm_desc}",
+                    if zh { "权限" } else { "Permission" }
+                ),
+                format!(
+                    "- **{}**：{sup_desc}",
+                    if zh { "监督" } else { "Supervision" }
+                ),
+            ];
+            let mut model_parts = Vec::new();
+            if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                model_parts.push(markdown_inline_code(m));
+            }
+            if let Some(e) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+                model_parts.push(if zh {
+                    format!("推理强度 {}", markdown_inline_code(e))
+                } else {
+                    format!("effort {}", markdown_inline_code(e))
+                });
+            }
+            if !model_parts.is_empty() {
+                lines.push(format!(
+                    "- **{}**：{}",
+                    if zh { "模型" } else { "Model" },
+                    model_parts.join(" · ")
+                ));
+            }
+            let body = format!(
+                "{}\n\n---\n\n**{}**\n\n{}",
+                lines.join("\n"),
+                if zh {
+                    "任务指令"
+                } else {
+                    "Task instructions"
+                },
+                markdown_blockquote(task, lang)
+            );
+            (title, summary, tool_header, perm_mode, body)
+        }
+        ApprovalAction::Send {
+            target_title,
+            target_session_id,
+            message,
+            attachments,
+        } => {
+            let title = if zh {
+                format!("允许 {from_name} 唤醒空闲的 {to_name} 会话？")
+            } else {
+                format!("Allow {from_name} to wake an idle {to_name} session?")
+            };
+            let summary = if zh {
+                format!("{caller_summary_ref} 需要向空闲中的 {to_name} 会话发送消息并唤醒")
+            } else {
+                format!(
+                    "{caller_summary_ref} wants to wake an idle {to_name} session with a message"
+                )
+            };
+            let tool_header = if zh {
+                format!("唤醒会话 · {to_name}")
+            } else {
+                format!("Wake Session · {to_name}")
+            };
+            let mut lines = vec![
+                format!(
+                    "- **{}**：{}",
+                    if zh { "发起方" } else { "From" },
+                    format_agent_ref(ctx.from_kind, ctx.from_title, Some(ctx.from_session_id))
+                ),
+                format!(
+                    "- **{}**：{}{}",
+                    if zh { "目标" } else { "Target" },
+                    format_agent_ref(ctx.to_kind, *target_title, Some(target_session_id)),
+                    if zh {
+                        " · 当前空闲，发送后将开始新回合"
+                    } else {
+                        " · currently idle; sending will start a new turn"
+                    }
+                ),
+                format!(
+                    "- **{}**：{}",
+                    if zh { "工作目录" } else { "Workspace" },
+                    markdown_inline_code(cwd_display)
+                ),
+            ];
+            if !attachments.is_empty() {
+                let preview: Vec<String> = attachments
+                    .iter()
+                    .take(5)
+                    .map(|name| markdown_inline_code(name))
+                    .collect();
+                let extra = attachments.len().saturating_sub(preview.len());
+                let list = if extra > 0 {
+                    if zh {
+                        format!("{} 等共 {} 个文件", preview.join("、"), attachments.len())
+                    } else {
+                        format!("{} (+{extra} more)", preview.join(", "))
+                    }
+                } else {
+                    preview.join(if zh { "、" } else { ", " })
+                };
+                lines.push(format!(
+                    "- **{}**：{list}",
+                    if zh { "附件" } else { "Attachments" }
+                ));
+            }
+            let body = format!(
+                "{}\n\n---\n\n**{}**\n\n{}",
+                lines.join("\n"),
+                if zh { "消息内容" } else { "Message" },
+                markdown_blockquote(message, lang)
+            );
+            (title, summary, tool_header, "wake", body)
+        }
+        ApprovalAction::Adopt {
+            target_title,
+            target_session_id,
+        } => {
+            let title = if zh {
+                format!("允许 {from_name} 托管该 {to_name} 会话？")
+            } else {
+                format!("Allow {from_name} to supervise this {to_name} session?")
+            };
+            let summary = if zh {
+                format!("{caller_summary_ref} 需要托管该 {to_name} 会话并接管其 AskHuman 提问")
+            } else {
+                format!(
+                    "{caller_summary_ref} wants to supervise this {to_name} session and handle its AskHuman prompts"
+                )
+            };
+            let tool_header = if zh {
+                format!("托管会话 · {to_name}")
+            } else {
+                format!("Supervise Session · {to_name}")
+            };
+            let lines = [
+                format!(
+                    "- **{}**：{}",
+                    if zh { "发起方" } else { "From" },
+                    format_agent_ref(ctx.from_kind, ctx.from_title, Some(ctx.from_session_id))
+                ),
+                format!(
+                    "- **{}**：{}",
+                    if zh { "目标" } else { "Target" },
+                    format_agent_ref(ctx.to_kind, *target_title, Some(target_session_id))
+                ),
+                format!(
+                    "- **{}**：{}",
+                    if zh { "工作目录" } else { "Workspace" },
+                    markdown_inline_code(cwd_display)
+                ),
+            ];
+            let warning = if zh {
+                format!(
+                    "> ⚠️ 托管后，目标会话后续的 AskHuman 提问将先交给 **{from_name}** 回答，不再直接弹窗问你。你可随时在 Agents 面板手动解除托管，或由父会话在拿不准时升级转交给你。"
+                )
+            } else {
+                format!(
+                    "> ⚠️ Once supervised, future AskHuman prompts from the target session will be routed to **{from_name}** first instead of popping up to you directly. You can detach supervision anytime in the Agents panel, or the parent session can escalate back to you."
+                )
+            };
+            let body = format!("{}\n\n{warning}", lines.join("\n"));
+            (title, summary, tool_header, "supervise", body)
+        }
+    };
+
+    let choices = approval_options(lang, ctx.from_kind, ctx.to_kind, adopting)
+        .into_iter()
+        .map(|(choice, label, description)| ConfirmChoice {
+            id: choice.action_id().into(),
+            label,
+            description,
+            role: choice.role(),
+            variant: None,
+        })
+        .collect();
+
+    let created_at = chrono::Local::now().format("%H:%M:%S").to_string();
+    ConfirmSpec {
+        title,
+        context: vec![
+            ConfirmField {
+                id: "agent".into(),
+                label: if zh { "发起 Agent" } else { "Agent" }.into(),
+                value: from_name.into(),
+                kind: ConfirmFieldKind::Text,
+            },
+            ConfirmField {
+                id: "project".into(),
+                label: if zh { "项目" } else { "Project" }.into(),
+                value: project_name,
+                kind: ConfirmFieldKind::Text,
+            },
+            ConfirmField {
+                id: "workspace".into(),
+                label: if zh { "工作目录" } else { "Workspace" }.into(),
+                value: cwd_display.into(),
+                kind: ConfirmFieldKind::Path,
+            },
+            ConfirmField {
+                id: "tool".into(),
+                label: if zh { "协作动作" } else { "Action" }.into(),
+                value: tool_header,
+                kind: ConfirmFieldKind::Text,
+            },
+            ConfirmField {
+                id: "permission_mode".into(),
+                label: if zh { "模式" } else { "Mode" }.into(),
+                value: permission_mode.into(),
+                kind: ConfirmFieldKind::Text,
+            },
+            ConfirmField {
+                id: "created_at".into(),
+                label: if zh { "时间" } else { "Time" }.into(),
+                value: created_at,
+                kind: ConfirmFieldKind::Text,
+            },
+        ],
+        detail: ConfirmDetail { summary, body_md },
+        choices,
+        presentation: ConfirmPresentation::SingleSelectSubmit {
+            input: Some(ConfirmInput {
+                id: "reason".into(),
+                visible_when_action_id: Approval::Deny.action_id().into(),
+                visible_when_action_ids: vec![Approval::DenyPair.action_id().into()],
+                always_visible: false,
+                required: false,
+                prefix_chars_by_action_id: Default::default(),
+                label: if zh {
+                    "拒绝原因（可选）"
+                } else {
+                    "Reason for denial (optional)"
+                }
+                .into(),
+                placeholder: if zh {
+                    "告诉发起会话为什么拒绝，或应该改用什么方式…"
+                } else {
+                    "Tell the requesting session why this was denied or what to do instead…"
+                }
+                .into(),
+                max_chars: 1000,
+            }),
+            submit_label: if zh {
+                "提交决定"
+            } else {
+                "Submit decision"
+            }
+            .into(),
+            default_action_id: None,
+        },
+        dismiss_action_id: Approval::Deny.action_id().into(),
+    }
 }
 
 fn remember(from: AgentKind, to: AgentKind, choice: Approval) -> Result<(), String> {
@@ -547,109 +1122,66 @@ fn remember(from: AgentKind, to: AgentKind, choice: Approval) -> Result<(), Stri
 }
 
 async fn authorize(
+    state: &Arc<ServerState>,
     lang: Lang,
-    from: AgentKind,
-    entry: &PeerAuditEntry,
-    cwd: &str,
-) -> Result<bool, String> {
-    let to = entry.to_kind.as_str();
-    let spawning = entry.action == "spawn";
-    let adopting = entry.action == "adopt";
-    let options = approval_options(lang, from, entry.to_kind, adopting);
-    let (source, question) = match lang {
-        Lang::Zh => (
-            "Agent 协作",
-            if adopting {
-                "允许该 Agent 托管目标会话并回答其 AskHuman 请求吗？"
-            } else if spawning {
-                "允许创建该子 Agent 吗？"
-            } else {
-                "允许发送消息并唤醒此会话吗？"
-            },
-        ),
-        Lang::En => (
-            "Agent collaboration",
-            if adopting {
-                "Allow this Agent to supervise the target session and answer its AskHuman questions?"
-            } else if spawning {
-                "Allow spawning this Agent?"
-            } else {
-                "Allow this message to wake the session?"
-            },
-        ),
+    ctx: &ApprovalContext<'_>,
+) -> Result<AuthDecision, String> {
+    let spec = build_approval_spec(lang, ctx);
+    let source = match lang {
+        Lang::Zh => "Agent 协作",
+        Lang::En => "Agent collaboration",
     };
-    let prompt = format!(
-        "{} → {to}{} {}\n{cwd}\n\n{}",
-        entry.from_label,
-        if spawning {
-            String::new()
-        } else {
-            format!(":{}", entry.to_session_id)
-        },
-        entry.to_title.as_deref().unwrap_or_default(),
-        entry.summary
-    );
-    let task = crate::ipc::TaskRequest {
-        caller_cwd: None,
-        native_request_id: Some(format!("collab/{}", entry.id)),
-        message: MessagePrompt::new(prompt, vec![]),
-        questions: vec![Question::new(
-            question.into(),
-            options
-                .iter()
-                .map(|(_, label)| OptionItem::new(label.clone(), false))
-                .collect(),
-        )],
-        is_markdown: false,
+    let task = crate::ipc::ConfirmTask {
+        development: None,
+        caller_cwd: (!ctx.cwd.trim().is_empty()).then(|| ctx.cwd.to_owned()),
+        spec,
+        popup_edit: None,
         source: source.into(),
         lang: lang.code().into(),
-        project: cwd.into(),
-        select_only: true,
-        single: true,
-        output_format: OutputFormat::Json,
-        record_history: true,
-        stop_confirmation: false,
-        agent_kind: Some(from.as_str().into()),
-        agent_session_id: entry.from_session_id.clone(),
-        agent_session_candidate: None,
-        mcp_instance_id: None,
-        agent_pid: None,
+        project: ctx.cwd.to_owned(),
+        agent_kind: ctx.from_kind.as_str().into(),
+        agent_session_id: ctx.from_session_id.to_owned(),
         caller_pid: 0,
-        from_mcp: false,
-        perf_id: String::new(),
-        perf_autodismiss: false,
-        whats_next: false,
-        r#async: false,
-        ask_user_question: false,
-        escalate: false,
-        escalation_reason: None,
+        memory: None,
     };
-    let (stdout, code) = crate::client::internal_ask(task, &Mutex::new(None)).await;
-    if code != 0 {
-        return Ok(false);
-    }
-    let reply: Value =
-        serde_json::from_str(&stdout).map_err(|e| format!("Invalid authorization reply: {e}"))?;
-    if reply["action"] != "answer" {
-        return Ok(false);
-    }
-    let selected = &reply["answers"][0]["selected_options"];
-    let Some((choice, _)) = options
-        .into_iter()
-        .find(|(_, label)| selected == &json!([label]))
+    let Some(result) = super::run_internal_collab_confirm(
+        state,
+        task,
+        ctx.from_title.map(str::to_owned),
+        crate::cli::agents_collab_cmd::RESPONSE_TIMEOUT,
+    )
+    .await?
     else {
-        return Ok(false);
+        return Ok(AuthDecision {
+            allowed: false,
+            reason: None,
+        });
+    };
+    let Some(choice) = Approval::from_action_id(&result.action_id) else {
+        return Ok(AuthDecision {
+            allowed: false,
+            reason: None,
+        });
     };
     if matches!(
         choice,
         Approval::AllowPair | Approval::AllowTarget | Approval::DenyPair
     ) {
-        remember(from, entry.to_kind, choice)?;
+        remember(ctx.from_kind, ctx.to_kind, choice)?;
     }
-    Ok(matches!(
+    let allowed = matches!(
         choice,
         Approval::AllowOnce | Approval::AllowPair | Approval::AllowTarget
-    ))
+    );
+    let reason = if allowed {
+        None
+    } else {
+        result
+            .comment
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    Ok(AuthDecision { allowed, reason })
 }
 
 fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'static str> {
@@ -725,6 +1257,21 @@ async fn send(
     if !attachments.is_empty() {
         summary.push_str(&format!(" [{} files]", attachments.len()));
     }
+    let attachment_names: Vec<String> = attachments
+        .iter()
+        .map(|file| {
+            let name = file.name.trim();
+            if name.is_empty() {
+                std::path::Path::new(&file.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&file.path)
+                    .to_owned()
+            } else {
+                name.to_owned()
+            }
+        })
+        .collect();
     let mut request = MessageRequest::new(kind, id, sender, &message, attachments);
     request.allow_wake = wake;
     let mut audit = PeerAuditEntry {
@@ -740,22 +1287,43 @@ async fn send(
         summary,
         outcome: "denied".into(),
         transport: None,
+        reason: None,
     };
     let lang = Lang::resolve(&cfg.general.language);
     if let Some(from) = from_kind.filter(|_| wake) {
-        let allowed = match policy {
-            CollabPolicy::Allow => true,
-            CollabPolicy::Deny => false,
+        let decision = match policy {
+            CollabPolicy::Allow => AuthDecision {
+                allowed: true,
+                reason: None,
+            },
+            CollabPolicy::Deny => AuthDecision {
+                allowed: false,
+                reason: None,
+            },
             CollabPolicy::Ask => {
-                authorize(lang, from, &audit, r["cwd"].as_str().unwrap_or_default()).await?
+                let ctx = ApprovalContext {
+                    from_kind: from,
+                    from_session_id: audit.from_session_id.as_deref().unwrap_or_default(),
+                    from_title: caller.title(),
+                    to_kind: kind,
+                    cwd: r["cwd"].as_str().unwrap_or_default(),
+                    action: ApprovalAction::Send {
+                        target_title: audit.to_title.as_deref(),
+                        target_session_id: id,
+                        message: &message,
+                        attachments: &attachment_names,
+                    },
+                };
+                authorize(state, lang, &ctx).await?
             }
         };
-        if !allowed {
+        if !decision.allowed {
+            audit.reason = decision.reason.clone();
             state
                 .collab_audit
                 .append(audit)
                 .map_err(|e| e.to_string())?;
-            return Ok(error("policyDenied"));
+            return Ok(denied_error(decision.reason.as_deref()));
         }
     }
     let gate = state.agent_controls.send_gate.lock().await;
@@ -1035,23 +1603,50 @@ async fn spawn(
         ),
         outcome: "denied".into(),
         transport: None,
+        reason: None,
     };
+    let display_task = task.clone();
     if permission == SpawnPermission::ReadOnly {
         task.insert_str(0, "Read-only task. Do not change files or system state, or run commands with side effects.\n\n");
     }
     agent_launch::validate_task_body(&task, false)?;
     let lang = Lang::resolve(&cfg.general.language);
-    let allowed = match (rules.resolve_policy(from_kind, agent), from_kind) {
-        (CollabPolicy::Deny, _) => false,
-        (CollabPolicy::Ask, Some(from)) => authorize(lang, from, &audit, &cwd).await?,
-        _ => true,
+    let decision = match (rules.resolve_policy(from_kind, agent), from_kind) {
+        (CollabPolicy::Deny, _) => AuthDecision {
+            allowed: false,
+            reason: None,
+        },
+        (CollabPolicy::Ask, Some(from)) => {
+            let ctx = ApprovalContext {
+                from_kind: from,
+                from_session_id: parent_id.as_deref().unwrap_or_default(),
+                from_title: caller.title(),
+                to_kind: agent,
+                cwd: &cwd,
+                action: ApprovalAction::Spawn {
+                    permission,
+                    label: label.as_deref(),
+                    title: title.as_deref(),
+                    model: choice.model.as_deref(),
+                    effort: choice.effort.as_deref(),
+                    detached,
+                    task: &display_task,
+                },
+            };
+            authorize(state, lang, &ctx).await?
+        }
+        _ => AuthDecision {
+            allowed: true,
+            reason: None,
+        },
     };
-    if !allowed {
+    if !decision.allowed {
+        audit.reason = decision.reason.clone();
         state
             .collab_audit
             .append(audit)
             .map_err(|e| e.to_string())?;
-        return Ok(error("policyDenied"));
+        return Ok(denied_error(decision.reason.as_deref()));
     }
     let supervisor = parent.filter(|_| !detached);
     let parent_pid = parent.and_then(|(k, id)| state.agents.pid_of(k, id));
@@ -1932,6 +2527,7 @@ fn audit_entry(
         summary: summary.chars().take(240).collect(),
         outcome: "denied".into(),
         transport: None,
+        reason: None,
     }
 }
 
@@ -2066,7 +2662,7 @@ async fn adopt(
     let Some(sup) = caller.session() else {
         return Ok(error("agentRequired"));
     };
-    let audit = audit_entry(
+    let mut audit = audit_entry(
         state,
         caller,
         &child,
@@ -2079,21 +2675,38 @@ async fn adopt(
     if !state.agents.has_active_session(child.0, &child.1) {
         return Ok(error("sessionNotFound"));
     }
-    let allowed = match cfg.agent_collaboration.resolve_adopt_policy(sup.0, child.0) {
-        CollabPolicy::Allow => true,
-        CollabPolicy::Deny => false,
+    let decision = match cfg.agent_collaboration.resolve_adopt_policy(sup.0, child.0) {
+        CollabPolicy::Allow => AuthDecision {
+            allowed: true,
+            reason: None,
+        },
+        CollabPolicy::Deny => AuthDecision {
+            allowed: false,
+            reason: None,
+        },
         CollabPolicy::Ask => {
-            authorize(
-                Lang::resolve(&cfg.general.language),
-                sup.0,
-                &audit,
-                &state.agents.cwd_of(child.0, &child.1).unwrap_or_default(),
-            )
-            .await?
+            let cwd = state.agents.cwd_of(child.0, &child.1).unwrap_or_default();
+            let ctx = ApprovalContext {
+                from_kind: sup.0,
+                from_session_id: &sup.1,
+                from_title: caller.title(),
+                to_kind: child.0,
+                cwd: &cwd,
+                action: ApprovalAction::Adopt {
+                    target_title: audit.to_title.as_deref(),
+                    target_session_id: &child.1,
+                },
+            };
+            authorize(state, Lang::resolve(&cfg.general.language), &ctx).await?
         }
     };
-    if !allowed {
-        return Ok(audited(state, audit, error("policyDenied")));
+    if !decision.allowed {
+        audit.reason = decision.reason.clone();
+        return Ok(audited(
+            state,
+            audit,
+            denied_error(decision.reason.as_deref()),
+        ));
     }
     Ok(assign_supervisor(state, child, sup, audit))
 }
@@ -3481,7 +4094,10 @@ mod supervision_tests {
                     Approval::DenyPair,
                 ]
             );
-            assert!(options[1].1.contains("claude → pi") && options[3].1.contains("claude → pi"));
+            assert!(
+                options[1].1.contains("Claude Code → Pi")
+                    && options[3].1.contains("Claude Code → Pi")
+            );
         }
         remember(PARENT, CHILD, Approval::AllowTarget).unwrap();
         let mut cfg = AppConfig::load_without_secrets();
@@ -3683,5 +4299,171 @@ mod supervision_tests {
         assert_eq!(rejected["ok"], false);
         assert_eq!(rejected["code"], "agentCollaborationDisabled");
         assert!(state.agents.supervisor_of(CHILD, "first").is_none());
+    }
+
+    #[test]
+    fn approval_spec_renders_structured_confirm_with_dual_deny_reason_input() {
+        let long_task = "Step 1: inspect the diff carefully.\n".repeat(15);
+        let from_uuid = "1907f0b2-6d6a-4b02-8ffc-49f2efd2c727";
+        let spawn_ctx = ApprovalContext {
+            from_kind: AgentKind::Antigravity,
+            from_session_id: from_uuid,
+            from_title: Some("Design collaboration card"),
+            to_kind: AgentKind::Codex,
+            cwd: "/Users/me/SampleApp",
+            action: ApprovalAction::Spawn {
+                permission: SpawnPermission::ReadOnly,
+                label: Some("review-1"),
+                title: Some("Review worker"),
+                model: Some("gpt-5.4"),
+                effort: Some("high"),
+                detached: false,
+                task: &long_task,
+            },
+        };
+        let spec = build_approval_spec(Lang::Zh, &spawn_ctx);
+        assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+        assert_eq!(spec.title, "允许 Antigravity 创建 Codex 子会话？");
+        assert!(spec
+            .detail
+            .summary
+            .contains("Antigravity（Design collaboration card）"));
+        assert!(spec.detail.body_md.contains("1907f0b2"));
+        assert!(
+            !spec.detail.body_md.contains(from_uuid),
+            "approval body should show short id rather than raw 36-char UUID"
+        );
+        assert!(
+            spec.detail.body_md.contains(long_task.trim()),
+            "full task should not be truncated at 240 chars"
+        );
+        assert_eq!(spec.choices.len(), 5);
+        assert_eq!(spec.choices[0].id, "allow_once");
+        assert_eq!(spec.choices[3].id, "deny");
+        assert_eq!(spec.choices[4].id, "deny_pair");
+        assert_eq!(
+            spec.choices[3].role,
+            crate::confirm::ActionRole::Destructive
+        );
+        assert_eq!(
+            spec.choices[4].role,
+            crate::confirm::ActionRole::Destructive
+        );
+        let input = spec.presentation.input().unwrap();
+        assert_eq!(input.visible_when_action_id, "deny");
+        assert_eq!(input.visible_when_action_ids, vec!["deny_pair"]);
+        assert!(!input.required);
+
+        // Adopt omits allow_target (4 choices) and warns that AskHuman prompts route to parent.
+        let adopt_ctx = ApprovalContext {
+            from_kind: AgentKind::Antigravity,
+            from_session_id: from_uuid,
+            from_title: Some("Lead session"),
+            to_kind: AgentKind::Codex,
+            cwd: "/Users/me/SampleApp",
+            action: ApprovalAction::Adopt {
+                target_title: Some("Worker session"),
+                target_session_id: "01a29bb3-0e36-7162-b051-a5baeabdcceb",
+            },
+        };
+        let adopt_spec = build_approval_spec(Lang::En, &adopt_ctx);
+        assert!(adopt_spec.validate().is_ok());
+        assert_eq!(adopt_spec.choices.len(), 4);
+        assert!(adopt_spec.detail.body_md.contains("01a29bb3"));
+        assert!(adopt_spec
+            .detail
+            .body_md
+            .contains("routed to **Antigravity**"));
+
+        // Send renders attachments and full message body.
+        let files = vec!["diff.patch".to_owned()];
+        let send_ctx = ApprovalContext {
+            from_kind: AgentKind::Claude,
+            from_session_id: from_uuid,
+            from_title: None,
+            to_kind: AgentKind::Codex,
+            cwd: "/Users/me/SampleApp",
+            action: ApprovalAction::Send {
+                target_title: Some("Idle helper"),
+                target_session_id: "01a29bb3-0e36-7162-b051-a5baeabdcceb",
+                message: "Please verify the patch.",
+                attachments: &files,
+            },
+        };
+        let send_spec = build_approval_spec(Lang::En, &send_ctx);
+        assert!(send_spec.validate().is_ok());
+        assert!(send_spec.detail.body_md.contains("diff.patch"));
+        assert!(send_spec
+            .detail
+            .body_md
+            .contains("Please verify the patch."));
+    }
+
+    #[tokio::test]
+    async fn dropping_in_flight_collab_confirm_cancels_and_removes_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let ctx = ApprovalContext {
+            from_kind: AgentKind::Antigravity,
+            from_session_id: "1907f0b2-6d6a-4b02-8ffc-49f2efd2c727",
+            from_title: Some("Lead"),
+            to_kind: AgentKind::Codex,
+            cwd: "/Users/me/SampleApp",
+            action: ApprovalAction::Adopt {
+                target_title: Some("Child"),
+                target_session_id: "01a29bb3-0e36-7162-b051-a5baeabdcceb",
+            },
+        };
+        let spec = build_approval_spec(Lang::En, &ctx);
+        let task = crate::ipc::ConfirmTask {
+            development: None,
+            caller_cwd: Some("/Users/me/SampleApp".into()),
+            spec,
+            popup_edit: None,
+            source: "Agent collaboration".into(),
+            lang: "en".into(),
+            project: "/Users/me/SampleApp".into(),
+            agent_kind: "antigravity".into(),
+            agent_session_id: "1907f0b2-6d6a-4b02-8ffc-49f2efd2c727".into(),
+            caller_pid: 0,
+            memory: None,
+        };
+        let (entry, _rx) = state
+            .registry
+            .create_collab_confirm(task, Some("Lead".into()), None, Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(entry.show.agent_kind.as_deref(), Some("antigravity"));
+        assert_eq!(entry.show.agent_session_title.as_deref(), Some("Lead"));
+        assert_eq!(state.registry.active_count(), 1);
+        {
+            let _guard = super::super::CollabConfirmGuard {
+                state: state.clone(),
+                entry: entry.clone(),
+                finished: false,
+            };
+        }
+        assert_eq!(state.registry.active_count(), 0);
+        assert!(matches!(
+            entry.coordinator.terminal_kind(),
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Cancelled)
+        ));
+        // A late click after caller disconnect must never succeed.
+        assert!(!entry.coordinator.submit_wire(0, None, "popup").unwrap());
+    }
+
+    #[test]
+    fn denied_error_includes_trimmed_reason_only_when_present() {
+        assert_eq!(
+            denied_error(None),
+            json!({"ok": false, "code": "policyDenied"})
+        );
+        assert_eq!(
+            denied_error(Some("   ")),
+            json!({"ok": false, "code": "policyDenied"})
+        );
+        assert_eq!(
+            denied_error(Some("  handle directly  ")),
+            json!({"ok": false, "code": "policyDenied", "reason": "handle directly"})
+        );
     }
 }

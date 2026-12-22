@@ -411,6 +411,7 @@ fn parse_permission(agent: Agent, input: &Value) -> Option<ParseOutcome> {
             input: Some(ConfirmInput {
                 id: "reason".into(),
                 visible_when_action_id: "deny".into(),
+                visible_when_action_ids: Vec::new(),
                 always_visible: false,
                 required: false,
                 prefix_chars_by_action_id: Default::default(),

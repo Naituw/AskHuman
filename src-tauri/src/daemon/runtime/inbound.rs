@@ -1423,6 +1423,7 @@ async fn start_task_input_form(
             input: Some(ConfirmInput {
                 id: "task".into(),
                 visible_when_action_id: TASK_MANUAL_ACTION_ID.into(),
+                visible_when_action_ids: Vec::new(),
                 always_visible: todo_confirmation || has_todo_choices,
                 required: !todo_confirmation,
                 prefix_chars_by_action_id: todos

@@ -24,7 +24,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         "read" => ("<target> [--limit N] [--max-chars M] [--full] [--json]", "Read status, activity and recent messages.", "查看状态、活动和最近消息。"),
         "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle (default 60s, maximum 300s).", "等待会话静默（默认 60 秒，最长 300 秒）。"),
         "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲会话，--no-wake 禁止唤醒。"),
-        "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child in the parent directory. --detached skips supervision. Read-only is a prompt instruction.", "默认在父会话工作目录创建子 Agent。--detached 跳过托管。只读要求通过提示词传达。"),
+        "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child session in the parent directory. --detached skips supervision. Read-only is a prompt instruction.", "默认在父会话工作目录创建子会话。--detached 跳过托管。只读要求通过提示词传达。"),
         "inbox" => ("[--req <req_id>] [--full] [--json]", "Read pending requests and mark notices read. Use --full for clipped messages.", "查看待答请求并将通知标为已读。用 --full 查看完整正文。"),
         "reply" => ("<req_id> [-o <option>]... [-a <q:opt1,opt2|text>]... [--answers-json <json>] [-f <path>]... [--approve-end] [--escalate <reason>] [--json] [--stdin | [--] <message>]",
             "Choose by number (from 1) or label. For multiple questions use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human.",
@@ -541,6 +541,25 @@ fn render(result: &Value, lang: Lang) -> String {
     if result["code"] == "agentCollaborationDisabled" {
         return disabled_message(lang);
     }
+    if result["code"] == "policyDenied" {
+        let reason = field(result, "reason");
+        return if reason.is_empty() {
+            t(
+                lang,
+                "Denied by collaboration policy (policyDenied).",
+                "协作策略已拒绝（policyDenied）。",
+            )
+        } else {
+            format!(
+                "{}{reason}",
+                t(
+                    lang,
+                    "Denied by human (policyDenied). Reason: ",
+                    "人类已拒绝本次协作（policyDenied）。原因：",
+                )
+            )
+        };
+    }
     if result["code"] == "requestClosed" {
         let reason = field(result, "reason");
         let detail = match reason {
@@ -630,14 +649,19 @@ fn render(result: &Value, lang: Lang) -> String {
                             .to_string()
                     })
                     .unwrap_or_default();
-                format!(
+                let mut line = format!(
                     "{time}  {} -> {}:{}  [{}] {}",
                     field(row, "fromLabel"),
                     field(row, "toKind"),
                     field(row, "toSessionId"),
                     field(row, "outcome"),
                     field(row, "summary")
-                )
+                );
+                let reason = field(row, "reason");
+                if !reason.is_empty() {
+                    line.push_str(&format!("  [{}{reason}]", t(lang, "reason: ", "原因：")));
+                }
+                line
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -1048,8 +1072,23 @@ mod tests {
         ] {
             assert!(text.contains(part), "{text}");
         }
-        let history = json!({"entries":[{"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"accepted","summary":"ready"}]});
-        assert!(render(&history, Lang::En).contains("pi:abc -> codex:def  [accepted] ready"));
+        let history = json!({"entries":[
+            {"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"accepted","summary":"ready"},
+            {"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"denied","summary":"wake","reason":"finish current turn first"}
+        ]});
+        let rendered_history = render(&history, Lang::En);
+        assert!(rendered_history.contains("pi:abc -> codex:def  [accepted] ready"));
+        assert!(rendered_history.contains("[reason: finish current turn first]"));
+        assert!(render(
+            &json!({"ok":false,"code":"policyDenied","reason":"do it in this session"}),
+            Lang::En
+        )
+        .contains("Reason: do it in this session"));
+        assert!(render(
+            &json!({"ok":false,"code":"policyDenied","reason":"在当前会话直接改"}),
+            Lang::Zh
+        )
+        .contains("原因：在当前会话直接改"));
     }
 
     #[test]

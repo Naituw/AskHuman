@@ -1020,6 +1020,104 @@ impl RequestRegistry {
         self.create_confirm_inner(task, agent_console_session_id, None, None)
     }
 
+    /// Build a multi-surface structured confirmation for Agent collaboration approval.
+    /// Unlike external permission hooks (restricted to claude/codex/dsh), any verified AgentKind
+    /// may request collaboration approval, carrying the caller's session title and bounded TTL.
+    pub fn create_collab_confirm(
+        &self,
+        task: ConfirmTask,
+        agent_session_title: Option<String>,
+        agent_console_session_id: Option<String>,
+        ttl: std::time::Duration,
+    ) -> Result<(Arc<ConfirmEntry>, UnboundedReceiver<ConfirmOutcome>), String> {
+        const REQUIRED_CONTEXT: [&str; 6] = [
+            "agent",
+            "project",
+            "workspace",
+            "tool",
+            "permission_mode",
+            "created_at",
+        ];
+        for required in REQUIRED_CONTEXT {
+            if !task.spec.context.iter().any(|field| field.id == required) {
+                return Err(format!(
+                    "collaboration confirmation missing context: {required}"
+                ));
+            }
+        }
+        if crate::agents::AgentKind::parse(&task.agent_kind).is_none() {
+            return Err(format!(
+                "unknown collaboration confirmation agent: {}",
+                task.agent_kind
+            ));
+        }
+        if task.agent_session_id.trim().is_empty() {
+            return Err("collaboration confirmation requires an agent session id".to_string());
+        }
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        let created_at_ms = crate::perf::now_ms() as u64;
+        let ttl = ttl.max(std::time::Duration::from_secs(1));
+        let expires_at_ms = created_at_ms.saturating_add(ttl.as_millis() as u64);
+        let request = Arc::new(task.spec.into_request(
+            request_id.clone(),
+            created_at_ms,
+            expires_at_ms,
+        )?);
+        let (final_tx, final_rx) = tokio::sync::mpsc::unbounded_channel();
+        let coordinator = ConfirmCoordinator::new(request.clone(), final_tx);
+        let seq = self.reserve_sequence();
+        let show = ShowPayload {
+            origin: None,
+            caller_cwd: task.caller_cwd,
+            request_id: request_id.clone(),
+            sequence: seq,
+            kind: crate::ipc::PopupRequestKind::Permission,
+            interaction: InteractionRequest::Confirm((*request).clone()),
+            popup_edit: None,
+            source: task.source.clone(),
+            lang: task.lang.clone(),
+            project: task.project.clone(),
+            agent_kind: Some(task.agent_kind.clone()),
+            agent_session_id: Some(task.agent_session_id.clone()),
+            agent_session_title,
+            mcp_instance_id: None,
+            agent_pid: None,
+            agent_console_session_id,
+            perf_id: String::new(),
+            perf_autodismiss: false,
+            created_at_ms,
+            draft_key: None,
+        };
+        let entry = Arc::new(ConfirmEntry {
+            pairing: None,
+            development: None,
+            request_id: request_id.clone(),
+            seq,
+            token: token.clone(),
+            coordinator,
+            request,
+            show,
+            source: task.source,
+            lang: task.lang,
+            project: task.project,
+            agent_kind: task.agent_kind,
+            agent_session_id: task.agent_session_id,
+            caller_pid: task.caller_pid,
+            deadline: tokio::time::Instant::now() + ttl,
+            delivery: Mutex::new(HashMap::new()),
+            gui: Arc::new(Mutex::new(None)),
+            gui_connected: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            memory_save_failed: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(Notify::new()),
+        });
+        let mut inner = self.inner.lock().unwrap();
+        inner.confirm_by_id.insert(request_id, entry.clone());
+        inner.by_token.insert(token, entry.request_id.clone());
+        Ok((entry, final_rx))
+    }
+
     pub fn create_confirm_recoverable(
         &self,
         task: ConfirmTask,

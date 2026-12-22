@@ -594,9 +594,14 @@ pub fn confirm_view_with_assets(
     let offered = |index: usize| choices.iter().any(|c| c.wire_index == index);
     let default_index = form.default_index.filter(|index| offered(*index));
     let input = form.input.as_ref().map(|input| {
-        let visible_when_index = match &input.visibility {
-            crate::models::ChoiceFormInputVisibility::Always => None,
-            crate::models::ChoiceFormInputVisibility::WhenIndex(index) => Some(*index),
+        let (visible_when_index, visible_when_indices) = match &input.visibility {
+            crate::models::ChoiceFormInputVisibility::Always => (None, Vec::new()),
+            crate::models::ChoiceFormInputVisibility::WhenIndex(index) => {
+                (Some(*index), Vec::new())
+            }
+            crate::models::ChoiceFormInputVisibility::WhenIndices(indices) => {
+                (indices.first().copied(), indices.clone())
+            }
         };
         ConfirmInputView {
             id: input.id.clone(),
@@ -604,6 +609,7 @@ pub fn confirm_view_with_assets(
             placeholder: input.placeholder.clone(),
             max_chars: input.max_chars,
             visible_when_index,
+            visible_when_indices,
             required: request
                 .presentation
                 .input()
@@ -1117,6 +1123,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "note".into(),
                     visible_when_action_id: "deny".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: true,
                     prefix_chars_by_action_id: Default::default(),
@@ -1167,6 +1174,27 @@ mod tests {
         *default_action_id = Some("prefix0".into());
         let confirm = confirm_view(&request, &origin(), 0).confirm.unwrap();
         assert_eq!(confirm.default_index, None);
+    }
+
+    #[test]
+    fn confirm_view_forwards_multiple_visible_input_indices_with_legacy_fallback() {
+        let mut request = confirm_request();
+        request.choices.push(ConfirmChoice {
+            id: "deny_pair".into(),
+            label: "Always deny".into(),
+            description: String::new(),
+            role: ActionRole::Destructive,
+            variant: None,
+        });
+        let ConfirmPresentation::SingleSelectSubmit { input, .. } = &mut request.presentation;
+        input.as_mut().unwrap().visible_when_action_ids = vec!["deny_pair".into()];
+        let input_view = confirm_view(&request, &origin(), 1)
+            .confirm
+            .unwrap()
+            .input
+            .unwrap();
+        assert_eq!(input_view.visible_when_index, Some(3));
+        assert_eq!(input_view.visible_when_indices, vec![3, 4]);
     }
 
     #[test]

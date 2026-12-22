@@ -2443,11 +2443,16 @@ export function usePopupCore(scope?: PopupScope) {
       : confirmRequest.value?.choices[confirmChoiceIndex.value] ?? null
   );
   const confirmInput = computed(() => confirmRequest.value?.presentation.input ?? null);
-  const showConfirmInput = computed(
-    () =>
-      !!confirmInput.value &&
-      selectedConfirmChoice.value?.id === confirmInput.value.visibleWhenActionId
-  );
+  const showConfirmInput = computed(() => {
+    const input = confirmInput.value;
+    const selectedId = selectedConfirmChoice.value?.id;
+    if (!input || !selectedId) return false;
+    return (
+      Boolean(input.alwaysVisible) ||
+      selectedId === input.visibleWhenActionId ||
+      Boolean(input.visibleWhenActionIds?.includes(selectedId))
+    );
+  });
   const confirmCanSubmit = computed(
     () => confirmChoiceIndex.value !== null && !submitting.value && remoteBodyReady.value
   );
