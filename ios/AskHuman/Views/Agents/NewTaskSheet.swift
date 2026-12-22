@@ -444,8 +444,7 @@ private struct NewTaskForm: View {
         }
     }
 
-    /// The model and the effort: only when the Mac listed models for this Agent. The phone restores its
-    /// last submitted choice; "Default" leaves the choice to the Agent's own settings.
+    /// A ready Agent can still start with its default when the Mac lists no models.
     @ViewBuilder
     private func modelSection(_ options: TaskOptions) -> some View {
         if composer.offersModelChoice(in: options) {
@@ -475,6 +474,24 @@ private struct NewTaskForm: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("task-effort")
                 }
+            }
+        } else if composer.agent(in: options)?.ready == true {
+            Section {
+                HStack {
+                    Text("Model")
+                    Spacer()
+                    if store.isRefreshingTaskModels(for: composer.macId) {
+                        ProgressView()
+                    } else {
+                        Button("Refresh", systemImage: "arrow.clockwise") {
+                            store.refreshTaskModels()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("task-model-refresh")
+                    }
+                }
+            } footer: {
+                Text("The model list could not be read. The Agent's default model will be used.")
             }
         }
     }

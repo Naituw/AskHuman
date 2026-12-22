@@ -23,7 +23,8 @@ use crate::codex_desktop::LaunchTarget;
 
 /// How long a listing command may run.
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(8);
-/// How long `claude --help` may run (it only tells whether `fable` exists).
+pub const REFRESH_LISTING_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long `claude --help` may run on a normal open (it only tells whether `fable` exists).
 const HELP_TIMEOUT: Duration = Duration::from_secs(4);
 /// The largest config file read; a bigger one is not read at all.
 const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
@@ -117,7 +118,7 @@ pub enum ConfigFile {
     PiSettings,
 }
 
-/// Everything [`load_with`] needs from the machine.
+/// Everything [`load_with_timeout`] needs from the machine.
 pub trait Probes {
     /// What `executable args…` printed (stdout, then stderr); `None` when it could not be run or
     /// printed nothing.
@@ -138,19 +139,28 @@ pub trait Probes {
     }
     /// What a connected DeepSeek Harness host answers to `catalog` (its `data`). There is no
     /// command to run for it: a host that is not connected has nothing to say.
-    fn dsh_catalog(&self) -> Result<Value, String> {
+    fn dsh_catalog(&self, _timeout: Duration) -> Result<Value, String> {
         Err("no DeepSeek Harness host is connected".into())
     }
 }
 
 /// The catalog of `source`. `Err` when the Agent could not be asked or said nothing usable, so
 /// the caller keeps whatever it knew before.
+#[cfg(test)]
 pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCatalog, String> {
+    load_with_timeout(probes, source, LISTING_TIMEOUT)
+}
+
+pub fn load_with_timeout(
+    probes: &dyn Probes,
+    source: &CatalogSource,
+    timeout: Duration,
+) -> Result<AgentCatalog, String> {
     let exe = source.executable.as_str();
     let codex_home = source.codex_home.as_deref();
     let config = |file| probes.config_text(file, codex_home).unwrap_or_default();
     let listing = |args: &[&str]| {
-        probes.listing(exe, args, LISTING_TIMEOUT).ok_or_else(|| {
+        probes.listing(exe, args, timeout).ok_or_else(|| {
             format!(
                 "`{} {}` gave no answer",
                 source.kind.as_str(),
@@ -179,13 +189,18 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
         AgentKind::Claude => {
             // Claude Code has no list command: the aliases are fixed, `--help` only tells whether
             // the newest one exists in this version.
-            let help = probes.listing(exe, &["--help"], HELP_TIMEOUT);
+            let help_timeout = if timeout <= LISTING_TIMEOUT {
+                timeout.min(HELP_TIMEOUT)
+            } else {
+                timeout
+            };
+            let help = probes.listing(exe, &["--help"], help_timeout);
             let settings = parse_claude_settings(&config(ConfigFile::ClaudeSettings));
             Ok(claude_catalog(&settings, help.as_deref()))
         }
         AgentKind::Codex => {
             let home = codex_home.ok_or("Codex has no data directory")?;
-            let entries = probes.codex_models(Path::new(exe), home, LISTING_TIMEOUT)?;
+            let entries = probes.codex_models(Path::new(exe), home, timeout)?;
             let models = parse_codex_models(&entries);
             let catalog = codex_catalog(
                 models,
@@ -193,7 +208,7 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
             );
             non_empty(catalog)
         }
-        AgentKind::Cursor if exe.is_empty() => probes.cursor_molten_catalog(LISTING_TIMEOUT),
+        AgentKind::Cursor if exe.is_empty() => probes.cursor_molten_catalog(timeout),
         AgentKind::Cursor => {
             let cli_result = listing(&["--list-models"]).and_then(|out| {
                 let models = parse_cursor_list(&out);
@@ -203,9 +218,7 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
             });
             match cli_result {
                 Ok(catalog) => Ok(catalog),
-                Err(cli_err) => probes
-                    .cursor_molten_catalog(LISTING_TIMEOUT)
-                    .or(Err(cli_err)),
+                Err(cli_err) => probes.cursor_molten_catalog(timeout).or(Err(cli_err)),
             }
         }
         AgentKind::Grok => non_empty(grok_catalog(parse_grok_models(&listing(&["models"])?))),
@@ -216,13 +229,17 @@ pub fn load_with(probes: &dyn Probes, source: &CatalogSource) -> Result<AgentCat
         }
         // A running DeepSeek Harness host lists its own models over the host link; with none
         // connected there is nothing to ask, and the phone offers "Default" only.
-        AgentKind::Dsh => non_empty(dsh_catalog(&probes.dsh_catalog()?)),
+        AgentKind::Dsh => non_empty(dsh_catalog(&probes.dsh_catalog(timeout)?)),
     }
 }
 
-/// [`load_with`] on this machine.
+/// [`load_with_timeout`] on this machine.
 pub fn load(source: &CatalogSource) -> Result<AgentCatalog, String> {
-    load_with(&System, source)
+    load_timeout(source, LISTING_TIMEOUT)
+}
+
+pub fn load_timeout(source: &CatalogSource, timeout: Duration) -> Result<AgentCatalog, String> {
+    load_with_timeout(&System, source, timeout)
 }
 
 /// `catalog` with what "Default" stands for read again from the Agent's configuration files.
@@ -313,8 +330,12 @@ impl Probes for System {
         crate::cursor_desktop::molten_rpc::load_molten_agent_catalog(timeout)
     }
 
-    fn dsh_catalog(&self) -> Result<Value, String> {
-        crate::dsh_host::catalog_blocking()
+    fn dsh_catalog(&self, timeout: Duration) -> Result<Value, String> {
+        if timeout == LISTING_TIMEOUT {
+            crate::dsh_host::catalog_blocking()
+        } else {
+            crate::dsh_host::catalog_blocking_timeout(timeout)
+        }
     }
 }
 
@@ -371,10 +392,12 @@ mod tests {
         dsh: Option<Result<Value, String>>,
         configs: Vec<(ConfigFile, &'static str)>,
         asked: RefCell<Vec<String>>,
+        timeouts: RefCell<Vec<Duration>>,
     }
 
     impl Probes for Scripted {
-        fn listing(&self, executable: &str, args: &[&str], _timeout: Duration) -> Option<String> {
+        fn listing(&self, executable: &str, args: &[&str], timeout: Duration) -> Option<String> {
+            self.timeouts.borrow_mut().push(timeout);
             self.asked
                 .borrow_mut()
                 .push(format!("{executable} {}", args.join(" ")));
@@ -389,8 +412,9 @@ mod tests {
             &self,
             executable: &Path,
             home: &Path,
-            _timeout: Duration,
+            timeout: Duration,
         ) -> Result<Vec<Value>, String> {
+            self.timeouts.borrow_mut().push(timeout);
             self.asked.borrow_mut().push(format!(
                 "app-server {} {}",
                 executable.display(),
@@ -408,18 +432,35 @@ mod tests {
                 .map(|(_, text)| text.to_string())
         }
 
-        fn cursor_molten_catalog(&self, _timeout: Duration) -> Result<AgentCatalog, String> {
+        fn cursor_molten_catalog(&self, timeout: Duration) -> Result<AgentCatalog, String> {
+            self.timeouts.borrow_mut().push(timeout);
             self.molten
                 .clone()
                 .unwrap_or_else(|| Err("molten unavailable".into()))
         }
 
-        fn dsh_catalog(&self) -> Result<Value, String> {
+        fn dsh_catalog(&self, timeout: Duration) -> Result<Value, String> {
+            self.timeouts.borrow_mut().push(timeout);
             self.asked.borrow_mut().push("dsh catalog".to_string());
             self.dsh
                 .clone()
                 .unwrap_or_else(|| Err("no host is connected".into()))
         }
+    }
+
+    #[test]
+    fn custom_timeout_reaches_listing_codex_and_cursor_fallback() {
+        let probes = Scripted::default();
+        let timeout = Duration::from_secs(17);
+        for kind in [
+            AgentKind::Antigravity,
+            AgentKind::Codex,
+            AgentKind::Cursor,
+            AgentKind::Dsh,
+        ] {
+            assert!(load_with_timeout(&probes, &source(kind), timeout).is_err());
+        }
+        assert_eq!(*probes.timeouts.borrow(), [timeout; 5]);
     }
 
     fn source(kind: AgentKind) -> CatalogSource {

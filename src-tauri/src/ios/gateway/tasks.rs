@@ -340,12 +340,14 @@ impl Actor {
 
     // ------------------------------------------------------------ new tasks
 
-    pub(super) fn on_task_options_get(&mut self, phone_id: &str) {
+    pub(super) fn on_task_options_get(&mut self, phone_id: &str, get: wire::TaskOptionsGet) {
         let host = self.host.clone();
         let phone = phone_id.to_string();
+        let req_id = get.req_id.clone();
         self.spawn_then(
-            async move { host.task_choices().await },
-            move |actor, choices| {
+            async move { host.task_choices(get).await },
+            move |actor, mut choices| {
+                choices.options.req_id = req_id;
                 let now = actor.now();
                 if let Some(rt) = actor.rt.get_mut(&phone) {
                     rt.workspaces = Some(WorkspaceMap {

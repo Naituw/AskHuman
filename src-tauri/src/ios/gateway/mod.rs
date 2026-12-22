@@ -274,7 +274,7 @@ pub trait Host: Send + Sync + 'static {
         (0, String::new())
     }
     /// Workspaces and Agents a new task can use.
-    async fn task_choices(&self) -> TaskChoices {
+    async fn task_choices(&self, _request: wire::TaskOptionsGet) -> TaskChoices {
         TaskChoices::blocked("agentDefault", "unsupported")
     }
     /// Todos of the project a workspace belongs to.
@@ -1933,7 +1933,10 @@ impl Actor {
                 let query = body!(wire::InterjectQuery);
                 self.on_interject_query(phone_id, &query.agent_key);
             }
-            t::TASK_OPTIONS_GET => self.on_task_options_get(phone_id),
+            t::TASK_OPTIONS_GET => {
+                let get = body!(wire::TaskOptionsGet);
+                self.on_task_options_get(phone_id, get)
+            }
             t::TASK_TODOS_GET => {
                 let get = body!(wire::TaskTodosGet);
                 self.on_task_todos_get(phone_id, &get.workspace_id);

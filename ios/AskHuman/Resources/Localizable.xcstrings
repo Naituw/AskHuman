@@ -6203,6 +6203,38 @@
         }
       }
     },
+    "Refresh" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新"
+          }
+        }
+      }
+    },
+    "Refresh models" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh models"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新模型"
+          }
+        }
+      }
+    },
     "Refresh skills" : {
       "localizations" : {
         "en" : {
@@ -8205,6 +8237,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "消息没有发出。"
+          }
+        }
+      }
+    },
+    "The model list could not be read. The Agent's default model will be used." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model list could not be read. The Agent's default model will be used."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取模型清单，将沿用 Agent 默认模型。"
           }
         }
       }

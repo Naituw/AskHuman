@@ -1377,7 +1377,15 @@ msg!(InterjectConsumed, t::INTERJECT_CONSUMED);
 // ---------------------------------------------------------------- tasks and slot
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TaskOptionsGet {}
+#[serde(rename_all = "camelCase")]
+pub struct TaskOptionsGet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_reload: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+}
 msg!(TaskOptionsGet, t::TASK_OPTIONS_GET);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1460,6 +1468,8 @@ pub struct AgentOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments_supported: Option<bool>,
     pub enabled: bool,

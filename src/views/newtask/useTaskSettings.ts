@@ -25,6 +25,7 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
   const fastWasReset = ref(false);
   const allowMax = ref(false);
   let sequence = 0;
+  let inflightForcedAgent: AgentKind | null = null;
   let needsRestore = true;
   let preserveUnavailablePreference = false;
 
@@ -66,9 +67,11 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
     } catch { modelId.value = null; effortId.value = null; }
   }
 
-  async function reload() {
-    const current = ++sequence;
+  async function reload(forceReload = false) {
     const agent = kind.value;
+    if (!forceReload && agent && inflightForcedAgent === agent && !remote?.isRemote.value) return;
+    const current = ++sequence;
+    inflightForcedAgent = null;
     if (!agent) { options.value = null; loading.value = false; failed.value = false; return; }
     if (remote?.isRemote.value) {
       loading.value = false;
@@ -80,10 +83,11 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
       }
       return;
     }
+    if (forceReload) inflightForcedAgent = agent;
     loading.value = true;
     failed.value = false;
     try {
-      const result = await newTaskOptions(agent);
+      const result = forceReload ? await newTaskOptions(agent, true) : await newTaskOptions(agent);
       if (sequence !== current || remote?.isRemote.value) return;
       options.value = result;
       restore();
@@ -92,7 +96,10 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
       if (sequence !== current || remote?.isRemote.value) return;
       failed.value = true;
     } finally {
-      if (sequence === current) loading.value = false;
+      if (sequence === current) {
+        inflightForcedAgent = null;
+        loading.value = false;
+      }
     }
   }
 
@@ -124,6 +131,7 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
   }
 
   function resetTask() {
+    inflightForcedAgent = null;
     fast.value = false;
     fastWasReset.value = false;
     allowMax.value = false;

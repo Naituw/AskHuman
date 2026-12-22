@@ -134,6 +134,7 @@ const remoteHostOnline = computed(() => !isRemoteHost.value || (currentRemoteHos
 const remoteOptions = ref<RemoteTaskOptions | null>(null);
 const remoteOptionsLoading = ref(false);
 const remoteOptionsError = ref("");
+const remoteRefreshError = ref("");
 const remoteLockedUnmatched = ref(false);
 let localPermissionPrompt = "ask";
 let hostGeneration = 0;
@@ -208,14 +209,30 @@ function sendRemoteTaskOp(
   return sendRemoteTaskOpForHost(targetHost.value, operation, () => gen === hostGeneration, timeoutMs);
 }
 
-function fetchRemoteOptions(hostId: string): Promise<RemoteTaskOptions> {
+type RemoteOptionsRequest = { forceReload?: boolean; agentKind?: AgentKind };
+
+function fetchRemoteOptions(
+  hostId: string,
+  opts?: RemoteOptionsRequest,
+): Promise<RemoteTaskOptions> {
+  if (opts?.forceReload) {
+    const operation = {
+      kind: "options",
+      reqId: crypto.randomUUID(),
+      forceReload: true,
+      ...(opts.agentKind ? { agentKind: opts.agentKind } : {}),
+    };
+    return connection.then(() =>
+      sendRemoteTaskOpForHost(hostId, operation, () => !disposed, 25_000),
+    ) as unknown as Promise<RemoteTaskOptions>;
+  }
   const existing = inflightRemoteOptions.get(hostId);
   if (existing) return existing;
   const promise = (async () => {
     await connection;
     return (await sendRemoteTaskOpForHost(
       hostId,
-      { kind: "options" },
+      { kind: "options", reqId: crypto.randomUUID() },
       () => !disposed,
     )) as unknown as RemoteTaskOptions;
   })().finally(() => {
@@ -913,6 +930,7 @@ async function loadRemoteHostOptions(): Promise<void> {
   const gen = hostGeneration;
   remoteOptionsLoading.value = true;
   remoteOptionsError.value = "";
+  remoteRefreshError.value = "";
   remoteLockedUnmatched.value = false;
   try {
     const opts = await fetchRemoteOptions(host);
@@ -925,20 +943,23 @@ async function loadRemoteHostOptions(): Promise<void> {
   }
 }
 
-async function refreshRemoteCatalogPreservingDraft(): Promise<void> {
+async function refreshRemoteCatalogPreservingDraft(opts?: RemoteOptionsRequest): Promise<void> {
   if (!isRemoteHost.value) return;
   const host = targetHost.value;
   const gen = hostGeneration;
   const prevPath = selectedProjectEntry.value?.displayPath || selectedProject.value;
   remoteOptionsLoading.value = true;
   remoteOptionsError.value = "";
+  remoteRefreshError.value = "";
   try {
-    const opts = await fetchRemoteOptions(host);
+    const catalog = await fetchRemoteOptions(host, opts);
     if (gen !== hostGeneration) return;
-    applyRemoteHostOptions(opts, prevPath || undefined, true);
+    applyRemoteHostOptions(catalog, prevPath || undefined, true);
   } catch (err) {
     if (gen !== hostGeneration) return;
-    remoteOptionsError.value = formatRemoteLoadError(host, err);
+    const error = formatRemoteLoadError(host, err);
+    if (remoteOptions.value) remoteRefreshError.value = error;
+    else remoteOptionsError.value = error;
   } finally {
     if (gen === hostGeneration) remoteOptionsLoading.value = false;
   }
@@ -946,9 +967,12 @@ async function refreshRemoteCatalogPreservingDraft(): Promise<void> {
 
 function onRefreshOptions(): void {
   if (isRemoteHost.value) {
-    void refreshRemoteCatalogPreservingDraft();
+    void refreshRemoteCatalogPreservingDraft({
+      forceReload: true,
+      agentKind: selectedKind.value ?? undefined,
+    });
   } else {
-    void loadTaskOptions();
+    void loadTaskOptions(true);
   }
 }
 
@@ -974,6 +998,7 @@ function resetTarget(clearSelectedProject = false): void {
   remoteOptionsLoading.value = false;
   localProjectsLoading.value = false;
   remoteOptionsError.value = "";
+  remoteRefreshError.value = "";
   remoteLockedUnmatched.value = false;
   permissionPrompt.value = localPermissionPrompt;
   launchError.value = "";
@@ -1197,6 +1222,10 @@ const {
   options: remoteAgentTaskOptions,
 });
 const modelSearch = ref("");
+const showsModelSearch = computed(() => (taskOptions.value?.models.length ?? 0) > 12);
+watch(showsModelSearch, (shown) => {
+  if (!shown) modelSearch.value = "";
+});
 watch(selectedKind, (next) => {
   modelSearch.value = "";
   openMenu.value = null;
@@ -1204,6 +1233,7 @@ watch(selectedKind, (next) => {
 });
 const filteredModels = computed(() => {
   const all = taskOptions.value?.models ?? [];
+  if (!showsModelSearch.value) return all;
   const needle = modelSearch.value.trim().toLowerCase();
   const matches = all.filter((m) => !needle || m.label.toLowerCase().includes(needle) || m.id.toLowerCase().includes(needle));
   // Keep the current selection visible even while the user searches for its replacement.
@@ -1231,8 +1261,11 @@ function effortLabel(id: string): string {
   const key = `newTask.efforts.${id}`;
   return te(key) ? t(key) : id;
 }
+const modelOptionsLoading = computed(() =>
+  optionsLoading.value || (isRemoteHost.value && remoteOptionsLoading.value),
+);
 const modelPillSummary = computed(() => {
-  if (optionsLoading.value) return `${t("newTask.modelLabel")}…`;
+  if (modelOptionsLoading.value) return `${t("newTask.modelLabel")}…`;
   const parts: string[] = [
     pickedModel.value?.label ?? taskOptions.value?.default.label ?? t("newTask.modelDefault"),
   ];
@@ -2007,7 +2040,7 @@ onBeforeUnmount(() => {
 
           <div v-if="selectedKind && optionsFailed" class="ntc-alert" role="alert">
             <span class="nt-error">{{ t("newTask.optionsFailed") }}</span>
-            <button type="button" class="ntc-alert-action" @click="loadTaskOptions">{{ t("newTask.retryOptions") }}</button>
+            <button type="button" class="ntc-alert-action" @click="loadTaskOptions(true)">{{ t("newTask.retryOptions") }}</button>
           </div>
 
           <div v-if="maxControl && !optionsLoading && maxBlocked" class="ntc-alert" role="alert">
@@ -2182,20 +2215,22 @@ onBeforeUnmount(() => {
                     data-testid="nt-task-settings"
                     :inert="launching"
                   >
-                    <p v-if="optionsLoading" class="ntc-pop-note">{{ t("newTask.optionsLoading") }}</p>
+                    <div v-if="!optionsFailed" class="ntc-pop-title">
+                      <span>{{ t("newTask.modelLabel") }}</span>
+                      <button type="button" class="nt-refresh-options" :disabled="modelOptionsLoading" @click="onRefreshOptions">
+                        {{ t("newTask.refreshOptions") }}
+                      </button>
+                    </div>
+                    <p v-if="modelOptionsLoading" class="ntc-pop-note">{{ t("newTask.optionsLoading") }}</p>
+                    <p v-else-if="isRemoteHost && remoteOptionsError" class="nt-error ntc-pop-pad">{{ remoteOptionsError }}</p>
                     <template v-else-if="optionsFailed">
                       <p class="nt-error ntc-pop-pad">{{ t("newTask.optionsFailed") }}</p>
-                      <button type="button" class="ntc-pop-item" @click="loadTaskOptions">{{ t("newTask.retryOptions") }}</button>
+                      <button type="button" class="ntc-pop-item" @click="loadTaskOptions(true)">{{ t("newTask.retryOptions") }}</button>
                     </template>
                     <template v-else>
-                      <div class="ntc-pop-title">
-                        <span>{{ t("newTask.modelLabel") }}</span>
-                        <button type="button" class="nt-refresh-options" @click="onRefreshOptions">
-                          {{ t("newTask.refreshOptions") }}
-                        </button>
-                      </div>
+                      <p v-if="isRemoteHost && remoteRefreshError" class="nt-error ntc-pop-pad">{{ remoteRefreshError }}</p>
                       <input
-                        v-if="(taskOptions?.models.length ?? 0) > 12"
+                        v-if="showsModelSearch"
                         v-model="modelSearch"
                         type="search"
                         class="ntc-pop-search"

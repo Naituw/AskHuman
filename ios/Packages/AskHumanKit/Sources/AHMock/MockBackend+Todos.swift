@@ -371,7 +371,11 @@ extension MockBackend {
     public func setLink(_ link: MacLink, for macId: String) {
         guard let index = state.macs.firstIndex(where: { $0.id == macId }) else { return }
         state.macs[index].link = link
-        if link == .online { bringBackRemovedRequests(of: macId) }
+        if link == .online {
+            bringBackRemovedRequests(of: macId)
+        } else {
+            interruptTaskOptions(macId)
+        }
         publish()
     }
 }

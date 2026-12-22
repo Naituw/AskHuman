@@ -281,7 +281,19 @@ extension AppStore {
     public func reloadTaskOptions() {
         guard let macId = taskComposer?.macId else { return }
         let backend = backend
-        Task { await backend.loadTaskOptions(macId: macId) }
+        Task { await backend.loadTaskOptions(macId: macId, forceReload: true, agentKind: nil) }
+    }
+
+    public func refreshTaskModels() {
+        guard let composer = taskComposer else { return }
+        let macId = composer.macId
+        let agentKind = composer.agentKind
+        let backend = backend
+        Task { await backend.loadTaskOptions(macId: macId, forceReload: true, agentKind: agentKind) }
+    }
+
+    public func isRefreshingTaskModels(for macId: String) -> Bool {
+        state.refreshingTaskOptions.contains(macId)
     }
 
     /// Picks an Agent and restores this phone's submitted model and effort preference for it.

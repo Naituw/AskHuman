@@ -74,6 +74,15 @@ async function start() { await wrapper.get(".nt-btn-launch").trigger("click"); a
 
 const project: NewTaskProject = { path: "/project", label: "Sample", source: "workspace", pinned: false };
 
+it("forces local model discovery from the model popover", async () => {
+  await form();
+  await openModelMenu();
+  api.options.mockClear();
+  await wrapper.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect(api.options.mock.calls).toEqual([["codex", true]]);
+});
+
 it("shares host init, shows local projects and options before v7 resolves, and closes a late stream", async () => {
   let finish!: (client: DesktopV7Client) => void;
   vi.mocked(connectDesktopV7).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -186,6 +195,28 @@ it("resets Fast when choosing an unsupported model and shows the reset reason", 
   expect(wrapper.get(".nt-fast").attributes("disabled")).toBeDefined();
   expect(wrapper.get("[data-testid=nt-fast-reset]").text()).toContain("turned off");
   await start(); expect(api.launch.mock.calls[0][0]).toMatchObject({ model: "slow", speed: "standard", effort: null });
+});
+
+it("clears the search when a refreshed catalog shrinks below the search threshold", async () => {
+  const offered = options();
+  offered.models = Array.from({ length: 13 }, (_, i) => ({ id: `id-${i}`, label: `Choice ${i}`, efforts: [] }));
+  api.options.mockResolvedValue(offered);
+  await form();
+  await openModelMenu();
+  const search = "[data-testid=nt-model-search]";
+  await wrapper.get(search).setValue("id-12");
+  expect(wrapper.find('[data-model-id="id-0"]').exists()).toBe(false);
+
+  api.options.mockResolvedValueOnce({ ...offered, models: offered.models.slice(0, 12) });
+  await wrapper.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect(wrapper.find(search).exists()).toBe(false);
+  expect(wrapper.findAll('[data-model-id^="id-"]')).toHaveLength(12);
+
+  await wrapper.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect((wrapper.get(search).element as HTMLInputElement).value).toBe("");
+  expect(wrapper.findAll('[data-model-id^="id-"]')).toHaveLength(13);
 });
 
 it("offers searchable model names and IDs on a long list", async () => {

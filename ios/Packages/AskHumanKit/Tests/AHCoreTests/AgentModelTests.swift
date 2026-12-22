@@ -32,16 +32,23 @@ final class AgentModelTests: XCTestCase {
         )
     }
 
+    private func loadInitialOptions(_ h: Harness) async throws -> TaskOptions {
+        let id = h.mac.macId
+        await h.pair()
+        await h.engine.loadTaskOptions(macId: id)
+        var initial: TaskOptions?
+        await eventually("initial options") {
+            guard case .ready(let options) = await h.state().taskOptions[id] else { return false }
+            initial = options
+            return true
+        }
+        return try XCTUnwrap(initial)
+    }
+
     func testTheModelsOfTheMacArriveWithTheChoices() async throws {
         let h = Harness()
         h.mac.taskOptions = offered()
-        await h.pair()
-        await h.engine.loadTaskOptions(macId: h.mac.macId)
-        await eventually("options") {
-            if case .ready? = await h.state().taskOptions[h.mac.macId] { return true }
-            return false
-        }
-        guard case .ready(let options)? = await h.state().taskOptions[h.mac.macId] else { return XCTFail("no options") }
+        let options = try await loadInitialOptions(h)
         let codex = try unwrap(options.agents.first { $0.kind == "codex" })
         XCTAssertEqual(codex.models?.map(\.id), ["model-a", "model-b"])
         XCTAssertEqual(codex.models?.first?.efforts, ["low", "medium", "high"])
@@ -49,6 +56,153 @@ final class AgentModelTests: XCTestCase {
         XCTAssertEqual(codex.defaultModel?.label, "Model A")
         XCTAssertEqual(codex.defaultModel?.defaultEffort, "high")
         XCTAssertNil(options.agents.first { $0.kind == "claude" }?.models, "an Agent the Mac lists no models for has none")
+    }
+
+    func testModelRefreshKeepsReadyOptionsUntilReplyAndThroughTimeout() async throws {
+        let h = Harness()
+        let id = h.mac.macId
+        var options = offered()
+        options.agents[0].kind = "antigravity"
+        h.mac.taskOptions = options
+        let initial = try await loadInitialOptions(h)
+
+        h.mac.ignoreTaskOptions = true
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "antigravity")
+        await eventually("refresh request") { h.mac.count(TaskOptionsGet.type) == 2 }
+        let request = try h.mac.received(TaskOptionsGet.type)[1].body(as: TaskOptionsGet.self)
+        let reqId = try XCTUnwrap(request.reqId)
+        XCTAssertEqual(request, TaskOptionsGet(reqId: reqId, forceReload: true, agentKind: "antigravity"))
+        let refreshing = await h.state()
+        XCTAssertTrue(refreshing.refreshingTaskOptions.contains(id))
+        XCTAssertEqual(refreshing.taskOptions[id], .ready(initial))
+
+        options.reqId = reqId
+        options.agents[0].models = [ModelOption(id: "new", label: "New")]
+        let updated = options
+        await h.mac.sendDown(updated, to: h.phoneId)
+        await eventually("updated models") {
+            let state = await h.state()
+            return state.taskOptions[id] == .ready(updated) && !state.refreshingTaskOptions.contains(id)
+        }
+
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "antigravity")
+        XCTAssertEqual(PhoneEngine.taskOptionsRefreshTimeout, 25)
+        await h.pass(seconds: 24)
+        let pending = await h.state()
+        XCTAssertTrue(pending.refreshingTaskOptions.contains(id))
+        await h.advance(until: { !(await h.state()).refreshingTaskOptions.contains(id) }, limit: 2, "refresh timeout")
+        let timedOut = await h.state()
+        XCTAssertEqual(timedOut.taskOptions[id], .ready(updated))
+    }
+
+    func testRefreshIgnoresAnOlderReplyAndTimeoutButAcceptsLegacyReplies() async throws {
+        let h = Harness()
+        let id = h.mac.macId
+        let initial = try await loadInitialOptions(h)
+        let oldId = try XCTUnwrap(initial.reqId)
+        h.mac.ignoreTaskOptions = true
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "antigravity")
+        await eventually("both requests") { h.mac.count(TaskOptionsGet.type) == 2 }
+        let requests = try h.mac.received(TaskOptionsGet.type).map { try $0.body(as: TaskOptionsGet.self) }
+        XCTAssertEqual(requests[0], TaskOptionsGet(reqId: oldId))
+        let currentId = try XCTUnwrap(requests[1].reqId)
+        XCTAssertNotEqual(oldId, currentId)
+
+        var reply = offered()
+        reply.reqId = oldId
+        await h.engine.onTaskOptions(id, reply)
+        await h.engine.taskOptionsTimedOut(id, reqId: oldId)
+        let pending = await h.state()
+        XCTAssertTrue(pending.refreshingTaskOptions.contains(id))
+        XCTAssertEqual(pending.taskOptions[id], .ready(initial))
+
+        reply.reqId = currentId
+        let current = reply
+        await h.mac.sendDown(current, to: h.phoneId)
+        await eventually("matching reply") {
+            let state = await h.state()
+            return state.taskOptions[id] == .ready(current) && !state.refreshingTaskOptions.contains(id)
+        }
+
+        // A superseded reply arriving after the newer request already completed must still be ignored.
+        var lateOld = initial
+        lateOld.reqId = oldId
+        await h.engine.onTaskOptions(id, lateOld)
+        let afterLate = await h.state()
+        XCTAssertEqual(afterLate.taskOptions[id], .ready(current))
+
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "codex")
+        await h.mac.sendDown(h.mac.taskOptions, to: h.phoneId)
+        await eventually("legacy reply") {
+            let state = await h.state()
+            return state.taskOptions[id] == .ready(h.mac.taskOptions) && !state.refreshingTaskOptions.contains(id)
+        }
+    }
+
+    func testWorkspaceExpiredSkillsDoesNotCancelAnInFlightModelRefresh() async throws {
+        let h = Harness()
+        let id = h.mac.macId
+        h.mac.caps.taskSkills = true
+        let initial = try await loadInitialOptions(h)
+        h.mac.ignoreTaskOptions = true
+
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "antigravity")
+        await eventually("refresh started") { await h.state().refreshingTaskOptions.contains(id) }
+        let rawRefreshId = await h.engine.taskOptionsRequests[id]
+        let refreshReqId = try XCTUnwrap(rawRefreshId)
+
+        await h.engine.loadTaskSkills(macId: id, workspaceId: "w1", agentKind: "antigravity")
+        await eventually("skills request") { h.mac.count(TaskSkillsGet.type) == 1 }
+        let skillsReq = try h.mac.received(TaskSkillsGet.type)[0].body(as: TaskSkillsGet.self)
+        await h.mac.sendDown(
+            TaskSkills(
+                reqId: skillsReq.reqId, workspaceId: "w1", agentKind: "antigravity",
+                status: "workspaceExpired", deliveryMode: .nativeMulti, skills: []
+            ),
+            to: h.phoneId
+        )
+        await eventually("workspace expired") {
+            let key = TaskSkillsKey(macId: id, workspaceId: "w1", agentKind: "antigravity")
+            return await h.state().taskSkills[key] == .failed("workspaceExpired")
+        }
+        let during = await h.state()
+        XCTAssertTrue(during.refreshingTaskOptions.contains(id))
+        XCTAssertEqual(during.taskOptions[id], .ready(initial))
+        let stillActive = await h.engine.taskOptionsRequests[id]
+        XCTAssertEqual(stillActive, refreshReqId)
+    }
+
+    func testDisconnectFailsALoadingRetryImmediately() async throws {
+        let h = Harness()
+        let id = h.mac.macId
+        await h.pair()
+        h.mac.ignoreTaskOptions = true
+        await h.engine.loadTaskOptions(macId: id)
+        await h.advance(until: { await h.state().taskOptions[id] == .failed("timeout") }, "initial timeout")
+
+        await h.engine.loadTaskOptions(macId: id, forceReload: true)
+        let retry = await h.state()
+        XCTAssertEqual(retry.taskOptions[id], .loading)
+        await h.mac.publishPresence(online: false)
+        await eventually("offline without advancing the clock") {
+            await h.state().taskOptions[id] == .failed("offline")
+        }
+        let active = await h.engine.taskOptionsRequests[id]
+        XCTAssertNil(active)
+    }
+
+    func testDisconnectEndsModelRefreshWithoutDiscardingOptions() async throws {
+        let h = Harness()
+        let id = h.mac.macId
+        let initial = try await loadInitialOptions(h)
+        h.mac.ignoreTaskOptions = true
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "codex")
+        await h.mac.publishPresence(online: false)
+        await eventually("refresh stopped") { !(await h.state()).refreshingTaskOptions.contains(id) }
+        await h.engine.loadTaskOptions(macId: id, forceReload: true, agentKind: "codex")
+        let offline = await h.state()
+        XCTAssertFalse(offline.refreshingTaskOptions.contains(id))
+        XCTAssertEqual(offline.taskOptions[id], .ready(initial))
     }
 
     func testThePickTravelsInTheTaskAndStaysOnTheProgress() async throws {

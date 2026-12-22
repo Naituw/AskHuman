@@ -429,9 +429,9 @@ impl Host for DaemonHost {
         }
     }
 
-    async fn task_choices(&self) -> TaskChoices {
+    async fn task_choices(&self, request: wire::TaskOptionsGet) -> TaskChoices {
         match self.state.upgrade() {
-            Some(state) => ios_tasks::choices(&state).await,
+            Some(state) => ios_tasks::choices_with(&state, request).await,
             None => TaskChoices::blocked("agentDefault", "unavailable"),
         }
     }

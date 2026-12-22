@@ -39,7 +39,8 @@ final class TaskSkillsEngineTests: XCTestCase {
         let request = try h.mac.received(TaskSkillsGet.type)[0].body(as: TaskSkillsGet.self)
         await h.mac.sendDown(reply(to: request, status: "workspaceExpired"), to: h.phoneId)
         await eventually("the Mac offers its current workspaces") {
-            await h.state().taskOptions[key.macId] == .ready(h.mac.taskOptions)
+            guard case .ready(let options) = await h.state().taskOptions[key.macId] else { return false }
+            return options.workspaces == h.mac.taskOptions.workspaces
         }
         XCTAssertEqual(h.mac.count(TaskOptionsGet.type), 1)
         let state = await h.state().taskSkills[key]

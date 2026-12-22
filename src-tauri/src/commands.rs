@@ -5362,9 +5362,10 @@ fn todo_project_keys() -> Vec<String> {
 #[tauri::command]
 pub async fn new_task_options(
     kind: String,
+    force_reload: Option<bool>,
 ) -> Result<crate::agents::task_options::TaskOptions, String> {
     let kind = crate::agents::AgentKind::parse(&kind).ok_or("unknown agent kind")?;
-    crate::agents::task_options::options(kind).await
+    crate::agents::task_options::options(kind, force_reload.unwrap_or(false)).await
 }
 
 /// 项目候选（本地快路径）：workspace 索引 + 待办项目，供首屏即时填充。

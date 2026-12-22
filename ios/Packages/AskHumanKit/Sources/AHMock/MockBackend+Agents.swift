@@ -30,7 +30,9 @@ extension MockBackend {
             taskTasks[task.id] = nil
         }
         state.tasks.removeAll { $0.macId == macId }
+        taskOptionsRequests[macId] = nil
         state.taskOptions[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
         state.taskSkills = state.taskSkills.filter { $0.key.macId != macId }
         taskSkillsRequests = taskSkillsRequests.filter { $0.key.macId != macId }
     }
@@ -198,16 +200,34 @@ extension MockBackend {
 
     // MARK: tasks
 
-    public func loadTaskOptions(macId: String) async {
-        guard state.macs.first(where: { $0.id == macId })?.link == .online, !unreachable.contains(macId) else {
-            state.taskOptions[macId] = .failed("offline")
-            publish()
-            return
+    func interruptTaskOptions(_ macId: String) {
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
+        if state.taskOptions[macId] == .loading { state.taskOptions[macId] = .failed("offline") }
+    }
+
+    public func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
+        let online = state.macs.first(where: { $0.id == macId })?.link == .online && !unreachable.contains(macId)
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
+        if forceReload, case .ready = state.taskOptions[macId] {
+            if online { state.refreshingTaskOptions.insert(macId) }
+        } else {
+            state.taskOptions[macId] = online ? .loading : .failed("offline")
         }
-        state.taskOptions[macId] = .loading
         publish()
+        guard online else { return }
+        let reqId = Bytes.newMsgId()
+        taskOptionsRequests[macId] = reqId
+        lastTaskOptionsRequest = TaskOptionsGet(
+            reqId: reqId, forceReload: forceReload ? true : nil, agentKind: forceReload ? agentKind : nil
+        )
         await pause(0.5)
+        guard taskOptionsRequests[macId] == reqId else { return }
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
         var options = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl)
+        options.reqId = reqId
         if state.macs.first(where: { $0.id == macId })?.caps.sessionMarks == true {
             // A Mac that draws marks arms one for a task that runs in a terminal: not for the Codex App.
             options.agents = options.agents.map { agent in

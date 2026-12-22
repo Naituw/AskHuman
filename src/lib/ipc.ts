@@ -39,6 +39,7 @@ import type {
   IosResult,
   IosTestResult,
   NewTaskInit,
+  NewTaskOptions,
   NewTaskProject,
   ForkTaskInit,
   PopupInit,
@@ -1100,8 +1101,11 @@ export const projectKeyOf = (dir: string) =>
   invoke<string>("project_key_of", { dir });
 
 /** Models, reasoning efforts and per-task Fast / Max controls for the current launch route. */
-export const newTaskOptions = (kind: string) =>
-  invoke<import("./types").NewTaskOptions>("new_task_options", { kind });
+export const newTaskOptions = (kind: string, forceReload?: boolean) =>
+  invoke<NewTaskOptions>(
+    "new_task_options",
+    forceReload ? { kind, forceReload: true } : { kind },
+  );
 
 export const newTaskSkills = (workspace: string, kind: AgentKind, forceReload?: boolean) =>
   invoke<TaskSkillsResult>("new_task_skills", { workspace, kind, forceReload });

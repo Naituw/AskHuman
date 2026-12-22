@@ -24,7 +24,9 @@ pub use link::{
 };
 #[cfg(test)]
 pub use link::{Abilities, Outcome};
-pub use ops::{catalog_blocking, create, create_on, execute, serve_here, Operation};
+pub use ops::{
+    catalog_blocking, catalog_blocking_timeout, create, create_on, execute, serve_here, Operation,
+};
 pub use presence::publish as publish_hosts;
 pub use rename::{rename, Rename, RENAME_TIMEOUT};
 pub use stage::{claim, stage, unstage, Staged, YOLO_PRESET};

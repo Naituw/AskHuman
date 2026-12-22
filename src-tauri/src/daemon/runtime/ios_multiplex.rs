@@ -153,14 +153,38 @@ struct BridgeState {
     session_edit_replies:
         Map<(String, String), tokio::sync::oneshot::Sender<wire::SessionEditResult>>,
     transcript: Map<(String, String), u64>,
-    /// The desktop operation (and host generation) waiting for the answer to a task request, by
-    /// `(host, key)`. The key is the id the origin answers under: the `clientMsgId` of a create, the
-    /// `reqId` of a skills request, and a fixed one for options and todos.
-    task: Map<(String, String), (String, u64)>,
+    /// The desktop operation (and frontend generation + daemon insertion seq) waiting for the
+    /// answer to a task request, by `(host, key)`. The key is the id the origin answers under:
+    /// the `clientMsgId` of a create, the `reqId` of a skills request, or a namespaced options
+    /// request id or todo workspace id.
+    task: Map<(String, String), (String, u64, u64)>,
+    task_seq: u64,
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
     interject: Map<(String, String), String>,
 }
+
+const MAX_PENDING_OPTIONS_PER_HOST: usize = 8;
+
+fn options_key(req_id: Option<&str>) -> String {
+    format!("{}/{}", wire::t::TASK_OPTIONS, req_id.unwrap_or_default())
+}
+
 impl BridgeState {
+    fn options_reply_key(&self, host: &str, req_id: Option<&str>) -> String {
+        let key = options_key(req_id);
+        if req_id.is_some_and(|id| !id.is_empty()) {
+            return key;
+        }
+        // Older peers omit reqId. Route to the newest pending options waiter for this host so
+        // an abandoned earlier waiter cannot steal a reply from a newer refresh.
+        self.task
+            .iter()
+            .filter(|((origin, pending), _)| origin == host && pending.starts_with(&key))
+            .max_by_key(|(_, (_, _, seq))| *seq)
+            .map(|((_, pending), _)| pending.clone())
+            .unwrap_or(key)
+    }
+
     fn mark_withdrawn(&mut self, key: String) {
         if self
             .withdrawn_submissions
@@ -221,14 +245,36 @@ impl BridgeState {
     /// already waiting takes it over: a create is durable and answered once per `clientMsgId`, so the
     /// operation that asks again is the retry of the one that gave up, and the answer is for it.
     fn expect_task(&mut self, host: &str, key: &str, op_id: String, generation: u64) {
+        self.task_seq += 1;
+        let seq = self.task_seq;
         self.task
-            .insert((host.to_owned(), key.to_owned()), (op_id, generation));
+            .insert((host.to_owned(), key.to_owned()), (op_id, generation, seq));
+        let options_prefix = options_key(None);
+        if key.starts_with(&options_prefix) {
+            let mut pending: Vec<(String, u64)> = self
+                .task
+                .iter()
+                .filter(|((origin, k), _)| origin == host && k.starts_with(&options_prefix))
+                .map(|((_, k), (_, _, seq))| (k.clone(), *seq))
+                .collect();
+            if pending.len() > MAX_PENDING_OPTIONS_PER_HOST {
+                pending.sort_by_key(|(_, seq)| *seq);
+                let excess = pending.len() - MAX_PENDING_OPTIONS_PER_HOST;
+                for (stale_key, _) in pending.into_iter().take(excess) {
+                    self.task.remove(&(host.to_owned(), stale_key));
+                }
+            }
+        }
     }
 
     /// Drops a task request that was never sent, unless a later request has taken its key over.
     fn forget_task(&mut self, host: &str, key: &str, op_id: &str) {
         let key = (host.to_owned(), key.to_owned());
-        if self.task.get(&key).is_some_and(|(asked, _)| asked == op_id) {
+        if self
+            .task
+            .get(&key)
+            .is_some_and(|(asked, _, _)| asked == op_id)
+        {
             self.task.remove(&key);
         }
     }
@@ -788,7 +834,9 @@ impl RemoteBridge {
             | wire::t::TASK_SKILLS
             | wire::t::TASK_TODOS
             | wire::t::TASK_STATUS => {
-                let k = if op.is_empty() {
+                let k = if r.message_type == wire::t::TASK_OPTIONS {
+                    inner.options_reply_key(&host, b["reqId"].as_str())
+                } else if op.is_empty() {
                     format!(
                         "{}/{}",
                         r.message_type,
@@ -808,7 +856,7 @@ impl RemoteBridge {
                 } else {
                     inner.task.remove(&key)
                 };
-                let Some((op_id, generation)) = correlation else {
+                let Some((op_id, generation, _)) = correlation else {
                     return;
                 };
                 DesktopEvent::TargetTaskResult {
@@ -984,7 +1032,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         .unwrap()
         .task
         .remove(&(host.to_owned(), op.to_owned()));
-    if let Some((op_id, _generation)) = asked {
+    if let Some((op_id, _generation, _)) = asked {
         emit(
             state,
             DesktopEvent::OperationError {

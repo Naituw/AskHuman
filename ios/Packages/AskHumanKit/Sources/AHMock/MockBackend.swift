@@ -161,6 +161,7 @@ public actor MockBackend: RemoteBackend {
     var interjectQueues: [String: [String]] = [:]
     var taskTasks: [String: Task<Void, Never>] = [:]
     var taskDrafts: [String: TaskDraft] = [:]
+    var taskOptionsRequests: [String: String] = [:]
     var taskSkillsRequests: [TaskSkillsKey: String] = [:]
     public internal(set) var interjects: [InterjectRecord] = []
     public internal(set) var createdTasks: [TaskDraft] = []
@@ -169,6 +170,7 @@ public actor MockBackend: RemoteBackend {
     public var failNextInterject: String?
     /// Whether the Macs list models for the new task form; `false` is a Mac that is too old to.
     public var offersModels = true
+    public internal(set) var lastTaskOptionsRequest: TaskOptionsGet?
     /// Whether the Macs control Cursor's Max mode (an account on the old request-based plan).
     public var offersMaxControl = false
     public var offersTaskAttachments = true
@@ -977,6 +979,8 @@ public actor MockBackend: RemoteBackend {
 
     public func setUnreachable(_ macIds: Set<String>) {
         unreachable = macIds
+        for id in macIds { interruptTaskOptions(id) }
+        publish()
     }
 
     public func setFailNextSubmission(_ fail: Bool) {

@@ -149,8 +149,10 @@ extension TestMac {
                 InterjectState(agentKey: query.agentKey, pending: UInt64(queued.count), text: queued.joined(separator: "\n\n")), to: phoneId
             )
         case TaskOptionsGet.type:
-            guard !ignoreTaskOptions else { return }
-            await sendDown(taskOptions, to: phoneId)
+            guard !ignoreTaskOptions, let request = try? plain.body(as: TaskOptionsGet.self) else { return }
+            var options = taskOptions
+            options.reqId = request.reqId
+            await sendDown(options, to: phoneId)
         case TaskTodosGet.type:
             guard let get = try? plain.body(as: TaskTodosGet.self) else { return }
             await sendDown(TaskTodos(workspaceId: get.workspaceId, todos: todos, overflow: 0), to: phoneId)

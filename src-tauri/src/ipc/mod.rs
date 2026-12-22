@@ -1848,7 +1848,7 @@ mod tests {
         );
         // What another process asks the daemon to do with the hosts, and the answer.
         let ask = serde_json::to_string(&ClientMsg::DshOperation {
-            operation: crate::dsh_host::Operation::Catalog,
+            operation: crate::dsh_host::Operation::Catalog { timeout_ms: None },
         })
         .unwrap();
         assert_eq!(

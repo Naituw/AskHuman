@@ -1667,7 +1667,14 @@ public struct InterjectConsumed: WireMessage {
 
 public struct TaskOptionsGet: WireMessage {
     public static let type = "task.options.get"
-    public init() {}
+    public var reqId: String?
+    public var forceReload: Bool?
+    public var agentKind: String?
+    public init(reqId: String? = nil, forceReload: Bool? = nil, agentKind: String? = nil) {
+        self.reqId = reqId
+        self.forceReload = forceReload
+        self.agentKind = agentKind
+    }
 }
 
 public struct WorkspaceOption: Codable, Equatable, Hashable, Sendable, Identifiable {
@@ -1803,6 +1810,7 @@ private struct Lossy<Value: Decodable>: Decodable {
 
 public struct TaskOptions: WireMessage {
     public static let type = "task.options"
+    public var reqId: String?
     public var attachmentsSupported: Bool?
     public var enabled: Bool
     public var blocked: String?
@@ -1811,7 +1819,8 @@ public struct TaskOptions: WireMessage {
     public var workspaces: [WorkspaceOption]
     public var agents: [AgentOption]
 
-    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], agents: [AgentOption], attachmentsSupported: Bool? = nil) {
+    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], agents: [AgentOption], attachmentsSupported: Bool? = nil, reqId: String? = nil) {
+        self.reqId = reqId
         self.attachmentsSupported = attachmentsSupported
         self.enabled = enabled
         self.blocked = blocked

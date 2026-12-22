@@ -7,6 +7,7 @@ import { i18n } from "../../i18n";
 import { resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
 
 const mac = vi.hoisted(() => ({
+  beforeOptions: vi.fn(),
   handlers: new Set<(event: unknown) => void>(),
   /** What the form asked the other Mac, in order. */
   asked: [] as { kind: string; body?: Record<string, unknown> }[],
@@ -45,6 +46,7 @@ vi.mock("../../lib/desktopV7", async (importOriginal) => ({
       if (message.op !== "targetTask" || !message.operation) return;
       const operation = message.operation;
       mac.asked.push(operation);
+      if (operation.kind === "options") await mac.beforeOptions();
       const body =
         operation.kind === "options"
           ? {
@@ -83,18 +85,20 @@ beforeEach(() => {
   localStorage.clear();
   resetSessionMarksForTest();
   i18n.global.locale.value = "en";
+  mac.beforeOptions.mockReset();
   mac.handlers.clear();
   mac.asked.length = 0;
   mac.create = { stage: "launched", agentKey: "claude:s9" };
   mac.agents = [agent("claude", { markPreset: true }), agent("codex")];
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   wrapper?.unmount();
   wrapper = undefined;
   resetSessionMarksForTest();
 });
 
-async function form(kind: "claude" | "codex") {
+async function form(kind: "claude" | "codex" | "antigravity") {
   wrapper = mount(NewTaskForm, { props: { initialHost: "mac-2" }, global: { plugins: [i18n] } });
   await flushPromises();
   const row = wrapper.findAll(".nt-agent").find((el) => el.text().includes(kind))!;
@@ -118,6 +122,83 @@ async function typeInto(selector: string, value: string) {
 }
 const pill = () => wrapper!.find("[data-testid=nt-mark-pill]");
 const created = () => mac.asked.filter((operation) => operation.kind === "create");
+
+it("refreshes Antigravity separately from pending catalog reads and keeps the remote draft", async () => {
+  const model = { id: "first", label: "First", efforts: ["high"] };
+  mac.agents = [agent("claude"), agent("antigravity", { models: [model] })];
+  await form("antigravity");
+  const w = wrapper!;
+  const modelPill = w.get("[data-testid=nt-model-pill]");
+  await modelPill.trigger("click");
+  await w.get('[data-model-id="first"]').trigger("click");
+  await w.get('[data-effort-id="high"]').trigger("click");
+
+  let finishRead!: () => void;
+  let finishRefresh!: () => void;
+  mac.beforeOptions
+    .mockReturnValueOnce(new Promise<void>((resolve) => { finishRead = resolve; }))
+    .mockReturnValueOnce(new Promise<void>((resolve) => { finishRefresh = resolve; }));
+  const vm = w.vm as unknown as { fetchRemoteOptions(host: string): Promise<unknown> };
+  const timer = vi.spyOn(window, "setTimeout");
+  const read = vm.fetchRemoteOptions("mac-2");
+  expect(vm.fetchRemoteOptions("mac-2")).toBe(read);
+  await flushPromises();
+  expect(timer).toHaveBeenCalledWith(expect.any(Function), 20_000);
+  timer.mockClear();
+  await w.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect(timer).toHaveBeenCalledWith(expect.any(Function), 25_000);
+  expect(mac.asked.filter((op) => op.kind === "options")).toEqual([
+    { kind: "options", reqId: expect.any(String) },
+    { kind: "options", reqId: expect.any(String) },
+    { kind: "options", reqId: expect.any(String), forceReload: true, agentKind: "antigravity" },
+  ]);
+  finishRead();
+  await read;
+  await flushPromises();
+  const popover = w.get("[data-testid=nt-task-settings]");
+  expect(popover.text()).toContain(i18n.global.t("newTask.optionsLoading"));
+  expect(popover.get(".nt-refresh-options").attributes("disabled")).toBeDefined();
+  expect(modelPill.text()).toBe(i18n.global.t("newTask.modelLabel") + "…");
+
+  mac.agents = [agent("claude"), agent("antigravity", { models: [model, { id: "second", label: "Second" }] })];
+  finishRefresh();
+  await flushPromises();
+  expect(popover.get('[data-model-id="second"]').text()).toContain("Second");
+  expect((w.get("textarea").element as HTMLTextAreaElement).value).toBe("Task");
+  await start();
+  expect(created()[0].body).toMatchObject({
+    workspaceId: "w1", agentKind: "antigravity", text: "Task", model: "first", effort: "high",
+  });
+});
+
+it("keeps remote models selectable and launch enabled after a failed refresh", async () => {
+  mac.agents = [agent("claude", { models: [{ id: "existing", label: "Existing" }] })];
+  await form("claude");
+  await wrapper!.get("[data-testid=nt-model-pill]").trigger("click");
+  const popover = wrapper!.get("[data-testid=nt-task-settings]");
+  mac.beforeOptions.mockRejectedValueOnce(new Error("Discovery unavailable"));
+  await popover.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect(popover.get(".nt-error").text()).toContain("Discovery unavailable");
+  await popover.get('[data-model-id="existing"]').trigger("click");
+  expect(wrapper!.get("[data-testid=nt-model-pill]").text()).toContain("Existing");
+  expect(wrapper!.get(".nt-btn-launch").attributes("disabled")).toBeUndefined();
+  await popover.get(".nt-refresh-options").trigger("click");
+  await flushPromises();
+  expect(popover.find(".nt-error").exists()).toBe(false);
+  expect(popover.find("[data-testid=nt-model-list]").exists()).toBe(true);
+});
+
+it("recovers an expired workspace with a normal catalog request", async () => {
+  mac.create = { stage: "failed", reason: "workspaceExpired" };
+  await form("claude");
+  mac.asked.length = 0;
+  await start();
+  expect(mac.asked.filter((op) => op.kind === "options")).toEqual([
+    { kind: "options", reqId: expect.any(String) },
+  ]);
+});
 
 it("sends the mark that was made with the task the other Mac is asked to start", async () => {
   await form("claude");

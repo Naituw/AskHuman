@@ -47,7 +47,24 @@ struct ModelPickerScreen: View {
         }
         .navigationTitle("Model")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if store.isRefreshingTaskModels(for: composer.macId) {
+                    ProgressView()
+                        .accessibilityIdentifier("model-picker-refreshing")
+                } else {
+                    Button("Refresh models", systemImage: "arrow.clockwise") {
+                        store.refreshTaskModels()
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("model-picker-refresh")
+                }
+            }
+        }
         .modifier(ModelSearch(enabled: models.count > Self.searchFrom, text: $query))
+        .onChange(of: models.count > Self.searchFrom) { _, shown in
+            if !shown { query = "" }
+        }
         .overlay {
             if shown.isEmpty, !models.isEmpty {
                 ContentUnavailableView.search(text: query)
@@ -57,6 +74,7 @@ struct ModelPickerScreen: View {
     }
 
     private func filtered(_ models: [ModelOption]) -> [ModelOption] {
+        guard models.count > Self.searchFrom else { return models }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return models }
         return models.filter { $0.label.localizedCaseInsensitiveContains(needle) || $0.id.localizedCaseInsensitiveContains(needle) }

@@ -68,6 +68,7 @@ pub struct TestHost {
     pub staged: Mutex<Vec<StagedFile>>,
     pub cleared: Mutex<Vec<String>>,
     pub choices: Mutex<TaskChoices>,
+    pub options_requests: Mutex<Vec<wire::TaskOptionsGet>>,
     pub todos: Mutex<TodoChoices>,
     pub task_skills_reply: Mutex<TaskSkillsReply>,
     pub task_skills_calls: Mutex<Vec<(String, String, bool)>>,
@@ -249,6 +250,7 @@ impl TestHost {
             staged: Mutex::new(Vec::new()),
             cleared: Mutex::new(Vec::new()),
             choices: Mutex::new(sample_choices()),
+            options_requests: Mutex::default(),
             todos: Mutex::new(TodoChoices::default()),
             task_skills_reply: Mutex::new(TaskSkillsReply::failed()),
             task_skills_calls: Mutex::new(Vec::new()),
@@ -694,7 +696,8 @@ impl Host for TestHost {
         self.interject_pending.lock().unwrap().clone()
     }
 
-    async fn task_choices(&self) -> TaskChoices {
+    async fn task_choices(&self, request: wire::TaskOptionsGet) -> TaskChoices {
+        self.options_requests.lock().unwrap().push(request);
         self.choices.lock().unwrap().clone()
     }
 
@@ -864,6 +867,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
 pub fn sample_choices() -> TaskChoices {
     TaskChoices {
         options: wire::TaskOptions {
+            req_id: None,
             attachments_supported: Some(true),
             enabled: true,
             blocked: None,

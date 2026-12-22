@@ -63,12 +63,12 @@ pub enum AwayScope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "body", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TaskOp {
-    Options,
-    Todos(wire::TaskTodosGet),
-    Skills(wire::TaskSkillsGet),
-    Create(Box<wire::TaskCreate>),
+    Options(wire::TaskOptionsGet),
+    Todos { body: wire::TaskTodosGet },
+    Skills { body: wire::TaskSkillsGet },
+    Create { body: Box<wire::TaskCreate> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,4 +371,50 @@ pub enum DesktopEvent {
         host_id: String,
         body: Value,
     },
+}
+
+#[test]
+fn options_roundtrip_with_and_without_refresh_body() {
+    use serde_json::json;
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind", content = "body", rename_all = "camelCase")]
+    enum LegacyTaskOp {
+        Options,
+        Todos(wire::TaskTodosGet),
+        Skills(wire::TaskSkillsGet),
+        Create(Box<wire::TaskCreate>),
+    }
+
+    for (request, expected) in [
+        (wire::TaskOptionsGet::default(), json!({"kind":"options"})),
+        (
+            wire::TaskOptionsGet {
+                req_id: Some("r0".into()),
+                force_reload: Some(true),
+                agent_kind: Some("antigravity".into()),
+            },
+            json!({"kind":"options","reqId":"r0","forceReload":true,"agentKind":"antigravity"}),
+        ),
+    ] {
+        let encoded = serde_json::to_value(TaskOp::Options(request.clone())).unwrap();
+        assert_eq!(encoded, expected);
+        assert!(matches!(
+            serde_json::from_value(encoded.clone()).unwrap(),
+            LegacyTaskOp::Options
+        ));
+        let TaskOp::Options(decoded) = serde_json::from_value(encoded).unwrap() else {
+            panic!("expected options");
+        };
+        assert_eq!(decoded, request);
+    }
+    for value in [
+        json!({"kind":"todos","body":{"workspaceId":"ws"}}),
+        json!({"kind":"skills","body":{"reqId":"r1","workspaceId":"ws","agentKind":"claude"}}),
+        json!({"kind":"create","body":{"clientMsgId":"m1","workspaceId":"ws","agentKind":"claude","permission":"default","text":"hello"}}),
+    ] {
+        let legacy: LegacyTaskOp = serde_json::from_value(value.clone()).unwrap();
+        let current: TaskOp = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), value);
+        assert_eq!(serde_json::to_value(current).unwrap(), value);
+    }
 }

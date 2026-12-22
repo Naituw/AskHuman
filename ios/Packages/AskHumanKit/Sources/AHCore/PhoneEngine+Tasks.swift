@@ -11,13 +11,26 @@ import AHStore
 
 extension PhoneEngine {
     static let taskOptionsTimeout: TimeInterval = 15
+    static let taskOptionsRefreshTimeout: TimeInterval = 25
     static let taskAcceptTimeout: TimeInterval = 20
     static let maxTrackedTasks = 20
 
     // MARK: choices
 
-    func onTaskOptions(_ macId: String, _ options: TaskOptions) {
+    private func clearTaskOptionsRequest(_ macId: String) {
+        taskOptionsRequests[macId] = nil
         cancelTimer("taskopts." + macId)
+        refreshingTaskOptions.remove(macId)
+    }
+
+    private func failTaskOptions(_ macId: String, reason: String) {
+        clearTaskOptionsRequest(macId)
+        if case .loading = taskOptions[macId] { taskOptions[macId] = .failed(reason) }
+    }
+
+    func onTaskOptions(_ macId: String, _ options: TaskOptions) {
+        if let reply = options.reqId, taskOptionsRequests[macId] != reply { return }
+        clearTaskOptionsRequest(macId)
         taskOptions[macId] = .ready(options)
     }
 
@@ -25,25 +38,37 @@ extension PhoneEngine {
         taskTodos[EngineState.todosKey(macId: macId, workspaceId: message.workspaceId)] = message.todos
     }
 
-    public func loadTaskOptions(macId: String) async {
-        guard macs[macId]?.sync == .synced else {
-            taskOptions[macId] = .failed("offline")
-            publish()
-            return
+    public func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
+        clearTaskOptionsRequest(macId)
+        let online = macs[macId]?.sync == .synced
+        if forceReload, case .ready = taskOptions[macId] {
+            if online { refreshingTaskOptions.insert(macId) }
+        } else {
+            taskOptions[macId] = online ? .loading : .failed("offline")
         }
-        taskOptions[macId] = .loading
         publish()
-        guard await send(TaskOptionsGet(), to: macId) else {
-            taskOptions[macId] = .failed("offline")
+        guard online else { return }
+        let reqId = Bytes.newMsgId()
+        taskOptionsRequests[macId] = reqId
+        let sent = await send(
+            TaskOptionsGet(reqId: reqId, forceReload: forceReload ? true : nil, agentKind: forceReload ? agentKind : nil),
+            to: macId
+        )
+        guard taskOptionsRequests[macId] == reqId else { return }
+        guard sent else {
+            failTaskOptions(macId, reason: "offline")
             publish()
             return
         }
-        after("taskopts." + macId, Self.taskOptionsTimeout) { engine in await engine.taskOptionsTimedOut(macId) }
+        let timeout = forceReload ? Self.taskOptionsRefreshTimeout : Self.taskOptionsTimeout
+        after("taskopts." + macId, timeout) { engine in
+            await engine.taskOptionsTimedOut(macId, reqId: reqId)
+        }
     }
 
-    func taskOptionsTimedOut(_ macId: String) {
-        guard case .loading = taskOptions[macId] else { return }
-        taskOptions[macId] = .failed("timeout")
+    func taskOptionsTimedOut(_ macId: String, reqId: String) {
+        guard taskOptionsRequests[macId] == reqId else { return }
+        failTaskOptions(macId, reason: "timeout")
         publish()
     }
 
@@ -82,7 +107,7 @@ extension PhoneEngine {
         switch reply.status {
         case "workspaceExpired":
             taskSkills[key] = .failed(reply.status)
-            if taskOptions[macId] != .loading { await loadTaskOptions(macId: macId) }
+            if taskOptionsRequests[macId] == nil { await loadTaskOptions(macId: macId) }
         case "failed":
             taskSkills[key] = .failed(reply.status)
         default:
@@ -240,6 +265,9 @@ extension PhoneEngine {
     /// The Mac (or the connection) went away: tasks without a final answer are marked as such.
     /// Sending ones can be sent again safely; later ones may well have started.
     func interruptTasks(of macId: String? = nil, forget: Bool = false) {
+        for id in taskOptionsRequests.keys where macId == nil || id == macId {
+            failTaskOptions(id, reason: "offline")
+        }
         for task in tasks where macId == nil || task.macId == macId {
             if forget {
                 cancelTimer("task." + task.id)

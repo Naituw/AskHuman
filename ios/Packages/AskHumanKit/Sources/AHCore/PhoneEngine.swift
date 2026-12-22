@@ -161,7 +161,9 @@ public actor PhoneEngine: RemoteBackend {
     /// the ones still waiting for an answer.
     var sessionHistorySeq = 0
     var taskOptions: [String: TaskOptionsState] = [:]
+    var refreshingTaskOptions: Set<String> = []
     var taskSkills: [TaskSkillsKey: TaskSkillsState] = [:]
+    var taskOptionsRequests: [String: String] = [:]
     var taskSkillsRequests: [TaskSkillsKey: String] = [:]
     var taskTodos: [String: [TodoOption]] = [:]
     var tasks: [TaskProgress] = []
@@ -920,7 +922,8 @@ public actor PhoneEngine: RemoteBackend {
             removedForNowIds: Set(requests.values.filter { $0.cached.removedForNow }.map(\.cached.id)), pairing: pairingState(),
             clockSkew: macs.values.contains(where: \.clockSkew),
             push: pushStatus, historyRevision: historyRevision, traffic: traffic, brokerTraffic: brokerTraffic(), trafficStorageIssue: trafficStorageIssue, brokerHost: activeSettings?.host,
-            agents: agentItems(), watches: watches, taskOptions: taskOptions, taskSkills: taskSkills,
+            agents: agentItems(), watches: watches, taskOptions: taskOptions,
+            refreshingTaskOptions: refreshingTaskOptions, taskSkills: taskSkills,
             taskTodos: taskTodos, tasks: tasks,
             marks: MarkBook(tables: macs.compactMapValues { $0.marks.isEmpty ? nil : $0.marks })
         )

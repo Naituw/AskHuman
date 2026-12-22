@@ -72,6 +72,8 @@ EXPLICIT_EN = {
     "Plugin": "插件",
     "Preview": "预览",
     "Project": "项目",
+    "Refresh": "刷新",
+    "Refresh models": "刷新模型",
     "Refresh skills": "刷新技能",
     "Remove /%@": "移除 /%@",
     "Remove /%@, checking availability": "移除 /%@，正在检查可用性",
@@ -83,6 +85,7 @@ EXPLICIT_EN = {
     "The Agent expands the first skill and receives reading instructions for the rest.": "Agent 会展开第一个技能，其余技能会附上简短的读取提示。",
     "The Agent receives reading instructions for the selected skills.": "所选技能会附上简短的读取提示，供 Agent 读取。",
     "The Mac could only send part of the skill list.": "Mac 只能发送部分技能列表。",
+    "The model list could not be read. The Agent's default model will be used.": "未能读取模型清单，将沿用 Agent 默认模型。",
     "User": "用户",
     "You can select up to %lld skills per task.": "每个任务最多可选择 %lld 项技能。",
 }

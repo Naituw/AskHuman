@@ -24,7 +24,10 @@ pub enum Operation {
     /// The hosts that are connected and what each can do.
     Status,
     /// What the host a task would be created on offers: projects, models, permission presets.
-    Catalog,
+    Catalog {
+        #[serde(rename = "timeoutMs", default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
     /// Create a task on a host and give it its first prompt.
     Create(NewTask),
 }
@@ -137,7 +140,7 @@ pub async fn create(manager: &Manager, task: NewTask) -> Result<Created, String>
 
 /// What the host a task would be created on offers: `{workspaces, models, permissions}`, each one
 /// only when the host listed it.
-pub async fn catalog(manager: &Manager) -> Result<Value, String> {
+async fn catalog_with_timeout(manager: &Manager, timeout: Duration) -> Result<Value, String> {
     let hosts = manager.online();
     let Some(host) = hosts.iter().find(|host| host.abilities.catalog) else {
         return Err(if hosts.is_empty() {
@@ -150,7 +153,7 @@ pub async fn catalog(manager: &Manager) -> Result<Value, String> {
         });
     };
     let outcome = manager
-        .run(&host.id, Command::Catalog, CATALOG_TIMEOUT)
+        .run(&host.id, Command::Catalog, timeout)
         .await
         .map_err(|error| error.to_string())?;
     if outcome.ok {
@@ -166,7 +169,15 @@ pub async fn execute_with(manager: &Manager, operation: Operation) -> Result<Val
         Operation::Status => Ok(json!({
             "hosts": manager.online().iter().map(HostRow::from).collect::<Vec<_>>(),
         })),
-        Operation::Catalog => catalog(manager).await,
+        Operation::Catalog { timeout_ms } => {
+            catalog_with_timeout(
+                manager,
+                timeout_ms
+                    .map(Duration::from_millis)
+                    .unwrap_or(CATALOG_TIMEOUT),
+            )
+            .await
+        }
         Operation::Create(task) => {
             let created = create(manager, task).await?;
             Ok(json!({"sessionId": created.session_id, "hostPid": created.host_pid}))
@@ -183,13 +194,20 @@ pub async fn execute(operation: Operation) -> Result<Value, String> {
 /// are loaded on blocking threads). In the daemon the hosts are here; in another process the
 /// daemon is asked.
 pub fn catalog_blocking() -> Result<Value, String> {
+    catalog_blocking_timeout(CATALOG_TIMEOUT)
+}
+
+pub fn catalog_blocking_timeout(timeout: Duration) -> Result<Value, String> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| "No async runtime is available to ask DeepSeek Harness".to_string())?;
     handle.block_on(async {
         if SERVING.load(Ordering::SeqCst) {
-            execute(Operation::Catalog).await
+            catalog_with_timeout(manager(), timeout).await
         } else {
-            crate::client::dsh_operation(Operation::Catalog).await
+            crate::client::dsh_operation(Operation::Catalog {
+                timeout_ms: (timeout != CATALOG_TIMEOUT).then_some(timeout.as_millis() as u64),
+            })
+            .await
         }
     })
 }
@@ -373,6 +391,47 @@ mod tests {
         assert!(create(&manager, task()).await.is_err());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn relaxed_catalog_timeout_survives_ipc_and_a_slow_host() {
+        #[derive(Deserialize)]
+        #[serde(tag = "op", rename_all = "camelCase")]
+        enum LegacyOperation {
+            Catalog,
+        }
+        let encoded = serde_json::to_value(Operation::Catalog {
+            timeout_ms: Some(20_000),
+        })
+        .unwrap();
+        assert_eq!(encoded, json!({"op":"catalog","timeoutMs":20000}));
+        assert!(matches!(
+            serde_json::from_value(encoded.clone()).unwrap(),
+            LegacyOperation::Catalog
+        ));
+        let manager = Manager::new();
+        let (generation, mut receiver) = manager.attach(&check_in("host", 10, able()), 1).unwrap();
+        let respond = async {
+            let outbound = receiver.recv().await.unwrap();
+            outbound.written.unwrap().send(true).unwrap();
+            let Down::Run {
+                command_id,
+                command: Command::Catalog,
+            } = outbound.frame
+            else {
+                panic!("expected catalog");
+            };
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            manager.complete(
+                "host",
+                generation,
+                &command_id,
+                Outcome::success(json!({"models": []})),
+            );
+        };
+        let operation = serde_json::from_value(encoded).unwrap();
+        let (result, ()) = tokio::join!(execute_with(&manager, operation), respond);
+        assert_eq!(result.unwrap(), json!({"models": []}));
+    }
+
     #[tokio::test]
     async fn the_catalog_comes_from_a_host_that_lists() {
         let manager = Arc::new(Manager::new());
@@ -397,7 +456,12 @@ mod tests {
             Outcome::success(listing.clone()),
             2,
         );
-        assert_eq!(catalog(&manager).await.unwrap(), listing);
+        assert_eq!(
+            execute_with(&manager, Operation::Catalog { timeout_ms: None })
+                .await
+                .unwrap(),
+            listing
+        );
     }
 
     #[tokio::test]
@@ -427,7 +491,7 @@ mod tests {
         assert_eq!(create["directory"], crate::dsh_host::TEST_PROJECT_DIR);
         assert_eq!(
             serde_json::from_value::<Operation>(json!({"op": "catalog"})).unwrap(),
-            Operation::Catalog
+            Operation::Catalog { timeout_ms: None }
         );
         assert_eq!(
             serde_json::from_value::<Operation>(json!({"op": "status"})).unwrap(),

@@ -698,10 +698,18 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
         },
     )
     .await;
-    net.command("peer", "origin", &wire::TaskOptionsGet {})
-        .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::TaskOptionsGet {
+            req_id: Some("r2".into()),
+            ..Default::default()
+        },
+    )
+    .await;
     net.settle_until(|| !p.host.remote_values(t::TASK_OPTIONS).is_empty())
         .await;
+    assert_eq!(p.host.remote_values(t::TASK_OPTIONS)[0]["reqId"], "r2");
     let skill = wire::SkillOption {
         name: "origin-only".into(),
         display_name: None,

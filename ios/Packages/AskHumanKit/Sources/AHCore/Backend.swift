@@ -105,7 +105,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
 
     // tasks
     /// Asks a Mac for the workspaces and Agents a new task may use (answer lands in the state).
-    func loadTaskOptions(macId: String) async
+    func loadTaskOptions(macId: String, forceReload: Bool, agentKind: String?) async
     func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool) async
     func loadTaskTodos(macId: String, workspaceId: String) async
     /// Sends a new task; returns its id (the progress is in `EngineState.tasks`).
@@ -178,6 +178,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
+        await loadTaskOptions(macId: macId, forceReload: forceReload, agentKind: agentKind)
+    }
+
     func prioritizeRequest(macId: String, requestId: String) async {}
 
     /// A backend that does not edit sessions (the Macs it talks to predate marks).

@@ -377,8 +377,22 @@ async fn status(phone: &mut TestPhone) -> wire::TaskStatus {
 
 /// Asks for the options the way the app does before creating anything.
 async fn load_options(phone: &mut TestPhone) -> wire::TaskOptions {
-    phone.send(&wire::TaskOptionsGet {}).await;
+    phone.send(&wire::TaskOptionsGet::default()).await;
     phone.recv_body(t::TASK_OPTIONS).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn options_forward_selective_refresh_to_host() {
+    let (fx, mut phone) = with_agent().await;
+    let request = wire::TaskOptionsGet {
+        req_id: Some("r2".into()),
+        force_reload: Some(true),
+        agent_kind: Some("antigravity".into()),
+    };
+    phone.send(&request).await;
+    let options: wire::TaskOptions = phone.recv_body(t::TASK_OPTIONS).await;
+    assert_eq!(options.req_id, request.req_id);
+    assert_eq!(*fx.host.options_requests.lock().unwrap(), [request]);
 }
 
 #[tokio::test(start_paused = true)]

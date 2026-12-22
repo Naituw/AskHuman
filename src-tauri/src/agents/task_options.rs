@@ -45,6 +45,9 @@ pub struct TaskDefault {
     pub max_required: Option<bool>,
 }
 
+const NORMAL_OPTIONS_WAIT: Duration = Duration::from_secs(4);
+const REFRESH_OPTIONS_WAIT: Duration = Duration::from_secs(20);
+
 fn cache() -> &'static Arc<CatalogCache> {
     static CACHE: OnceLock<Arc<CatalogCache>> = OnceLock::new();
     CACHE.get_or_init(|| CatalogCache::new(CATALOG_TTL, FAILURE_RETRY))
@@ -92,7 +95,7 @@ fn build(
     }
 }
 
-pub async fn options(kind: AgentKind) -> Result<TaskOptions, String> {
+pub async fn options(kind: AgentKind, force_reload: bool) -> Result<TaskOptions, String> {
     let (source, hints, target) = tokio::task::spawn_blocking(move || {
         let route = crate::codex_desktop::resolve_launch(kind, None, None).ok();
         let source = route.and_then(|target| source::for_route(kind, target));
@@ -108,12 +111,19 @@ pub async fn options(kind: AgentKind) -> Result<TaskOptions, String> {
     .map_err(|e| e.to_string())?;
     let catalog = if let Some(source) = source {
         let loader = source.clone();
-        cache()
-            .get(&source.cache_key(), Duration::from_secs(4), move || {
-                source::load(&loader)
-            })
-            .await
-            .map(|catalog| source::refresh_default(&source, &catalog))
+        let key = source.cache_key();
+        if force_reload {
+            cache()
+                .force_refresh(&key, REFRESH_OPTIONS_WAIT, move || {
+                    source::load_timeout(&loader, source::REFRESH_LISTING_TIMEOUT)
+                })
+                .await
+        } else {
+            cache()
+                .get(&key, NORMAL_OPTIONS_WAIT, move || source::load(&loader))
+                .await
+        }
+        .map(|catalog| source::refresh_default(&source, &catalog))
     } else {
         None
     };

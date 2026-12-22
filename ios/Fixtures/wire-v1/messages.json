@@ -241,6 +241,9 @@
     {"type": "interject.consumed", "body": {"agentKey": "claude:s1"}},
 
     {"type": "task.options.get", "body": {}},
+    {"type": "task.options.get", "name": "force-reload", "body": {"forceReload": true}},
+    {"type": "task.options.get", "name": "force-reload-agent", "body": {"reqId": "r0", "forceReload": true, "agentKind": "antigravity"}},
+    {"type": "task.options", "name": "req-id", "body": {"reqId": "r0", "enabled": true, "permissionMode": "ask", "workspaces": [], "agents": []}},
     {"type": "task.options", "name": "enabled", "body": {"enabled": true, "permissionMode": "ask",
       "workspaces": [{"id": "w1", "label": "HumanInLoop", "subtitle": "~/Developer/HumanInLoop", "pinned": true, "lastUsedAt": 1792900000000}],
       "agents": [
