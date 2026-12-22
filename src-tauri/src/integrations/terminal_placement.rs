@@ -136,6 +136,10 @@ mod native {
                 );
                 let dev = format!("/dev/{}", tty.trim_start_matches("/dev/"));
                 let (name, placement, script) = if kind == "apple-terminal" {
+                    ensure!(
+                        agent_launch::terminal_supports_new_tab(),
+                        "Terminal.app does not support native new tabs"
+                    );
                     ("Terminal.app", "tab", TERMINAL_SCRIPT.to_owned())
                 } else {
                     (
@@ -183,24 +187,53 @@ mod native {
 
     const TERMINAL_SCRIPT: &str = r#"on run argv
 tell application "Terminal"
+    set prevWinId to missing value
     repeat with w in windows
-        if class of w is window then
-            repeat with parentTab in tabs of w
-                if (tty of parentTab) is (item 1 of argv) then
-                    set wasSelected to selected of parentTab
-                    set previousTab to selected tab of w
-                    set launchTab to do script in new tab "" next to parentTab
-                    set custom title of launchTab to (item 3 of argv)
-                    if wasSelected then set selected of parentTab to true
-                    if not wasSelected then set selected of previousTab to true
-                    repeat while busy of launchTab
-                        delay 0.05
-                    end repeat
-                    do script (item 2 of argv) in launchTab
-                    return
+        try
+            if class of w is window and (count of tabs of w) > 0 then
+                if frontmost of w then
+                    set prevWinId to id of w
+                    exit repeat
                 end if
-            end repeat
-        end if
+                if prevWinId is missing value then set prevWinId to id of w
+            end if
+        end try
+    end repeat
+    repeat with w in windows
+        try
+            if class of w is window and (count of tabs of w) > 0 then
+                repeat with parentTab in tabs of w
+                    if (tty of parentTab) is (item 1 of argv) then
+                        set previousTab to missing value
+                        try
+                            set previousTab to selected tab of w
+                        end try
+                        set launchTab to do script in new tab "" next to parentTab
+                        try
+                            set custom title of launchTab to (item 3 of argv)
+                        end try
+                        if previousTab is not missing value then
+                            try
+                                set selected of previousTab to true
+                            end try
+                        end if
+                        if prevWinId is not missing value then
+                            try
+                                set frontmost of window id prevWinId to true
+                            end try
+                        end if
+                        set attempts to 0
+                        repeat while busy of launchTab and attempts < 200
+                            delay 0.05
+                            set attempts to attempts + 1
+                        end repeat
+                        delay 0.1
+                        do script (item 2 of argv) in launchTab
+                        return
+                    end if
+                end repeat
+            end if
+        end try
     end repeat
     error "Parent tab not found"
 end tell
@@ -741,11 +774,13 @@ end run"#
 
         #[test]
         fn scripts_keep_selection_and_use_only_native_commands() {
-            assert!(TERMINAL_SCRIPT.contains("if class of w is window then"));
+            assert!(TERMINAL_SCRIPT
+                .contains("if class of w is window and (count of tabs of w) > 0 then"));
             assert!(TERMINAL_SCRIPT.contains("do script in new tab \"\" next to parentTab"));
-            assert!(
-                TERMINAL_SCRIPT.contains("if wasSelected then set selected of parentTab to true")
-            );
+            assert!(TERMINAL_SCRIPT.contains("set frontmost of window id prevWinId to true"));
+            assert!(TERMINAL_SCRIPT.contains("set selected of previousTab to true"));
+            assert!(TERMINAL_SCRIPT.contains("attempts < 200"));
+            assert!(TERMINAL_SCRIPT.contains("delay 0.1"));
             assert!(
                 TERMINAL_SCRIPT.find("repeat while busy").unwrap()
                     < TERMINAL_SCRIPT.find("do script (item 2").unwrap()
@@ -758,9 +793,12 @@ end run"#
             assert!(split.contains("split vertically with default profile"));
             for script in [TERMINAL_SCRIPT, &tab, &split] {
                 assert!(script.contains("tty of"));
-                for forbidden in ["System Events", "keystroke", "activate", "frontmost"] {
+                for forbidden in ["System Events", "keystroke", "activate"] {
                     assert!(!script.contains(forbidden));
                 }
+            }
+            for script in [&tab, &split] {
+                assert!(!script.contains("frontmost"));
             }
         }
 

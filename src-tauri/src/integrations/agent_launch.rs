@@ -1657,31 +1657,174 @@ pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
-    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
-    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
-        // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
-        // focus the new tab and bring Rex to the front.
-        let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
-        crate::integrations::rex::open_task_terminal(record, agent_tasks.rex_session_mode, focus)?;
-        return Ok("Rex");
-    }
-    let command = terminal_helper_command(&record.askhuman_executable, &record.id);
-    // `do script <command>` can inject before a newly created login shell has finished enabling
-    // job control. A long-running TUI may then be treated as a background job and receive SIGTTOU
-    // on its first terminal write. Create the tab first and wait for its startup command to become
-    // idle before sending the one-time helper command.
-    let script = r#"on run argv
+const TERMINAL_SDEF_PATHS: [&str; 2] = [
+    "/System/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.sdef",
+    "/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.sdef",
+];
+
+/// Pure check on Terminal.app's scripting dictionary (`Terminal.sdef`) for the native
+/// `do script in new tab ... next to` command (AppleEvent code `trmxdstb`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn terminal_sdef_supports_new_tab(sdef: &str) -> bool {
+    sdef.contains("do script in new tab") || sdef.contains("trmxdstb")
+}
+
+/// Cached runtime probe: true when the installed Terminal.app exposes `do script in new tab`.
+#[cfg(target_os = "macos")]
+pub(crate) fn terminal_supports_new_tab() -> bool {
+    static SUPPORTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTS.get_or_init(|| {
+        TERMINAL_SDEF_PATHS
+            .iter()
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|sdef| terminal_sdef_supports_new_tab(&sdef))
+    })
+}
+
+// `do script <command>` can inject before a newly created login shell has finished enabling
+// job control. A long-running TUI may then be treated as a background job and receive SIGTTOU
+// on its first terminal write. Create the tab first and wait for its startup command to become
+// idle before sending the one-time helper command.
+#[cfg(any(target_os = "macos", test))]
+const LEGACY_TERMINAL_LAUNCH_SCRIPT: &str = r#"on run argv
 tell application "Terminal"
   set launchTab to do script ""
-  if (count of argv) > 1 then set custom title of launchTab to (item 2 of argv)
-  repeat while busy of launchTab
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
     delay 0.05
+    set attempts to attempts + 1
   end repeat
   delay 0.1
   do script (item 1 of argv) in launchTab
 end tell
 end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+const NEW_TAB_TERMINAL_LAUNCH_SCRIPT_FOCUS: &str = r#"on run argv
+set wasRunning to (application "Terminal" is running)
+tell application "Terminal"
+  set targetWin to missing value
+  if wasRunning then
+    repeat with w in windows
+      try
+        if class of w is window and (count of tabs of w) > 0 then
+          if frontmost of w then
+            set targetWin to w
+            exit repeat
+          end if
+          if targetWin is missing value then set targetWin to w
+        end if
+      end try
+    end repeat
+  end if
+  if targetWin is not missing value then
+    set launchTab to do script in new tab "" next to targetWin
+  else
+    set launchTab to do script ""
+  end if
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
+    delay 0.05
+    set attempts to attempts + 1
+  end repeat
+  delay 0.1
+  do script (item 1 of argv) in launchTab
+end tell
+end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+const NEW_TAB_TERMINAL_LAUNCH_SCRIPT_BACKGROUND: &str = r#"on run argv
+set wasRunning to (application "Terminal" is running)
+tell application "Terminal"
+  set targetWin to missing value
+  set prevWinId to missing value
+  set prevTab to missing value
+  if wasRunning then
+    repeat with w in windows
+      try
+        if class of w is window and (count of tabs of w) > 0 then
+          if frontmost of w then
+            set targetWin to w
+            set prevWinId to id of w
+            try
+              set prevTab to selected tab of w
+            end try
+            exit repeat
+          end if
+          if targetWin is missing value then
+            set targetWin to w
+            set prevWinId to id of w
+            try
+              set prevTab to selected tab of w
+            end try
+          end if
+        end if
+      end try
+    end repeat
+  end if
+  if targetWin is not missing value then
+    set launchTab to do script in new tab "" next to targetWin
+    if prevTab is not missing value then
+      try
+        set selected of prevTab to true
+      end try
+    end if
+    if prevWinId is not missing value then
+      try
+        set frontmost of window id prevWinId to true
+      end try
+    end if
+  else
+    set launchTab to do script ""
+  end if
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
+    delay 0.05
+    set attempts to attempts + 1
+  end repeat
+  delay 0.1
+  do script (item 1 of argv) in launchTab
+end tell
+end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
+    if !supports_new_tab {
+        LEGACY_TERMINAL_LAUNCH_SCRIPT
+    } else if focus {
+        NEW_TAB_TERMINAL_LAUNCH_SCRIPT_FOCUS
+    } else {
+        NEW_TAB_TERMINAL_LAUNCH_SCRIPT_BACKGROUND
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
+    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+    // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
+    // focus the new tab and leave it selected.
+    let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
+    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+        crate::integrations::rex::open_task_terminal(record, agent_tasks.rex_session_mode, focus)?;
+        return Ok("Rex");
+    }
+    let command = terminal_helper_command(&record.askhuman_executable, &record.id);
+    let script = terminal_launch_script(terminal_supports_new_tab(), focus);
     let title = if record.launch_mode == LaunchMode::Test {
         "Test · AskHuman"
     } else if record.source.channel == crate::development::session::SOURCE_CHANNEL {
@@ -5753,5 +5896,40 @@ mod custom_launch_tests {
             assert!(validate_claim(&bad, &bad.id).is_err());
         }
         assert!(!home.join("my cli.ran").exists());
+    }
+
+    #[test]
+    fn terminal_sdef_probe_and_launch_scripts_match_capabilities() {
+        assert!(terminal_sdef_supports_new_tab(
+            r#"<command name="do script in new tab" code="trmxdstb">"#
+        ));
+        assert!(terminal_sdef_supports_new_tab(r#"code="trmxdstb""#));
+        assert!(!terminal_sdef_supports_new_tab(
+            r#"<command name="do script" code="trmxdosc">"#
+        ));
+        assert!(!terminal_sdef_supports_new_tab(""));
+
+        let legacy = terminal_launch_script(false, false);
+        assert!(!legacy.contains("do script in new tab"));
+        assert!(legacy.contains(r#"set launchTab to do script """#));
+        assert!(legacy.contains("attempts < 200"));
+        assert!(legacy.contains("delay 0.1"));
+
+        let focus = terminal_launch_script(true, true);
+        assert!(focus.contains(r#"application "Terminal" is running"#));
+        assert!(focus.contains(r#"do script in new tab "" next to targetWin"#));
+        assert!(!focus.contains("set frontmost of window id prevWinId to true"));
+
+        let background = terminal_launch_script(true, false);
+        assert!(background.contains(r#"application "Terminal" is running"#));
+        assert!(background.contains(r#"do script in new tab "" next to targetWin"#));
+        assert!(background.contains("set frontmost of window id prevWinId to true"));
+        assert!(background.contains("count of tabs of w"));
+
+        for script in [legacy, focus, background] {
+            for forbidden in ["System Events", "keystroke", "activate"] {
+                assert!(!script.contains(forbidden), "{forbidden} in script");
+            }
+        }
     }
 }
