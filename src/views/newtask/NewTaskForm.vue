@@ -537,7 +537,16 @@ function onPaletteCancel(): void {
 }
 
 // ===== Task source & todos =====
+const DEFAULT_VISIBLE_TODOS = 3;
 const todos = ref<TodoEntry[]>([]);
+const todosExpanded = ref(false);
+const visibleTodos = computed(() =>
+  todosExpanded.value ? todos.value : todos.value.slice(0, DEFAULT_VISIBLE_TODOS),
+);
+const hiddenTodoCount = computed(() => Math.max(0, todos.value.length - visibleTodos.value.length));
+function formatTodoAttachmentCount(count: number): string {
+  return t("common.attachmentBadge", { n: count }).replace(/^【|】$/g, "");
+}
 /** Snapshot of the selected todo so concurrent deletion still launches cleanly; null means direct input. */
 const selectedTodo = ref<{
   id: string;
@@ -583,9 +592,13 @@ async function loadTodosFor(path: string): Promise<void> {
       }));
       todos.value = entries;
       if (todoToPreselect) {
-        const entry = entries.find((item) => item.id === todoToPreselect);
+        const idx = entries.findIndex((item) => item.id === todoToPreselect);
+        const entry = idx >= 0 ? entries[idx] : undefined;
         todoToPreselect = null;
-        if (entry) selectTodo(entry);
+        if (entry) {
+          if (idx >= DEFAULT_VISIBLE_TODOS) todosExpanded.value = true;
+          selectTodo(entry);
+        }
       } else {
         todoMissing.value = !!selectedTodo.value && !entries.some((item) => item.id === selectedTodo.value?.id);
       }
@@ -605,9 +618,13 @@ async function loadTodosFor(path: string): Promise<void> {
     projectKey.value = key;
     todos.value = entries;
     if (todoToPreselect) {
-      const entry = entries.find((item) => item.id === todoToPreselect);
+      const idx = entries.findIndex((item) => item.id === todoToPreselect);
+      const entry = idx >= 0 ? entries[idx] : undefined;
       todoToPreselect = null;
-      if (entry) selectTodo(entry);
+      if (entry) {
+        if (idx >= DEFAULT_VISIBLE_TODOS) todosExpanded.value = true;
+        selectTodo(entry);
+      }
     } else {
       todoMissing.value = !!selectedTodo.value && !entries.some((item) => item.id === selectedTodo.value?.id);
     }
@@ -622,6 +639,7 @@ async function onProjectChange(): Promise<void> {
   selectManual();
   projectKey.value = "";
   todos.value = [];
+  todosExpanded.value = false;
   launchError.value = "";
   launchUnknown.value = false;
   await loadSelection(false);
@@ -769,6 +787,18 @@ function agentRouteNote(item: AgentTaskReadiness): string | null {
 const launchableReadiness = computed(
   () => readiness.value?.filter((item) => item.launchSupported) ?? null,
 );
+/** Stable-sort ready Agents ahead of unready ones so active choices form balanced leading rows. */
+const orderedLaunchableReadiness = computed(() => {
+  const list = launchableReadiness.value;
+  if (!list) return null;
+  const ready: AgentTaskReadiness[] = [];
+  const unready: AgentTaskReadiness[] = [];
+  for (const item of list) {
+    if (agentAvailable(item)) ready.push(item);
+    else unready.push(item);
+  }
+  return [...ready, ...unready];
+});
 const targetReady = computed(
   () => !!launchableReadiness.value?.find((r) => r.kind === selectedKind.value && agentAvailable(r)),
 );
@@ -927,6 +957,7 @@ function resetTarget(clearSelectedProject = false): void {
   projects.value = [];
   projectKey.value = "";
   todos.value = [];
+  todosExpanded.value = false;
   readiness.value = null;
   inspectedUnreadyKind.value = null;
   desktop.value = null;
@@ -1601,6 +1632,7 @@ async function applyPreselect(
   todoToPreselect = todoId;
   projectKey.value = "";
   todos.value = [];
+  todosExpanded.value = false;
   launchError.value = "";
   launchUnknown.value = false;
   inputText.value = "";
@@ -1821,7 +1853,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-else class="ntc-agent-strip" role="radiogroup" :aria-label="t('newTask.agentLabel')">
               <button
-                v-for="item in (launchableReadiness ?? [])"
+                v-for="item in (orderedLaunchableReadiness ?? [])"
                 :key="item.kind"
                 type="button"
                 class="nt-agent ntc-agent-chip"
@@ -1844,11 +1876,23 @@ onBeforeUnmount(() => {
           <div v-if="selectedProject && (todos.length || selectedTodo)" class="ntc-todos" data-testid="nt-todos">
             <div class="ntc-sec-label">
               <span>{{ t("newTask.todosHeading") }}</span>
-              <span>{{ todos.length }}</span>
+              <span class="ntc-sec-right">
+                <button
+                  v-if="todosExpanded && todos.length > DEFAULT_VISIBLE_TODOS"
+                  type="button"
+                  class="ntc-todos-toggle-inline"
+                  data-testid="nt-todos-collapse"
+                  @click="todosExpanded = false"
+                >
+                  <span>{{ t("newTask.todosCollapse") }}</span>
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4" /></svg>
+                </button>
+                <span>{{ todos.length }}</span>
+              </span>
             </div>
             <div class="ntc-todo-list">
               <button
-                v-for="entry in todos"
+                v-for="entry in visibleTodos"
                 :key="entry.id"
                 type="button"
                 class="ntc-todo-item"
@@ -1856,10 +1900,10 @@ onBeforeUnmount(() => {
                 :data-todo-id="entry.id"
                 @click="toggleTodo(entry)"
               >
-                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span>
+                <span class="nt-todo-tag ntc-todo-badge">{{ t("newTask.todoTag") }}</span>
                 <span class="ntc-todo-text">{{ entry.text }}</span>
-                <span v-if="entry.attachments?.length" class="nt-file-count">
-                  {{ t("common.attachmentBadge", { n: entry.attachments.length }) }}
+                <span v-if="entry.attachments?.length" class="ntc-todo-att">
+                  {{ formatTodoAttachmentCount(entry.attachments.length) }}
                 </span>
               </button>
               <button
@@ -1868,13 +1912,23 @@ onBeforeUnmount(() => {
                 class="ntc-todo-item selected"
                 @click="selectManual"
               >
-                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span>
+                <span class="nt-todo-tag ntc-todo-badge">{{ t("newTask.todoTag") }}</span>
                 <span class="ntc-todo-text">{{ selectedTodo.text }}</span>
-                <span v-if="selectedTodo.attachments?.length" class="nt-file-count">
-                  {{ t("common.attachmentBadge", { n: selectedTodo.attachments.length }) }}
+                <span v-if="selectedTodo.attachments?.length" class="ntc-todo-att">
+                  {{ formatTodoAttachmentCount(selectedTodo.attachments.length) }}
                 </span>
               </button>
             </div>
+            <button
+              v-if="hiddenTodoCount > 0"
+              type="button"
+              class="ntc-todos-more"
+              data-testid="nt-todos-expand"
+              @click="todosExpanded = true"
+            >
+              <span>{{ t("newTask.todosExpand", { n: hiddenTodoCount }) }}</span>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+            </button>
             <p v-if="todoMissing" class="nt-note">{{ t("newTask.todoMissing") }}</p>
           </div>
         </template>
@@ -1990,10 +2044,10 @@ onBeforeUnmount(() => {
             <!-- Dynamic Context Strip (Todo + Skills + Mark) -->
             <div v-if="hasContextChips" class="ntc-context">
               <div v-if="selectedTodo" class="ntc-ctx-todo" data-testid="nt-ctx-todo">
-                <span class="nt-todo-tag">{{ t("newTask.todoTag") }}</span>
+                <span class="nt-todo-tag ntc-todo-badge">{{ t("newTask.todoTag") }}</span>
                 <span class="ntc-ctx-todo-text">{{ selectedTodo.text }}</span>
-                <span v-if="selectedTodo.attachments.length" class="nt-file-count">
-                  {{ t("common.attachmentBadge", { n: selectedTodo.attachments.length }) }}
+                <span v-if="selectedTodo.attachments.length" class="ntc-todo-att">
+                  {{ formatTodoAttachmentCount(selectedTodo.attachments.length) }}
                 </span>
                 <button
                   type="button"

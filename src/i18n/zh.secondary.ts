@@ -1879,7 +1879,7 @@ export default {
     noProjects: "暂无可用工作目录",
     noProjectsHint: "先在电脑上的 Agent 中打开一个项目，或在设置「远程控制 › Agent 任务」中添加目录。",
     taskLabel: "任务",
-    todoTag: "【TODO】",
+    todoTag: "待办",
     skills: {
       title: "Skill",
       add: "+ Skill",
@@ -1976,6 +1976,8 @@ export default {
     changeProject: "切换项目",
     noProjectSelected: "未选择项目",
     todosHeading: "待办",
+    todosExpand: "展开其余 {n} 条待办",
+    todosCollapse: "收起",
     cancel: "取消",
     composerPlaceholder: "输入任务内容，/ 调用 Skill…",
     composerSupplementPlaceholder: "补充说明（可选）…",

@@ -1904,7 +1904,7 @@ export default {
     noProjectsHint:
       "Open a project in a local Agent first, or add a directory in Settings → Remote control → Agent tasks.",
     taskLabel: "Task",
-    todoTag: "【TODO】",
+    todoTag: "TODO",
     skills: {
       title: "Skills",
       add: "+ Skill",
@@ -2002,6 +2002,8 @@ export default {
     changeProject: "Change project",
     noProjectSelected: "No project selected",
     todosHeading: "Todos",
+    todosExpand: "Show {n} more todos",
+    todosCollapse: "Show less",
     cancel: "Cancel",
     composerPlaceholder: "Describe the task, type / for Skills…",
     composerSupplementPlaceholder: "Extra instructions (optional)…",

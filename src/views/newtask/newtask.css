@@ -300,11 +300,11 @@ select.nt-select:disabled { opacity: 0.55; }
   width: 100%;
   max-width: 688px;
   margin-inline: auto;
-  padding: 20px var(--nt-gutter) 12px;
+  padding: 20px var(--nt-gutter) 18px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 .ntc-stage::-webkit-scrollbar { width: 11px; background: transparent; }
 .ntc-stage::-webkit-scrollbar-track { background: transparent; margin-block: 6px; }
@@ -420,47 +420,58 @@ select.nt-select:disabled { opacity: 0.55; }
   cursor: default;
 }
 
-/* Horizontal segmented Agent strip */
+/* Individual tactile Agent chips (no enclosing segmented box, so multi-row full names stay balanced) */
 .ntc-agent-strip {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  align-self: flex-start;
-  padding: 3.5px;
-  border-radius: 11px;
-  background: var(--ws-soft);
-  border: var(--hairline) solid var(--ws-rule);
+  align-items: center;
+  gap: 6px;
 }
 .ntc-agent-chip {
-  height: 30px;
-  padding: 0 10px 0 7px;
-  border-radius: 7.5px;
-  background: transparent;
-  box-shadow: none;
+  height: 32px;
+  padding: 0 11px 0 8px;
+  border-radius: 9px;
+  background: var(--ws-group);
+  border: var(--hairline) solid var(--ws-rule);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   color: var(--text-secondary);
-  gap: 6px;
+  gap: 6.5px;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
 .ntc-agent-chip .nt-agent-name {
   font-size: 12.5px;
   font-weight: 560;
+  white-space: nowrap;
 }
 .ntc-agent-chip:hover:not(.disabled) {
   color: var(--text-primary);
-  background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  border-color: var(--ntc-rule-strong);
+  background: color-mix(in srgb, var(--text-primary) 4%, var(--ws-group));
 }
 .ntc-agent-chip.active {
-  background: var(--ws-group);
+  background: color-mix(in srgb, var(--accent) 12%, var(--ws-group));
   color: var(--text-primary);
-  box-shadow: var(--ws-depth);
+  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 .ntc-agent-chip.active .nt-agent-name {
   font-weight: 620;
 }
 .ntc-agent-chip.disabled {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--ws-rule);
+  box-shadow: none;
   cursor: pointer;
 }
+.ntc-agent-chip.disabled:hover {
+  border-color: var(--ntc-rule-strong);
+  background: var(--ws-soft);
+}
 .ntc-agent-chip.inspected {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-orange, #ff9500) 55%, transparent);
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--accent-orange, #ff9500) 65%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-orange, #ff9500) 24%, transparent);
 }
 
 /* Todos section */
@@ -472,6 +483,40 @@ select.nt-select:disabled { opacity: 0.55; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+.ntc-sec-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ntc-todos-toggle-inline {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 560;
+  padding: 1px 5px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+.ntc-todos-toggle-inline:hover {
+  color: var(--text-primary);
+  background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent));
+}
+.ntc-todos-toggle-inline svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .ntc-todos {
   display: flex;
@@ -496,7 +541,7 @@ select.nt-select:disabled { opacity: 0.55; }
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.025);
 }
 .ntc-todo-item:hover {
@@ -507,6 +552,18 @@ select.nt-select:disabled { opacity: 0.55; }
   border-color: var(--accent-orange, #ff9500);
   background: var(--ntc-todo-bg);
 }
+.ntc-todo-badge {
+  flex: none;
+  margin-right: 0;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 4.5px;
+  background: var(--ntc-todo-bg);
+  color: var(--ntc-todo-ink);
+  letter-spacing: 0.1px;
+}
 .ntc-todo-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -515,11 +572,51 @@ select.nt-select:disabled { opacity: 0.55; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ntc-todo-att {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  white-space: nowrap;
+}
+.ntc-todos-more {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ntc-todos-more:hover {
+  color: var(--text-primary);
+  background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent));
+}
+.ntc-todos-more svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.75;
+}
 
 /* Bottom Composer Dock */
 .ntc-composer-dock {
   flex: 0 0 auto;
-  padding: 8px var(--nt-gutter) 16px;
+  padding: 10px var(--nt-gutter) 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -760,8 +857,7 @@ select.nt-select:disabled { opacity: 0.55; }
   max-width: 210px;
 }
 .ntc-pill-trigger--perm {
-  flex: 0 1 auto;
-  min-width: 68px;
+  flex: 0 0 auto;
 }
 .ntc-pill-trigger--mark {
   flex: 0 1 auto;

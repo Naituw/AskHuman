@@ -3,11 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
 import { connectDesktopV7, type DesktopV7Client } from "../../lib/desktopV7";
 import {
+  agentTaskReadiness,
   agentTaskWorkspaceAdd,
   agentTaskWorkspacePin,
   newTaskInit,
   newTaskProjects,
   newTaskProjectsRefreshed,
+  todosList,
 } from "../../lib/ipc";
 import { i18n } from "../../i18n";
 import type { NewTaskOptions, NewTaskProject } from "../../lib/types";
@@ -323,4 +325,58 @@ it("toggles local workspace pins in ProjectPalette, reconciling canonical todo p
   expect(agentTaskWorkspacePin).toHaveBeenNthCalledWith(2, "/real/todo-only", true);
   expect(wrapper.get('[data-pin-path="/real/todo-only"]').attributes("aria-pressed")).toBe("true");
   expect(wrapper.find('[data-project-path="/link/todo-only"]').exists()).toBe(false);
+});
+
+it("shows 3 todos by default with localized pill badges, expands on demand, and puts ready Agents first", async () => {
+  const manyTodos = Array.from({ length: 5 }, (_, idx) => ({
+    id: `t-${idx + 1}`,
+    text: `Todo item ${idx + 1}`,
+    createdAtMs: idx + 1,
+  }));
+  vi.mocked(todosList).mockResolvedValueOnce(manyTodos);
+  vi.mocked(agentTaskReadiness).mockResolvedValueOnce([
+    { kind: "claude", label: "Claude Code", command: "claude", executable: null, version: null, diagnostics: [], ready: false, binaryReady: false, integrationReady: false, lifecycleReady: false, integrationMode: "mcp", launchSupported: true },
+    { kind: "codex", label: "Codex", command: "codex", executable: null, version: null, diagnostics: [], ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true },
+    { kind: "pi", label: "Pi", command: "pi", executable: null, version: null, diagnostics: [], ready: false, binaryReady: false, integrationReady: false, lifecycleReady: false, integrationMode: "cli", launchSupported: true },
+    { kind: "grok", label: "Grok", command: "grok", executable: null, version: null, diagnostics: [], ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true },
+  ]);
+
+  i18n.global.locale.value = "zh";
+  wrapper = mount(NewTaskForm, {
+    props: { lockProject: "/project" },
+    global: { plugins: [i18n] },
+  });
+  await flushPromises();
+
+  // Ready Agents appear before unavailable ones while preserving relative order inside each group.
+  expect(wrapper.findAll(".nt-agent").map((el) => el.attributes("data-agent-kind"))).toEqual([
+    "codex",
+    "grok",
+    "claude",
+    "pi",
+  ]);
+
+  // Only the first 3 todos render initially, using the concise localized Chinese pill label.
+  expect(wrapper.findAll(".ntc-todo-item")).toHaveLength(3);
+  expect(wrapper.get(".ntc-todo-badge").text()).toBe("待办");
+  expect(wrapper.get('[data-testid="nt-todos-expand"]').text()).toContain("2");
+
+  // Expanding shows all 5 todos and exposes the collapse button; collapsing returns to 3.
+  await wrapper.get('[data-testid="nt-todos-expand"]').trigger("click");
+  expect(wrapper.findAll(".ntc-todo-item")).toHaveLength(5);
+  await wrapper.get('[data-testid="nt-todos-collapse"]').trigger("click");
+  expect(wrapper.findAll(".ntc-todo-item")).toHaveLength(3);
+
+  // Preselecting a todo beyond index 3 auto-expands so the highlighted todo is immediately visible.
+  vi.mocked(todosList).mockResolvedValueOnce(manyTodos);
+  wrapper.unmount();
+  i18n.global.locale.value = "en";
+  wrapper = mount(NewTaskForm, {
+    props: { lockProject: "/project", initialTodo: "t-5" },
+    global: { plugins: [i18n] },
+  });
+  await flushPromises();
+  expect(wrapper.findAll(".ntc-todo-item")).toHaveLength(5);
+  expect(wrapper.get(".ntc-todo-badge").text()).toBe("TODO");
+  expect(wrapper.get('[data-todo-id="t-5"]').classes()).toContain("selected");
 });
