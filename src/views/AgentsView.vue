@@ -75,8 +75,9 @@ import {
 } from "../lib/desktopV7";
 import { awayMacs, emptyAway, glyphModes, ownMode, sessionChoices, sidKey } from "./console/away";
 import {
-  anchor,
   basename,
+  compareProjectGroups,
+  compareSessions,
   stateWeight,
   type ConsoleFilter,
   type ProjectGroup,
@@ -356,19 +357,18 @@ const filter = ref<ConsoleFilter>("all");
 
 function passFilter(a: AgentRecord): boolean {
   if (filter.value === "all") return true;
-  if (filter.value === "working") return a.state === "working";
-  return a.state === "idle";
+  if (filter.value === "working") return stateWeight(a) === 0;
+  return stateWeight(a) === 1;
 }
 
 const inHostFilter = (a: AgentRecord): boolean => hostFilter.value === "all" || (a.hostId ?? "local") === hostFilter.value;
-const compareSessions = (x: AgentRecord, y: AgentRecord) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x);
 /** The sessions under each state filter, within the chosen Mac. */
 const filterCounts = computed<Record<ConsoleFilter, number>>(() => {
   const scoped = allAgents.value.filter(inHostFilter);
   return {
     all: scoped.length,
-    working: scoped.filter((a) => a.state === "working").length,
-    idle: scoped.filter((a) => a.state === "idle").length,
+    working: scoped.filter((a) => stateWeight(a) === 0).length,
+    idle: scoped.filter((a) => stateWeight(a) === 1).length,
   };
 });
 /** The Macs of the filter menu; none while this Mac is the only one. */
@@ -441,19 +441,7 @@ const groups = computed<ProjectGroup[]>(() => {
     group.items = items;
     result.push(group);
   }
-  // Group by Mac (local first, then remote hosts in order) and within each Mac by most recent activity; unknown projects last.
-  result.sort((x, y) => {
-    const xLocal = !x.hostId || x.hostId === "local";
-    const yLocal = !y.hostId || y.hostId === "local";
-    if (xLocal !== yLocal) return xLocal ? -1 : 1;
-    if ((x.hostId ?? "local") !== (y.hostId ?? "local")) {
-      return (x.hostName ?? x.hostId ?? "").localeCompare(y.hostName ?? y.hostId ?? "");
-    }
-    const xu = x.path === "";
-    const yu = y.path === "";
-    if (xu !== yu) return xu ? 1 : -1;
-    return anchor(y.items[0]) - anchor(x.items[0]);
-  });
+  result.sort(compareProjectGroups);
   return result;
 });
 
@@ -1213,7 +1201,7 @@ function selectTargetOrDefault() {
       pendingLocate = false;
     }
   } else if (!selectedId.value && paneMode.value === "detail") {
-    const first = allAgents.value.filter(a => inHostFilter(a) && passFilter(a)).sort(compareSessions)[0];
+    const first = groups.value[0]?.items[0];
     if (first) selectSession(recordSelectionKey(first));
   }
 }

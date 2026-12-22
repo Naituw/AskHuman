@@ -43,6 +43,7 @@ const props = defineProps<{
   agentStatus?: PopupAgentStatusSummary | null;
   agentNowMs?: number;
   agentAnchors?: AgentDurationAnchors;
+  newTaskSupported?: boolean;
   listEmptyPhase?: ListEmptyPhase | null;
   arrivingGroup?: string | null;
   filterDots?: Set<string>;
@@ -67,6 +68,7 @@ const emit = defineEmits<{
   toggle: [];
   openAgent: [hostId: string, sessionId: string];
   openAgentsWindow: [];
+  openNewTask: [];
   agentPopoverToggle: [open: boolean];
   tool: [tool: typeof tools[number]];
   closeWorkspace: [];
@@ -496,9 +498,11 @@ function onNavigationMouseDown(event: MouseEvent) {
       </div>
     </div>
     <AgentStatusPopover v-if="persistent && agentPopoverOpen && agentAnchor && props.agentStatus"
-      :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors" :auto-focus="agentAutoFocus"
+      :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors"
+      :new-task-supported="newTaskSupported" :auto-focus="agentAutoFocus"
       @pointer-enter="cancelAgentTimer" @pointer-leave="leaveAgent" @close="closeAgentPopover"
-      @open-agent="(hostId, sessionId) => emit('openAgent', hostId, sessionId)" @open-window="emit('openAgentsWindow')" />
+      @open-agent="(hostId, sessionId) => emit('openAgent', hostId, sessionId)" @open-window="emit('openAgentsWindow')"
+      @open-new-task="emit('openNewTask')" />
     <InboxRowMenu v-if="deviceMenu" :key="deviceMenu.groupPath" :anchor="deviceMenu.anchor" :x="deviceMenu.x" :y="deviceMenu.y"
       menu-class="ws-menu device-group-menu" persistent modal :row-actions="false" :auto-focus-item="deviceMenu.viaKeyboard"
       @close="deviceMenu = null">

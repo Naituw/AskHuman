@@ -73,6 +73,7 @@ struct Inner {
     folded_rows: Vec<Vec<String>>,
     raise_on_ask: bool,
     system_notifications: bool,
+    new_task_supported: bool,
     frontend_ready: bool,
     settings_open: bool,
     pending_settings: Option<String>,
@@ -277,6 +278,7 @@ pub struct Snapshot {
     pin_preference: bool,
     raise_on_ask: bool,
     system_notifications: bool,
+    new_task_supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings_tab: Option<String>,
     restore_focus: bool,
@@ -361,6 +363,7 @@ impl Inbox {
             preferred_persistent: state.preferred_persistent,
             raise_on_ask: state.raise_on_ask,
             system_notifications: state.system_notifications,
+            new_task_supported: state.new_task_supported,
             pin_preference: state.pin_preference,
             settings_tab: state.pending_settings.take(),
             restore_focus: state.reload_focus_pending,
@@ -1362,7 +1365,15 @@ impl Inbox {
                 crate::commands::set_pushed_update(update.clone());
                 let _ = app.emit("update-state", update);
             }
-            ServerMsg::ConfigChanged { general } => {
+            ServerMsg::ConfigChanged { mut general } => {
+                let new_task_supported = crate::integrations::agent_launch::terminal_available();
+                self.inner.lock().unwrap().new_task_supported = new_task_supported;
+                if let Some(map) = general.as_object_mut() {
+                    map.insert(
+                        "newTaskSupported".to_string(),
+                        serde_json::json!(new_task_supported),
+                    );
+                }
                 if let Some(next) = general
                     .get("newWindowDesign")
                     .and_then(serde_json::Value::as_bool)
@@ -1473,11 +1484,13 @@ pub(super) fn setup(
             .with_recovery(ipc.recoverable)
             .with_reload_handoff(ipc.reload_handoff),
     );
-    let notifications = app
-        .state::<super::AppState>()
-        .config
-        .experimental
-        .inbox_system_notifications;
+    let (notifications, new_task_supported) = {
+        let config = &app.state::<super::AppState>().config;
+        (
+            config.experimental.inbox_system_notifications,
+            crate::integrations::agent_launch::terminal_available_for(config.agent_tasks.terminal),
+        )
+    };
     {
         let inbox = app.state::<Inbox>();
         let mut state = inbox.inner.lock().unwrap();
@@ -1485,6 +1498,7 @@ pub(super) fn setup(
         state.preferred_persistent = persistent;
         state.raise_on_ask = raise_on_ask;
         state.system_notifications = notifications;
+        state.new_task_supported = new_task_supported;
         state.pin_preference = pin_preference;
         state.inbox_pinned = inbox_pinned;
     }

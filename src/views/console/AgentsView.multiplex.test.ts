@@ -409,7 +409,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.text()).not.toMatch(/No Agents|No sessions|Disconnected/i);
     mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
     await flushPromises();
-    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+    expect(w.get(".ws-head-title").text()).toBe("Laptop work");
   });
 
   it("keeps a requested remote session in loading until the initial local snapshot", async () => {
@@ -525,7 +525,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     wrappers.push(w);
     await flushPromises();
     const first = { ...localSession, currentTool: { name: "read", at: 2 } };
-    const second = { ...localSession, sessionId: "b", title: "Other", pendingInterject: true, lastActivity: 1 };
+    const second = { ...localSession, sessionId: "b", title: "Other", pendingInterject: true, startedAt: 2, lastActivity: 1 };
     mocks.emitTauri("agents-updated", [first, second]);
     await flushPromises();
     const record = () => w.getComponent(InteractSlot).props("record");

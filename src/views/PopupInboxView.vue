@@ -18,7 +18,7 @@ import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
 import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
+import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openNewTask, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -71,6 +71,7 @@ const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
 const raiseOnAsk = ref(false);
 const systemNotifications = ref(false);
+const newTaskSupported = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
@@ -642,6 +643,11 @@ async function openAgentsWindowNeutral() {
   drawer.value = false;
   await nextTick();
   return openConsoleTarget();
+}
+async function openNewTaskFromPopover() {
+  drawer.value = false;
+  await nextTick();
+  return openNewTask();
 }
 async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "settings") {
   const id = active.value;
@@ -2696,9 +2702,10 @@ onMounted(async () => {
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
   // before the answer is newer than it.
   let activityHeard = false;
+  let newTaskSupportedUpdated = false;
   // Register all inbox Tauri event listeners concurrently before fetching the initial snapshot.
   const registered = await Promise.all([
-    listen<{ inboxRaiseOnAsk?: boolean; inboxSystemNotifications?: boolean; alwaysOnTop?: boolean }>("settings-updated", ({ payload }) => {
+    listen<{ inboxRaiseOnAsk?: boolean; inboxSystemNotifications?: boolean; alwaysOnTop?: boolean; newTaskSupported?: boolean }>("settings-updated", ({ payload }) => {
       if (payload.alwaysOnTop !== undefined && payload.alwaysOnTop !== pinPreference) {
         pinPreference = payload.alwaysOnTop;
         deferredPin = false;
@@ -2706,6 +2713,10 @@ onMounted(async () => {
       }
       if (payload.inboxRaiseOnAsk !== undefined) raiseOnAsk.value = payload.inboxRaiseOnAsk;
       if (payload.inboxSystemNotifications !== undefined) systemNotifications.value = payload.inboxSystemNotifications;
+      if (payload.newTaskSupported !== undefined) {
+        newTaskSupportedUpdated = true;
+        newTaskSupported.value = payload.newTaskSupported;
+      }
     }),
     listen<string[]>("popup-flight-targets", ({ payload }) => { void enqueue(() => aimWorkspace(payload)); }),
     listen<[string, boolean]>("popup-flight-settled", ({ payload: [id, landed] }) => {
@@ -2864,6 +2875,7 @@ onMounted(async () => {
   const snapshot = await popupInboxInit();
   raiseOnAsk.value = snapshot.raiseOnAsk ?? false;
   systemNotifications.value = snapshot.systemNotifications ?? false;
+  if (!newTaskSupportedUpdated) newTaskSupported.value = snapshot.newTaskSupported ?? false;
   pinPreference = snapshot.pinPreference ?? false;
   preferredPersistent.value = snapshot.preferredPersistent ?? !!snapshot.persistent;
   if (snapshot.persistent) {
@@ -2989,8 +3001,8 @@ onBeforeUnmount(() => {
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
     <InboxSidebar v-if="renderedSidebar || drawer" ref="inboxSidebar"
-      :agent-status="persistent ? agentStatus.summary.value : null" :agent-now-ms="agentStatus.nowMs.value" :agent-anchors="agentStatus.anchors.value"
-      @agent-popover-toggle="agentStatus.setClockRunning" @open-agent="openAgentFromPopover" @open-agents-window="openAgentsWindowNeutral"
+      :agent-status="persistent ? agentStatus.summary.value : null" :agent-now-ms="agentStatus.nowMs.value" :agent-anchors="agentStatus.anchors.value" :new-task-supported="newTaskSupported"
+      @agent-popover-toggle="agentStatus.setClockRunning" @open-agent="openAgentFromPopover" @open-agents-window="openAgentsWindowNeutral" @open-new-task="openNewTaskFromPopover"
       :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :list-empty-phase="listEmptyPhase" :arriving-group="arrivingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"

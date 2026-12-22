@@ -28,12 +28,13 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function sidebar(status = summary) {
+function sidebar(status = summary, extra: { newTaskSupported?: boolean } = {}) {
   wrapper = mount(InboxSidebar, {
     attachTo: document.body,
     props: {
       persistent: true, projects: [], selectedId: null, arriving: new Set<string>(), flashed: new Set<string>(),
       blocked: false, motion: null, collapsingGroup: null, agentStatus: status, agentNowMs: 300000,
+      ...extra,
     },
     global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] },
   });
@@ -131,6 +132,55 @@ describe("persistent Agent button", () => {
     press("ArrowDown");
     press("Enter");
     expect(wrapper.emitted("openAgentsWindow")).toEqual([[]]);
+  });
+
+  it("offers a split New task footer when supported, including empty state and keyboard navigation", async () => {
+    const button = sidebar(summarizePopupAgents([]), { newTaskSupported: true });
+    await button.trigger("keydown", { key: "ArrowDown" });
+    const footers = panel()!.querySelectorAll<HTMLButtonElement>(".asp-footer");
+    expect(footers).toHaveLength(2);
+    expect(footers[0].textContent).toContain("New task");
+    expect(footers[1].textContent).toContain("Agents Window");
+    expect(document.activeElement).toBe(footers[0]);
+
+    press("ArrowRight");
+    expect(document.activeElement).toBe(footers[1]);
+    press("ArrowLeft");
+    expect(document.activeElement).toBe(footers[0]);
+    press("Enter");
+    await nextTick();
+    expect(panel()).toBeNull();
+    expect(wrapper.emitted("openNewTask")).toEqual([[]]);
+
+    // Also works when sessions are present and preserves footer focus across live updates.
+    await wrapper.setProps({ agentStatus: summary });
+    await button.trigger("keydown", { key: "ArrowDown" });
+    press("ArrowUp");
+    const openWindowBtn = panel()!.querySelector<HTMLButtonElement>('[data-footer-key="open-window"]')!;
+    expect(document.activeElement).toBe(openWindowBtn);
+    press("ArrowLeft");
+    const newTaskBtn = panel()!.querySelector<HTMLButtonElement>('[data-footer-key="new-task"]')!;
+    expect(document.activeElement).toBe(newTaskBtn);
+    await wrapper.setProps({ agentStatus: summarizePopupAgents([local]) });
+    await nextTick();
+    expect(document.activeElement).toBe(panel()!.querySelector<HTMLButtonElement>('[data-footer-key="new-task"]'));
+
+    // Removing New task support while its button is focused must restore focus to the surviving footer button
+    // so Enter never leaks to background popup handlers.
+    const leaked = vi.fn();
+    window.addEventListener("keydown", leaked);
+    try {
+      await wrapper.setProps({ newTaskSupported: false });
+      await nextTick();
+      const surviving = panel()!.querySelector<HTMLButtonElement>('[data-footer-key="open-window"]')!;
+      expect(document.activeElement).toBe(surviving);
+      press("Enter");
+      await nextTick();
+      expect(leaked).not.toHaveBeenCalled();
+      expect(wrapper.emitted("openAgentsWindow")).toEqual([[]]);
+    } finally {
+      window.removeEventListener("keydown", leaked);
+    }
   });
 
   it("stops Enter propagation so background popup handlers do not fire, and keeps focus across section moves", async () => {

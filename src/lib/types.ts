@@ -901,6 +901,7 @@ export interface PopupInboxSnapshot {
   pinPreference?: boolean;
   raiseOnAsk?: boolean;
   systemNotifications?: boolean;
+  newTaskSupported?: boolean;
   settingsTab?: string;
   persistent?: boolean;
   preferredPersistent?: boolean;

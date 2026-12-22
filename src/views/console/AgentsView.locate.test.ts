@@ -254,4 +254,33 @@ describe("Agents Console session location", () => {
       history.replaceState(null, "", previous);
     }
   });
+
+  it("keeps active sessions and project groups stable across lastActivity spikes and waiting transitions", async () => {
+    const w = mount(AgentsView, { global: { plugins: [i18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const initial = [
+      { kind: "claude", sessionId: "z1", title: "Zeta one", cwd: "/work/zeta", startedAt: 100, lastActivity: 200, state: "working" },
+      { kind: "claude", sessionId: "a1", title: "Alpha early", cwd: "/work/alpha", startedAt: 110, lastActivity: 200, state: "working" },
+      { kind: "codex", sessionId: "a2", title: "Alpha late", cwd: "/work/alpha", startedAt: 220, lastActivity: 500, state: "working" },
+      { kind: "claude", sessionId: "b1", title: "Beta idle", cwd: "/work/beta", startedAt: 50, lastActivity: 9999, state: "idle" },
+    ];
+    mocks.emitTauri("agents-updated", initial);
+    await flushPromises();
+    const groupLabels = () => w.findAll(".group:not(.recent) .proj-name").map(el => el.text());
+    const rowTitles = () => w.findAll(".sess-title").map(el => el.text());
+    expect(groupLabels()).toEqual(["alpha", "zeta", "beta"]);
+    expect(rowTitles()).toEqual(["Alpha early", "Alpha late", "Zeta one", "Beta idle"]);
+
+    // Spike lastActivity on Zeta and Alpha late, and flip Alpha early to waitingHuman: order must stay identical.
+    mocks.emitTauri("agents-updated", [
+      { ...initial[0], lastActivity: 99999 },
+      { ...initial[1], lastActivity: 210, waitingRequestId: "req-1" },
+      { ...initial[2], lastActivity: 88888 },
+      initial[3],
+    ]);
+    await flushPromises();
+    expect(groupLabels()).toEqual(["alpha", "zeta", "beta"]);
+    expect(rowTitles()).toEqual(["Alpha early", "Alpha late", "Zeta one", "Beta idle"]);
+  });
 });

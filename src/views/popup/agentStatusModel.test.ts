@@ -35,8 +35,8 @@ describe("popup agent status", () => {
     ]);
     expect(result).toMatchObject({ runningCount: 4, waitingCount: 1, totalActive: 5 });
     expect(result.runningNodes).toMatchObject([
-      { key: "a", inboxCount: 0, children: [{ key: "b", edge: "spawned" }] },
       { key: "peer::a", inboxCount: 1, children: [{ key: "peer::e", edge: "adopted" }] },
+      { key: "a", inboxCount: 0, children: [{ key: "b", edge: "spawned" }] },
     ]);
     expect(result.waitingNodes).toMatchObject([{ key: "c", depth: 0, edge: null }]);
   });
@@ -50,11 +50,18 @@ describe("popup agent status", () => {
     expect(treeParentKey({ ...child, hostId: "peer" }, keys)).toBeNull();
   });
 
-  it("sorts families and caps only visual indentation", () => {
+  it("sorts families stably by startedAt ascending across activity spikes and caps visual indentation", () => {
     const cwd = "/Users/me/sample-app";
-    const rows = [agent("z"), agent("a"), agent("p", { cwd, startedAt: 90 }),
-      agent("b", { parentSessionId: "p" }), agent("c", { cwd, parentSessionId: "p", lastActivity: 130 }),
-      agent("d", { parentSessionId: "c" }), agent("e", { parentSessionId: "d" }), agent("f", { parentSessionId: "e" })];
+    const rows = [
+      agent("z", { startedAt: 60, lastActivity: 999 }),
+      agent("a", { startedAt: 60, lastActivity: 100 }),
+      agent("p", { cwd, startedAt: 30, lastActivity: 100 }),
+      agent("b", { parentSessionId: "p", startedAt: 80, lastActivity: 999 }),
+      agent("c", { cwd, parentSessionId: "p", startedAt: 70, lastActivity: 130 }),
+      agent("d", { parentSessionId: "c", startedAt: 90 }),
+      agent("e", { parentSessionId: "d", startedAt: 100 }),
+      agent("f", { parentSessionId: "e", startedAt: 110 }),
+    ];
     const roots = buildPopoverTree(rows, rows);
     expect(roots.map(n => n.key)).toEqual(["p", "a", "z"]);
     const [c, b] = roots[0].children;
@@ -62,6 +69,12 @@ describe("popup agent status", () => {
     expect(b.isLast).toBe(true);
     expect(c.children[0].ancestorRails).toEqual(["spawned"]);
     expect(c.children[0].children[0].children[0]).toMatchObject({ key: "f", depth: 4, visualDepth: 3 });
+
+    // Spiking lastActivity on newer siblings must not reorder active rows.
+    const spiked = rows.map(r => r.sessionId === "z" || r.sessionId === "b" ? { ...r, lastActivity: 99999 } : r);
+    const rootsAfter = buildPopoverTree(spiked, spiked);
+    expect(rootsAfter.map(n => n.key)).toEqual(["p", "a", "z"]);
+    expect(rootsAfter[0].children.map(n => n.key)).toEqual(["c", "b"]);
   });
 
   it("formats project, action and duration according to the audience", () => {

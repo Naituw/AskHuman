@@ -50,6 +50,11 @@ export interface AgentTreeNode {
   children: AgentTreeNode[];
 }
 
+function compareActivePopoverSessions(a: AgentRecord, b: AgentRecord): number {
+  return (a.startedAt || 0) - (b.startedAt || 0)
+    || recordSelectionKey(a).localeCompare(recordSelectionKey(b));
+}
+
 export function buildPopoverTree(rows: readonly AgentRecord[], allActive: readonly AgentRecord[]): AgentTreeNode[] {
   const keys = new Set(rows.map(recordSelectionKey));
   const groups = new Map<string | null, AgentRecord[]>();
@@ -62,8 +67,7 @@ export function buildPopoverTree(rows: readonly AgentRecord[], allActive: readon
   const visited = new Set<string>();
   function branch(parent: AgentTreeNode | null): AgentTreeNode[] {
     const siblings = (groups.get(parent?.key ?? null) ?? []).filter(r => !visited.has(recordSelectionKey(r)));
-    siblings.sort((a, b) => b.lastActivity - a.lastActivity || b.startedAt - a.startedAt
-      || recordSelectionKey(a).localeCompare(recordSelectionKey(b)));
+    siblings.sort(compareActivePopoverSessions);
     const depth = parent ? parent.depth + 1 : 0;
     const ancestorRails = parent?.edge ? [...parent.ancestorRails, parent.isLast ? null : parent.edge] : [];
     return siblings.map((record, i) => {
@@ -86,8 +90,7 @@ export function buildPopoverTree(rows: readonly AgentRecord[], allActive: readon
   // Surface any cycle members as roots instead of dropping active sessions.
   const leftover = rows.filter(r => !visited.has(recordSelectionKey(r)));
   if (leftover.length) {
-    leftover.sort((a, b) => b.lastActivity - a.lastActivity || b.startedAt - a.startedAt
-      || recordSelectionKey(a).localeCompare(recordSelectionKey(b)));
+    leftover.sort(compareActivePopoverSessions);
     for (const record of leftover) {
       const key = recordSelectionKey(record);
       if (visited.has(key)) continue;

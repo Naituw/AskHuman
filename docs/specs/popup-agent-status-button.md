@@ -1,7 +1,7 @@
 # Popup Sidebar Agent Button Status & Quick-Locate Popover
 
-> Status: **Approved & implementing** (2026-12-21, aligned with D13 in `docs/specs/agent-collaboration-api.md`)
-> Branch: `feat/popup-agent-status-button`
+> Status: **Shipped & refined** (2026-12-22, aligned with D13 in `docs/specs/agent-collaboration-api.md`)
+> Branch: `main`
 
 ## 1. Goal
 
@@ -21,19 +21,19 @@ Upgrade the bottom-left **Agent** tool button in the persistent popup window's s
 ### 2.2 Hover Popover (`AgentStatusPopover.vue`)
 - **Trigger & Dismissal**:
   - Hovering the `Agent` button opens the popover after a `150ms` intent delay; moving the pointer smoothly across the gap into the popover keeps it open; leaving both button and popover closes after `200ms`.
-  - Keyboard accessible: `ArrowUp` / `ArrowDown` on the focused `Agent` button opens and moves through rows; `Enter` activates the focused row; `Escape` closes and returns focus to the `Agent` button.
+  - Keyboard accessible: `ArrowUp` / `ArrowDown` on the focused `Agent` button opens and moves through rows and footer buttons; `ArrowLeft` / `ArrowRight` moves between the split footer actions; `Enter` activates the focused control; `Escape` closes and returns focus to the `Agent` button.
   - Dismisses immediately on clicking an item, clicking outside, window blur, document hidden, or drawer/workspace close.
   - Rendered via `Teleport to="body"`, anchored upward above the `Agent` button, clamped inside viewport bounds even when the sidebar is resized down to `192px`.
 - **Layout**: **Status-partitioned, 2-line compact cards**:
   - Header: title (`活跃 Agent` / `Active Agents`) + right summary counts (`运行中 N · 等待回答 M`).
-  - Section 1 (`运行中` / `Running`): background-active sessions (`working`, plus future `waitingChildren` / `waitingSupervisor`), ordered with active families kept intact.
-  - Section 2 (`等待回答` / `Waiting for reply`): sessions currently waiting for human input (`waitingHuman`).
+  - Section 1 (`运行中` / `Running`): background-active sessions (`working`, plus future `waitingChildren` / `waitingSupervisor`), ordered stably by immutable `startedAt` ascending (with deterministic `recordSelectionKey` tie-breaker) so live tool calls never reorder rows under the cursor.
+  - Section 2 (`等待回答` / `Waiting for reply`): sessions currently waiting for human input (`waitingHuman`), ordered by the same stable `startedAt` ascending rule.
   - Each row:
     - Left: `BrandBadge` (`list` for roots, `nav` for nested children, carrying `SessionMark` chip via `useSessionMarks()`) + top-right status dot (`working` = `--ind-working`, `waitingChildren` = `--accent`, `waitingSupervisor` = `--accent-indigo`, `waitingHuman` = `--accent-orange`).
     - Line 1: Session title + optional `MarkLabelPill` + optional D13 micro-tags (indigo inbox count on supervising parent, dashed `托管`/`Managed` on adopted sessions, `来自父树`/`Detached` on promoted detached children) + right-aligned state indicator (`StatusInd` 3-dot sweep for `working`/`waitingChildren`, calm indigo message bubble SVG for `waitingSupervisor`, orange bell SVG strictly for `waitingHuman`) + elapsed/waiting duration.
     - Line 2: Project name (or `spawnLabel` chip when a child shares its parent's project) + current tool/action or waiting preview + remote `DeviceIcon` and host name chip when `hostId !== "local"`.
-  - Footer: full-width action `打开 Agent 状态窗口 →` / `Open Agents Window →`.
-  - Empty state (`0` running & `0` waiting): hovering still opens a lightweight empty card (`当前没有活跃 Agent` / `No active Agents` + `打开 Agent 状态窗口` button).
+  - Footer: split dual-action bar when `newTaskSupported` is true (`+ 新建任务` / `+ New task` on the left invoking `openNewTask()` for the standalone multi-Mac New Task window, and `Agent 状态窗口 →` / `Agents Window →` on the right); falls back to a single full-width `打开 Agent 状态窗口 →` / `Open Agents Window →` button when `newTaskSupported` is false.
+  - Empty state (`0` running & `0` waiting): hovering still opens a lightweight empty card (`当前没有活跃 Agent` / `No active Agents`) with the same footer bar so users can launch a new task or open the Agents Window immediately.
 - **Zero Emoji**: Strictly monochrome inline vector SVGs throughout.
 
 ### 2.3 D13 Sub-Agent Extensibility Alignment
@@ -53,6 +53,9 @@ Aligned 1:1 with D13 of `docs/specs/agent-collaboration-api.md` so the popover w
   3. Relaxes state `filter` to `"all"` if the current state filter hides the target session.
   4. Expands any collapsed Mac host section (`host:<id>`) and collapsed project group (`group.key`) in `Sidebar.vue` (with hook ready for collapsed ancestor branches).
   5. Smoothly scrolls the target row to vertical center (`scrollIntoView({ block: "center" })`) and triggers a brief subtle locate highlight (disabled under `prefers-reduced-motion`).
+- **Stable Console Sidebar Ordering**:
+  - Within each project group, `working` and `waitingHuman` share the same active tier (`stateWeight = 0`) and sort by immutable `startedAt` ascending + deterministic `recordSelectionKey` tie-breaker, so neither tool calls nor Q&A transitions cause rows to jump. `idle` and `ended` sessions follow in reverse recency (`lastActivity` / `endedAt`) with the same deterministic tie-breaker.
+  - Project groups within each Mac sort as active projects first, idle/ended-only projects second, alphabetically by project label (`key` tie-breaker) within each tier, with unknown projects always last.
 
 ## 3. Data Flow & Zero Extra Broker Traffic
 

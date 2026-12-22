@@ -18,7 +18,7 @@ import { useSessionMarks } from "../../lib/useSessionMarks";
 import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
-import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import { indState, stateWeight, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 import type { MacOption } from "./sidebarTypes";
 
 const { t } = useI18n();
@@ -159,7 +159,7 @@ const RECENT_KEY = "__recent__";
 /** 组收起时仍显示工作中的会话（含等待回答；用户定案）——只收起安静的。 */
 function visibleItems(g: ProjectGroup): AgentRecord[] {
   if (!collapsed.value.has(g.key)) return g.items;
-  return g.items.filter((a) => a.state === "working");
+  return g.items.filter((a) => stateWeight(a) === 0);
 }
 
 /** The head of a Mac when the window shows more than one: who it is, how it is, and what runs on it. */
@@ -217,7 +217,7 @@ const sections = computed<Section[]>(() => {
     });
   }
   const ordered = [...known.values()].sort((x, y) =>
-    x.isLocal !== y.isLocal ? (x.isLocal ? -1 : 1) : x.name.localeCompare(y.name),
+    x.isLocal !== y.isLocal ? (x.isLocal ? -1 : 1) : x.name.localeCompare(y.name) || x.id.localeCompare(y.id),
   );
   const result: Section[] = [];
   for (const base of ordered) {

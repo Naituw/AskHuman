@@ -18,12 +18,14 @@ const props = defineProps<{
   summary: PopupAgentStatusSummary;
   nowMs: number;
   anchors?: AgentDurationAnchors;
+  newTaskSupported?: boolean;
   autoFocus?: boolean;
 }>();
 const emit = defineEmits<{
   close: [restoreFocus?: boolean];
   openAgent: [hostId: string, sessionId: string];
   openWindow: [];
+  openNewTask: [];
   pointerEnter: [];
   pointerLeave: [];
 }>();
@@ -72,6 +74,10 @@ function choose(a?: AgentRecord) {
   if (a) emit("openAgent", a.hostId ?? "local", a.sessionId);
   else emit("openWindow");
 }
+function chooseNewTask() {
+  emit("close");
+  emit("openNewTask");
+}
 function dismiss() { emit("close"); }
 function outside(event: PointerEvent) {
   const target = event.target as Node;
@@ -81,19 +87,21 @@ function visibility() { if (document.hidden) dismiss(); }
 const focusedKey = ref<string | null>(null);
 function onFocusIn(event: FocusEvent) {
   const el = event.target as HTMLElement | null;
-  focusedKey.value = el?.dataset.sessionKey ?? (el?.classList.contains("asp-footer") ? "__footer__" : null);
+  focusedKey.value = el?.dataset.sessionKey
+    ?? (el?.dataset.footerKey ? `__footer__:${el.dataset.footerKey}` : null);
 }
 function navButtons() {
   return Array.from(panel.value?.querySelectorAll<HTMLButtonElement>(".asp-row, .asp-footer") ?? []);
 }
 function focusFirst() { navButtons()[0]?.focus(); }
-watch(sections, () => {
+watch([sections, () => props.newTaskSupported], () => {
   if (!focusedKey.value || !panel.value) return;
   const active = document.activeElement;
   if (active && panel.value.contains(active)) return;
   if (active && active !== document.body && active !== document.documentElement) return;
-  const target = focusedKey.value === "__footer__"
-    ? panel.value.querySelector<HTMLButtonElement>(".asp-footer")
+  const target = focusedKey.value.startsWith("__footer__:")
+    ? panel.value.querySelector<HTMLButtonElement>(`.asp-footer[data-footer-key="${focusedKey.value.slice(11)}"]`)
+      ?? panel.value.querySelector<HTMLButtonElement>(".asp-footer")
     : navButtons().find(el => el.dataset.sessionKey === focusedKey.value);
   (target ?? navButtons()[0])?.focus();
 }, { flush: "post" });
@@ -111,6 +119,17 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault();
     event.stopImmediatePropagation();
     focused!.click();
+    return;
+  }
+  if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && inside && focused?.classList.contains("asp-footer")) {
+    const footers = Array.from(panel.value?.querySelectorAll<HTMLButtonElement>(".asp-footer") ?? []);
+    if (footers.length > 1) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const index = footers.indexOf(focused);
+      const next = (index + (event.key === "ArrowRight" ? 1 : -1) + footers.length) % footers.length;
+      footers[next].focus();
+    }
     return;
   }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -207,10 +226,16 @@ onBeforeUnmount(() => {
           </section>
         </div>
       </template>
-      <button type="button" class="asp-footer" @click="choose()">
-        {{ t(prefix + "openWindow") }}
-        <svg class="asp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
-      </button>
+      <div class="asp-footer-bar" :class="{ split: newTaskSupported }">
+        <button v-if="newTaskSupported" type="button" class="asp-footer" data-footer-key="new-task" @click="chooseNewTask()">
+          <svg class="asp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>{{ t(prefix + "newTask") }}</span>
+        </button>
+        <button type="button" class="asp-footer" data-footer-key="open-window" @click="choose()">
+          <span>{{ t(prefix + (newTaskSupported ? "openWindowShort" : "openWindow")) }}</span>
+          <svg class="asp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+        </button>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -273,5 +298,10 @@ button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .asp-tag .asp-icon { width:11px; height:11px; }
 .asp-empty { flex-direction:column; padding:21px 12px 17px; gap:7px; color:var(--text-secondary); }
 .asp-empty .asp-icon { width:26px; height:26px; stroke-width:1.5; }
-.asp-footer { flex:none; height:38px; justify-content:center; gap:6px; font-weight:550; border-top:1px solid var(--ws-rule); border-radius:0 0 14px 14px; }
+.asp-footer-bar { flex:none; display:flex; border-top:1px solid var(--ws-rule); }
+.asp-footer { flex:1; min-width:0; height:38px; padding:0 10px; justify-content:center; gap:6px; font-weight:550; white-space:nowrap; border-radius:0 0 14px 14px; }
+.asp-footer-bar.split .asp-footer:first-child { border-radius:0 0 0 14px; }
+.asp-footer-bar.split .asp-footer:last-child { border-radius:0 0 14px 0; border-left:1px solid var(--ws-rule); }
+.asp-footer span { overflow:hidden; text-overflow:ellipsis; }
+.asp-footer .asp-icon { flex:none; }
 </style>
