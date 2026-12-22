@@ -325,24 +325,23 @@ end run"#
             .as_array()
             .and_then(|windows| windows.iter().find(|w| w["window_id"] == wid))
             .context("missing parent window")?;
-        let tiled = window["tiled"]["blocks"]
+        let layers = window["layers"]
             .as_array()
-            .context("missing tiled blocks")?;
-        let floating: Vec<_> = window["floating"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|layer| {
-                layer["blocks"]
-                    .as_array()
-                    .map_or(std::slice::from_ref(layer), Vec::as_slice)
-            })
-            .filter_map(|block| block["block_id"].as_str())
-            .collect();
-        let tiled: Vec<_> = tiled
-            .iter()
-            .filter_map(|block| block["block_id"].as_str())
-            .collect();
+            .context("missing window layers")?;
+        let mut tiled = Vec::new();
+        let mut floating = Vec::new();
+        for layer in layers {
+            let ids = layer["blocks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block["block_id"].as_str());
+            if layer["kind"].as_str() == Some("tiled") {
+                tiled.extend(ids);
+            } else {
+                floating.extend(ids);
+            }
+        }
         spawned.retain(|id| tiled.contains(&id.as_str()) || floating.contains(&id.as_str()));
         let tracked = |id: &&str| *id != parent && spawned.iter().any(|child| child == *id);
         let spawned_tiled: Vec<_> = tiled.into_iter().filter(tracked).collect();
@@ -445,9 +444,12 @@ end run"#
         if layout != Layout::Tab {
             let mut index = 0;
             if let Layout::Float(blocks, floating) = layout {
-                for block in &blocks {
-                    let payload =
-                        json!({"session_id": sid, "block_id": block, "bounds": bounds(0)});
+                for (offset, block) in blocks.iter().enumerate() {
+                    let payload = json!({
+                        "session_id": sid,
+                        "block_id": block,
+                        "bounds": bounds(floating + offset),
+                    });
                     let _ = run(&["api", "call", "session.float_block", &payload.to_string()]);
                 }
                 index = floating + blocks.len();
@@ -480,9 +482,25 @@ end run"#
 
         fn view(ids: &[&str], floating: &[&str]) -> Value {
             let blocks: Vec<_> = ids.iter().map(|id| json!({"block_id": id})).collect();
+            let mut layers = vec![json!({
+                "layer_id": "layer:tiled",
+                "kind": "tiled",
+                "bounds": [0, 0, 1, 1],
+                "layout": null,
+                "blocks": blocks
+            })];
+            for (i, id) in floating.iter().enumerate() {
+                layers.push(json!({
+                    "layer_id": format!("layer:float-{i}"),
+                    "kind": "floating",
+                    "bounds": bounds(i),
+                    "layout": null,
+                    "blocks": [{"block_id": id}]
+                }));
+            }
             json!({"windows": [
-                {"window_id":"other","tiled":{"blocks":[{"block_id":"unrelated"}]}},
-                {"window_id":"w","tiled":{"blocks":blocks},"floating":floating.iter().map(|id| json!({"blocks":[{"block_id":id}]})).collect::<Vec<_>>()}
+                {"window_id":"other","layers":[{"layer_id":"layer:other","kind":"tiled","bounds":[0,0,1,1],"layout":null,"blocks":[{"block_id":"unrelated"}]}]},
+                {"window_id":"w","layers":layers}
             ]})
         }
 
@@ -543,7 +561,7 @@ end run"#
                         );
                         assert!(args.contains(&"--focus=false"));
                         assert!(!args.contains(&"--keep-open"));
-                        Ok(serde_json::to_vec(&json!({"block_id":created}))?)
+                        Ok(serde_json::to_vec(&json!({"block_ids":[created]}))?)
                     },
                 )
                 .unwrap();
@@ -561,6 +579,14 @@ end run"#
                 Layout::Float(vec!["a"], 1)
             );
             assert_eq!(spawned, ["a", "b"]);
+            let empty_layers = json!({"windows": [{"window_id": "w", "layers": [
+                {"layer_id": "layer:tiled", "kind": "tiled", "bounds": [0, 0, 1, 1], "layout": null, "blocks": null}
+            ]}]});
+            assert_eq!(
+                adaptive(&empty_layers, "w", "p", &mut spawned).unwrap(),
+                Layout::Split("p", "right", "40")
+            );
+            assert!(spawned.is_empty());
         }
 
         #[test]
@@ -585,8 +611,9 @@ end run"#
                             ))?)
                         }
                         "session.float_block" => {
+                            let expected_bounds = bounds(moved.len());
                             moved.push(payload["block_id"].clone());
-                            assert_eq!(payload["bounds"], json!(bounds(0)));
+                            assert_eq!(payload["bounds"], json!(expected_bounds));
                             if moved.len() == 1 {
                                 anyhow::bail!("move refused");
                             }
