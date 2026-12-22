@@ -1118,7 +1118,7 @@ mod tests {
             "questions": [{"message": "", "predefinedOptions": ["Received"]}],
             "isMarkdown": true, "source": "Pi", "lang": "en",
             "async": true, "selectOnly": true, "single": true, "recordHistory": false,
-            "nativeRequestId": "note/original", "agentKind": "pi", "agentSessionId": "session"
+            "noteId": "note-01020304", "nativeRequestId": "note/original", "agentKind": "pi", "agentSessionId": "session"
         }))
         .unwrap();
         let saved = Request {
@@ -1194,10 +1194,10 @@ mod tests {
         assert_eq!(reply.delivery, NoteDelivery::Interject);
         let snapshot = state.interject.snapshot("session");
         assert_eq!(snapshot.len(), 1);
-        assert_eq!(
-            snapshot[0].1.in_reply_to.as_deref(),
-            Some("The original note")
-        );
+        assert_eq!(snapshot[0].1.note_id.as_deref(), Some("note-01020304"));
+        assert_eq!(snapshot[0].1.in_reply_to, None);
+        assert!(crate::prompts::interjection_entry_body(&snapshot[0].1)
+            .starts_with("<note_reply note_id=\"note-01020304\">\nFollow-up\n\n"));
         assert_eq!(snapshot[0].1.message, "Follow-up");
         assert_eq!(snapshot[0].1.annotations, result.annotations);
 

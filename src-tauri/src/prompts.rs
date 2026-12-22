@@ -14,7 +14,18 @@ pub const USER_CONFIRMED_END_TURN_MARKER: &str = "[user_confirmed_end_turn]";
 pub const NO_REPLY_MESSAGE_DELIVERED_MARKER: &str = "[no_reply_message_delivered]";
 
 /// What a note's sender (`--no-reply` / `no_reply`) is told once the note is delivered.
-pub fn no_reply_message_receipt() -> String {
+pub fn no_reply_message_receipt(note_id: &str) -> String {
+    format!(
+        "{NO_REPLY_MESSAGE_DELIVERED_MARKER}\nnote_id: {note_id}\n{}",
+        concat!(
+            "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
+            "If the user replies, it will reference this note_id (via a user message, [USER INTERJECTION], or your next AskHuman answer).",
+        )
+    )
+}
+
+/// Receipt replayed when recovering a pre-upgrade pending note that had no `note_id`.
+pub fn legacy_no_reply_message_receipt() -> String {
     format!(
         "{NO_REPLY_MESSAGE_DELIVERED_MARKER}\n{}",
         concat!(
@@ -477,7 +488,10 @@ fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
     let mut prompt = format!(
         "[USER INTERJECTION] The user sent you the message below while you were working.\n{delivery_note}"
     );
-    if entries.iter().any(|entry| entry.in_reply_to.is_some()) {
+    if entries
+        .iter()
+        .any(|entry| entry.note_id.is_some() || entry.in_reply_to.is_some())
+    {
         for (index, entry) in entries.iter().enumerate() {
             if index > 0 {
                 prompt.push_str("\n\n");
@@ -506,6 +520,22 @@ fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
 
 /// A structured entry shared by hooks and the native channel that wakes a session.
 pub(crate) fn interjection_entry_body(entry: &Interjection) -> String {
+    if let Some(note_id) = &entry.note_id {
+        let mut sections = Vec::new();
+        if !entry.message.is_empty() {
+            sections.push(entry.message.clone());
+        }
+        if !entry.annotations.is_empty() {
+            sections.push(interjection_annotations(&entry.annotations));
+        }
+        if !entry.attachments.is_empty() {
+            sections.push(hook_attachments(&entry.attachments));
+        }
+        return format!(
+            "<note_reply note_id=\"{note_id}\">\n{}\n</note_reply>",
+            sections.join("\n\n")
+        );
+    }
     let mut tags = Vec::new();
     if let Some(quote) = &entry.in_reply_to {
         tags.push(format!("<in_reply_to>\n{quote}\n</in_reply_to>"));
@@ -527,11 +557,15 @@ pub(crate) fn interjection_entry_body(entry: &Interjection) -> String {
 fn push_hook_attachments(prompt: &mut String, attachments: &[FileAttachment]) {
     if !attachments.is_empty() {
         prompt.push_str("\n\n");
-        prompt.push_str(&interjection_attachments(attachments));
-        prompt.push_str(
-            "\nThese are local file paths. Open and use them as inputs to the user's interjection.",
-        );
+        prompt.push_str(&hook_attachments(attachments));
     }
+}
+
+fn hook_attachments(attachments: &[FileAttachment]) -> String {
+    format!(
+        "{}\nThese are local file paths. Open and use them as inputs to the user's interjection.",
+        interjection_attachments(attachments)
+    )
 }
 
 pub(crate) fn interjection_attachments(attachments: &[FileAttachment]) -> String {
@@ -702,6 +736,55 @@ mod tests {
             format!("{prefix}{blocked}{body}")
         );
         assert_eq!(interject_injection(&entries), format!("{prefix}{body}"));
+    }
+
+    #[test]
+    fn delivered_note_receipt_identifies_the_note() {
+        assert_eq!(no_reply_message_receipt("note-8632f77c"), concat!(
+            "[no_reply_message_delivered]\nnote_id: note-8632f77c\n",
+            "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
+            "If the user replies, it will reference this note_id (via a user message, [USER INTERJECTION], or your next AskHuman answer).",
+        ));
+    }
+
+    #[test]
+    fn mixed_hook_batch_keeps_each_note_reply_separate() {
+        let text = Interjection {
+            note_id: Some("note-8632f77c".into()),
+            ..message("continue")
+        };
+        let annotated = Interjection {
+            note_id: Some("note-01020304".into()),
+            annotations: vec![crate::annotations::UserAnnotation {
+                quote: "passage".into(),
+                note: "why?".into(),
+            }],
+            ..Default::default()
+        };
+        let complete = Interjection {
+            message: "see proof".into(),
+            attachments: vec![FileAttachment {
+                path: "/tmp/proof.png".into(),
+                name: "proof.png".into(),
+                size: 42,
+                is_image: true,
+            }],
+            ..annotated.clone()
+        };
+        assert_eq!(interjection_entry_body(&complete), concat!(
+            "<note_reply note_id=\"note-01020304\">\nsee proof\n\n",
+            "<user_annotations>\n> passage\nwhy?\n</user_annotations>\n\n",
+            "<attachments>\n- \"/tmp/proof.png\"\n</attachments>\n",
+            "These are local file paths. Open and use them as inputs to the user's interjection.\n</note_reply>"
+        ));
+        assert!(
+            interject_injection(&[message("ordinary"), text, annotated]).contains(concat!(
+                "<user_message>\nordinary\n</user_message>\n\n",
+                "<note_reply note_id=\"note-8632f77c\">\ncontinue\n</note_reply>\n\n",
+                "<note_reply note_id=\"note-01020304\">\n",
+                "<user_annotations>\n> passage\nwhy?\n</user_annotations>\n</note_reply>"
+            ))
+        );
     }
 
     #[test]

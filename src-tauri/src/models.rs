@@ -100,6 +100,10 @@ pub struct AskRequest {
     /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Stable short identifier (`note-<8hex>`) assigned when the note was accepted and returned in
+    /// the Agent's receipt. Omitted for ordinary requests and pre-upgrade pending notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The originating Mac snapshots its attention setting when admitting a note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_alert: bool,
@@ -201,6 +205,7 @@ impl AskRequest {
             output_format: OutputFormat::Text,
             whats_next: false,
             r#async: false,
+            note_id: None,
             note_alert: false,
             reply_mode: None,
             away_report: false,
@@ -469,12 +474,48 @@ pub struct ChannelResult {
     pub interjections: Vec<Interjection>,
 }
 
+/// Prefix of canonical Agent note identifiers (`note-<8hex>`).
+pub const NOTE_ID_PREFIX: &str = "note-";
+
+/// Derive a deterministic canonical note identifier (`note-<8hex>`) from a durable submission ID.
+/// Standard UUIDs contribute their leading 8 hex digits; non-UUID synthetic IDs hash via SHA-256.
+pub fn note_id_from_submission(submission_id: &str) -> String {
+    let hex: String = submission_id
+        .chars()
+        .filter(|ch| ch.is_ascii_hexdigit())
+        .take(8)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    if hex.len() == 8 {
+        return format!("{NOTE_ID_PREFIX}{hex}");
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(submission_id.as_bytes());
+    let mut out = String::from(NOTE_ID_PREFIX);
+    for byte in &digest[..4] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Normalize a user/Agent-supplied note ID token and verify it matches `note-<8hex>`.
+pub fn normalize_note_id(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let suffix = normalized.strip_prefix(NOTE_ID_PREFIX)?;
+    (suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit())).then_some(normalized)
+}
+
 /// One queued message, optionally replying to an Agent's note.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interjection {
     /// Non-human messages carry their own attribution and must not get a user wrapper.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub non_human: bool,
+    /// Canonical short note ID (`note-<8hex>`) when replying to a note that carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    /// Legacy 200-char note excerpt used only for pre-upgrade notes without a `note_id`.
     pub in_reply_to: Option<String>,
     pub message: String,
     pub annotations: Vec<crate::annotations::UserAnnotation>,
@@ -1564,5 +1605,54 @@ mod tests {
         // A request from a peer that predates the field is an ordinary question.
         let old: AskRequest = serde_json::from_value(plain).unwrap();
         assert!(old.todo_question.is_none());
+    }
+
+    #[test]
+    fn note_id_derivation_and_normalization_enforce_canonical_format() {
+        assert_eq!(
+            note_id_from_submission("8632F77C-47f7-42aa-b264-abc0e868bc83"),
+            "note-8632f77c"
+        );
+        // Deterministic SHA-256 fallback for synthetic non-UUID IDs.
+        let fallback = note_id_from_submission("synthetic-id");
+        assert_eq!(fallback, note_id_from_submission("synthetic-id"));
+        assert_eq!(normalize_note_id(&fallback), Some(fallback));
+
+        assert_eq!(
+            normalize_note_id("  NOTE-8632F77C "),
+            Some("note-8632f77c".into())
+        );
+        assert_eq!(normalize_note_id("note-1234567"), None);
+        assert_eq!(normalize_note_id("note-123456789"), None);
+        assert_eq!(normalize_note_id("note-1234567g"), None);
+        assert_eq!(normalize_note_id("8632f77c"), None);
+
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("noteId")
+            .is_none());
+        request.note_id = Some("note-8632f77c".into());
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["noteId"], "note-8632f77c");
+        let back: AskRequest = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.note_id.as_deref(), Some("note-8632f77c"));
+
+        let interjection = Interjection {
+            note_id: Some("note-8632f77c".into()),
+            message: "reply".into(),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&interjection).unwrap();
+        assert_eq!(wire["note_id"], "note-8632f77c");
+        let old: Interjection = serde_json::from_value(serde_json::json!({
+            "in_reply_to": "legacy excerpt",
+            "message": "reply",
+            "annotations": [],
+            "attachments": []
+        }))
+        .unwrap();
+        assert_eq!(old.note_id, None);
+        assert_eq!(old.in_reply_to.as_deref(), Some("legacy excerpt"));
     }
 }

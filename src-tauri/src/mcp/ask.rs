@@ -529,6 +529,9 @@ pub struct ShowLastParams {
     /// How many recent completed AskHuman exchanges to recover (1–10). Defaults to 1.
     #[serde(default)]
     pub count: Option<u32>,
+    /// Specific note ID to recover (exclusive with `count`).
+    #[serde(default)]
+    pub note_id: Option<String>,
     /// Return full message text inline without truncation. Defaults to false.
     #[serde(default)]
     pub full: Option<bool>,
@@ -614,6 +617,8 @@ fn this_process_is_delegated_exec() -> bool {
         crate::agents::detect::nearest_agent_invocation(std::process::id(), DELEGATED_PROBE_HOPS),
     )
 }
+
+const SHOW_LAST_NOTE_ID_SENTENCE: &str = " Pass `note_id` to recover a note by ID.";
 
 /// The sentence of the `ask` description that offers `no_reply`; it is the last one.
 const ASK_NO_REPLY_SENTENCE: &str = " Set `no_reply: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.";
@@ -709,25 +714,37 @@ fn withdraw_session_title(router: &mut ToolRouter<AskServer>) {
 
 const SET_SESSION_TITLE_TOOL: &str = "set_session_title";
 
-/// Takes `no_reply` out of the `ask` tool: the property, the closing sentence of the description
-/// and the two clauses that name it. What is left is the tool as it was before notes existed
-/// (docs/specs/agent-notes.md D24).
+/// Hide all note parameters and their documentation when notes are off (D24).
 fn withdraw_no_reply(router: &mut ToolRouter<AskServer>) {
-    let Some(route) = router.map.get_mut("ask") else {
-        return;
-    };
-    if let Some(description) = route.attr.description.as_deref() {
-        if let Some(rest) = description.strip_suffix(ASK_NO_REPLY_SENTENCE) {
+    for (tool, property, sentence) in [
+        ("ask", "no_reply", ASK_NO_REPLY_SENTENCE),
+        ("show_last", "note_id", SHOW_LAST_NOTE_ID_SENTENCE),
+    ] {
+        let Some(route) = router.map.get_mut(tool) else {
+            continue;
+        };
+        if let Some(rest) = route
+            .attr
+            .description
+            .as_deref()
+            .and_then(|text| text.strip_suffix(sentence))
+        {
             route.attr.description = Some(rest.to_string().into());
         }
+        let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(property);
+            if tool == "ask" {
+                rewrite_property_description(properties, "message", MESSAGE_NO_REPLY_CLAUSE, ".");
+                rewrite_property_description(
+                    properties,
+                    "whats_next",
+                    WHATS_NEXT_NO_REPLY_WORDS,
+                    "",
+                );
+            }
+        }
     }
-    let mut schema = (*route.attr.input_schema).clone();
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.remove("no_reply");
-        rewrite_property_description(properties, "message", MESSAGE_NO_REPLY_CLAUSE, ".");
-        rewrite_property_description(properties, "whats_next", WHATS_NEXT_NO_REPLY_WORDS, "");
-    }
-    route.attr.input_schema = std::sync::Arc::new(schema);
 }
 
 /// Replaces `from` with `to` in the description of one schema property, if it has that text.
@@ -958,7 +975,7 @@ instead of `questions` for the end-of-task handoff (see that field). Set `no_rep
         name = "show_last",
         description = "Recover recent AskHuman exchanges and the latest User Prompt for this session. \
 Call after context summarization/compaction or when prior details are uncertain. Optional `count` \
-(1–10, default 1) sets the number of exchanges. Set `full` to true for untruncated inline text.",
+(1–10, default 1) sets the number of exchanges. Set `full` to true for untruncated inline text. Pass `note_id` to recover a note by ID.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -973,17 +990,16 @@ Call after context summarization/compaction or when prior details are uncertain.
         if let Some(blocked) = codex_thread_guard(&context.meta, "show_last") {
             return Ok(blocked);
         }
-        let count = match params.count {
-            None => 1usize,
-            Some(n) => match crate::show_last::validate_count(n as usize) {
-                Ok(n) => n,
-                Err(error) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        error.to_string(),
-                    )]));
-                }
-            },
+        let note_id = match show_last_note_id(&params, self.notes) {
+            Ok(id) => id,
+            Err(error) => return Ok(CallToolResult::error(vec![ContentBlock::text(error)])),
         };
+        let count = params.count.unwrap_or(1) as usize;
+        if let Err(error) = crate::show_last::validate_count(count) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                error.to_string(),
+            )]));
+        }
         let public_arguments = show_last_arguments_value(&params);
         let binding = self
             .resolve_binding(
@@ -1001,13 +1017,18 @@ Call after context summarization/compaction or when prior details are uncertain.
             session_id: b.session_id.clone(),
         });
         let scope = show_last_scope(binding, &self.mcp_instance_id, &self.project);
-        match crate::show_last::recover(
-            &scope,
-            count,
-            crate::show_last::Surface::Mcp,
-            transcript.as_ref(),
-            params.full.unwrap_or(false),
-        ) {
+        let full = params.full.unwrap_or(false);
+        let result = match note_id {
+            Some(id) => crate::show_last::recover_note(&scope, &id, full),
+            None => crate::show_last::recover(
+                &scope,
+                count,
+                crate::show_last::Surface::Mcp,
+                transcript.as_ref(),
+                full,
+            ),
+        };
+        match result {
             Ok(output) => Ok(CallToolResult::success(vec![ContentBlock::text(output)])),
             Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 error.to_string(),
@@ -1345,6 +1366,21 @@ fn apply_session_title(
     report.lines().join("\n")
 }
 
+fn show_last_note_id(params: &ShowLastParams, notes: bool) -> Result<Option<String>, String> {
+    let Some(raw) = params.note_id.as_deref() else {
+        return Ok(None);
+    };
+    if !notes {
+        return Err("`note_id` requires Agent notes to be enabled".into());
+    }
+    if params.count.is_some() {
+        return Err("`note_id` cannot be combined with `count`".into());
+    }
+    crate::show_last::validate_note_id(raw)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 fn show_last_scope(
     binding: Option<crate::context_binding::AgentBinding>,
     mcp_instance_id: &str,
@@ -1472,6 +1508,9 @@ pub(crate) fn show_last_arguments_value(params: &ShowLastParams) -> Value {
     let mut map = serde_json::Map::new();
     if let Some(count) = params.count {
         map.insert("count".into(), Value::from(count));
+    }
+    if let Some(id) = &params.note_id {
+        map.insert("note_id".into(), Value::String(id.clone()));
     }
     if params.full == Some(true) {
         map.insert("full".into(), Value::Bool(true));
@@ -2954,6 +2993,29 @@ mod tests {
     }
 
     #[test]
+    fn show_last_note_id_is_exclusive_and_requires_notes() {
+        let args = json!({"note_id":"NOTE-8632F77C","full":true});
+        let mut params: ShowLastParams = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(show_last_arguments_value(&params), args);
+        assert_eq!(
+            show_last_note_id(&params, true).unwrap().as_deref(),
+            Some("note-8632f77c")
+        );
+        assert_eq!(
+            show_last_note_id(&params, false).unwrap_err(),
+            "`note_id` requires Agent notes to be enabled"
+        );
+        params.count = Some(1);
+        assert_eq!(
+            show_last_note_id(&params, true).unwrap_err(),
+            "`note_id` cannot be combined with `count`"
+        );
+        params.count = None;
+        params.note_id = Some("invalid".into());
+        assert!(show_last_note_id(&params, true).is_err());
+    }
+
+    #[test]
     fn show_last_arguments_include_full_only_when_true() {
         for (input, expected) in [
             (json!({}), json!({})),
@@ -3659,10 +3721,28 @@ becomes the single question. With `whats_next` it is your completion report."
         assert!(!off_schema.to_string().contains("no_reply"), "{off_schema}");
         assert!(!off_schema.to_string().contains("async"), "{off_schema}");
 
+        let on_last = on.tool_router.get("show_last").unwrap();
+        let off_last = off.tool_router.get("show_last").unwrap();
+        assert_eq!(
+            off_last.description.as_deref().unwrap(),
+            on_last
+                .description
+                .as_deref()
+                .unwrap()
+                .strip_suffix(SHOW_LAST_NOTE_ID_SENTENCE)
+                .unwrap()
+        );
+        let mut expected = Value::Object((*on_last.input_schema).clone());
+        assert!(expected["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("note_id")
+            .is_some());
+        assert_eq!(Value::Object((*off_last.input_schema).clone()), expected);
+
         // The other tools are untouched, including the hidden catalog of a delegated run.
         for name in [
             "whats_next",
-            "show_last",
             "todo",
             "todo_add",
             "todo_list",

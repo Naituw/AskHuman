@@ -47,12 +47,19 @@ fn show_last_description(lang: Lang) -> &'static str {
     }
 }
 
-pub(super) fn show_last_usage(lang: Lang) -> String {
-    format!(
-        "{} {SHOW_LAST}\n{}",
-        program_name(),
-        show_last_description(lang)
-    )
+pub(super) fn show_last_usage(lang: Lang, notes: bool) -> String {
+    let prog = program_name();
+    let mut usage = format!("{prog} {SHOW_LAST}\n{}", show_last_description(lang));
+    if notes {
+        let description = match lang {
+            Lang::En => "Look up a non-blocking note and its reply by ID.",
+            Lang::Zh => "按 ID 查看非阻塞留言及其回复。",
+        };
+        usage.push_str(&format!(
+            "\n{prog} --show-last --note <note_id> [--full]\n{description}"
+        ));
+    }
+    usage
 }
 
 /// How the `--no-reply` line of `--help` starts, in both languages: with notes off the line is left out.
@@ -396,6 +403,7 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
                 out.push(
                     "  earlier question. Returns immediately; no reply is expected.".to_string(),
                 );
+                out.push(format!("  Each note returns a note_id. Look it up later with {prog} --show-last --note <note_id> [--full]."));
                 out.push(String::new());
             }
             out.push("Away mode:".to_string());
@@ -504,6 +512,7 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
                     "  在继续工作的同时告诉用户一件事：发现、阶段性结果、对先前问题的回答。立即返回，不期待回复。"
                         .to_string(),
                 );
+                out.push(format!("  每条留言都会返回 note_id。稍后可用 {prog} --show-last --note <note_id> [--full] 查看。"));
                 out.push(String::new());
             }
             out.push("离开模式:".to_string());
@@ -827,7 +836,15 @@ mod tests {
             let help = help_text(lang, true, false);
             let agent = agent_help_text(lang, true, false);
             assert!(help.contains("--show-last [N] [--full]"));
-            assert!(show_last_usage(lang).contains("--show-last [N] [--full]"));
+            assert_eq!(
+                show_last_usage(lang, false),
+                format!(
+                    "{} {SHOW_LAST}\n{}",
+                    program_name(),
+                    show_last_description(lang)
+                )
+            );
+            assert!(show_last_usage(lang, true).contains("--show-last --note <note_id> [--full]"));
             assert!(help.contains("-m, --message <text>"));
             assert!(agent.contains("-m, --message <text>"));
             assert!(help.contains("show_last"));

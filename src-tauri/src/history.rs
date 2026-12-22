@@ -192,6 +192,9 @@ pub struct HistoryEntry {
     /// A non-blocking note that the user has handled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Canonical short note ID (`note-<8hex>`) assigned to this note for Agent lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The note was an Agent's away report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub away_report: bool,
@@ -578,6 +581,23 @@ fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
         .collect()
 }
 
+fn find_note_at(
+    path: &Path,
+    note_id: &str,
+    predicate: impl Fn(&HistoryEntry) -> bool,
+) -> Option<HistoryEntry> {
+    snapshot_for_window(path)
+        .entries
+        .iter()
+        .find(|entry| {
+            is_own(entry)
+                && entry.r#async
+                && entry.note_id.as_deref() == Some(note_id)
+                && predicate(entry)
+        })
+        .cloned()
+}
+
 fn recent_sends_at(
     path: &Path,
     n: usize,
@@ -592,6 +612,26 @@ fn recent_sends_at(
     RecentSends { entries, total }
 }
 
+pub fn find_note_for_session(
+    agent_kind: &str,
+    session_id: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_for_session_at(&paths::history_file(), agent_kind, session_id, note_id)
+}
+
+pub(crate) fn find_note_for_session_at(
+    path: &Path,
+    agent_kind: &str,
+    session_id: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| {
+        entry.agent_kind.as_deref() == Some(agent_kind)
+            && entry.agent_session_id.as_deref() == Some(session_id)
+    })
+}
+
 fn recent_sends_for_session_at(
     path: &Path,
     agent_kind: &str,
@@ -601,6 +641,27 @@ fn recent_sends_for_session_at(
     recent_sends_at(path, n, |entry| {
         entry.agent_kind.as_deref() == Some(agent_kind)
             && entry.agent_session_id.as_deref() == Some(session_id)
+    })
+}
+
+pub fn find_note_for_mcp_instance(
+    mcp_instance_id: &str,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_for_mcp_instance_at(&paths::history_file(), mcp_instance_id, project, note_id)
+}
+
+pub(crate) fn find_note_for_mcp_instance_at(
+    path: &Path,
+    mcp_instance_id: &str,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| {
+        entry.agent_session_id.is_none()
+            && entry.mcp_instance_id.as_deref() == Some(mcp_instance_id)
+            && entry.project == project
     })
 }
 
@@ -667,6 +728,18 @@ fn sends_before_at(
         entries: matching.into_iter().take(limit).cloned().collect(),
         more,
     }
+}
+
+pub fn find_note_for_project(project: &str, note_id: &str) -> Option<HistoryEntry> {
+    find_note_for_project_at(&paths::history_file(), project, note_id)
+}
+
+pub(crate) fn find_note_for_project_at(
+    path: &Path,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| entry.project == project)
 }
 
 fn recent_sends_for_project_at(path: &Path, project: &str, n: usize) -> RecentSends {
@@ -1057,6 +1130,7 @@ mod tests {
             attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
+            note_id: None,
             away_report: false,
             note_reply: None,
             remote: None,
@@ -1113,6 +1187,81 @@ mod tests {
         assert_eq!(marked["awayReport"], true);
         let read: HistoryEntry = serde_json::from_value(marked).unwrap();
         assert!(read.away_report);
+    }
+
+    #[test]
+    fn note_ids_round_trip_and_only_local_async_notes_match_the_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let id = "note-8632f77c";
+        let mut note = entry("local", "/p", 1);
+        assert!(serde_json::to_value(&note).unwrap().get("noteId").is_none());
+        note.r#async = true;
+        note.note_id = Some(id.into());
+        note.agent_kind = Some("codex".into());
+        note.agent_session_id = Some("s".into());
+        note.mcp_instance_id = Some("m".into());
+        let json = serde_json::to_value(&note).unwrap();
+        assert_eq!(json["noteId"], id);
+        let back: HistoryEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(back.note_id.as_deref(), Some(id));
+        record_at(&path, note.clone(), 10);
+        record_at(
+            &path,
+            HistoryEntry {
+                id: "sync".into(),
+                timestamp_ms: 2,
+                r#async: false,
+                ..note.clone()
+            },
+            10,
+        );
+        record_at(
+            &path,
+            HistoryEntry {
+                id: "remote".into(),
+                timestamp_ms: 3,
+                remote: Some(RemoteRecord {
+                    host_id: "other".into(),
+                    host_name: "Other".into(),
+                    host_icon: None,
+                    outcome: RemoteOutcome::Answered,
+                    by: None,
+                }),
+                ..note
+            },
+            10,
+        );
+        assert_eq!(
+            find_note_for_session_at(&path, "codex", "s", id)
+                .unwrap()
+                .id,
+            "local"
+        );
+        // Unbound MCP-instance lookups must never cross into a session-bound note.
+        assert!(find_note_for_mcp_instance_at(&path, "m", "/p", id).is_none());
+        let unbound_id = "note-11223344";
+        let mut unbound = entry("unbound", "/p", 4);
+        unbound.r#async = true;
+        unbound.note_id = Some(unbound_id.into());
+        unbound.mcp_instance_id = Some("m".into());
+        record_at(&path, unbound, 10);
+        assert_eq!(
+            find_note_for_mcp_instance_at(&path, "m", "/p", unbound_id)
+                .unwrap()
+                .id,
+            "unbound"
+        );
+        assert_eq!(
+            find_note_for_project_at(&path, "/p", id).unwrap().id,
+            "local"
+        );
+        assert!(find_note_for_session_at(&path, "cursor", "s", id).is_none());
+        assert!(find_note_for_session_at(&path, "codex", "other", id).is_none());
+        assert!(find_note_for_mcp_instance_at(&path, "other", "/p", unbound_id).is_none());
+        assert!(find_note_for_mcp_instance_at(&path, "m", "/other", unbound_id).is_none());
+        assert!(find_note_for_project_at(&path, "/other", id).is_none());
+        assert!(find_note_for_project_at(&path, "/p", "note-00000000").is_none());
     }
 
     #[test]

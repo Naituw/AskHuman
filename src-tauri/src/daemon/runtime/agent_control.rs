@@ -2240,16 +2240,16 @@ mod tests {
                 is_image: true,
             }],
         );
-        request.reply_context = Some(crate::agents::interject::InterjectReply::new(
-            None,
-            "original note",
+        request.reply_context = Some(crate::agents::interject::InterjectReply::for_note_id(
+            "note-01020304".into(),
             vec![],
         ));
         request.allow_wake = false;
         let outcome = deliver(&state, &request, &chat).await;
         assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
         let text = &chat.calls.lock().unwrap()[0].1;
-        assert!(text.contains("original note") && text.contains("see proof"));
+        assert!(text.starts_with("<note_reply note_id=\"note-01020304\">\nsee proof\n\n"));
+        assert!(text.ends_with("</note_reply>"));
         assert_eq!(text.matches("/tmp/proof.png").count(), 1);
         assert!(!text.contains("[USER INTERJECTION]"));
         request.sender = Sender::Agent {
@@ -2259,6 +2259,7 @@ mod tests {
         };
         let text = request.visible_text_with_files(&[]);
         assert!(text.starts_with("[Message from Agent codex:source]"));
+        assert!(text.ends_with("<note_reply note_id=\"note-01020304\">\nsee proof\n</note_reply>"));
         assert!(!text.contains("/tmp/proof.png"));
         let command = pi_command(&request, text, PiSendMode::Steer);
         let pi_host::Command::Send {

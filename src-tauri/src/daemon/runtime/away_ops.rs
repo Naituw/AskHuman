@@ -246,6 +246,7 @@ fn auto_reply_history_entry(
         attachment_annotations: Vec::new(),
         draft: None,
         r#async: task.r#async,
+        note_id: task.note_id.clone(),
         away_report: false,
         note_reply: None,
         remote: None,

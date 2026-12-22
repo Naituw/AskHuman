@@ -14,16 +14,37 @@ use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct InterjectReply {
-    /// The note's request ID, independent of its displayed quote.
+    /// Canonical short note ID (`note-<8hex>`) for new notes; legacy on-disk files may carry an
+    /// older card UUID alongside a non-empty `in_reply_to` excerpt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
+    /// Legacy 200-char note excerpt used only for pre-upgrade notes without a canonical `note_id`.
+    /// Serialized as `""` (not omitted) so rollback to a previous binary still parses `interject.json`.
+    #[serde(default)]
     pub in_reply_to: String,
     pub annotations: Vec<UserAnnotation>,
 }
 
 impl InterjectReply {
-    /// Normalize note reply context once, before either delivery path uses it.
-    pub(crate) fn new(
+    pub(crate) fn for_note_id(note_id: String, annotations: Vec<UserAnnotation>) -> Self {
+        Self {
+            note_id: Some(note_id),
+            in_reply_to: String::new(),
+            annotations: annotations::sanitize(annotations, true),
+        }
+    }
+
+    pub(crate) fn canonical_note_id(&self) -> Option<&str> {
+        self.note_id.as_deref().filter(|id| {
+            self.in_reply_to.is_empty() && crate::models::normalize_note_id(id).is_some()
+        })
+    }
+
+    pub(crate) fn legacy_in_reply_to(&self) -> Option<&str> {
+        (!self.in_reply_to.is_empty()).then_some(self.in_reply_to.as_str())
+    }
+
+    pub(crate) fn legacy_quote(
         note_id: Option<String>,
         note: &str,
         annotations: Vec<UserAnnotation>,
@@ -66,7 +87,16 @@ impl InterjectEntry {
     fn interjection(&self) -> Interjection {
         Interjection {
             non_human: !matches!(self.sender, Sender::Human { .. }),
-            in_reply_to: self.reply.as_ref().map(|reply| reply.in_reply_to.clone()),
+            note_id: self
+                .reply
+                .as_ref()
+                .and_then(InterjectReply::canonical_note_id)
+                .map(str::to_owned),
+            in_reply_to: self
+                .reply
+                .as_ref()
+                .and_then(InterjectReply::legacy_in_reply_to)
+                .map(str::to_owned),
             message: self.text.clone(),
             annotations: self
                 .reply
@@ -791,9 +821,8 @@ mod tests {
             "reply",
             vec![],
         );
-        request.reply_context = Some(InterjectReply::new(
-            Some("note".into()),
-            "Original",
+        request.reply_context = Some(InterjectReply::for_note_id(
+            "note-01020304".into(),
             Vec::new(),
         ));
         assert!(store.enqueue(&request).is_err());
@@ -893,7 +922,7 @@ mod tests {
             &store,
             "reply",
             vec![reply_file.clone()],
-            InterjectReply::new(None, "note", Vec::new()),
+            InterjectReply::for_note_id("note-01020304".into(), Vec::new()),
         );
         assert_eq!(store.full_text("s"), "first");
         assert_eq!(store.attachments("s"), vec![ordinary]);
@@ -996,7 +1025,39 @@ mod tests {
     }
 
     #[test]
-    fn annotation_only_reply_survives_persistence_with_its_identity() {
+    fn canonical_reply_persists_only_the_reference_and_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interject.json");
+        let store = InterjectStore::load_from(&path);
+        with_reply(
+            &store,
+            "continue",
+            vec![],
+            InterjectReply::for_note_id("note-01020304".into(), vec![]),
+        );
+        store.persist_to(&path).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            stored["replies"]["s"][0],
+            serde_json::json!({"note_id":"note-01020304","in_reply_to":"","annotations":[]})
+        );
+        let snapshot = InterjectStore::load_from(&path).snapshot("s");
+        assert_eq!(snapshot[0].1.note_id.as_deref(), Some("note-01020304"));
+        assert_eq!(snapshot[0].1.in_reply_to, None);
+
+        // Files-only legacy replies carry an empty excerpt and a card UUID — never a canonical note ID.
+        let legacy_files_only = InterjectReply::legacy_quote(
+            Some("00000000-0000-4000-8000-000000000001".into()),
+            "",
+            vec![],
+        );
+        assert_eq!(legacy_files_only.canonical_note_id(), None);
+        assert_eq!(legacy_files_only.legacy_in_reply_to(), None);
+    }
+
+    #[test]
+    fn legacy_card_uuid_is_not_a_note_id_after_reload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("interject.json");
         let store = InterjectStore::load_from(&path);
@@ -1005,8 +1066,8 @@ mod tests {
             &store,
             "",
             vec![],
-            InterjectReply::new(
-                Some("note-id".into()),
+            InterjectReply::legacy_quote(
+                Some("00000000-0000-4000-8000-000000000001".into()),
                 &quote,
                 vec![UserAnnotation {
                     quote: " one\n  line ".into(),
@@ -1018,6 +1079,7 @@ mod tests {
         let snapshot = store.snapshot("s");
         assert_eq!(snapshot, InterjectStore::load_from(&path).snapshot("s"));
         let (_, reply) = &snapshot[0];
+        assert_eq!(reply.note_id, None);
         assert_eq!(
             reply.in_reply_to.as_deref(),
             Some(format!("a {}…", "界".repeat(195)).as_str())

@@ -110,6 +110,7 @@ pub(crate) fn entry(
         attachment_annotations: Vec::new(),
         draft: None,
         r#async: ask.r#async,
+        note_id: ask.note_id,
         away_report: ask.away_report,
         note_reply: None,
         remote: Some(RemoteRecord {

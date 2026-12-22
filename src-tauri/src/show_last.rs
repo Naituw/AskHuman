@@ -3,7 +3,9 @@
 
 use crate::agents::transcript_full::LastUserPrompt;
 use crate::agents::AgentKind;
-use crate::history::{HistoryAnswer, HistoryEntry, RecentSends};
+use crate::daemon::recovery::{OwnedCall, Request, Task};
+use crate::history::{HistoryAnswer, HistoryEntry, NoteDelivery, NoteReply, RecentSends};
+use crate::models::MessagePrompt;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -64,6 +66,8 @@ pub struct TranscriptHint {
 pub enum Error {
     HistoryDisabled,
     InvalidCount,
+    InvalidNoteId(String),
+    NoteNotFound(String),
     Io(std::io::Error),
 }
 
@@ -71,6 +75,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::HistoryDisabled => write!(f, "AskHuman history is disabled"),
+            Error::InvalidNoteId(id) => {
+                write!(f, "invalid note id \"{id}\" (expected format: note-<8hex>)")
+            }
+            Error::NoteNotFound(id) => write!(f, "note \"{id}\" was not found for this session"),
             Error::InvalidCount => {
                 write!(f, "count must be an integer between 1 and {MAX_COUNT}")
             }
@@ -105,6 +113,245 @@ pub fn validate_count(n: usize) -> Result<usize, Error> {
     } else {
         Err(Error::InvalidCount)
     }
+}
+
+pub fn validate_note_id(raw: &str) -> Result<String, Error> {
+    crate::models::normalize_note_id(raw)
+        .ok_or_else(|| Error::InvalidNoteId(raw.trim().to_string()))
+}
+
+struct Note {
+    message: MessagePrompt,
+    sent_ms: i64,
+    away_report: bool,
+    decided: bool,
+    reply: Option<NoteReply>,
+}
+
+struct NoteInput<'a> {
+    scope: &'a Scope,
+    full: bool,
+    history_limit: u32,
+    recovery_db_path: &'a Path,
+    storage_dir: &'a Path,
+    now_ms: i64,
+}
+
+pub fn recover_note(scope: &Scope, raw_note_id: &str, full: bool) -> Result<String, Error> {
+    recover_note_with(
+        NoteInput {
+            scope,
+            full,
+            history_limit: crate::config::AppConfig::load_without_secrets()
+                .general
+                .history_limit,
+            recovery_db_path: &crate::paths::config_dir().join("state/requests.sqlite3"),
+            storage_dir: &crate::paths::show_last_dir(),
+            now_ms: crate::history::now_ms(),
+        },
+        raw_note_id,
+        |scope, id| match scope {
+            Scope::AgentSession {
+                agent_kind,
+                session_id,
+            } => crate::history::find_note_for_session(agent_kind, session_id, id),
+            Scope::McpInstance {
+                mcp_instance_id,
+                project,
+            } => crate::history::find_note_for_mcp_instance(mcp_instance_id, project, id),
+            Scope::Project(project) => crate::history::find_note_for_project(project, id),
+        },
+    )
+}
+
+fn recover_note_with(
+    input: NoteInput<'_>,
+    raw_note_id: &str,
+    lookup: impl FnOnce(&Scope, &str) -> Option<HistoryEntry>,
+) -> Result<String, Error> {
+    let id = validate_note_id(raw_note_id)?;
+    let history = if input.history_limit > 0 {
+        lookup(input.scope, &id).map(|entry| Note {
+            message: entry.message,
+            sent_ms: entry.asked_at_ms.unwrap_or(entry.timestamp_ms),
+            away_report: entry.away_report,
+            decided: true,
+            reply: entry.note_reply,
+        })
+    } else {
+        None
+    };
+    let Some(note) = history.or_else(|| recovery_note(input.recovery_db_path, input.scope, &id))
+    else {
+        return Err(if input.history_limit == 0 {
+            Error::HistoryDisabled
+        } else {
+            Error::NoteNotFound(id)
+        });
+    };
+    render_note(&input, &id, note).map_err(Error::Io)
+}
+
+fn matching_note(task: Task, scope: &Scope, id: &str, sent_ms: i64) -> Option<Note> {
+    let Task::Ask(task) = task else { return None };
+    if !task.r#async || task.note_id.as_deref() != Some(id) {
+        return None;
+    }
+    let matches = match scope {
+        Scope::AgentSession {
+            agent_kind,
+            session_id,
+        } => {
+            task.agent_kind.as_deref() == Some(agent_kind.as_str())
+                && task.agent_session_id.as_deref() == Some(session_id.as_str())
+        }
+        Scope::McpInstance {
+            mcp_instance_id,
+            project,
+        } => {
+            task.agent_session_id.is_none()
+                && task.mcp_instance_id.as_deref() == Some(mcp_instance_id.as_str())
+                && task.project == *project
+        }
+        Scope::Project(project) => task.project == *project,
+    };
+    matches.then(|| Note {
+        sent_ms,
+        away_report: task
+            .native_request_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("cursor-away-report/")),
+        message: task.message,
+        decided: false,
+        reply: None,
+    })
+}
+
+fn recovery_note(path: &Path, scope: &Scope, id: &str) -> Option<Note> {
+    use rusqlite::{Connection, OpenFlags};
+    if !path.exists() {
+        return None;
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(250))
+        .ok()?;
+    // A decision can already be durable while the owned record still looks pending.
+    let mut cancelled_request_ids = std::collections::HashSet::new();
+    let mut requests = db
+        .prepare("SELECT payload, decision FROM requests ORDER BY created_at_ms DESC")
+        .ok()?;
+    let mut rows = requests.query([]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let Ok(request) = serde_json::from_str::<Request>(&row.get::<_, String>(0).ok()?) else {
+            continue;
+        };
+        if let Some(mut note) = matching_note(request.task, scope, id, request.created_at_ms as i64)
+        {
+            if let Some(decision) = row.get::<_, Option<String>>(1).ok()? {
+                let value = serde_json::from_str::<serde_json::Value>(&decision).ok()?;
+                if value.pointer("/answer/action").and_then(|v| v.as_str()) == Some("cancel") {
+                    cancelled_request_ids.insert(request.id);
+                    continue;
+                }
+                note.decided = true;
+                note.reply = value
+                    .get("note_reply")
+                    .and_then(|reply| serde_json::from_value(reply.clone()).ok());
+            }
+            return Some(note);
+        }
+    }
+    let mut owned = db
+        .prepare(
+            "SELECT payload FROM metadata
+         WHERE key LIKE 'owned/note/%' OR key LIKE 'owned/cursor-away-report/%'",
+        )
+        .ok()?;
+    let mut rows = owned.query([]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let Ok(record) = serde_json::from_str::<OwnedCall>(&row.get::<_, String>(0).ok()?) else {
+            continue;
+        };
+        if !matches!(
+            record.effect,
+            crate::daemon::recovery::OwnedEffect::Waiting
+                | crate::daemon::recovery::OwnedEffect::Submitting
+        ) || cancelled_request_ids.contains(&record.call.id)
+        {
+            continue;
+        }
+        if let Some(note) = record
+            .task
+            .and_then(|task| matching_note(task, scope, id, record.touched_ms))
+        {
+            return Some(note);
+        }
+    }
+    None
+}
+
+fn render_note(input: &NoteInput<'_>, id: &str, note: Note) -> std::io::Result<String> {
+    let delivery = note.reply.as_ref().map(|reply| match reply.delivery {
+        NoteDelivery::Interject => "interject",
+        NoteDelivery::Wake => "wake",
+    });
+    let status = match delivery {
+        Some(route) => format!("replied ({route})"),
+        None if note.decided => "acknowledged".into(),
+        None => "pending".into(),
+    };
+    let sent = format_answered_at(note.sent_ms, input.now_ms);
+    let mut out = format!("note_id: {id}\nsent at: {sent}\nstatus: {status}");
+    if note.away_report {
+        out.push_str("\naway_report: true");
+    }
+    let storage_key = input.scope.storage_key();
+    let file_id = format!("note-{id}");
+    let files = note
+        .message
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect::<Vec<_>>();
+    out.push_str("\n\n");
+    out.push_str(&render_says_block(
+        "assistant (you) says",
+        &note.message.text,
+        &files,
+        &storage_key,
+        &file_id,
+        input.storage_dir,
+        input.full,
+    )?);
+    if let (Some(reply), Some(route)) = (note.reply, delivery) {
+        let annotations = crate::annotations::render_show_last_combined(&reply.annotations, &[]);
+        let body = [reply.text.as_str(), &annotations]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let files = reply
+            .attachments
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>();
+        out.push_str("\n\n");
+        out.push_str(&render_says_block(
+            &format!("user replied ({route})"),
+            &body,
+            &files,
+            &storage_key,
+            &file_id,
+            input.storage_dir,
+            true,
+        )?);
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 /// Query and format recovered exchanges for `scope`.
@@ -703,6 +950,7 @@ mod tests {
             attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
+            note_id: None,
             away_report: false,
             note_reply: None,
             remote: None,
@@ -732,6 +980,288 @@ mod tests {
             now_ms,
         })
         .unwrap()
+    }
+
+    const NOTE_ID: &str = "note-8632f77c";
+
+    fn note_input<'a>(dir: &'a Path, db: &'a Path, scope: &'a Scope) -> NoteInput<'a> {
+        NoteInput {
+            scope,
+            full: false,
+            history_limit: 10,
+            recovery_db_path: db,
+            storage_dir: dir,
+            now_ms: 10_000,
+        }
+    }
+
+    fn note_entry(text: &str) -> HistoryEntry {
+        HistoryEntry {
+            r#async: true,
+            note_id: Some(NOTE_ID.into()),
+            asked_at_ms: Some(1000),
+            ..sample(text, 5000)
+        }
+    }
+
+    fn reply(delivery: NoteDelivery) -> NoteReply {
+        NoteReply {
+            delivery,
+            text: "Next step\nplease".into(),
+            annotations: vec![crate::annotations::UserAnnotation {
+                quote: "Progress".into(),
+                note: "Details?".into(),
+            }],
+            attachments: vec![FileAttachment {
+                path: "/tmp/details.txt".into(),
+                name: "details.txt".into(),
+                is_image: false,
+                size: 10,
+            }],
+        }
+    }
+
+    #[test]
+    fn note_history_renders_acknowledgements_and_both_reply_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("requests.sqlite3");
+        let scope = Scope::Project("/p".into());
+        let lookup = |entry: HistoryEntry| {
+            recover_note_with(
+                note_input(dir.path(), &db, &scope),
+                " NOTE-8632F77C ",
+                |_, id| {
+                    assert_eq!(id, NOTE_ID);
+                    Some(entry)
+                },
+            )
+            .unwrap()
+        };
+        let mut entry = note_entry("Progress");
+        let sent = format_answered_at(1000, 10000);
+        assert_eq!(
+            lookup(entry.clone()),
+            format!("note_id: {NOTE_ID}\nsent at: {sent}\nstatus: acknowledged\n\nassistant (you) says:\n  Progress\n")
+        );
+        entry.note_reply = Some(reply(NoteDelivery::Interject));
+        let out = lookup(entry.clone());
+        assert!(out.contains("status: replied (interject)\n\n"));
+        assert!(
+            out.contains("user replied (interject):\n  Next step\n  please\n  user_annotations:")
+        );
+        assert!(out.contains("Details?"));
+        assert!(out.ends_with("  files:\n    - /tmp/details.txt\n"));
+        entry.away_report = true;
+        entry.note_reply = Some(reply(NoteDelivery::Wake));
+        let out = lookup(entry);
+        assert!(out.contains("status: replied (wake)\naway_report: true\n\n"));
+        assert!(out.contains("user replied (wake):"));
+    }
+
+    #[test]
+    fn note_preview_spills_only_without_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("requests.sqlite3");
+        let scope = Scope::Project("/p".into());
+        let text = "字".repeat(MESSAGE_STDOUT_PREVIEW_CHARS + 1);
+        let lookup = |full| {
+            recover_note_with(
+                NoteInput {
+                    full,
+                    ..note_input(dir.path(), &db, &scope)
+                },
+                NOTE_ID,
+                |_, _| Some(note_entry(&text)),
+            )
+            .unwrap()
+        };
+        assert!(lookup(true).contains(&text));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let preview = lookup(false);
+        assert!(preview.contains(MESSAGE_PREVIEW_OMISSION));
+        let path = preview
+            .lines()
+            .find_map(|line| line.strip_prefix("  full message: "))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+
+    #[test]
+    fn note_lookup_rejects_invalid_ids_remote_history_and_missing_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("requests.sqlite3");
+        let scope = Scope::Project("/p".into());
+        let input = || note_input(dir.path(), &db, &scope);
+        let error = recover_note_with(input(), " bad ", |_, _| panic!()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"invalid note id "bad" (expected format: note-<8hex>)"#
+        );
+        let mut entry = note_entry("Remote");
+        entry.remote = Some(crate::history::RemoteRecord {
+            host_id: "other".into(),
+            host_name: "Other".into(),
+            host_icon: None,
+            outcome: crate::history::RemoteOutcome::Answered,
+            by: None,
+        });
+        let path = dir.path().join("history.jsonl");
+        std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        let error = recover_note_with(input(), NOTE_ID, |_, id| {
+            crate::history::find_note_for_project_at(&path, "/p", id)
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"note "note-8632f77c" was not found for this session"#
+        );
+        assert!(matches!(
+            recover_note_with(
+                NoteInput {
+                    history_limit: 0,
+                    ..input()
+                },
+                NOTE_ID,
+                |_, _| panic!()
+            ),
+            Err(Error::HistoryDisabled)
+        ));
+        assert!(!db.exists());
+    }
+
+    #[test]
+    fn recovery_reads_pending_then_decided_notes_before_history_flush() {
+        use crate::daemon::recovery::Store;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("requests.sqlite3");
+        let store = Store::open(&db).unwrap();
+        let task = serde_json::from_value(json!({
+            "message": { "text": "Progress" }, "questions": [], "source": "Codex",
+            "lang": "en", "isMarkdown": true, "agentKind": "codex", "agentSessionId": "s",
+            "project": "/p", "mcpInstanceId": "m", "async": true, "noteId": NOTE_ID,
+            "nativeRequestId": "note/one"
+        }))
+        .unwrap();
+        let task = Task::Ask(Box::new(task));
+        let owned = store.owned("note/one", &task, None).unwrap();
+        let session = |id: &str| Scope::AgentSession {
+            agent_kind: "codex".into(),
+            session_id: id.into(),
+        };
+        let mcp = |id: &str, project: &str| Scope::McpInstance {
+            mcp_instance_id: id.into(),
+            project: project.into(),
+        };
+        let lookup = |scope: &Scope, history_limit| {
+            recover_note_with(
+                NoteInput {
+                    history_limit,
+                    ..note_input(dir.path(), &db, scope)
+                },
+                NOTE_ID,
+                |_, _| {
+                    assert_ne!(history_limit, 0);
+                    None
+                },
+            )
+        };
+        let check_scopes = || {
+            for scope in [
+                session("other"),
+                Scope::Project("/other".into()),
+                mcp("m", "/p"),
+                mcp("other", "/p"),
+                mcp("m", "/other"),
+            ] {
+                assert!(matches!(lookup(&scope, 10), Err(Error::NoteNotFound(_))));
+            }
+        };
+        check_scopes();
+        for scope in [session("s"), Scope::Project("/p".into())] {
+            let pending = lookup(&scope, 0).unwrap();
+            assert!(pending.contains("status: pending"));
+            assert!(pending.ends_with("  Progress\n"));
+        }
+        // An unbound MCP note is visible to its MCP instance scope.
+        let unbound_id = "note-11223344";
+        let unbound_task = Task::Ask(Box::new(
+            serde_json::from_value(json!({
+                "message": { "text": "Unbound note" }, "questions": [], "source": "MCP",
+                "lang": "en", "isMarkdown": true, "project": "/p", "mcpInstanceId": "m",
+                "async": true, "noteId": unbound_id, "nativeRequestId": "note/two"
+            }))
+            .unwrap(),
+        ));
+        store.owned("note/two", &unbound_task, None).unwrap();
+        let unbound = recover_note_with(
+            NoteInput {
+                history_limit: 0,
+                ..note_input(dir.path(), &db, &mcp("m", "/p"))
+            },
+            unbound_id,
+            |_, _| panic!(),
+        )
+        .unwrap();
+        assert!(unbound.contains("Unbound note"));
+
+        // A cancelled delivery must not reappear as pending while owned metadata awaits cleanup.
+        let cancelled_id = "note-55667788";
+        let cancelled_task = Task::Ask(Box::new(
+            serde_json::from_value(json!({
+                "message": { "text": "Cancelled note" }, "questions": [], "source": "Codex",
+                "lang": "en", "isMarkdown": true, "agentKind": "codex", "agentSessionId": "s",
+                "project": "/p", "async": true, "noteId": cancelled_id, "nativeRequestId": "note/three"
+            }))
+            .unwrap(),
+        ));
+        let cancelled_owned = store.owned("note/three", &cancelled_task, None).unwrap();
+        let cancelled_req = Request {
+            id: cancelled_owned.call.id.clone(),
+            task: cancelled_task,
+            show: None,
+            created_at_ms: 1500,
+        };
+        store
+            .accept(&cancelled_req, &cancelled_owned.call, "hash-c")
+            .unwrap();
+        store
+            .decide(&cancelled_req.id, &json!({"answer":{"action":"cancel"}}))
+            .unwrap();
+        assert!(matches!(
+            recover_note_with(
+                NoteInput {
+                    history_limit: 10,
+                    ..note_input(dir.path(), &db, &session("s"))
+                },
+                cancelled_id,
+                |_, _| None
+            ),
+            Err(Error::NoteNotFound(_))
+        ));
+
+        let request = Request {
+            id: owned.call.id.clone(),
+            task,
+            show: None,
+            created_at_ms: 1000,
+        };
+        store.accept(&request, &owned.call, "hash").unwrap();
+        assert!(lookup(&session("s"), 10)
+            .unwrap()
+            .contains("status: pending"));
+        store
+            .decide(
+                &request.id,
+                &json!({"note_reply":reply(NoteDelivery::Interject)}),
+            )
+            .unwrap();
+        check_scopes();
+        for limit in [0, 10] {
+            let decided = lookup(&session("s"), limit).unwrap();
+            assert!(decided.contains("status: replied (interject)"));
+            assert!(decided.contains("Next step"));
+        }
     }
 
     #[test]

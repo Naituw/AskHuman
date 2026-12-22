@@ -2203,7 +2203,7 @@ fn make_notice(
     }
 }
 
-pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, id: &str) -> bool {
+pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, note_id: &str) -> bool {
     let _routing = state.collab_supervision.routing.lock().unwrap();
     let Some(sup) = task_supervisor(state, task) else {
         return false;
@@ -2214,7 +2214,7 @@ pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, id: &str)
         NoticeKind::ChildNote,
         &task.message.text,
     );
-    id.clone_into(&mut notice.id);
+    note_id.clone_into(&mut notice.id);
     state.collab_supervision.push_notice(&sup, notice);
     deliver_pointer(state, &sup);
     notify(state);
@@ -3940,9 +3940,14 @@ mod supervision_tests {
         let state = fixture(dir.path());
         let mut t = task("second", false);
         t.r#async = true;
-        assert!(super::super::notes::intercept(&state, &t, None)
+        let receipt = super::super::notes::intercept(&state, &t, None)
             .unwrap()
-            .is_some());
+            .unwrap();
+        let note_id = receipt.note_id.as_deref().unwrap();
+        assert_eq!(
+            note_id,
+            crate::models::note_id_from_submission(&receipt.request_id)
+        );
         turn_ended(&state, CHILD, "second", true);
         let (entry, _, _) = submit(&state, task("first", false));
         let gui = gui_read_supervisor_inbox(&state, PARENT, SID);
@@ -3958,6 +3963,7 @@ mod supervision_tests {
         );
         let view = inbox(&state, &caller(), None, false, false);
         assert_eq!(view["notices"][0]["kind"], "childNote");
+        assert_eq!(view["notices"][0]["id"], note_id);
         assert_eq!(view["notices"][1]["kind"], "failed");
         let view = inbox(&state, &caller(), None, false, false);
         assert_eq!(view["notices"], json!([]));

@@ -855,6 +855,7 @@ impl RequestRegistry {
         request.output_format = task.output_format;
         request.whats_next = task.whats_next;
         request.r#async = task.r#async;
+        request.note_id = task.r#async.then(|| task.note_id.clone()).flatten();
         // A Stop confirmation of a project lists the project's live todo queue like What's next does
         // (docs/specs/todo-list-actions.md D10); with no project there is no queue to list or add to.
         request.todo_queue =
@@ -878,6 +879,9 @@ impl RequestRegistry {
         request.quick_replies = quick_replies_for(&request, &config.general, lang);
         if let Some(original) = restored.as_ref().and_then(|show| show.interaction.ask()) {
             request = original.clone();
+        }
+        if task.r#async && request.note_id.is_none() {
+            request.note_id = task.note_id.clone();
         }
         // Read from the identity, not from what was stored, so a report presented before the mark existed gets it.
         // With the Agent-notes switch off a report is the legacy "Unread report" card, which is not a note.

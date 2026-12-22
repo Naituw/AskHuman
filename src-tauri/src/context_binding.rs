@@ -351,10 +351,12 @@ pub fn canonical_tool_arguments_sha256(tool_name: &str, arguments: &Value) -> Op
                     .ok()?;
             // Reject unknown public keys by requiring deserialize + only known fields.
             if let Some(object) = arguments.as_object() {
-                if object
-                    .keys()
-                    .any(|key| key != "count" && key != "full" && !key.starts_with("__askhuman_"))
-                {
+                if object.keys().any(|key| {
+                    key != "count"
+                        && key != "full"
+                        && key != "note_id"
+                        && !key.starts_with("__askhuman_")
+                }) {
                     return None;
                 }
             }
@@ -713,7 +715,12 @@ mod tests {
 
         let fingerprint = |input: Value| canonical_tool_arguments_sha256("show_last", &input);
         assert_eq!(fingerprint(json!({"full": false})), fingerprint(json!({})));
-        for input in [json!({"full": true}), json!({"count": 3, "full": true})] {
+        for input in [
+            json!({"full": true}),
+            json!({"count": 3, "full": true}),
+            json!({"note_id": "note-8632f77c"}),
+            json!({"note_id": "note-8632f77c", "full": true}),
+        ] {
             let expected = canonical_arguments_sha256(&input);
             assert_eq!(fingerprint(input), Some(expected));
         }

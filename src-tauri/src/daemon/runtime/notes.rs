@@ -26,17 +26,35 @@ fn is_submission(task: &TaskRequest) -> bool {
     task.r#async && task.native_request_id.is_none()
 }
 
+pub(super) struct NoteReceipt {
+    pub request_id: String,
+    pub note_id: Option<String>,
+}
+
 pub(super) fn saved_receipt(
     task: &TaskRequest,
     context: Option<&RequestContext>,
-) -> Result<Option<String>> {
+) -> Result<Option<NoteReceipt>> {
     let Some(context) = context.filter(|_| is_submission(task)) else {
         return Ok(None);
     };
-    let exists = context
+    let Some(record) = context
         .store
-        .owned_exists(&format!("{PREFIX}{}", context.id))?;
-    Ok(exists.then(|| context.id.clone()))
+        .owned_call(&format!("{PREFIX}{}", context.id))?
+    else {
+        return Ok(None);
+    };
+    // Preserve pre-upgrade pending cards (`card.note_id == None`) without inventing an ID the card
+    // never stored; completed records whose task payload was cleared derive the canonical ID.
+    let note_id = match record.task {
+        Some(Task::Ask(card)) => card.note_id,
+        Some(Task::Confirm(_)) => None,
+        None => Some(crate::models::note_id_from_submission(&context.id)),
+    };
+    Ok(Some(NoteReceipt {
+        request_id: context.id.clone(),
+        note_id,
+    }))
 }
 
 /// Keeps a note as an owned call before its caller is released and presents the card at once;
@@ -46,18 +64,22 @@ pub(super) fn intercept(
     state: &Arc<ServerState>,
     task: &TaskRequest,
     context: Option<&RequestContext>,
-) -> Result<Option<String>> {
+) -> Result<Option<NoteReceipt>> {
     if !is_submission(task) {
         return Ok(None);
     }
     let id = context
         .map(|context| context.id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if collab::child_note(state, task, &id) {
+    let note_id = crate::models::note_id_from_submission(&id);
+    if collab::child_note(state, task, &note_id) {
         if let Some(key) = ask_dedup::conversation_key(task) {
             state.replay.lock().unwrap().invalidate(&key);
         }
-        return Ok(Some(id));
+        return Ok(Some(NoteReceipt {
+            request_id: id,
+            note_id: Some(note_id),
+        }));
     }
     let runtime = state
         .recovery
@@ -65,6 +87,7 @@ pub(super) fn intercept(
         .context("recovery storage is unavailable")?;
     let key = format!("{PREFIX}{id}");
     let mut card = task.clone();
+    card.note_id = Some(note_id.clone());
     card.native_request_id = Some(key.clone());
     card.caller_pid = 0;
     card.agent_pid = None;
@@ -86,14 +109,20 @@ pub(super) fn intercept(
             log(&format!("cannot present retained note: {error:#}"));
         }
     });
-    Ok(Some(id))
+    Ok(Some(NoteReceipt {
+        request_id: id,
+        note_id: Some(note_id),
+    }))
 }
 
 /// Returns whether the submission ended as a note receipt or storage error.
-pub(super) async fn finish_receipt(writer: &mut Writer, result: Result<Option<String>>) -> bool {
+pub(super) async fn finish_receipt(
+    writer: &mut Writer,
+    result: Result<Option<NoteReceipt>>,
+) -> bool {
     let written = match result {
         Ok(None) => return false,
-        Ok(Some(id)) => write_receipt(writer, id).await,
+        Ok(Some(receipt)) => write_receipt(writer, receipt).await,
         Err(error) => {
             log(&format!("cannot retain note: {error:#}"));
             write_failure(writer, error).await
@@ -105,12 +134,22 @@ pub(super) async fn finish_receipt(writer: &mut Writer, result: Result<Option<St
     true
 }
 
-async fn write_receipt(writer: &mut Writer, request_id: String) -> std::io::Result<()> {
-    ipc::write_msg(writer, &ServerMsg::Accepted { request_id }).await?;
+async fn write_receipt(writer: &mut Writer, receipt: NoteReceipt) -> std::io::Result<()> {
+    ipc::write_msg(
+        writer,
+        &ServerMsg::Accepted {
+            request_id: receipt.request_id,
+        },
+    )
+    .await?;
+    let stdout = match receipt.note_id.as_deref() {
+        Some(note_id) => crate::prompts::no_reply_message_receipt(note_id),
+        None => crate::prompts::legacy_no_reply_message_receipt(),
+    };
     ipc::write_msg(
         writer,
         &ServerMsg::Final {
-            stdout: crate::prompts::no_reply_message_receipt(),
+            stdout,
             exit_code: 0,
         },
     )
@@ -292,11 +331,16 @@ async fn route_reply_with(
         }
     };
 
-    let context = InterjectReply::new(
-        Some(entry.request_id.clone()),
-        &entry.request().message.text,
-        result.annotations.clone(),
-    );
+    let context = match entry.request().note_id.as_deref() {
+        Some(note_id) => {
+            InterjectReply::for_note_id(note_id.to_owned(), result.annotations.clone())
+        }
+        None => InterjectReply::legacy_quote(
+            Some(entry.request_id.clone()),
+            &entry.request().message.text,
+            result.annotations.clone(),
+        ),
+    };
     let attachments = if let Some(operation) = &prior_wake {
         operation.files.clone()
     } else {
@@ -395,13 +439,6 @@ mod tests {
         assert!(!note.request().away_report);
     }
 
-    const RECEIPT: &str = concat!(
-        "[no_reply_message_delivered]\n",
-        "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
-        "If the user replies, it reaches you as a [USER INTERJECTION] before your next tool call,\n",
-        "or together with the answer to your next AskHuman question.",
-    );
-
     fn task() -> TaskRequest {
         serde_json::from_value(json!({
             "message": {
@@ -438,7 +475,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn receipt(result: Result<Option<String>>) -> (String, String, i32) {
+    async fn receipt(result: Result<Option<NoteReceipt>>) -> (String, String, i32) {
         let (reader, writer) = tokio::io::duplex(1024);
         let mut writer: Writer = Box::new(writer);
         assert!(finish_receipt(&mut writer, result).await);
@@ -515,6 +552,7 @@ mod tests {
 
     fn card(state: &Arc<ServerState>, kind: AgentKind, session: &str) -> Arc<RequestEntry> {
         let mut note = task();
+        note.note_id = Some("note-01020304".into());
         note.agent_kind = Some(kind.as_str().into());
         note.agent_session_id = Some(session.into());
         note.native_request_id = Some("note/test".into());
@@ -623,14 +661,56 @@ mod tests {
         assert!(reply.text.is_empty());
         assert_eq!(reply.annotations[0].quote, "before now");
         let entries = state.interject.snapshot("session");
-        assert_eq!(entries[0].1.in_reply_to.as_deref(), Some("For later"));
+        assert_eq!(entries[0].1.note_id.as_deref(), Some("note-01020304"));
+        assert_eq!(entries[0].1.in_reply_to, None);
         assert_eq!(entries[0].1.annotations, reply.annotations);
         assert!(chats.sent.lock().unwrap().is_empty());
         let stored: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join("interject.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(stored["replies"]["session"][0]["note_id"], note.request_id);
+        let saved = &stored["replies"]["session"][0];
+        assert_eq!(saved["note_id"], "note-01020304");
+        assert_eq!(saved["in_reply_to"], "");
+        assert!(!stored.to_string().contains("For later"));
+    }
+
+    #[tokio::test]
+    async fn pre_upgrade_note_replies_keep_the_original_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut legacy = task();
+        legacy.native_request_id = Some("note/legacy".into());
+        let (entry, _) = state.registry.create(legacy, None);
+        event(
+            &state,
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "session",
+        );
+        assert!(matches!(
+            route_reply(&state, &entry, &answer(Some("reply")), false).await,
+            Ok(Route::Queued(_))
+        ));
+        let entries = state.interject.snapshot("session");
+        assert_eq!(entries[0].1.note_id, None);
+        assert_eq!(entries[0].1.in_reply_to.as_deref(), Some("For later"));
+
+        // Recovering a pre-upgrade pending card without `note_id` must replay the legacy receipt
+        // rather than inventing an ID the stored card does not carry.
+        let recovery_dir = tempfile::tempdir().unwrap();
+        let runtime_state = self::state(recovery_dir.path());
+        let store = runtime_state.recovery.as_ref().unwrap().store.clone();
+        let mut legacy_card = task();
+        legacy_card.native_request_id = Some("note/pre-upgrade".into());
+        store
+            .owned("note/pre-upgrade", &Task::Ask(Box::new(legacy_card)), None)
+            .unwrap();
+        let ctx = RequestContext::new(store, "pre-upgrade".into(), true);
+        let (_, stdout, code) = receipt(saved_receipt(&task(), Some(&ctx))).await;
+        assert_eq!(code, 0);
+        assert_eq!(stdout, crate::prompts::legacy_no_reply_message_receipt());
+        assert!(!stdout.contains("note_id:"));
     }
 
     #[tokio::test]
@@ -678,11 +758,13 @@ mod tests {
         );
         let block = crate::prompts::interjection_entry_body(&Interjection {
             non_human: false,
-            in_reply_to: Some("For later".into()),
+            note_id: Some("note-01020304".into()),
+            in_reply_to: None,
             message: "follow up".into(),
             annotations: Vec::new(),
             attachments: reply.attachments.clone(),
         });
+        assert!(message.starts_with("<note_reply note_id=\"note-01020304\">\nfollow up\n\n"));
         assert_eq!(message, &block);
     }
 
@@ -823,6 +905,7 @@ mod tests {
             "{:x}",
             Sha256::digest(serde_json::to_vec(&original.task).unwrap())
         );
+        let note_id = crate::models::note_id_from_submission(&original.id);
         let first_receipt = {
             let state = state(directory.path());
             let store = state.recovery.as_ref().unwrap().store.clone();
@@ -830,7 +913,17 @@ mod tests {
             let context = RequestContext::new(store.clone(), original.id.clone(), false);
             assert!(saved_receipt(&task, Some(&context)).unwrap().is_none());
             let outcome = receipt(intercept(&state, &task, Some(&context))).await;
-            assert_eq!(outcome, (original.id.clone(), RECEIPT.into(), 0));
+            assert_eq!(
+                outcome,
+                (
+                    original.id.clone(),
+                    crate::prompts::no_reply_message_receipt(&note_id),
+                    0
+                )
+            );
+            assert!(outcome
+                .1
+                .starts_with("[no_reply_message_delivered]\nnote_id: note-"));
             assert_eq!(store.owned_records(PREFIX).unwrap().len(), 1);
             outcome
         };
@@ -863,7 +956,7 @@ mod tests {
         else {
             panic!("expected the recovered CLI receipt");
         };
-        assert_eq!(outcome.stdout, RECEIPT);
+        assert_eq!(outcome.stdout, first_receipt.1);
         assert_eq!(outcome.exit_code, 0);
 
         for event in [LifecycleEvent::SessionStart, LifecycleEvent::TurnEnd] {
@@ -884,6 +977,7 @@ mod tests {
         let Some(Task::Ask(card)) = &owned.task else {
             panic!("expected the durable note card");
         };
+        assert_eq!(card.note_id.as_ref(), Some(&note_id));
         assert!(card.r#async);
         assert!(is_note(card.native_request_id.as_deref()));
         assert!(!marks_session_working(
@@ -900,6 +994,7 @@ mod tests {
         let wire = serde_json::to_value(&show.interaction).unwrap();
         let ask = show.interaction.ask().unwrap();
         assert_eq!(wire["request"]["async"], true);
+        assert_eq!(ask.note_id.as_ref(), Some(&note_id));
         assert!(ask.r#async && ask.single && ask.select_only);
         assert!(ask.questions[0].message.is_empty());
         assert_eq!(ask.questions[0].predefined_options[0].text, "Received");

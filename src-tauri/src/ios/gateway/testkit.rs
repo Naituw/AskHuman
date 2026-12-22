@@ -1081,6 +1081,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         output_format: Default::default(),
         whats_next: false,
         r#async: false,
+        note_id: None,
         note_alert: false,
         reply_mode: None,
         away_report: false,

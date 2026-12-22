@@ -136,9 +136,18 @@ fn is_bare_status(args: &[String], from_mcp: impl FnOnce() -> bool) -> bool {
 enum ShowLastArgs {
     Help,
     Recover { count: usize, full: bool },
+    RecoverNote { note_id: String, full: bool },
 }
 
-fn parse_show_last(args: &[String]) -> Result<ShowLastArgs, String> {
+pub(crate) fn is_show_last_recovery(args: &[String]) -> bool {
+    let notes = cfg!(test) || notes_on();
+    matches!(
+        parse_show_last(args, notes),
+        Ok(ShowLastArgs::Recover { .. } | ShowLastArgs::RecoverNote { .. })
+    )
+}
+
+fn parse_show_last(args: &[String], notes: bool) -> Result<ShowLastArgs, String> {
     if args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
@@ -146,13 +155,33 @@ fn parse_show_last(args: &[String]) -> Result<ShowLastArgs, String> {
         return Ok(ShowLastArgs::Help);
     }
     let mut count = None;
+    let mut note_id = None;
     let mut full = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
             "--full" if !full => full = true,
+            raw if notes && (raw == "--note" || raw.starts_with("--note=")) => {
+                if note_id.is_some() {
+                    return Err("duplicate --note".into());
+                }
+                let id = raw
+                    .strip_prefix("--note=")
+                    .or_else(|| args.next().filter(|id| !id.starts_with('-')))
+                    .filter(|id| !id.is_empty())
+                    .ok_or("--note requires a note ID")?;
+                note_id = Some(id);
+            }
             raw if !raw.starts_with('-') && count.is_none() => count = Some(raw),
             _ => return Err(format!("unexpected argument: {arg}")),
         }
+    }
+    if let Some(raw) = note_id {
+        if count.is_some() {
+            return Err("--note cannot be combined with a count".into());
+        }
+        let note_id = crate::show_last::validate_note_id(raw).map_err(|err| err.to_string())?;
+        return Ok(ShowLastArgs::RecoverNote { note_id, full });
     }
     Ok(ShowLastArgs::Recover {
         count: crate::show_last::parse_count(count).map_err(|err| err.to_string())?,
@@ -464,17 +493,18 @@ pub fn dispatch() {
             exit(0);
         }
         "--show-last" => {
-            let (count, full) = match parse_show_last(&argv[2..]) {
+            let notes = notes_on();
+            let request = match parse_show_last(&argv[2..], notes) {
                 Ok(ShowLastArgs::Help) => {
-                    print_line(&help::show_last_usage(lang));
+                    print_line(&help::show_last_usage(lang, notes));
                     exit(0);
                 }
-                Ok(ShowLastArgs::Recover { count, full }) => (count, full),
+                Ok(request) => request,
                 Err(error) => {
                     eprintln!(
                         "{}{error}\n{}",
                         i18n::err_prefix(lang),
-                        help::show_last_usage(lang)
+                        help::show_last_usage(lang, notes)
                     );
                     exit(1);
                 }
@@ -516,13 +546,20 @@ pub fn dispatch() {
                         exit(1);
                     }
                 };
-            match crate::show_last::recover(
-                &scope,
-                count,
-                crate::show_last::Surface::Cli,
-                transcript.as_ref(),
-                full,
-            ) {
+            let result = match request {
+                ShowLastArgs::Help => unreachable!(),
+                ShowLastArgs::Recover { count, full } => crate::show_last::recover(
+                    &scope,
+                    count,
+                    crate::show_last::Surface::Cli,
+                    transcript.as_ref(),
+                    full,
+                ),
+                ShowLastArgs::RecoverNote { note_id, full } => {
+                    crate::show_last::recover_note(&scope, &note_id, full)
+                }
+            };
+            match result {
                 Ok(output) => {
                     print_line(&output);
                     exit(0);
@@ -1048,6 +1085,7 @@ pub fn dispatch() {
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
                     r#async: parsed.is_async,
+                    note_id: None,
                     ask_user_question: false,
                     escalate: parsed.escalate,
                     escalation_reason: parsed.escalation_reason,
@@ -1534,7 +1572,16 @@ mod tests {
     #[test]
     fn show_last_accepts_one_count_and_full_in_either_order_and_help_anywhere() {
         let parse = |args: &[&str]| {
-            parse_show_last(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            parse_show_last(
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                true,
+            )
+        };
+        let parse_off = |args: &[&str]| {
+            parse_show_last(
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                false,
+            )
         };
         for (args, count, full) in [
             (vec![], 1, false),
@@ -1544,6 +1591,34 @@ mod tests {
             (vec!["--full", "3"], 3, true),
         ] {
             assert_eq!(parse(&args), Ok(ShowLastArgs::Recover { count, full }));
+            assert_eq!(parse_off(&args), Ok(ShowLastArgs::Recover { count, full }));
+        }
+        let id = "note-8632f77c";
+        assert!(parse_off(&["--note", id]).is_err());
+        assert!(parse_off(&["--note=note-8632f77c"]).is_err());
+        for (args, full) in [
+            (vec!["--note", id], false),
+            (vec!["--note=NOTE-8632F77C", "--full"], true),
+            (vec!["--full", "--note", id], true),
+        ] {
+            assert_eq!(
+                parse(&args),
+                Ok(ShowLastArgs::RecoverNote {
+                    note_id: id.into(),
+                    full
+                })
+            );
+        }
+        assert_eq!(parse(&["--note", "--help"]), Ok(ShowLastArgs::Help));
+        for args in [
+            vec!["--note"],
+            vec!["--note", "--full"],
+            vec!["--note=bad"],
+            vec!["--note", id, "--note", id],
+            vec!["1", "--note", id],
+            vec!["--note", id, "1"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
         }
         for flag in ["--help", "-h"] {
             assert_eq!(parse(&["bad", flag, "--full"]), Ok(ShowLastArgs::Help));

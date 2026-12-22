@@ -251,6 +251,10 @@ pub struct TaskRequest {
     /// (`docs/specs/agent-notes.md`). Older CLIs never send it → false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Canonical short note ID (`note-<8hex>`) assigned on note acceptance and persisted on the
+    /// daemon-owned card so replies reference the ID without quoting the note body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The Claude AskUserQuestion hook receives a picker decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_user_question: bool,

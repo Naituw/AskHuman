@@ -904,6 +904,7 @@ impl Coordinator {
             attachment_annotations,
             draft: None,
             r#async: request.r#async,
+            note_id: request.note_id.clone(),
             away_report: request.away_report,
             note_reply,
             remote: None,

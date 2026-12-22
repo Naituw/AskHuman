@@ -472,7 +472,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         ],
         // The tool the handoff used to be, still callable (docs/specs/ask-call-shapes.md D13).
         "whats_next" => &["message", "options", "files", "escalate"],
-        "show_last" => &["count", "full"],
+        "show_last" => &["count", "full", "note_id"],
         "todo" => crate::mcp::todo::TODO_PARAM_KEYS,
         // `auto` is retired but still sent by sessions that learned the old tool.
         "todo_add" => &["text", "auto", "files"],
@@ -525,10 +525,19 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
                         .is_some_and(|files| !files.is_empty()))
         }
         "show_last" => {
-            object.get("full").is_none_or(Value::is_boolean)
-                && object
-                    .get("count")
-                    .is_none_or(|count| count.as_u64().is_some_and(|v| (1..=10).contains(&v)))
+            let has_count = object.get("count").is_some_and(|v| !v.is_null());
+            let has_note_id = object.get("note_id").is_some_and(|v| !v.is_null());
+            !(has_count && has_note_id)
+                && object.get("full").is_none_or(Value::is_boolean)
+                && object.get("count").is_none_or(|count| {
+                    count.is_null() || count.as_u64().is_some_and(|v| (1..=10).contains(&v))
+                })
+                && object.get("note_id").is_none_or(|note_id| {
+                    note_id.is_null()
+                        || note_id
+                            .as_str()
+                            .is_some_and(|raw| crate::models::normalize_note_id(raw).is_some())
+                })
         }
         "whats_next" | "todo_list" => true,
         "todo" => serde_json::from_value::<crate::mcp::todo::TodoParams>(input.clone()).is_ok(),
@@ -703,6 +712,10 @@ mod tests {
             json!({"full": false}),
             json!({"count": 3, "full": true}),
             json!({"count": 10, "full": false}),
+            json!({"note_id": "note-8632f77c"}),
+            json!({"note_id": "NOTE-8632F77C", "full": true}),
+            json!({"count": null, "note_id": "note-8632f77c"}),
+            json!({"count": 2, "note_id": null}),
         ] {
             assert!(input_shape_matches("show_last", &input), "{input}");
         }
@@ -712,6 +725,8 @@ mod tests {
             json!({"full": null}),
             json!({"count": 11, "full": true}),
             json!({"count": 0, "full": false}),
+            json!({"note_id": "bad"}),
+            json!({"count": 1, "note_id": "note-8632f77c"}),
         ] {
             assert!(!input_shape_matches("show_last", &input), "{input}");
         }

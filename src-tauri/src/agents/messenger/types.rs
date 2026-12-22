@@ -157,7 +157,8 @@ impl MessageRequest {
         match &self.reply_context {
             None => self.attributed_text(),
             Some(reply) => self.attribute(crate::prompts::interjection_entry_body(&Interjection {
-                in_reply_to: Some(reply.in_reply_to.clone()),
+                note_id: reply.canonical_note_id().map(str::to_owned),
+                in_reply_to: reply.legacy_in_reply_to().map(str::to_owned),
                 message: self.text.clone(),
                 annotations: reply.annotations.clone(),
                 attachments: files.to_vec(),

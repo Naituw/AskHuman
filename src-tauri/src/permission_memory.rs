@@ -739,11 +739,7 @@ fn self_call_usage_allowed(args: &[String]) -> bool {
         // the daemon nor opens a window. Exactly these two words: any other word after `help`
         // fails toward the popup like the bare command-like tokens below.
         Some("help") => args.len() == 2 && args[1] == "html",
-        // Read-only recovery; optional count 1..=10 after the flag (see show-last-multi).
-        Some("--show-last") => {
-            args.len() == 1
-                || (args.len() == 2 && args[1].parse::<u32>().is_ok_and(|n| (1..=10).contains(&n)))
-        }
+        Some("--show-last") => crate::cli::is_show_last_recovery(&args[1..]),
         Some("todo") => {
             args.get(1).map(String::as_str) == Some("add")
                 && args.len() >= 3
@@ -858,6 +854,7 @@ fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
     match tool_name {
         "mcp__askhuman__ask"
         | "mcp__askhuman__whats_next"
+        | "mcp__askhuman__show_last"
         | "mcp__askhuman__todo_add"
         | "mcp__askhuman__set_session_title" => true,
         "mcp__askhuman__agents" => matches!(
@@ -2269,6 +2266,33 @@ mod tests {
         assert!(ok(&["--agent-help"]));
         assert!(ok(&["help", "html"]));
         assert!(ok(&["--show-last"]));
+        let id = "note-8632f77c";
+        for args in [
+            vec!["--full"],
+            vec!["--full", "1"],
+            vec!["10", "--full"],
+            vec!["--note", id],
+            vec!["--note=NOTE-8632F77C"],
+            vec!["--full", "--note", id],
+            vec!["--note", id, "--full"],
+        ] {
+            assert!(ok(&[&["--show-last"][..], &args].concat()), "{args:?}");
+        }
+        for args in [
+            vec!["--full", "--full"],
+            vec!["--note"],
+            vec!["--note", "bad"],
+            vec!["--note="],
+            vec!["--note", id, "--note=note-8632f77c"],
+            vec!["--note", id, "1"],
+            vec!["1", "--note", id],
+            vec!["--help"],
+            vec!["--unknown"],
+            vec!["1", "2"],
+            vec!["--note", id, "extra"],
+        ] {
+            assert!(!ok(&[&["--show-last"][..], &args].concat()), "{args:?}");
+        }
         assert!(ok(&["--show-last", "5"]));
         assert!(ok(&["todo", "add", "review the deploy plan"]));
         assert!(ok(&[
@@ -2389,6 +2413,10 @@ mod tests {
         ] {
             assert!(!allowed(args), "{args}");
         }
+        assert!(is_askhuman_self_tool(
+            "mcp__askhuman__show_last",
+            Some(&json!({"note_id": "note-8632f77c"}))
+        ));
         for action in [
             "list", "read", "wait", "send", "history", "help", "spawn", "inbox", "reply", "adopt",
             "detach",
