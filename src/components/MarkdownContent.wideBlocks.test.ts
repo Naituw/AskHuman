@@ -613,4 +613,36 @@ describe("wheel latch guard", () => {
     TestResizeObserver.instances[0].resize();
     expect(scrollers.map(wheelOptions)).toEqual(scrollers.map(() => []));
   });
+
+  it("keeps Markdown table, code, and Mermaid scrollbars transparent and no thicker than body scrollbars", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const controls = readFileSync("src/styles/controls.css", "utf8");
+    const workspace = readFileSync("src/views/popup/workspace.css", "utf8");
+    const consoleShell = readFileSync("src/views/console/shell.css", "utf8");
+
+    const blockBar = controls.match(/\.markdown-body \.table-scroll::-webkit-scrollbar,\s*\.markdown-body pre::-webkit-scrollbar,\s*\.mermaid-canvas::-webkit-scrollbar\s*\{[^}]*\}/)?.[0] ?? "";
+    const blockTrack = controls.match(/\.markdown-body \.table-scroll::-webkit-scrollbar-track,\s*\.markdown-body pre::-webkit-scrollbar-track,\s*\.mermaid-canvas::-webkit-scrollbar-track\s*\{[^}]*\}/)?.[0] ?? "";
+    const blockThumb = controls.match(/\.markdown-body \.table-scroll::-webkit-scrollbar-thumb,\s*\.markdown-body pre::-webkit-scrollbar-thumb,\s*\.mermaid-canvas::-webkit-scrollbar-thumb\s*\{[^}]*\}/)?.[0] ?? "";
+    const blockHover = controls.match(/\.markdown-body \.table-scroll::-webkit-scrollbar-thumb:hover,\s*\.markdown-body pre::-webkit-scrollbar-thumb:hover,\s*\.mermaid-canvas::-webkit-scrollbar-thumb:hover\s*\{[^}]*\}/)?.[0] ?? "";
+
+    const px = (rule: string, prop: string) => Number(rule.match(new RegExp(`${prop}\\s*:\\s*(\\d+)px`))?.[1]);
+    const blockHeight = px(blockBar, "height");
+    const blockBorder = px(blockThumb, "border");
+    const blockPainted = blockHeight - 2 * blockBorder;
+
+    const popupBodyWidth = Number(workspace.match(/\.inbox-workspace \.popup-main\s*\{\s*--ws-scrollbar\s*:\s*(\d+)px/)?.[1]);
+    const popupBodyBorder = Number(workspace.match(/\.inbox-workspace :is\(\.inbox-navigation,\.popup-main > \.content\)::-webkit-scrollbar-thumb\s*\{[^}]*border\s*:\s*(\d+)px/)?.[1]);
+    const consoleBodyWidth = Number(consoleShell.match(/--ws-scrollbar\s*:\s*(\d+)px/)?.[1]);
+    const consoleBodyBorder = Number(consoleShell.match(/\.ws-body::-webkit-scrollbar-thumb\s*\{[^}]*border\s*:\s*(\d+)px/)?.[1]);
+
+    expect(blockTrack).toContain("background: transparent;");
+    expect(blockBar).toContain("background: transparent;");
+    expect(blockThumb).toContain("padding-box");
+    // Use background-color on hover so background-clip: padding-box is not reset to border-box.
+    expect(blockHover).toContain("background-color:");
+    expect(blockHover).not.toMatch(/(^|[\s;{])background\s*:/);
+    expect(blockPainted).toBe(5);
+    expect(blockPainted).toBeLessThan(popupBodyWidth - 2 * popupBodyBorder);
+    expect(blockPainted).toBeLessThanOrEqual(consoleBodyWidth - 2 * consoleBodyBorder);
+  });
 });

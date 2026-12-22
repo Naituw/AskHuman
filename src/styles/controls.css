@@ -1000,35 +1000,46 @@ button.markdown-image-error { cursor: pointer; }
 .html-preview-block.is-active.is-annotating,
 .html-code-block.is-active.is-annotating { outline-color: var(--accent-annotation); }
 
-/* Styled native scrollbars keep overflowing Markdown discoverable at rest. */
+/* Styled native scrollbars keep overflowing Markdown discoverable at rest while
+   matching the floating translucent pill of the workspace body scrollbars
+   (11px transparent track minus 2x3px transparent border = 5px painted thumb,
+   never thicker than the body scrollbar). */
 .markdown-body .table-scroll::-webkit-scrollbar,
 .markdown-body pre::-webkit-scrollbar,
 .mermaid-canvas::-webkit-scrollbar {
-  height: 12px;
-  background: var(--bg-elevated);
+  width: 11px;
+  height: 11px;
+  background: transparent;
 }
 .markdown-body .table-scroll::-webkit-scrollbar-track,
 .markdown-body pre::-webkit-scrollbar-track,
 .mermaid-canvas::-webkit-scrollbar-track {
-  background: var(--bg-elevated);
-  border-radius: 6px;
+  background: transparent;
+}
+.markdown-body .table-scroll::-webkit-scrollbar-corner,
+.markdown-body pre::-webkit-scrollbar-corner,
+.mermaid-canvas::-webkit-scrollbar-corner {
+  background: transparent;
 }
 .markdown-body .table-scroll::-webkit-scrollbar-thumb,
 .markdown-body pre::-webkit-scrollbar-thumb,
 .mermaid-canvas::-webkit-scrollbar-thumb {
-  background: var(--text-tertiary);
-  border: 2px solid var(--bg-elevated);
-  border-radius: 6px;
+  min-width: 28px;
+  min-height: 28px;
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 36%, transparent) padding-box;
+  background-clip: padding-box;
 }
 .markdown-body .table-scroll::-webkit-scrollbar-thumb:hover,
 .markdown-body pre::-webkit-scrollbar-thumb:hover,
 .mermaid-canvas::-webkit-scrollbar-thumb:hover {
-  background: var(--text-secondary);
+  background-color: color-mix(in srgb, var(--text-primary) 48%, transparent);
 }
 .markdown-body .table-scroll::-webkit-scrollbar-thumb:active,
 .markdown-body pre::-webkit-scrollbar-thumb:active,
 .mermaid-canvas::-webkit-scrollbar-thumb:active {
-  background: var(--text-primary);
+  background-color: color-mix(in srgb, var(--text-primary) 60%, transparent);
 }
 
 /* 纯文本正文 */
