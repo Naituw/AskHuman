@@ -2,7 +2,7 @@
 // The session list of the Agent sidebar (spec gui-agent-console C5/C6/R3): sessions grouped by project, plus a folding
 // "recent projects" section. With more than one Mac the projects are grouped once more, by the Mac they run on, under a head
 // of its own. The title bar row, the new task row and the filter above it are `SidebarHead`.
-import { computed, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
 import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
@@ -18,7 +18,7 @@ import { useSessionMarks } from "../../lib/useSessionMarks";
 import { markBlockOf } from "../../lib/sessionMarkHosts";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
-import { indState, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
+import { indState, stateWeight, type ProjectGroup, UNKNOWN_PROJECT_KEY } from "./model";
 import { buildSessionTree, withAncestors } from "./tree";
 import type { MacOption } from "./sidebarTypes";
 
@@ -29,6 +29,7 @@ const props = defineProps<{
   /** 无活跃会话的最近项目（workspace 索引）。 */
   recent: { path: string; label: string }[];
   selectedId: string | null;
+  locateRequest?: { key: string; seq: number } | null;
   /** Whether a supported platform terminal is available for the plus entry. */
   newTaskSupported: boolean;
   /** 项目 key（git 根）→ 待办数。 */
@@ -115,7 +116,11 @@ function toggleCollapse(key: string, session = false): void {
   const next = new Set(target.value);
   if (next.has(key)) next.delete(key);
   else next.add(key);
-  target.value = next;
+  saveCollapsed(next, session);
+}
+function saveCollapsed(next: Set<string>, session = false): void {
+  if (session) folded.value = next;
+  else collapsed.value = next;
   try {
     localStorage.setItem(session ? FOLD_KEY : COLLAPSE_KEY, JSON.stringify([...next]));
   } catch {
@@ -123,11 +128,50 @@ function toggleCollapse(key: string, session = false): void {
   }
 }
 
+const nav = ref<HTMLElement | null>(null);
+const locatedKey = ref<string | null>(null);
+let locateTimer: number | undefined;
+onBeforeUnmount(() => window.clearTimeout(locateTimer));
+
+watch(() => props.locateRequest?.seq, async () => {
+  const seq = props.locateRequest?.seq;
+  const key = props.locateRequest?.key;
+  if (!key || seq == null) return;
+  const group = props.groups.find(g => g.items.some(item => recordSelectionKey(item) === key));
+  if (!group) return;
+  const next = new Set(collapsed.value);
+  next.delete(group.key);
+  next.delete(`host:${group.hostId || "local"}`);
+  if (next.size !== collapsed.value.size) saveCollapsed(next);
+  if (folded.value.size) {
+    const nextFolded = new Set(folded.value);
+    for (const ancestor of withAncestors(group.items, item => recordSelectionKey(item) === key)) {
+      const ancestorKey = recordSelectionKey(ancestor);
+      if (ancestorKey !== key) nextFolded.delete(ancestorKey);
+    }
+    if (nextFolded.size !== folded.value.size) saveCollapsed(nextFolded, true);
+  }
+
+  window.clearTimeout(locateTimer);
+  locatedKey.value = null;
+  await nextTick();
+  if (props.locateRequest?.seq !== seq) return;
+  const row = Array.from(nav.value?.querySelectorAll<HTMLElement>(".sess") ?? [])
+    .find(el => el.dataset.sessionKey === key);
+  if (!row) return;
+  const prefersReducedMotion = Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  row.scrollIntoView?.({ block: "center", behavior: prefersReducedMotion ? "auto" : "smooth" });
+  locatedKey.value = key;
+  locateTimer = window.setTimeout(() => {
+    locatedKey.value = null;
+  }, 1200);
+}, { immediate: true });
+
 const RECENT_KEY = "__recent__";
 
 const rowsByGroup = computed(() => new Map(props.groups.map(group => {
   const visible = collapsed.value.has(group.key)
-    ? withAncestors(group.items, a => a.state === "working")
+    ? withAncestors(group.items, a => stateWeight(a) === 0)
     : group.items;
   return [group.key, buildSessionTree(visible, folded.value)];
 })));
@@ -187,7 +231,7 @@ const sections = computed<Section[]>(() => {
     });
   }
   const ordered = [...known.values()].sort((x, y) =>
-    x.isLocal !== y.isLocal ? (x.isLocal ? -1 : 1) : x.name.localeCompare(y.name),
+    x.isLocal !== y.isLocal ? (x.isLocal ? -1 : 1) : x.name.localeCompare(y.name) || x.id.localeCompare(y.id),
   );
   const result: Section[] = [];
   for (const base of ordered) {
@@ -303,7 +347,7 @@ function forkParentLabel(a: AgentRecord): string {
 }
 </script>
 <template>
-  <nav class="ws-list sidebar" :class="{ grouped: sections.some((section) => section.device) }" data-tauri-drag-region :aria-label="t('agents.title')">
+  <nav ref="nav" class="ws-list sidebar" :class="{ grouped: sections.some((section) => section.device) }" data-tauri-drag-region :aria-label="t('agents.title')">
     <section
       v-for="section in sections"
       :key="section.device?.key ?? 'all'"
@@ -413,7 +457,8 @@ function forkParentLabel(a: AgentRecord): string {
               <button
                 class="sess"
                 type="button"
-                :class="{ selected: recordSelectionKey(a) === selectedId, ended: a.state === 'ended', offline: g.online === false }"
+                :data-session-key="recordSelectionKey(a)"
+                :class="{ selected: recordSelectionKey(a) === selectedId, located: recordSelectionKey(a) === locatedKey, ended: a.state === 'ended', offline: g.online === false }"
                 :aria-current="recordSelectionKey(a) === selectedId ? 'true' : undefined"
                 @click="emit('select', recordSelectionKey(a))"
                 @contextmenu="openMarkMenu($event, a)"
@@ -896,6 +941,26 @@ function forkParentLabel(a: AgentRecord): string {
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
+}
+.sess.located::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--ws-hover);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-tertiary) 45%, transparent);
+  animation: locate-pulse 1.2s ease-out both;
+}
+@keyframes locate-pulse {
+  0%, 100% { opacity: 0; }
+  20% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sess.located::after {
+    content: none;
+    animation: none;
+  }
 }
 .sess:hover {
   background: var(--ws-hover);

@@ -501,5 +501,34 @@ describe("the preview as a drawer over the persistent window", () => {
       await flushPromises();
       expect(calls("popup_inbox_layout")[0].avoidInWindowPreview).toBeUndefined();
     });
+
+    it("attempts responsive canvas reuse without freezing when switching between two side-by-side previews", async () => {
+      await startMulti(true);
+      const nativeBeside = (preview: boolean): InboxLayout => ({
+        ...besideLayout(preview),
+        canvas: { left: 246, width: preview ? 1132 : 806, height: 620, frozen: false },
+      });
+      layoutIntercept = args => nativeBeside(!!args.preview);
+      await open();
+      await wrapper.get('[data-inbox-row="b1"]').trigger("click");
+      await flushPromises();
+      await open();
+      expect(shell().attributes("data-preview-side")).toBe("right");
+      expect(wrapper.classes()).not.toContain("inbox-frozen");
+
+      mocks.invoke.mockClear();
+      let sawFrozenDuringLayout = false;
+      layoutIntercept = args => {
+        sawFrozenDuringLayout = wrapper.classes().includes("inbox-frozen");
+        return nativeBeside(!!args.preview);
+      };
+      await wrapper.get('[data-inbox-row="a1"]').trigger("click");
+      await flushPromises();
+      expect(sawFrozenDuringLayout).toBe(false);
+      expect(calls("popup_inbox_layout")).toEqual([
+        expect.objectContaining({ preview: true, avoidInWindowPreview: true, reuseOnly: true }),
+      ]);
+      expect(shell().attributes("data-preview-side")).toBe("right");
+    });
   });
 });

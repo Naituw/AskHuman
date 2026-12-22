@@ -133,6 +133,15 @@ mod mac {
             done: AnimateDone,
             user: *mut std::ffi::c_void,
         );
+        fn ah_popup_canvas_is_responsive(
+            view: *mut std::ffi::c_void,
+            left: f64,
+            visible_left: f64,
+            width: f64,
+            height: f64,
+            minimum_width: f64,
+            minimum_height: f64,
+        ) -> bool;
         fn ah_popup_canvas_prepare(
             view: *mut std::ffi::c_void,
             left: f64,
@@ -148,6 +157,31 @@ mod mac {
             minimum_width: f64,
             minimum_height: f64,
         );
+    }
+    pub async fn is_responsive(window: &WebviewWindow, allocation: &Allocation) -> bool {
+        let Some(canvas) = allocation.canvas.clone() else {
+            return false;
+        };
+        let left = allocation.left_span();
+        let (min_w, min_h) = minimum_size(window, allocation);
+        let (tx, rx) = oneshot::channel();
+        if window
+            .with_webview(move |platform| unsafe {
+                let _ = tx.send(ah_popup_canvas_is_responsive(
+                    platform.inner(),
+                    canvas.left,
+                    left,
+                    canvas.width,
+                    canvas.height,
+                    min_w,
+                    min_h,
+                ));
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.await.unwrap_or(false)
     }
     pub async fn prepare(
         window: &WebviewWindow,
@@ -356,6 +390,13 @@ mod mac {
             height: values[8],
         })
     }
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::is_responsive;
+#[cfg(not(target_os = "macos"))]
+pub async fn is_responsive(_window: &WebviewWindow, _allocation: &Allocation) -> bool {
+    false
 }
 
 pub async fn prepare(

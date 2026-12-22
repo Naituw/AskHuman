@@ -37,6 +37,7 @@ describe("macTitlebarDrag", () => {
     expect(isMacOverlayView("history")).toBe(true);
     expect(isMacOverlayView("settings")).toBe(true);
     expect(isMacOverlayView("todos")).toBe(true);
+    expect(isMacOverlayView("popup-peek")).toBe(false);
     expect(isMacOverlayView("popup-flight")).toBe(false);
     expect(isMacOverlayView("popup-mini")).toBe(false);
     expect(isMacOverlayView("away-capsule")).toBe(false);

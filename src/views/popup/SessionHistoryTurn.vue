@@ -609,7 +609,7 @@ function onOpenAnnotationsClick(event: MouseEvent) {
   <section
     ref="turnRootEl"
     class="sh-turn"
-    :class="{ 'is-away': isAutoReply || isAwayReport, 'is-agent-only': !hasHumanCard }"
+    :class="{ 'is-away': isAutoReply, 'is-agent-only': !hasHumanCard }"
     :data-sh-turn="turn.id"
   >
     <!-- Left-aligned soft Agent Card (header + message body + attachments) -->
@@ -617,6 +617,7 @@ function onOpenAnnotationsClick(event: MouseEvent) {
       class="sh-agent-card"
       :class="{
         'is-note-card': isNote && !isAwayReport,
+        'is-away-card': isAwayReport,
         'is-header-only': !messageText.trim() && !localAttachments.length && !remotePictures.length && remoteNonImageAttachmentCount === 0,
       }"
     >

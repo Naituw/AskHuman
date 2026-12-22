@@ -901,6 +901,7 @@ export interface PopupInboxSnapshot {
   pinPreference?: boolean;
   raiseOnAsk?: boolean;
   systemNotifications?: boolean;
+  newTaskSupported?: boolean;
   settingsTab?: string;
   persistent?: boolean;
   preferredPersistent?: boolean;
@@ -1321,6 +1322,25 @@ export interface LifecycleStatus {
 
 export type AgentRunState = "working" | "idle" | "ended";
 
+/** Collaboration quiescence state (D8/D13 forward-compatible optional field). */
+export type AgentQuiescence =
+  | "working"
+  | "parkedOnBackground"
+  | "waitingChildren"
+  | "waitingSupervisor"
+  | "waitingHuman"
+  | "idle"
+  | "failed"
+  | "ended";
+
+/** Pending supervised or human AskHuman summary attached to an Agent record (optional D12/D13 field). */
+export interface AgentPendingRequestSummary {
+  reqId: string;
+  kind?: string;
+  summary?: string | null;
+  createdAt?: number | null;
+}
+
 /** 单个被追踪 agent（一条 session）的快照记录。 */
 export interface AgentRecord {
   desktop?: {connected: boolean; canInterrupt?: boolean; error?: string};
@@ -1384,6 +1404,10 @@ export interface AgentRecord {
   canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
   /** Display project name from remote Origin (may differ from local basename). */
   projectName?: string;
+  quiescence?: AgentQuiescence | null;
+  detached?: boolean;
+  adopted?: boolean;
+  pendingRequest?: AgentPendingRequestSummary | null;
 }
 
 // ===== Agent 控制台（spec gui-agent-console）=====

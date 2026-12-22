@@ -43,6 +43,9 @@ pub struct Canvas {
 #[serde(rename_all = "camelCase")]
 pub struct Allocation {
     pub revision: u64,
+    /// A reuse-only request needs a pinned layout before it can start a transaction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_pin: bool,
     pub canvas: Option<Canvas>,
     pub sidebar_width: f64,
     /// The width a Sidebar has, or would get if one appeared: the user's last choice or the default.
@@ -180,6 +183,8 @@ pub struct Request {
     /// when it would open inside the window (a floating drawer or a full-window cover) and block
     /// further switching (D150).
     pub avoid_in_window_preview: bool,
+    /// Leave the owner untouched if the live responsive canvas cannot serve this layout.
+    pub reuse_only: bool,
 }
 
 /// The window as the OS reports it when a transaction is planned.
@@ -195,6 +200,35 @@ struct Native {
 }
 
 impl Native {
+    fn frame_tolerance(self) -> f64 {
+        1.0 / self.native_scale.max(1.0) + 1e-3
+    }
+
+    fn matches_size(self, other: Frame) -> bool {
+        let tolerance = self.frame_tolerance();
+        (self.frame.width - other.width).abs() <= tolerance
+            && (self.frame.height - other.height).abs() <= tolerance
+    }
+
+    fn matches_scales(self, scales: Option<(f64, f64)>) -> bool {
+        scales.is_some_and(|(native, page)| {
+            (self.native_scale - native).abs() <= 1e-4 && (self.page_scale - page).abs() <= 1e-4
+        })
+    }
+
+    fn matches_reuse_commit(
+        self,
+        source: Frame,
+        special: bool,
+        scales: Option<(f64, f64)>,
+        work: Option<Rect>,
+    ) -> bool {
+        self.special == special
+            && self.work == work
+            && self.matches_size(source)
+            && self.matches_scales(scales)
+    }
+
     fn work_css(self) -> Option<Rect> {
         self.work.map(|work| Rect {
             width: work.width / self.page_scale,
@@ -234,7 +268,7 @@ enum Anchor {
     Home,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Geometry {
     workspace: bool,
     // The outer edge adjusts the attachment. Only an explicit split can change the answer baseline.
@@ -254,6 +288,7 @@ pub struct Geometry {
     preview: bool,
     revision: u64,
     pub pending: bool,
+    reuse_canvas: bool,
     canvas_right: f64,
     transition_left: f64,
     transition_frame: Option<Frame>,
@@ -526,6 +561,50 @@ impl Geometry {
         self.pending || self.is_collapsed()
     }
 
+    fn can_reuse_responsive_canvas(
+        &self,
+        planned: &Self,
+        responsive: &Allocation,
+        native: Native,
+        adopting_workspace_frame: bool,
+        has_native_canvas: bool,
+    ) -> bool {
+        let Some(previous) = &self.published else {
+            return false;
+        };
+        let (Some(old), Some(new)) = (&previous.canvas, &responsive.canvas) else {
+            return false;
+        };
+        // A user move updates the anchor but leaves the published position behind. Only the
+        // newly planned position must match the live window, including any work-area clamp.
+        let tolerance = native.frame_tolerance();
+        let matches = |a: f64, b: f64| (a - b).abs() <= 0.5;
+        has_native_canvas
+            && !adopting_workspace_frame
+            && planned.transition == Some(Transition::Plain)
+            && self.special == native.special
+            && self.workspace == planned.workspace
+            && !previous.collapsed
+            && !responsive.collapsed
+            && !old.frozen
+            && !new.frozen
+            && native.matches_scales(self.native_scale.zip(self.page_scale))
+            && native.matches_size(previous.frame)
+            && native.matches_size(responsive.frame)
+            && (responsive.frame.x - native.frame.x).abs() <= tolerance
+            && (responsive.frame.y - native.frame.y).abs() <= tolerance
+            && previous.overlay == responsive.overlay
+            && previous.limited == responsive.limited
+            && matches(previous.sidebar_width, responsive.sidebar_width)
+            && matches(previous.main_width, responsive.main_width)
+            && matches(previous.preview_width, responsive.preview_width)
+            && matches(previous.main_height, responsive.main_height)
+            && matches(previous.left_span(), responsive.left_span())
+            && matches(old.left, new.left)
+            && matches(old.width, new.width)
+            && matches(old.height, new.height)
+    }
+
     /// Decide the next window layout and start a transaction (`pending`). All state it changes is
     /// the owner's, so the same code runs under the lock in production and in the geometry tests.
     fn plan(
@@ -695,6 +774,7 @@ impl Geometry {
         let left_span_old = self.published.as_ref().map_or(0.0, Allocation::left_span);
         self.revision += 1;
         self.pending = true;
+        self.reuse_canvas = false;
         self.special = special;
         self.native_scale = Some(native_scale);
         self.page_scale = Some(page_scale);
@@ -732,6 +812,7 @@ impl Geometry {
         });
         let allocation = Allocation {
             revision: self.revision,
+            needs_pin: false,
             canvas,
             sidebar_width,
             sidebar_preferred: self.preferred_sidebar.unwrap_or(sidebar_width),
@@ -788,15 +869,33 @@ impl Geometry {
         self.prepared = Some(allocation.clone());
     }
 
+    fn clear_preparation(&mut self) {
+        self.pending = false;
+        self.reuse_canvas = false;
+        self.prepared = None;
+        self.transition = None;
+        self.drift_step = 0.0;
+    }
+
+    /// Drop an invalidated reuse preparation and fold the live drop position into the anchor so
+    /// the immediately following reconciliation keeps the window where the user placed it.
+    fn abandon_reuse(&mut self, live: Native) {
+        self.clear_preparation();
+        if !live.special {
+            if let Some(layout) = self.published.as_ref() {
+                let page_scale = self.page_scale.unwrap_or(1.0);
+                self.anchor = Some((live.frame.x + layout.left_span() * page_scale, live.frame.y));
+            }
+            self.work = live.work;
+        }
+    }
+
     /// Publish the prepared layout as the settled one. Stale revisions are ignored.
     fn finished(&mut self, revision: u64, allocation: &Allocation) {
         if self.revision != revision {
             return;
         }
-        self.pending = false;
-        self.prepared = None;
-        self.transition = None;
-        self.drift_step = 0.0;
+        self.clear_preparation();
         self.published = Some(allocation.clone());
         if !self.special && !allocation.collapsed {
             self.normal = Some(allocation.frame);
@@ -925,6 +1024,7 @@ impl Geometry {
         });
         let layout = Allocation {
             revision: self.revision,
+            needs_pin: false,
             canvas,
             sidebar_width: left,
             sidebar_preferred: self.preferred_sidebar.unwrap_or(left),
@@ -1143,12 +1243,12 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
         preview: super::popup_size::restored_preview_width_with_state(&config, &geometry_state),
         sidebar: super::popup_size::restored_sidebar_width_with_state(&config, &geometry_state),
     };
-    if !special
+    let adopting_workspace_frame = !special
         && window
             .app_handle()
             .try_state::<super::popup_inbox::Inbox>()
-            .is_some_and(|inbox| inbox.persistent() && inbox.adopts_workspace_frame())
-    {
+            .is_some_and(|inbox| inbox.persistent() && inbox.adopts_workspace_frame());
+    if adopting_workspace_frame {
         frame = frame_when_entering_persistent(frame, super::popup_size::workspace_size(&config));
     }
     let native = Native {
@@ -1158,11 +1258,13 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
         work,
         special,
     };
-    let planned = {
+    let (previous, mut trial, planned) = {
         let state = state(window);
-        let mut owner = state.lock().unwrap();
-        owner.inbox.workspace = window.state::<super::popup_inbox::Inbox>().persistent();
-        owner.inbox.plan(native, &request, &defaults)
+        let owner = state.lock().unwrap();
+        let mut trial = owner.inbox.clone();
+        trial.workspace = window.state::<super::popup_inbox::Inbox>().persistent();
+        let planned = trial.plan(native, &request, &defaults);
+        (owner.inbox.clone(), trial, planned)
     };
     let Planned {
         allocation,
@@ -1172,19 +1274,62 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
         Err(PlanError::Busy) => return Err(geometry_conflict("prepare_busy")),
         Err(PlanError::Invalid(reason)) => return Err(reason.into()),
     };
+    let mut responsive = allocation.clone();
+    responsive.responsive();
+    let eligible = previous.can_reuse_responsive_canvas(
+        &trial,
+        &responsive,
+        native,
+        adopting_workspace_frame,
+        cfg!(target_os = "macos"),
+    );
+    let (allocation, pin_view) =
+        if eligible && super::popup_canvas::is_responsive(&webview(window)?, &responsive).await {
+            trial.reuse_canvas = true;
+            trial.prepared = Some(responsive.clone());
+            (responsive, None)
+        } else if request.reuse_only {
+            return Ok(Allocation {
+                needs_pin: true,
+                ..responsive
+            });
+        } else {
+            (allocation, Some(webview(window)?))
+        };
+    let old_left = trial.transition_left;
+    let stale_install = {
+        let state = state(window);
+        let mut owner = state.lock().unwrap();
+        if owner.inbox.pending {
+            return Err(geometry_conflict("prepare_busy"));
+        }
+        if owner.inbox.revision != previous.revision || owner.inbox.work != previous.work {
+            true
+        } else {
+            // Preserve any reconcile_queued transition that raced with the async Swift check.
+            trial.reconcile_queued = owner.inbox.reconcile_queued;
+            owner.inbox = trial;
+            false
+        }
+    };
+    if stale_install {
+        if request.reuse_only {
+            return Ok(Allocation {
+                needs_pin: true,
+                ..allocation
+            });
+        }
+        let _ = window.emit("popup-inbox-reconcile", ());
+        return Err(geometry_conflict("prepare_busy"));
+    }
     if let Some((main, preview)) = durable {
         super::popup_preview::save_dimensions(main, Some(preview));
     }
-    let old_left = state(window).lock().unwrap().inbox.transition_left;
-    if let Err(error) = super::popup_canvas::prepare(&webview(window)?, &allocation, old_left).await
-    {
-        let owner = state(window);
-        let mut owner = owner.lock().unwrap();
-        owner.inbox.pending = false;
-        owner.inbox.prepared = None;
-        owner.inbox.transition = None;
-        owner.inbox.drift_step = 0.0;
-        return Err(error);
+    if let Some(view) = pin_view {
+        if let Err(error) = super::popup_canvas::prepare(&view, &allocation, old_left).await {
+            state(window).lock().unwrap().inbox.clear_preparation();
+            return Err(error);
+        }
     }
     // A failed frontend cannot leave a permanently busy geometry owner.
     let owner = window.clone();
@@ -1204,10 +1349,7 @@ pub async fn prepare(window: &Window, request: Request) -> Result<Allocation, St
             let mut state = state.lock().unwrap();
             let c = &mut state.inbox;
             if c.pending && c.revision == revision {
-                c.pending = false;
-                c.prepared = None;
-                c.transition = None;
-                c.drift_step = 0.0;
+                c.clear_preparation();
                 true
             } else {
                 false
@@ -1230,7 +1372,17 @@ pub async fn commit_frame(
     revision: u64,
     animation: Option<Animation>,
 ) -> Result<Allocation, String> {
-    let (mut allocation, special, old_left, source, transition, dragging) = {
+    let (
+        mut allocation,
+        special,
+        old_left,
+        source,
+        transition,
+        dragging,
+        reuse_canvas,
+        scales,
+        prepared_work,
+    ) = {
         let state = state(window);
         let owner = state.lock().unwrap();
         let c = &owner.inbox;
@@ -1247,10 +1399,63 @@ pub async fn commit_frame(
                 .ok_or_else(|| geometry_conflict("commit_missing_frame"))?,
             c.transition.unwrap_or(Transition::Plain),
             c.dragging,
+            c.reuse_canvas,
+            c.native_scale.zip(c.page_scale),
+            c.work,
         )
     };
     let webview = webview(window)?;
-    if !special {
+    if reuse_canvas {
+        if !special && !dragging {
+            super::popup_gesture::yield_to_press(window, "commit", super::popup_gesture::STEP_WAIT)
+                .await;
+        }
+        {
+            let state = state(window);
+            let owner = state.lock().unwrap();
+            if !owner.inbox.pending || owner.inbox.revision != revision {
+                return Err(geometry_conflict("commit_stale_after_pointer"));
+            }
+        }
+        let (frame, page_scale, work, live_special) = native(window)?;
+        let live = Native {
+            frame,
+            native_scale: window.scale_factor().map_err(|e| e.to_string())?,
+            page_scale,
+            work,
+            special: live_special,
+        };
+        if !live.matches_reuse_commit(source, special, scales, prepared_work) {
+            // Abandon the stale preparation before returning so finish() cannot publish stale
+            // dimensions, preserve the live drop position in the anchor, and emit reconcile so
+            // deferred arrivals re-plan against the new frame.
+            let abandoned = {
+                let state = state(window);
+                let mut owner = state.lock().unwrap();
+                let c = &mut owner.inbox;
+                if c.pending && c.revision == revision {
+                    c.abandon_reuse(live);
+                    true
+                } else {
+                    false
+                }
+            };
+            if abandoned {
+                let _ = window.emit("popup-inbox-reconcile", ());
+            }
+            return Err(geometry_conflict("reuse_frame_changed"));
+        }
+        if !special {
+            allocation.frame = live.frame;
+            let owner = state(window);
+            let mut owner = owner.lock().unwrap();
+            let c = &mut owner.inbox;
+            if !c.pending || c.revision != revision {
+                return Err(geometry_conflict("commit_stale_after_apply"));
+            }
+            c.committed(&allocation);
+        }
+    } else if !special {
         if !dragging {
             super::popup_gesture::yield_to_press(window, "commit", super::popup_gesture::STEP_WAIT)
                 .await;
@@ -1266,7 +1471,7 @@ pub async fn commit_frame(
             Transition::Plain => {
                 super::popup_canvas::apply(&webview, &allocation, old_left, source).await?
             }
-            // Form changes run the display-link driver; without an animation it is a single frame.
+            // Form changes run the display-link driver. Without an animation it is a single frame.
             _ => {
                 super::popup_canvas::animate(&webview, &allocation, transition, source, animation)
                     .await?
@@ -1283,21 +1488,24 @@ pub async fn commit_frame(
     Ok(allocation)
 }
 pub async fn finish(window: &Window, revision: u64, arrival: bool) -> Result<Allocation, String> {
-    let mut allocation = {
+    let (mut allocation, reuse_canvas) = {
         let state = state(window);
         let owner = state.lock().unwrap();
         let c = &owner.inbox;
         if !c.pending || c.revision != revision {
             return Err(geometry_conflict("finish_stale"));
         }
-        c.prepared
-            .clone()
-            .ok_or_else(|| geometry_conflict("finish_missing_preparation"))?
+        (
+            c.prepared
+                .clone()
+                .ok_or_else(|| geometry_conflict("finish_missing_preparation"))?,
+            c.reuse_canvas,
+        )
     };
     let webview = webview(window)?;
     // The small window keeps its viewport pinned: the page stays laid out for the expanded window
     // and the window shows only the top-left corner of it.
-    if !allocation.collapsed {
+    if !allocation.collapsed && !reuse_canvas {
         // The frontend is still pinned to the final used widths while native removes the
         // offscreen reserve. Only then publish responsive CSS and allow ordinary edge drags.
         super::popup_canvas::resume(&webview, &allocation).await?;
@@ -1886,6 +2094,7 @@ mod tests {
     fn layout(preview: f64) -> Allocation {
         Allocation {
             revision: 1,
+            needs_pin: false,
             canvas: Some(Canvas {
                 left: 606.0,
                 width: 4000.0,
@@ -2474,6 +2683,205 @@ mod tests {
             sidebar: Some(true),
             preview: Some(open),
             ..Request::default()
+        }
+    }
+
+    #[test]
+    fn needs_pin_is_only_sent_when_the_page_must_pin() {
+        let mut allocation = layout(0.0);
+        let json = serde_json::to_value(&allocation).unwrap();
+        assert!(json.get("needsPin").is_none());
+        allocation.needs_pin = true;
+        assert_eq!(serde_json::to_value(&allocation).unwrap()["needsPin"], true);
+    }
+
+    #[test]
+    fn reuse_requires_the_same_window_mode_scales_and_responsive_layout() {
+        let mut next = layout(700.0);
+        next.responsive();
+        let native = Native {
+            frame: next.frame,
+            ..Sim::with_scale(2.0, 1.0).native()
+        };
+        let previous = Geometry {
+            published: Some(next.clone()),
+            native_scale: Some(native.native_scale),
+            page_scale: Some(native.page_scale),
+            ..Geometry::default()
+        };
+        let planned = Geometry {
+            transition: Some(Transition::Plain),
+            ..previous.clone()
+        };
+        let eligible = |plan: &Geometry, allocation: &Allocation, live| {
+            previous.can_reuse_responsive_canvas(plan, allocation, live, false, true)
+        };
+        assert!(eligible(&planned, &next, native));
+        assert!(!previous.can_reuse_responsive_canvas(&planned, &next, native, false, false));
+        assert!(!previous.can_reuse_responsive_canvas(&planned, &next, native, true, true));
+        let mut switched = planned.clone();
+        switched.workspace = true;
+        assert!(!eligible(&switched, &next, native));
+        for changed in [
+            Native {
+                special: true,
+                ..native
+            },
+            Native {
+                native_scale: 1.0,
+                ..native
+            },
+            Native {
+                page_scale: 1.25,
+                ..native
+            },
+        ] {
+            assert!(!eligible(&planned, &next, changed));
+        }
+
+        // Change one property at a time while keeping the same outer frame.
+        let changes: &[fn(&mut Allocation)] = &[
+            |a| a.sidebar_width += 1.0,
+            |a| a.main_width -= 1.0,
+            |a| a.main_height += 1.0,
+            |a| a.preview_width += 1.0,
+            |a| a.overlay = true,
+            |a| a.limited = true,
+            |a| a.collapsed = true,
+            |a| a.canvas.as_mut().unwrap().left += 1.0,
+            |a| a.canvas.as_mut().unwrap().width += 1.0,
+            |a| a.canvas.as_mut().unwrap().height += 1.0,
+            |a| a.canvas.as_mut().unwrap().frozen = true,
+            |a| a.canvas = None,
+        ];
+        for change in changes {
+            let mut changed = next.clone();
+            change(&mut changed);
+            assert!(!eligible(&planned, &changed, native), "{changed:?}");
+            let old = Geometry {
+                published: Some(changed.clone()),
+                ..previous.clone()
+            };
+            assert!(
+                !old.can_reuse_responsive_canvas(&planned, &next, native, false, true),
+                "{changed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reuse_commit_accepts_moves_and_pixel_rounding_but_rejects_resizes() {
+        let mut live = Sim::with_scale(2.0, 1.0).native();
+        let source = live.frame;
+        live.frame.x += 70.0;
+        live.frame.y -= 25.0;
+        live.frame.width += 0.5;
+        assert!(live.matches_size(source));
+        live.frame.width += 0.01;
+        assert!(!live.matches_size(source));
+        live.frame.width = source.width;
+        live.frame.height -= 1.0;
+        assert!(!live.matches_size(source));
+    }
+
+    #[cfg(target_os = "macos")]
+    mod reuse {
+        use super::*;
+
+        fn can_reuse(sim: &Sim, request: Request) -> bool {
+            let mut trial = sim.geometry.clone();
+            let mut responsive = trial
+                .plan(sim.native(), &request, &Sim::defaults())
+                .unwrap()
+                .allocation;
+            responsive.responsive();
+            sim.geometry
+                .can_reuse_responsive_canvas(&trial, &responsive, sim.native(), false, true)
+        }
+
+        #[test]
+        fn unchanged_arrivals_and_switches_reuse_expanded_canvases() {
+            let mut classic = Sim::new();
+            let sidebar = ask(true, Form::Expanded);
+            assert!(!can_reuse(&classic, sidebar));
+            first_window(&mut classic);
+            assert!(!can_reuse(&classic, sidebar));
+            classic.run(sidebar);
+            assert!(can_reuse(&classic, sidebar));
+            let preview = Request {
+                preview: Some(true),
+                ..sidebar
+            };
+            classic.run(preview);
+            assert!(can_reuse(&classic, preview));
+
+            for (x, overlay) in [(216.0, false), (700.0, true)] {
+                let (mut workspace, _) = window_at(x);
+                assert!(can_reuse(&workspace, sidebar));
+                assert!(can_reuse(&workspace, workspace_switch_preview(false)));
+                assert!(!can_reuse(&workspace, preview));
+                let open = workspace.run(preview);
+                assert_eq!(open.overlay, overlay);
+                assert!(can_reuse(&workspace, preview));
+                assert_eq!(
+                    can_reuse(&workspace, workspace_switch_preview(true)),
+                    !overlay
+                );
+                assert!(!can_reuse(&workspace, sidebar));
+            }
+        }
+
+        #[test]
+        fn reuse_follows_a_move_but_rejects_a_resize_or_work_area_clamp() {
+            let mut sim = Sim::new();
+            let request = ask(true, Form::Expanded);
+            let published = sim.run(request);
+            sim.frame.y += 40.0;
+            assert!(!sim.user_move(60.0));
+            assert_ne!(
+                sim.frame.x,
+                sim.geometry.published.as_ref().unwrap().frame.x
+            );
+            assert_ne!(
+                sim.frame.y,
+                sim.geometry.published.as_ref().unwrap().frame.y
+            );
+            assert!(can_reuse(&sim, request));
+            sim.frame.width += 5.0;
+            assert!(!can_reuse(&sim, request));
+            sim.frame.width = published.frame.width;
+            sim.work.width = sim.frame.x + sim.frame.width - 30.0;
+            assert!(!can_reuse(&sim, request));
+            sim.work.width = sim.frame.width - 50.0;
+            assert!(!can_reuse(&sim, request));
+        }
+
+        #[test]
+        fn a_changed_preview_split_or_window_form_needs_a_pin() {
+            let mut sim = Sim::new();
+            let preview = workspace_preview(true);
+            sim.run(preview);
+            assert!(!can_reuse(
+                &sim,
+                Request {
+                    main_extent: Some(500.0),
+                    ..preview
+                }
+            ));
+            let collapse = ask(true, Form::Collapsed(MINI));
+            assert!(!can_reuse(&sim, collapse));
+            sim.run(collapse);
+            assert!(!can_reuse(
+                &sim,
+                ask(
+                    true,
+                    Form::Collapsed(Mini {
+                        height: 240.0,
+                        ..MINI
+                    })
+                )
+            ));
+            assert!(!can_reuse(&sim, ask(true, Form::Expanded)));
         }
     }
 
@@ -4166,5 +4574,133 @@ mod tests {
             ..Request::default()
         });
         check_zero("expanded", &expanded);
+    }
+
+    #[test]
+    fn reuse_commit_validation_allows_moves_and_rejects_resize_scale_or_special_changes() {
+        let source = Frame {
+            x: 100.,
+            y: 120.,
+            width: 900.,
+            height: 640.,
+        };
+        let scales = Some((2.0, 1.0));
+        let work = Some(Rect {
+            x: 0.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+        });
+        let base = Native {
+            frame: source,
+            native_scale: 2.0,
+            page_scale: 1.0,
+            work,
+            special: false,
+        };
+        assert!(base.matches_reuse_commit(source, false, scales, work));
+
+        // Pure move on the same display keeps size, work area, and special state intact.
+        let moved = Native {
+            frame: Frame {
+                x: 240.,
+                y: 80.,
+                ..source
+            },
+            ..base
+        };
+        assert!(moved.matches_reuse_commit(source, false, scales, work));
+
+        // Moving onto a display with a different work area invalidates reuse so reconciliation runs.
+        let narrower_display = Native {
+            work: Some(Rect {
+                x: 1920.,
+                y: 0.,
+                width: 1280.,
+                height: 800.,
+            }),
+            ..moved
+        };
+        assert!(!narrower_display.matches_reuse_commit(source, false, scales, work));
+
+        // Maximized/fullscreen reuse passes only while still special with the same size and scale.
+        let special = Native {
+            special: true,
+            ..base
+        };
+        assert!(special.matches_reuse_commit(source, true, scales, work));
+        assert!(!base.matches_reuse_commit(source, true, scales, work));
+        assert!(!special.matches_reuse_commit(source, false, scales, work));
+
+        // Resizes and scale changes invalidate reuse.
+        let resized = Native {
+            frame: Frame {
+                width: 920.,
+                ..source
+            },
+            ..base
+        };
+        assert!(!resized.matches_reuse_commit(source, false, scales, work));
+        let rescaled = Native {
+            native_scale: 1.0,
+            ..base
+        };
+        assert!(!rescaled.matches_reuse_commit(source, false, scales, work));
+    }
+
+    #[test]
+    fn abandoning_reuse_on_cross_display_move_keeps_the_drop_position_on_reconcile() {
+        let mut sim = Sim::new();
+        sim.work = Rect {
+            x: 0.,
+            y: 0.,
+            width: 1920.,
+            height: 1080.,
+        };
+        sim.frame = Frame {
+            x: 100.,
+            y: 120.,
+            width: 806.,
+            height: 620.,
+        };
+        let initial = sim.run(ask(true, Form::Expanded));
+        assert_eq!(initial.frame.width, 806.);
+
+        // Start a reuse-eligible preparation, then simulate moving onto a second display while
+        // pending (when moved_to ignores drags) before commit sees the work-area change.
+        let _pending = sim.try_prepare(ask(true, Form::Expanded)).unwrap();
+        let display_two = Rect {
+            x: 1920.,
+            y: 0.,
+            width: 1280.,
+            height: 800.,
+        };
+        let dropped = Frame {
+            x: 2200.,
+            y: 120.,
+            ..initial.frame
+        };
+        let live = Native {
+            frame: dropped,
+            native_scale: 2.0,
+            page_scale: 1.0,
+            work: Some(display_two),
+            special: false,
+        };
+        assert!(!live.matches_reuse_commit(
+            initial.frame,
+            false,
+            sim.geometry.native_scale.zip(sim.geometry.page_scale),
+            sim.geometry.work
+        ));
+        sim.geometry.abandon_reuse(live);
+        assert!(!sim.geometry.pending);
+
+        // Subsequent reconciliation plans on display 2 and keeps x=2200 instead of jumping to 1920.
+        sim.work = display_two;
+        sim.frame = dropped;
+        let reconciled = sim.run(ask(true, Form::Expanded));
+        assert_eq!(reconciled.frame.x, 2200.);
+        assert_eq!(reconciled.frame.width, 806.);
     }
 }

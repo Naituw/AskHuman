@@ -312,4 +312,77 @@ describe("InteractSlot composer", () => {
       wrapper.unmount();
     },
   );
+
+  it("uses the hook-specific placeholder only for working Cursor sessions and generic message copy for multi-tier agents", () => {
+    const workingCodex = mount(InteractSlot, {
+      props: { record: { ...record, kind: "codex", state: "working" }, submitBareEnter: false,
+        pendingText: "", pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false },
+      global: { plugins: [i18n] },
+    });
+    expect(workingCodex.get("textarea").attributes("placeholder")).toBe(i18n.global.t("console.messagePlaceholder"));
+    workingCodex.unmount();
+
+    const workingCursor = mount(InteractSlot, {
+      props: { record: { ...record, kind: "cursor", state: "working" }, submitBareEnter: false,
+        pendingText: "", pendingCount: 0, pendingAttachmentCount: 0, newTaskSupported: false },
+      global: { plugins: [i18n] },
+    });
+    expect(workingCursor.get("textarea").attributes("placeholder")).toBe(i18n.global.t("console.composerPlaceholder"));
+    workingCursor.unmount();
+  });
+
+  it("re-translates the active delivery receipt when the UI language changes", async () => {
+    const localSend = vi.fn(async (): Promise<AgentMessageReceipt> => ({
+      status: "accepted",
+      delivery: { status: "delivered", tier: "nativeProtocol", transport: "codexCli" },
+    }));
+    const wrapper = mount(InteractSlot, {
+      props: { record, submitBareEnter: false, pendingText: "", pendingCount: 0, pendingAttachmentCount: 0,
+        newTaskSupported: false, localSend },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get("textarea").setValue("continue");
+    await wrapper.get(".send").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe("Sent natively.");
+    i18n.global.locale.value = "zh";
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe("已通过原生通道发送。");
+    i18n.global.locale.value = "en";
+    wrapper.unmount();
+  });
+
+  it("clears a hook-queued receipt on revoke or when the pending queue drains to zero", async () => {
+    const localSend = vi.fn(async (): Promise<AgentMessageReceipt> => ({
+      status: "accepted",
+      delivery: { status: "hookQueued", tier: "losslessHook", pending: 1 },
+    }));
+    const wrapper = mount(InteractSlot, {
+      props: { record, submitBareEnter: false, pendingText: "", pendingCount: 0, pendingAttachmentCount: 0,
+        newTaskSupported: false, localSend },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get("textarea").setValue("hold on");
+    await wrapper.get(".send").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
+
+    // Revoking immediately clears the queued receipt and emits revoke.
+    await wrapper.setProps({ pendingCount: 1, pendingText: "hold on" });
+    await wrapper.get(".pending-revoke").trigger("click");
+    expect(wrapper.emitted("revoke")).toHaveLength(1);
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+
+    // Draining pendingCount 1 -> 0 externally (e.g. consumed by a hook) also clears it.
+    await wrapper.setProps({ pendingCount: 0, pendingText: "" });
+    await wrapper.get("textarea").setValue("second");
+    await wrapper.get(".send").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
+    await wrapper.setProps({ pendingCount: 1, pendingText: "second" });
+    expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
+    await wrapper.setProps({ pendingCount: 0, pendingText: "" });
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
 });

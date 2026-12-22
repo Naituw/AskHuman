@@ -407,6 +407,7 @@ pub async fn popup_inbox_layout(
     collapsed: Option<crate::app::popup_inbox_geometry::Mini>,
     dragging: Option<bool>,
     avoid_in_window_preview: Option<bool>,
+    reuse_only: Option<bool>,
 ) -> Result<crate::app::popup_inbox_geometry::Allocation, String> {
     use crate::app::popup_inbox_geometry::{Form, Request};
     if window.label() != "popup"
@@ -430,6 +431,7 @@ pub async fn popup_inbox_layout(
             dragging: dragging.unwrap_or(false),
             home: false,
             avoid_in_window_preview: avoid_in_window_preview.unwrap_or(false),
+            reuse_only: reuse_only.unwrap_or(false),
         },
     )
     .await

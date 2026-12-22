@@ -5,12 +5,14 @@ import InboxFadeText from "./InboxFadeText.vue";
 import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import type { SessionMark } from "../../lib/sessionMarks";
 import { inboxKind, inboxSummary } from "./inboxQueue";
+import type { PeekRow } from "./inboxWorkspace";
 import type { PageRow } from "./requestPageProjection";
 
-const props = defineProps<{ row: PageRow; mark?: SessionMark | null }>();
+const props = defineProps<{ row: PageRow | PeekRow; mark?: SessionMark | null }>();
 const { t } = useI18n();
-const summary = computed(() => inboxSummary(props.row.face));
-const kind = computed(() => inboxKind(props.row.face));
+const summary = computed(() => "face" in props.row ? inboxSummary(props.row.face)
+  : { text: props.row.summary, clipped: props.row.summaryClipped });
+const kind = computed(() => "face" in props.row ? inboxKind(props.row.face) : props.row.kind);
 const notes = computed(() => props.row.noteCount - props.row.reportCount);
 </script>
 
@@ -19,7 +21,7 @@ const notes = computed(() => props.row.noteCount - props.row.reportCount);
   <InboxFadeText class="inbox-summary" :text="summary.text || t('popup.inbox.untitled')"
     :clipped="summary.clipped" :two-lines="kind === 'ask'" />
   <!-- The label of the session's mark joins the type tags; a question has no type tag, so a labelled one gets the line to itself. -->
-  <span v-if="kind !== 'ask' || mark?.label" class="inbox-tags" :aria-hidden="row.memberIds.length > 1 || undefined">
+  <span v-if="kind !== 'ask' || mark?.label" class="inbox-tags" :aria-hidden="'memberIds' in row && row.memberIds.length > 1 || undefined">
     <template v-if="kind !== 'ask'">
     <span v-if="row.reportCount" class="inbox-tag" data-kind="report">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.8 9.5A6.2 6.2 0 0 1 6.4 2.1 6.1 6.1 0 1 0 13.8 9.5Z"/></svg>

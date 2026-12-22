@@ -4101,6 +4101,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
         let supervisor = (AgentKind::Claude, "parent".to_owned());
         let child = AgentKind::Codex;
         let sid = "desktop";

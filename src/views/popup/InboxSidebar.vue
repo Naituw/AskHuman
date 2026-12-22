@@ -3,6 +3,7 @@
 // owns the state (which request is open, unread marks, drafts, the answer transition) and acts on the events.
 // It doubles as the small window's list: the window is this column alone (docs/specs/popup-inbox-collapse.md §2.4).
 // Its look in each window form is driven by the page's data attributes on `.inbox-root` (see the styles below).
+import "./inboxRow.css";
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import SessionIcon from "../../components/SessionIcon.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
@@ -12,8 +13,12 @@ import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import { isMac } from "../../lib/platform";
+import AgentStatusPopover from "./AgentStatusPopover.vue";
+import type { PopupAgentStatusSummary } from "./agentStatusModel";
+import type { AgentDurationAnchors } from "./usePopupAgentStatus";
 import InboxCounts from "./InboxCounts.vue";
 import InboxFadeText from "./InboxFadeText.vue";
+import InboxRowStatus from "./InboxRowStatus.vue";
 import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
@@ -35,6 +40,10 @@ export type DeviceAction = "agents" | "pause" | "resume" | "settings";
 
 const props = defineProps<{
   persistent?: boolean;
+  agentStatus?: PopupAgentStatusSummary | null;
+  agentNowMs?: number;
+  agentAnchors?: AgentDurationAnchors;
+  newTaskSupported?: boolean;
   listEmptyPhase?: ListEmptyPhase | null;
   arrivingGroup?: string | null;
   filterDots?: Set<string>;
@@ -57,6 +66,10 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   toggle: [];
+  openAgent: [hostId: string, sessionId: string];
+  openAgentsWindow: [];
+  openNewTask: [];
+  agentPopoverToggle: [open: boolean];
   tool: [tool: typeof tools[number]];
   closeWorkspace: [];
   cancelAll: [];
@@ -146,8 +159,9 @@ function onMenuFocus(event: FocusEvent) {
 // WebKit can keep the old :hover fill across app switches. Only movement or a press in this visit counts.
 const pointed = ref<"menu" | "toggle" | null>(null);
 function clearPointed() { pointed.value = null; }
-onMounted(() => window.addEventListener("blur", clearPointed));
-onBeforeUnmount(() => window.removeEventListener("blur", clearPointed));
+function onWindowBlur() { clearPointed(); cancelAgentTimer(); }
+onMounted(() => window.addEventListener("blur", onWindowBlur));
+onBeforeUnmount(() => window.removeEventListener("blur", onWindowBlur));
 function titleButton(id: "menu" | "toggle") {
   return {
     class: { "is-pointed": pointed.value === id },
@@ -164,15 +178,62 @@ function toggleActions(event: MouseEvent) {
   actions.value = actions.value ? null : { anchor, x: right, y: bottom + 4 };
 }
 const tools = ["agents", "todos", "history", "settings"] as const;
+const runningAgentCount = computed(() => props.agentStatus?.runningCount ?? 0);
+const agentAnchor = ref<HTMLElement | null>(null);
+const agentPopoverOpen = ref(false);
+const agentAutoFocus = ref(false);
+let agentTimer: number | undefined;
+
+function cancelAgentTimer() {
+  window.clearTimeout(agentTimer);
+}
+function closeAgentPopover(restoreFocus = false) {
+  cancelAgentTimer();
+  if (agentPopoverOpen.value) {
+    agentPopoverOpen.value = false;
+    emit("agentPopoverToggle", false);
+  }
+  if (restoreFocus) agentAnchor.value?.focus();
+}
+function enterAgent(event: PointerEvent | KeyboardEvent) {
+  if (props.blocked || !props.agentStatus || ("pointerType" in event && event.pointerType === "touch")) return;
+  cancelAgentTimer();
+  const keyboard = event instanceof KeyboardEvent;
+  if (keyboard) event.preventDefault();
+  agentAnchor.value = event.currentTarget as HTMLElement;
+  if (agentPopoverOpen.value) {
+    if (keyboard) agentAutoFocus.value = true;
+    return;
+  }
+  function open() {
+    agentAutoFocus.value = keyboard;
+    agentPopoverOpen.value = true;
+    emit("agentPopoverToggle", true);
+  }
+  if (keyboard) open();
+  else agentTimer = window.setTimeout(open, 150);
+}
+function leaveAgent(event?: PointerEvent) {
+  if (event?.pointerType === "touch") return;
+  cancelAgentTimer();
+  if (agentPopoverOpen.value) agentTimer = window.setTimeout(closeAgentPopover, 200);
+}
+function clickTool(tool: typeof tools[number]) {
+  closeAgentPopover();
+  emit("tool", tool);
+}
+watch(() => props.blocked || !props.persistent || !props.agentStatus, blocked => {
+  if (blocked) closeAgentPopover();
+});
+onBeforeUnmount(closeAgentPopover);
+defineExpose({ agentPopoverOpen, closeAgentPopover });
+
 const toolIcons = {
   agents: "M4 6h16a1 1 0 011 1v11a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1ZM12 6V3M8 11v2m8-2v2M1 11v4m22-4v4",
   todos: "M3 6l2 2 3-4m4 2h9M3 13l2 2 3-4m4 2h9M3 20l2 2 3-4m4 2h9",
   history: "M2.75 8.75a9.8 9.8 0 1 1 .82 8.25M2.75 4.5v4.25H7M12 7.5V12l3.25 2",
   settings: "M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
 };
-function timeLabel(ms: number) {
-  return ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false}) : "";
-}
 const heading = computed(() => t(!summary.value.pending && summary.value.notes ? "popup.inbox.notes" : "popup.inbox.pending"));
 
 function agentLabel(request: PopupInboxRequest) {
@@ -386,21 +447,9 @@ function onNavigationMouseDown(event: MouseEvent) {
                       </span>
                     </template>
                   </template>
-                  <!-- What came with a question: the notes and away reports as counts. The words are in the title's screen reader text. -->
-                  <span v-if="isMixed(row)" class="inbox-row-counts" aria-hidden="true">
-                    <span v-if="row.reportCount" class="inbox-row-count" data-kind="report" :title="reportTag(row)"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ row.reportCount }}</span>
-                    <span v-if="plainNotes(row)" class="inbox-row-count" data-kind="note" :title="noteTag(row)"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 8 8 5.5L20 8" /></svg>{{ plainNotes(row) }}</span>
-                  </span>
-                  <template v-if="persistent">
-                    <span v-if="isMixed(row) && row.reportCount && plainNotes(row)" class="inbox-combined-count"
-                      aria-hidden="true" :title="foldedLabel(row)">+{{ row.noteCount }}</span>
-                    <span v-if="row.hasDraft" class="inbox-draft" role="img"
-                      :aria-label="t('popup.inbox.draft')" :title="t('popup.inbox.draft')">
-                      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 14 1-3.9L11.2 2a1.52 1.52 0 0 1 2.1 0l.65.65a1.5 1.5 0 0 1 0 2.12L5.9 13Z"/><path d="m10 3.5 2.6 2.6"/></svg>
-                    </span>
-                    <time>{{ timeLabel(row.faceTime) }}</time>
-                  </template>
-                  <em v-else-if="row.hasDraft">{{ t('popup.inbox.draft') }}</em>
+                  <InboxRowStatus :notes="isMixed(row) ? row.noteCount : 0" :reports="isMixed(row) ? row.reportCount : 0"
+                    :draft="row.hasDraft" :arrived="persistent ? row.faceTime : undefined"
+                    :combined-title="isMixed(row) && row.reportCount && plainNotes(row) ? foldedLabel(row) : undefined" />
                 </span>
                 <InboxWorkspacePreview v-if="persistent" :row="row" :mark="rowMark(row)" />
               </span>
@@ -433,13 +482,27 @@ function onNavigationMouseDown(event: MouseEvent) {
       <div v-if="persistent" class="workspace-bottom">
         <slot />
         <div class="workspace-tools" :lang="locale" :aria-label="t('popup.workspace.tools')" @pointerdown.capture="emit('remember')">
-          <button v-for="tool in tools" :key="tool" type="button" @click="emit('tool', tool)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
+          <button v-for="tool in tools" :key="tool" type="button" @click="clickTool(tool)"
+            :aria-haspopup="tool === 'agents' ? 'dialog' : undefined"
+            :aria-expanded="tool === 'agents' ? agentPopoverOpen : undefined"
+            :aria-label="tool === 'agents' && runningAgentCount ? t('popup.workspace.agentStatus.ariaButtonCount', { n: runningAgentCount }) : undefined"
+            @pointerenter="tool === 'agents' && enterAgent($event)" @pointerleave="tool === 'agents' && leaveAgent($event)"
+            @keydown.up.down="tool === 'agents' && enterAgent($event)">
+            <span class="ws-tool-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
+              <span v-if="tool === 'agents' && runningAgentCount > 0" class="ws-agent-badge" aria-hidden="true">{{ runningAgentCount > 99 ? '99+' : runningAgentCount }}</span>
+            </span>
             {{ t("popup.workspace." + tool) }}
           </button>
         </div>
       </div>
     </div>
+    <AgentStatusPopover v-if="persistent && agentPopoverOpen && agentAnchor && props.agentStatus"
+      :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors"
+      :new-task-supported="newTaskSupported" :auto-focus="agentAutoFocus"
+      @pointer-enter="cancelAgentTimer" @pointer-leave="leaveAgent" @close="closeAgentPopover"
+      @open-agent="(hostId, sessionId) => emit('openAgent', hostId, sessionId)" @open-window="emit('openAgentsWindow')"
+      @open-new-task="emit('openNewTask')" />
     <InboxRowMenu v-if="deviceMenu" :key="deviceMenu.groupPath" :anchor="deviceMenu.anchor" :x="deviceMenu.x" :y="deviceMenu.y"
       menu-class="ws-menu device-group-menu" persistent modal :row-actions="false" :auto-focus-item="deviceMenu.viaKeyboard"
       @close="deviceMenu = null">
@@ -527,14 +590,6 @@ function onNavigationMouseDown(event: MouseEvent) {
   flex: none; display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-size: 9px; font-weight: 500; line-height: 1.3; padding: 0 5px; border-radius: 4px;
   margin-right: auto; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); opacity: 1;
 }
-.inbox-row-host {
-  display: inline-flex; align-items: center; gap: 3px; vertical-align: 1px; font-size: 9px; line-height: 1.4; font-weight: 500;
-  padding: 1px 4px; border-radius: 3px; margin-right: 5px;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.inbox-device-icon {
-  width: 11px; height: 11px; flex-shrink: 0;
-}
 .inbox-mac-filters {
   display: flex; align-items: center; gap: 4px; padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none;
 }
@@ -557,12 +612,6 @@ function onNavigationMouseDown(event: MouseEvent) {
 @keyframes inbox-entry-complete { from { height: var(--completion-row-height); opacity: 1; } to { height: 0; opacity: 0; } }
 @keyframes inbox-group-complete { from { height: var(--completion-group-height); } to { height: 0; } }
 @keyframes inbox-group-heading-complete { to { opacity: 0; } }
-.inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .18); --inbox-cutout: var(--bg, #f5f5f5); position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 8px; border: 0; border-radius: 8px; text-align: left; background: transparent; color: inherit; cursor: pointer; }
-.theme-dark .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); }
-@media (prefers-color-scheme: dark) { :root:not(.theme-light) .inbox-row { --inbox-ripple-color: rgba(38, 133, 232, .252); } }
-.inbox-row.selected { background: color-mix(in srgb, #2685e8 12%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 12%, var(--bg, #f5f5f5)); }
-.inbox-row:hover { background: color-mix(in srgb, #2685e8 8%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 8%, var(--bg, #f5f5f5)); }
-.inbox-row.selected:hover { background: color-mix(in srgb, #2685e8 14%, transparent); --inbox-cutout: color-mix(in srgb, #2685e8 14%, var(--bg, #f5f5f5)); }
 /* Files dragged over the window (docs/specs/popup-inbox-collapse.md C28): every row that takes them reads as a target, and
    the one under the pointer is lit. The row that a wait is about to open (C31) fills a bar along its bottom edge. */
 .inbox-root[data-dragging="yes"] .inbox-row.can-drop { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
@@ -572,43 +621,11 @@ function onNavigationMouseDown(event: MouseEvent) {
   animation: inbox-dwell var(--dwell-ms) linear forwards;
 }
 @keyframes inbox-dwell { from { width: 0; } to { width: calc(100% - 16px); } }
-.inbox-row.flash { animation: inbox-row-arrival 640ms cubic-bezier(.22, 0, .22, 1); }
-/* The avatar and the title are level with each other: both hang from the top of the row beside a second line, and both sit at the
-   middle of it in the small window, where the title is all a row has. Each stands in a column as tall as the row, between two
-   spacers that share the room it leaves free. Moving a share from one spacer to the other is what animates, so the avatar and
-   the title glide to the middle and never jump. None of this changes the size of a row, so the small window's measuring pass
-   does not need it. */
-.inbox-avatar-slot, .inbox-row-content { align-self: stretch; display: flex; flex-direction: column; }
-.inbox-avatar-slot { flex: none; }
-.inbox-avatar-slot::before, .inbox-avatar-slot::after, .inbox-row-content::before, .inbox-row-content::after { content: ""; flex-grow: 0; flex-basis: 0; }
-.inbox-avatar-slot::before, .inbox-row-content::before { transition: flex-grow calc(var(--ms) * .3) var(--inbox-ease); }
-.inbox-avatar-slot::after, .inbox-row-content::after { flex-grow: 1; }
 .inbox-root[data-view="collapsed"] .inbox-avatar-slot::before, .inbox-root[data-view="collapsed"] .inbox-row-content::before { flex-grow: 1; transition-duration: calc(var(--ms) * .5); }
 /* Beside a second line that is going, the room around the avatar is still shrinking, and an avatar that moved at once would
    dip toward the middle of the taller row and rise again. It waits for most of the line to go. The title needs no wait: the room
    around it only appears as that line goes. */
 .inbox-root[data-view="collapsed"] .inbox-avatar-slot.has-meta::before { transition-delay: calc(var(--ms) * .3); }
-.inbox-avatar { --cutout: var(--inbox-cutout); position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; margin-top: 1px; border-radius: 6px; }
-.inbox-avatar .brand-badge { transition: opacity 140ms ease; }
-/* Soft rounded placeholder socket while the incoming Agent logo is still bouncing/flying in. */
-.inbox-avatar.arriving {
-  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--text-primary) 12%, transparent);
-}
-.inbox-avatar.arriving .brand-badge { opacity: 0; }
-.inbox-dot {
-  position: absolute; right: -3px; top: -3px; z-index: 2;
-  width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%;
-  pointer-events: none; opacity: 0; transform: scale(0.4);
-  transition: opacity 160ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1);
-}
-.inbox-dot.unread {
-  opacity: 1; transform: scale(1);
-  background: #2685e8; border: 1.5px solid var(--inbox-cutout);
-  box-shadow: 0 0 6px rgba(38, 133, 232, .45);
-  animation: inbox-unread-dot 2.8s cubic-bezier(.4, 0, .2, 1) infinite;
-}
-.inbox-row-content { position: relative; z-index: 1; min-width: 0; flex: 1; transition: opacity 240ms ease; }
 .inbox-row strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; line-height: 1.45; font-weight: 500; padding-right: 18px; }
 .inbox-kind { display: inline-block; vertical-align: 1px; font-size: 9px; line-height: 1.4; font-weight: 400; padding: 1px 4px; border: 1px solid var(--border); border-radius: 3px; margin-right: 5px; color: var(--text-secondary); }
 .inbox-kind[data-kind="note"] {
@@ -622,17 +639,6 @@ function onNavigationMouseDown(event: MouseEvent) {
   background: color-mix(in srgb, var(--away) 10%, transparent);
 }
 .inbox-kind[data-kind="report"] svg { flex: none; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-/* What came with a question is a quiet count at the end of the second line, in the colours of the tags above. It is no tag, so
-   the row is not taken for a note's, and the small window, which has no second line, shows the question alone. */
-.inbox-row-counts { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.inbox-row-count { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--note-ink); }
-.inbox-row-count[data-kind="report"] { color: var(--away-ink); }
-.inbox-row-count svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.inbox-row-meta {
-  display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; line-height: 1.5; color: var(--text-secondary); margin-top: 6px;
-  max-height: 20px; overflow: hidden;
-  transition: max-height calc(var(--ms) * .8) var(--inbox-ease), margin-top calc(var(--ms) * .8) var(--inbox-ease), opacity calc(var(--ms) * .5) ease;
-}
 /* Compact in the small window: a row is its title alone. */
 .inbox-root:is([data-view="collapsed"], [data-measure]) .inbox-row-meta { max-height: 0; margin-top: 0; opacity: 0; }
 .inbox-row-agent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -640,7 +646,6 @@ function onNavigationMouseDown(event: MouseEvent) {
 .inbox-source-separator { flex: none; color: var(--text-tertiary); }
 .inbox-session { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; font-size: 11px; }
 .inbox-session svg { flex: none; width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.inbox-session-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-row-meta em { flex: none; font-size: 9px; font-style: normal; margin-left: auto; }
 .inbox-row-counts ~ em { margin-left: 0; }
 /* Set aside rows are only dimmed next to requests that are still waiting; when all are set aside they read normally. */
@@ -702,16 +707,4 @@ function onNavigationMouseDown(event: MouseEvent) {
 .row-flag.flag-ack { z-index: 1; }
 .inbox-root[data-view="collapsed"] .row-flag.flag-ack { background: color-mix(in srgb, var(--accent) 14%, var(--surface-overlay)); color: var(--accent); }
 .inbox-sidebar[inert] { pointer-events: none; }
-@keyframes inbox-row-arrival {
-  0%, 100% { box-shadow: inset 0 0 0 100px #2685e800; }
-  28% { box-shadow: inset 0 0 0 100px rgba(38, 133, 232, .17); }
-  58% { box-shadow: inset 0 0 0 100px rgba(38, 133, 232, .09); }
-}
-@keyframes inbox-unread-dot { 0%, 100% { background: #2685e8; } 45% { background: #006dff; } 70% { background: #2685e8; } }
-@media (prefers-reduced-motion: reduce) {
-  .inbox-row.flash, .inbox-dot.unread { animation: none; }
-  .inbox-avatar.arriving { background: transparent; box-shadow: none; }
-  .inbox-avatar.arriving .brand-badge { opacity: 1; }
-  .inbox-row.unread { box-shadow: inset 0 0 0 100px rgba(38, 133, 232, .08); }
-}
 </style>

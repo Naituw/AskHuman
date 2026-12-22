@@ -3547,9 +3547,21 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   flex-direction: column;
 }
 .sh-turn {
+  --sh-agent-bg: color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg)));
+  --sh-agent-border: color-mix(in srgb, var(--text-primary) 10%, var(--ws-rule, var(--border)));
   display: flex;
   flex-direction: column;
   padding-bottom: 64px;
+}
+.theme-dark .sh-turn {
+  --sh-agent-bg: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+  --sh-agent-border: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sh-turn {
+    --sh-agent-bg: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+    --sh-agent-border: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+  }
 }
 .sh-turn:last-child,
 .sh-turn.has-elapsed-after {
@@ -3566,31 +3578,34 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   opacity: 0.78;
 }
 
-/* Staggered Dual-Card: left soft neutral Agent card (green-tinted for Notes) */
+/* Staggered Dual-Card: left soft neutral Agent card (cyan-tinted for Notes, amber for away reports).
+   Keep light/dark default card tokens on `.sh-turn` so `:root:not(.theme-light)` never outranks card modifiers. */
 .sh-agent-card {
+  --sh-card-bg: var(--sh-agent-bg);
+  --sh-card-border: var(--sh-agent-border);
   display: flex;
   flex-direction: column;
   min-width: 0;
   margin-right: clamp(28px, 11%, 74px);
   padding: 12px 15px 14px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg)));
-  border: var(--hairline) solid color-mix(in srgb, var(--text-primary) 10%, var(--ws-rule, var(--border)));
+  background: var(--sh-card-bg);
+  border: var(--hairline) solid var(--sh-card-border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
-.theme-dark .sh-agent-card {
-  background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
-  border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.theme-light) .sh-agent-card {
-    background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
-    border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
-  }
-}
 .sh-agent-card.is-note-card {
-  background: color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg)));
-  border-color: color-mix(in srgb, var(--note) 24%, var(--ws-rule, var(--border)));
+  --sh-card-bg: color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg)));
+  --sh-card-border: color-mix(in srgb, var(--note) 24%, var(--ws-rule, var(--border)));
+}
+.sh-agent-card.is-away-card {
+  --sh-card-bg: color-mix(in srgb, var(--away) 9%, var(--ws-paper, var(--bg)));
+  --sh-card-border: color-mix(in srgb, var(--away) 34%, var(--ws-rule, var(--border)));
+}
+.sh-agent-card .table-block:not(.is-card),
+.sh-qa-stack .table-block:not(.is-card),
+.inbox-workspace .content .sh-agent-card .table-block:not(.is-card),
+.inbox-workspace .content .sh-qa-stack .table-block:not(.is-card) {
+  --surface-overlay: var(--sh-card-bg);
 }
 .sh-agent-card.is-header-only {
   padding-block: 10px;
@@ -3714,29 +3729,9 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   height: 44px;
   background: linear-gradient(
     transparent,
-    color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg))) 92%
+    var(--sh-card-bg, var(--ws-paper, var(--bg))) 92%
   );
   pointer-events: none;
-}
-.theme-dark .sh-agent-card .sh-msg-wrap.is-clipped::after {
-  background: linear-gradient(
-    transparent,
-    color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
-  );
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.theme-light) .sh-agent-card .sh-msg-wrap.is-clipped::after {
-    background: linear-gradient(
-      transparent,
-      color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
-    );
-  }
-}
-.sh-agent-card.is-note-card .sh-msg-wrap.is-clipped::after {
-  background: linear-gradient(
-    transparent,
-    color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg))) 92%
-  );
 }
 .sh-fold-bar {
   display: flex;
@@ -3806,6 +3801,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
     color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 68%,
     transparent
   );
+  --sh-card-bg: color-mix(in srgb, var(--accent) 6%, var(--ws-paper, var(--bg)));
   display: flex;
   flex-direction: column;
   gap: 13px;
@@ -3813,7 +3809,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   margin-left: clamp(28px, 11%, 74px);
   padding: 12px 15px 14px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--ws-paper, var(--bg)));
+  background: var(--sh-card-bg);
   border: var(--hairline) solid color-mix(in srgb, var(--accent) 20%, var(--ws-rule, var(--border)));
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 6%, transparent);
 }
@@ -3823,7 +3819,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
     color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
     transparent
   );
-  background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+  --sh-card-bg: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
   border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
 }
 @media (prefers-color-scheme: dark) {
@@ -3833,7 +3829,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
       color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
       transparent
     );
-    background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+    --sh-card-bg: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
     border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
   }
 }

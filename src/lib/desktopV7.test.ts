@@ -17,7 +17,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
-import { connectDesktopV7, type DesktopV7Event } from "./desktopV7";
+import {
+  connectDesktopV7,
+  extractLocalAgents,
+  extractRemoteAgents,
+  type ConsoleHost,
+  type DesktopV7Event,
+} from "./desktopV7";
 
 const consoleState = { type: "desktopV7", event: "consoleState", hosts: [] };
 
@@ -130,5 +136,78 @@ describe("desktop v7 connections", () => {
     mocks.invoke.mockRejectedValueOnce(new Error("daemon unavailable"));
 
     expect(await connectDesktopV7()).toBeNull();
+  });
+
+  it("extracts local agents with host metadata and preserves D13 lineage fields on remote agents", () => {
+    const localHost: ConsoleHost = {
+      hostId: "local",
+      hostName: "This Mac",
+      hostIcon: "macbook",
+      online: true,
+      receivePaused: false,
+      brokerConnected: false,
+      recentProjects: [],
+      agents: [
+        {
+          kind: "codex",
+          sessionId: "s-local",
+          title: "Local work",
+          cwd: "/Users/me/sample-app",
+          startedAt: 100,
+          lastActivity: 120,
+          state: "working",
+        },
+      ],
+    };
+    expect(extractLocalAgents(localHost)).toEqual([
+      expect.objectContaining({
+        kind: "codex",
+        sessionId: "s-local",
+        hostId: "local",
+        hostName: "This Mac",
+        hostIcon: "macbook",
+      }),
+    ]);
+
+    const remoteHost: ConsoleHost = {
+      hostId: "mac-studio",
+      hostName: "Mac Studio",
+      hostIcon: "macstudio",
+      online: true,
+      receivePaused: false,
+      brokerConnected: true,
+      recentProjects: [],
+      agents: [
+        {
+          key: "claude:child-1",
+          kind: "claude",
+          kindLabel: "Claude Code",
+          sessionId: "child-1",
+          title: "Child task",
+          project: { key: "/Users/me/sample-app", name: "sample-app" },
+          state: "working",
+          startedAt: 100,
+          lastActivityAt: 130,
+          activeElapsedSecs: 30,
+          turnSteps: 2,
+          parentSessionId: "parent-1",
+          supervisorSessionId: "parent-1",
+          spawnLabel: "tests",
+          quiescence: "waitingSupervisor",
+          pendingRequest: { reqId: "req-1", summary: "Keep legacy path?" },
+        },
+      ],
+    };
+    expect(extractRemoteAgents(remoteHost)).toEqual([
+      expect.objectContaining({
+        sessionId: "child-1",
+        hostId: "mac-studio",
+        parentSessionId: "parent-1",
+        supervisorSessionId: "parent-1",
+        spawnLabel: "tests",
+        quiescence: "waitingSupervisor",
+        pendingRequest: { reqId: "req-1", summary: "Keep legacy path?" },
+      }),
+    ]);
   });
 });
