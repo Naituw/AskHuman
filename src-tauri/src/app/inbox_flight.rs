@@ -292,6 +292,33 @@ mod routing {
         on_space: bool,
         active: Option<ActiveScreen>,
     ) -> Route {
+        if on_space {
+            let window = Route {
+                screen: owner,
+                world_target: target.point,
+                style: FlightStyle::Window,
+                peek_row: None,
+                peek_clip_top: 0.,
+            };
+            return if target.hit_owner {
+                window
+            } else if target.world_row.is_some() {
+                Route {
+                    style: FlightStyle::Peek,
+                    peek_row: target.world_row,
+                    peek_clip_top: target.clip_top,
+                    ..window
+                }
+            } else {
+                Route {
+                    screen: owner,
+                    world_target: center(owner.frame),
+                    style: FlightStyle::InPlace,
+                    peek_row: None,
+                    peek_clip_top: 0.,
+                }
+            };
+        }
         let screen = active.map_or(owner, |a| a.screen);
         let frame = screen.frame;
         let fallback = Route {
@@ -308,36 +335,15 @@ mod routing {
                 ..fallback
             };
         }
-        if !on_space {
-            let x = match active.map_or(0, |a| a.space_dir).signum() {
-                -1 => frame.x,
-                1 => frame.x + frame.width,
-                _ => return fallback,
-            };
-            return Route {
-                style: FlightStyle::FlyOut,
-                world_target: Position::new(x, center(frame).y),
-                ..fallback
-            };
-        }
-        let window = Route {
-            screen: owner,
-            world_target: target.point,
-            style: FlightStyle::Window,
-            peek_row: None,
-            peek_clip_top: 0.,
+        let x = match active.map_or(0, |a| a.space_dir).signum() {
+            -1 => frame.x,
+            1 => frame.x + frame.width,
+            _ => return fallback,
         };
-        if target.hit_owner {
-            window
-        } else if target.world_row.is_some() {
-            Route {
-                style: FlightStyle::Peek,
-                peek_row: target.world_row,
-                peek_clip_top: target.clip_top,
-                ..window
-            }
-        } else {
-            fallback
+        Route {
+            style: FlightStyle::FlyOut,
+            world_target: Position::new(x, center(frame).y),
+            ..fallback
         }
     }
 
@@ -566,13 +572,16 @@ mod macos {
                     .to_physical(native.backingScaleFactor())
             });
             let new_launch = |id: &str| !previous.iter().any(|plan| plan.id == id);
-            let active = if targets.iter().any(|(target, _)| new_launch(&target.id)) {
+            // Prefer the window's own display whenever its Space is visible; only query the
+            // user's active screen/Space when the window is hidden on another Space.
+            let active = if !owner_on_active_space
+                && targets.iter().any(|(target, _)| new_launch(&target.id))
+            {
                 active_screen(view.ns_window())
             } else {
                 None
             };
-            let local = owner_on_active_space
-                && active.is_none_or(|a| a.screen.display_id == owner_screen.display_id);
+            let local = owner_on_active_space;
             let owner_num = native.windowNumber();
             let is_visible = |x, y| {
                 NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
@@ -1119,7 +1128,30 @@ mod routing_tests {
     }
 
     #[test]
-    fn another_display_uses_the_exact_ray_and_staggers_along_each_edge() {
+    fn visible_owner_space_starts_on_owner_display_even_when_another_display_is_active() {
+        let other = ActiveScreen {
+            screen: display(2, -1200., -200., 1200.),
+            space_dir: -1,
+        };
+        let batch = plan_mac_flights(
+            snapshot(
+                true,
+                vec![target("visible", true), target("covered", false)],
+            ),
+            &[],
+            Some(other),
+        );
+        assert!(batch.skipped.is_empty());
+        assert_eq!(batch.plans[0].style, FlightStyle::Window);
+        assert_eq!(batch.plans[1].style, FlightStyle::Peek);
+        assert_eq!(batch.plans[0].origin.x + batch.corner.x, 800.);
+        assert_eq!(batch.plans[1].origin.x + batch.corner.x, 880.);
+        assert_eq!(world(&batch, 0), Position::new(70.5, 52.25));
+        assert_eq!(batch.peeks, [("covered".to_owned(), ROW, 3.)]);
+    }
+
+    #[test]
+    fn off_space_on_another_display_uses_the_exact_ray_and_staggers_along_each_edge() {
         let screen = display(2, -1200., -200., 1200.);
         let other = ActiveScreen {
             screen,
@@ -1138,7 +1170,7 @@ mod routing_tests {
                 point: first.point,
                 ..target("second", false)
             };
-            let batch = plan_mac_flights(snapshot(true, vec![first, second]), &[], Some(other));
+            let batch = plan_mac_flights(snapshot(false, vec![first, second]), &[], Some(other));
             assert!(batch.peeks.is_empty());
             assert!(batch
                 .plans
@@ -1259,7 +1291,7 @@ mod routing_tests {
         };
         for ids in [["old", "new"], ["new", "old"]] {
             let targets = ids.into_iter().map(|id| target(id, true)).collect();
-            let next = plan_mac_flights(snapshot(true, targets), &first.plans, Some(other));
+            let next = plan_mac_flights(snapshot(false, targets), &first.plans, Some(other));
             assert_eq!(next.skipped, ["old"]);
             assert!(next.peeks.is_empty());
             assert_eq!(next.plans.len(), 1);

@@ -376,4 +376,17 @@ describe("popup desktop stream", () => {
     expect(status.anchors.value.elapsedAtMs.get("peer::r1")).toBe(initialElapsedAnchor);
     expect(status.anchors.value.waitingSinceSecs.get("w1")).toBe(initialWaitingAnchor);
   });
+
+  it("keeps the sidebar Agent count badge background opaque in light and dark themes", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/popup/workspace.css", "utf8");
+    const rules = css.match(/[^\n]*\.ws-agent-badge\s*\{[^}]*\}/g) ?? [];
+    expect(rules.length).toBeGreaterThanOrEqual(3);
+    for (const rule of rules) {
+      const bg = rule.match(/background\s*:\s*([^;]+)/)?.[1]?.trim() ?? "";
+      expect(bg).not.toBe("");
+      expect(bg).not.toContain("rgba(");
+      expect(bg).not.toContain("transparent");
+    }
+  });
 });

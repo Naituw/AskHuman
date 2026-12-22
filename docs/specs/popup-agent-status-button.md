@@ -14,7 +14,7 @@ Upgrade the bottom-left **Agent** tool button in the persistent popup window's s
 ## 2. Locked Product & Visual Decisions
 
 ### 2.1 Bottom-Left `Agent` Button Badge
-- **Style**: Refined monochrome graphite micro-badge (`12.5px` height, `9px` semibold `tabular-nums`, tucked on the upper-right shoulder of the robot icon without rising above the antenna; Light: `rgba(29, 29, 31, .68)` fill with `#fff` text; Dark: `rgba(235, 235, 245, .24)` fill with `#f5f5f7` text and subtle inner highlight + sidebar cutout ring). Zero loud accent colors.
+- **Style**: Refined opaque monochrome graphite micro-badge (`12.5px` height, `9px` semibold `tabular-nums`, tucked on the upper-right shoulder of the robot icon without rising above the antenna; Light: opaque `color-mix(in srgb, #1d1d1f 68%, var(--ws-soft))` fill with `#fff` text; Dark: opaque `color-mix(in srgb, #ebebf5 24%, var(--ws-soft))` fill with `#f5f5f7` text and subtle inner highlight + sidebar cutout ring so the underlying icon stroke never bleeds through). Zero loud accent colors.
 - **Count Semantics**: Counts **all background-active sessions across all online devices** (local Mac + paired online remote Macs), **excluding `waitingHuman`** sessions (which already appear in the inbox list above). Includes child and adopted sessions once sub-agent collaboration lands, matching the popover's "Running" section count and the Agents Console's active filter. Hidden completely when count is `0`.
 - **Direct Click**: Clicking the `Agent` button itself keeps existing behavior (opens/focuses Agents Console targeting the currently open request's session if available, or opens the Console window as left).
 
