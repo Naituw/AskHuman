@@ -7,7 +7,15 @@ import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from "vu
 import { useI18n } from "vue-i18n";
 import { widenLocaleToFull } from "../../i18n";
 import { shownReplies } from "../../lib/history";
-import { popupRemoteHistoryLink, popupSessionHistory } from "../../lib/ipc";
+import {
+  popupRemoteAttachmentFetch,
+  popupRemoteAttachmentRevealSaved,
+  popupRemoteAttachmentStates,
+  popupRemoteHistoryLink,
+  popupSessionHistory,
+} from "../../lib/ipc";
+import { invoke } from "@tauri-apps/api/core";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { createLocalImageLoader } from "../../lib/localImageUrls";
 import type {
   AttachmentAnnotationGroup,
@@ -25,7 +33,13 @@ import type { AttachmentPanelContext } from "./attachmentPanelContext";
 import type { FindScope } from "./attachmentFind";
 import { POPUP_LAYOUT_EVENT, type PreviewDelegate } from "./useAttachmentPreview";
 import { useAttachmentAnnotations } from "./useAttachmentAnnotations";
-import { useAttachments } from "./useAttachments";
+import {
+  cachedDragIcon,
+  classifyRemoteError,
+  prepareDragIcon,
+  useAttachments,
+  type RemoteAttachmentVisualState,
+} from "./useAttachments";
 import type { LinkActivation } from "./useLinkedFiles";
 import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
 
@@ -39,6 +53,20 @@ export function popupHistoryOwnerId(requestId: string, entryId: string): string 
 
 export function popupRemoteHistoryOwnerId(requestId: string, assetId: string): string {
   return `${POPUP_REMOTE_HISTORY_PREFIX}${requestId}::${assetId}`;
+}
+
+export function underlyingPopupOwnerId(ownerId: string): string {
+  if (ownerId.startsWith(POPUP_HISTORY_PREFIX)) {
+    const rest = ownerId.slice(POPUP_HISTORY_PREFIX.length);
+    const sep = rest.indexOf("::");
+    return sep > 0 ? rest.slice(0, sep) : ownerId;
+  }
+  if (ownerId.startsWith(POPUP_REMOTE_HISTORY_PREFIX)) {
+    const rest = ownerId.slice(POPUP_REMOTE_HISTORY_PREFIX.length);
+    const sep = rest.indexOf("::");
+    return sep > 0 ? rest.slice(0, sep) : ownerId;
+  }
+  return ownerId;
 }
 
 export type SessionHistoryTurn =
@@ -153,6 +181,7 @@ export function usePopupSessionHistory(deps: {
   refreshFind: () => void;
   currentPreviewOpen: Readonly<Ref<boolean>>;
   onActivatePreview: () => void;
+  onDraggingOutChange?: (dragging: boolean) => void;
 }) {
   const { t, locale } = useI18n();
 
@@ -243,17 +272,250 @@ export function usePopupSessionHistory(deps: {
     return map;
   });
 
+  const previewRemoteAttachments = computed<RemoteAttachmentRef[]>(() =>
+    previewSource.value?.kind === "remoteAsset" ? [previewSource.value.asset] : [],
+  );
+
+  // Per-asset cached export paths, in-flight silent fetches, and off-preview notices for remote history assets.
+  const remoteReadyPaths = shallowRef<Readonly<Record<string, string>>>({});
+  const remoteFetching = shallowRef<ReadonlySet<string>>(new Set());
+  const remoteSavedNotice = ref<{ exchangeId: string; assetId: string; fileName: string; path: string } | null>(null);
+  const remoteErrorNotice = ref<{ exchangeId: string; assetId: string; name: string; reason: string } | null>(null);
+  let remoteHistoryStatesToken = 0;
+  let remoteLinkNavToken = 0;
+  let remoteLinkMenuToken = 0;
+  let disposed = false;
+
+  function findRemoteTurnAsset(assetId: string): { exchange: RemoteSessionExchange; asset: RemoteAttachmentRef } | null {
+    for (const turn of turns.value) {
+      if (turn.kind !== "remote") continue;
+      const ex = turn.exchange;
+      for (const pic of ex.pictures ?? []) {
+        if (pic.assetId === assetId) return { exchange: ex, asset: pic };
+      }
+      for (const q of ex.qs ?? []) {
+        for (const pic of q.pictures ?? []) {
+          if (pic.assetId === assetId) return { exchange: ex, asset: pic };
+        }
+      }
+      for (const inline of ex.inlineAssets ?? []) {
+        if (inline.asset?.assetId === assetId) return { exchange: ex, asset: inline.asset };
+      }
+    }
+    return null;
+  }
+
   const attach = useAttachments({
     attachments: previewAttachments,
     requestId: previewOwnerId,
     remote: previewIsRemote,
+    remoteAttachments: previewRemoteAttachments,
+    onRemoteHistoryAssetReady: (parentRequestId, assetId, exportPath) => {
+      if (!disposed && parentRequestId === deps.requestId.value) {
+        markHistoryRemoteReady(assetId, exportPath);
+      }
+    },
+    onRemoteHistoryQuickLook: (parentRequestId, assetId) => {
+      if (disposed || !deps.popupActive.value || parentRequestId !== deps.requestId.value) return;
+      const found = findRemoteTurnAsset(assetId);
+      if (found) openRemoteAsset(found.exchange, found.asset, false);
+    },
+    onRemoteHistorySaved: (parentRequestId, assetId, info, exportPath) => {
+      if (disposed || parentRequestId !== deps.requestId.value) return;
+      if (exportPath) markHistoryRemoteReady(assetId, exportPath);
+      const previewingThis =
+        previewSource.value?.kind === "remoteAsset" &&
+        previewSource.value.asset.assetId === assetId &&
+        attach.previewOpen.value;
+      if (previewingThis) return;
+      const found = findRemoteTurnAsset(assetId);
+      if (found) {
+        remoteErrorNotice.value = null;
+        remoteSavedNotice.value = {
+          exchangeId: found.exchange.id,
+          assetId,
+          fileName: info.fileName,
+          path: info.path,
+        };
+      }
+    },
+    onRemoteHistoryActionFailed: (parentRequestId, assetId, reason) => {
+      if (disposed || parentRequestId !== deps.requestId.value) return;
+      const previewingThis =
+        previewSource.value?.kind === "remoteAsset" &&
+        previewSource.value.asset.assetId === assetId &&
+        attach.previewOpen.value;
+      if (previewingThis) return;
+      const found = findRemoteTurnAsset(assetId);
+      if (found) {
+        remoteErrorNotice.value = {
+          exchangeId: found.exchange.id,
+          assetId,
+          name: found.asset.name,
+          reason,
+        };
+      }
+    },
     active: computed(() => deps.popupActive.value && previewSource.value !== null),
     layout: deps.layout,
     layoutEvent: POPUP_LAYOUT_EVENT,
-    mayCancelRead: () => !!previewOwnerId.value && (deps.mayCancelPreviewRead?.() ?? true),
+    mayCancelRead: () => deps.mayCancelPreviewRead?.() ?? true,
     replyImages: previewReplyImages,
     replyResolve: (image) => imageLoader.load(image.data),
   });
+
+  function markHistoryRemoteReady(assetId: string, exportPath: string) {
+    if (remoteReadyPaths.value[assetId] !== exportPath) {
+      remoteReadyPaths.value = { ...remoteReadyPaths.value, [assetId]: exportPath };
+    }
+    if (remoteFetching.value.has(assetId)) {
+      const next = new Set(remoteFetching.value);
+      next.delete(assetId);
+      remoteFetching.value = next;
+    }
+    if (remoteErrorNotice.value?.assetId === assetId) {
+      remoteErrorNotice.value = null;
+    }
+  }
+
+  async function hydrateRemoteHistoryReadyPaths() {
+    const reqId = deps.requestId.value;
+    if (!deps.isRemote.value || !reqId) return;
+    const token = ++remoteHistoryStatesToken;
+    try {
+      const states = await popupRemoteAttachmentStates(reqId);
+      if (disposed || token !== remoteHistoryStatesToken || reqId !== deps.requestId.value) return;
+      // Replace rather than merge so deleted or pruned export files do not stay draggable.
+      remoteReadyPaths.value = states?.historyReadyPaths ? { ...states.historyReadyPaths } : {};
+    } catch {
+      /* Ignore transient state queries before the remote request is active. */
+    }
+  }
+
+  function remoteAssetState(asset: RemoteAttachmentRef): RemoteAttachmentVisualState {
+    if (asset.gone) return "gone";
+    if (asset.tooLarge) return "tooLarge";
+    if (remoteReadyPaths.value[asset.assetId]) return "ready";
+    const loadingInPreview =
+      previewSource.value?.kind === "remoteAsset" &&
+      previewSource.value.asset.assetId === asset.assetId &&
+      attach.panelLoading.value;
+    if (remoteFetching.value.has(asset.assetId) || loadingInPreview) return "loading";
+    return "remote";
+  }
+
+  async function fetchRemoteAsset(asset: RemoteAttachmentRef, exchangeId?: string) {
+    const reqId = deps.requestId.value;
+    if (!reqId || !deps.isRemote.value || disposed) return;
+    const state = remoteAssetState(asset);
+    if (state === "ready" || state === "loading" || state === "tooLarge" || state === "gone") return;
+    if (remoteErrorNotice.value?.assetId === asset.assetId) remoteErrorNotice.value = null;
+    const next = new Set(remoteFetching.value);
+    next.add(asset.assetId);
+    remoteFetching.value = next;
+    try {
+      const ownerId = popupRemoteHistoryOwnerId(reqId, asset.assetId);
+      const res = await popupRemoteAttachmentFetch(ownerId, 0);
+      if (!disposed && reqId === deps.requestId.value && res?.exportPath) {
+        markHistoryRemoteReady(asset.assetId, res.exportPath);
+      }
+    } catch (err) {
+      if (!disposed && reqId === deps.requestId.value) {
+        const targetExchangeId = exchangeId ?? findRemoteTurnAsset(asset.assetId)?.exchange.id ?? "";
+        if (targetExchangeId) {
+          remoteErrorNotice.value = {
+            exchangeId: targetExchangeId,
+            assetId: asset.assetId,
+            name: asset.name,
+            reason: classifyRemoteError(err),
+          };
+        }
+      }
+    } finally {
+      if (!disposed && reqId === deps.requestId.value && remoteFetching.value.has(asset.assetId)) {
+        const cleaned = new Set(remoteFetching.value);
+        cleaned.delete(asset.assetId);
+        remoteFetching.value = cleaned;
+      }
+    }
+  }
+
+  async function revealRemoteAssetSaved(assetId: string) {
+    const reqId = deps.requestId.value;
+    if (!reqId || !deps.isRemote.value) return;
+    const ownerId = popupRemoteHistoryOwnerId(reqId, assetId);
+    try {
+      return await popupRemoteAttachmentRevealSaved(ownerId, 0);
+    } catch (err) {
+      if (!disposed && reqId === deps.requestId.value) {
+        const prev = remoteSavedNotice.value;
+        if (prev?.assetId === assetId) remoteSavedNotice.value = null;
+        const found = findRemoteTurnAsset(assetId);
+        const exchangeId = prev?.exchangeId ?? found?.exchange.id ?? "";
+        if (exchangeId) {
+          remoteErrorNotice.value = {
+            exchangeId,
+            assetId,
+            name: found?.asset.name ?? prev?.fileName ?? "",
+            reason: classifyRemoteError(err),
+          };
+        }
+      }
+    }
+  }
+
+  function dismissRemoteSavedNotice() {
+    remoteSavedNotice.value = null;
+  }
+
+  function dismissRemoteErrorNotice() {
+    remoteErrorNotice.value = null;
+  }
+
+  function onRemoteAssetPointerDown(asset: RemoteAttachmentRef) {
+    const exportPath = remoteReadyPaths.value[asset.assetId];
+    if (exportPath) void prepareDragIcon(exportPath);
+  }
+
+  function onRemoteAssetDragStart(asset: RemoteAttachmentRef, event: DragEvent) {
+    event.preventDefault();
+    const exportPath = remoteReadyPaths.value[asset.assetId];
+    if (!exportPath) return;
+    deps.onDraggingOutChange?.(true);
+    void prepareDragIcon(exportPath);
+    startDrag({ item: [exportPath], icon: cachedDragIcon(exportPath) }, () => {
+      setTimeout(() => deps.onDraggingOutChange?.(false), 300);
+    }).catch((err) => {
+      deps.onDraggingOutChange?.(false);
+      console.error("Remote history attachment drag failed", err);
+      void hydrateRemoteHistoryReadyPaths();
+    });
+  }
+
+  function showRemoteAssetMenu(asset: RemoteAttachmentRef) {
+    const reqId = deps.requestId.value;
+    if (!reqId || !deps.isRemote.value) return;
+    const ownerId = popupRemoteHistoryOwnerId(reqId, asset.assetId);
+    invoke("popup_preview_menu", { requestId: ownerId, index: 0 }).catch((err) => {
+      console.error("Remote history attachment menu failed", err);
+    });
+  }
+
+  async function showRemoteLinkedFileMenu(exchange: RemoteSessionExchange, rawPath: string) {
+    const reqId = deps.requestId.value;
+    if (!reqId || !deps.isRemote.value) return;
+    const token = ++remoteLinkMenuToken;
+    try {
+      const linked = await popupRemoteHistoryLink(reqId, exchange.id, rawPath);
+      if (disposed || token !== remoteLinkMenuToken || reqId !== deps.requestId.value) return;
+      if (linked.kind === "file") {
+        const ownerId = popupRemoteHistoryOwnerId(reqId, linked.file.path);
+        await invoke("popup_preview_menu", { requestId: ownerId, index: 0 });
+      }
+    } catch {
+      /* Ignore missing or non-file remote history links. */
+    }
+  }
 
   const attachmentAnnotations = useAttachmentAnnotations({
     enabled: ref(false),
@@ -283,6 +545,8 @@ export function usePopupSessionHistory(deps: {
   }
 
   function preparePreviewSource(next: ActivePreviewSource) {
+    remoteLinkNavToken++;
+    remoteLinkMenuToken++;
     deps.onActivatePreview();
     previewSource.value = next;
     syncPreviewAnnotations(next);
@@ -358,13 +622,18 @@ export function usePopupSessionHistory(deps: {
     }
   }
 
-  function openRemoteAsset(exchange: RemoteSessionExchange, asset: RemoteAttachmentRef) {
+  function openRemoteAsset(
+    exchange: RemoteSessionExchange,
+    asset: RemoteAttachmentRef,
+    allowToggle = true,
+  ) {
+    remoteLinkNavToken++;
     const sameAsset =
       previewSource.value?.kind === "remoteAsset" &&
       previewSource.value.exchange.id === exchange.id &&
       previewSource.value.asset.assetId === asset.assetId;
     if (sameAsset && attach.previewOpen.value) {
-      attach.stopPreview();
+      if (allowToggle) attach.stopPreview();
       return;
     }
     preparePreviewSource({ kind: "remoteAsset", exchange, asset, at: exchange.at });
@@ -374,8 +643,10 @@ export function usePopupSessionHistory(deps: {
   async function openRemoteLinkedFile(exchange: RemoteSessionExchange, rawPath: string) {
     const reqId = deps.requestId.value;
     if (!reqId) return;
+    const token = ++remoteLinkNavToken;
     try {
       const linked = await popupRemoteHistoryLink(reqId, exchange.id, rawPath);
+      if (disposed || token !== remoteLinkNavToken || reqId !== deps.requestId.value) return;
       if (linked.kind === "file") {
         openRemoteAsset(exchange, {
           assetId: linked.file.path,
@@ -411,10 +682,14 @@ export function usePopupSessionHistory(deps: {
   // When the live request opens any attachment/block/todo preview, silently release our historical
   // preview item without collapsing the shared window layout.
   watch(deps.currentPreviewOpen, (liveOpen) => {
-    if (liveOpen && attach.previewOpen.value) {
-      attach.stopPreview(true);
-      previewSource.value = null;
-      attachmentAnnotations.reset();
+    if (liveOpen) {
+      remoteLinkNavToken++;
+      remoteLinkMenuToken++;
+      if (attach.previewOpen.value) {
+        attach.stopPreview(true);
+        previewSource.value = null;
+        attachmentAnnotations.reset();
+      }
     }
   }, { flush: "sync" });
 
@@ -427,6 +702,8 @@ export function usePopupSessionHistory(deps: {
   });
 
   function stopPreview(finalizing = false) {
+    remoteLinkNavToken++;
+    remoteLinkMenuToken++;
     if (attach.previewOpen.value) attach.stopPreview(finalizing);
     previewSource.value = null;
     attachmentAnnotations.reset();
@@ -495,6 +772,7 @@ export function usePopupSessionHistory(deps: {
       more.value = hasMore;
       historyEnabled.value = enabled;
       loadedOnce.value = true;
+      if (deps.isRemote.value) void hydrateRemoteHistoryReadyPaths();
       return true;
     } catch (err) {
       if (gen !== fetchGeneration || deps.requestId.value !== reqId) return false;
@@ -628,6 +906,9 @@ export function usePopupSessionHistory(deps: {
 
   function reset() {
     fetchGeneration++;
+    remoteHistoryStatesToken++;
+    remoteLinkNavToken++;
+    remoteLinkMenuToken++;
     openingPending = false;
     clearOpenLoadingTimer();
     stopPreview(true);
@@ -641,6 +922,10 @@ export function usePopupSessionHistory(deps: {
     turns.value = [];
     expandedTurnIds.value = new Set();
     longTurnIds.value = new Set();
+    remoteReadyPaths.value = {};
+    remoteFetching.value = new Set();
+    remoteSavedNotice.value = null;
+    remoteErrorNotice.value = null;
     replyCache.clear();
     imageLoader.reset();
   }
@@ -650,7 +935,11 @@ export function usePopupSessionHistory(deps: {
   }, { flush: "sync" });
 
   function dispose() {
+    disposed = true;
     fetchGeneration++;
+    remoteHistoryStatesToken++;
+    remoteLinkNavToken++;
+    remoteLinkMenuToken++;
     openingPending = false;
     clearOpenLoadingTimer();
     attach.disposeAttachments();
@@ -703,6 +992,18 @@ export function usePopupSessionHistory(deps: {
     openRemoteLinkedFile,
     openRemoteInlineBlock,
     openTodoRef,
+    remoteReadyPaths,
+    remoteSavedNotice,
+    remoteErrorNotice,
+    remoteAssetState,
+    fetchRemoteAsset,
+    revealRemoteAssetSaved,
+    dismissRemoteSavedNotice,
+    dismissRemoteErrorNotice,
+    onRemoteAssetPointerDown,
+    onRemoteAssetDragStart,
+    showRemoteAssetMenu,
+    showRemoteLinkedFileMenu,
   };
 }
 

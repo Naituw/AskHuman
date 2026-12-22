@@ -9,13 +9,30 @@ const sessionHistoryMock = vi.fn<
   (requestId: string, beforeMs: number, beforeId?: string | null, limit?: number) => Promise<PopupSessionHistoryPage>
 >();
 const remoteHistoryLinkMock = vi.fn();
+const remoteAttachmentStatesMock = vi.fn(async (_requestId: string) => ({
+  readyPaths: {},
+  savedFiles: {},
+  historyReadyPaths: {},
+}));
+const remoteAttachmentFetchMock = vi.fn(async (_requestId: string, _index: number) => ({
+  exportPath: "/tmp/askhuman-remote-exports/hist/preview.png",
+  name: "preview.png",
+  size: 4096,
+}));
+
+const eventListeners = new Map<string, (e: { payload: unknown }) => void>();
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ revision: 1, side: "right", mainWidth: 560, mainHeight: 620 })),
   convertFileSrc: (p: string) => `asset://${p}`,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => undefined),
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+    eventListeners.set(name, cb);
+    return () => {
+      if (eventListeners.get(name) === cb) eventListeners.delete(name);
+    };
+  }),
 }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({
   startDrag: vi.fn(async () => undefined),
@@ -24,6 +41,8 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
   popupSessionHistory: (...args: Parameters<typeof sessionHistoryMock>) => sessionHistoryMock(...args),
   popupRemoteHistoryLink: (...args: unknown[]) => remoteHistoryLinkMock(...args),
+  popupRemoteAttachmentStates: (requestId: string) => remoteAttachmentStatesMock(requestId),
+  popupRemoteAttachmentFetch: (requestId: string, index: number) => remoteAttachmentFetchMock(requestId, index),
   attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   fileIconDataUrl: vi.fn(async () => ""),
   openPath: vi.fn(async () => undefined),
@@ -31,7 +50,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 
 import SessionHistoryThread from "./SessionHistoryThread.vue";
 import { createCascade } from "./cssCascade.testkit";
-import { usePopupSessionHistory, type PopupSessionHistory } from "./usePopupSessionHistory";
+import { underlyingPopupOwnerId, usePopupSessionHistory, type PopupSessionHistory } from "./usePopupSessionHistory";
 
 function makeEntry(overrides: Partial<HistoryEntry> & { id: string; timestampMs: number }): HistoryEntry {
   return {
@@ -64,6 +83,8 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
   beforeEach(() => {
     sessionHistoryMock.mockReset();
     remoteHistoryLinkMock.mockReset();
+    remoteAttachmentFetchMock.mockClear();
+    eventListeners.clear();
   });
 
   afterEach(() => {
@@ -346,12 +367,135 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
     const thumbBtn = wrapper.find(".sh-att-thumb");
     expect(thumbBtn.find(".att-an-badge").text()).toBe("1");
+    expect(thumbBtn.classes()).toContain("remote-pending");
+    expect(thumbBtn.attributes("draggable")).toBe("false");
+
+    // Clicking the left cloud icon silently fetches without opening preview and turns the pill draggable.
+    await thumbBtn.get("button.att-icon-action").trigger("click");
+    await flushPromises();
+    expect(remoteAttachmentFetchMock).toHaveBeenCalledWith(
+      "popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0",
+      0,
+    );
+    expect(history.previewOpen.value).toBe(false);
+    expect(thumbBtn.classes()).not.toContain("remote-pending");
+    expect(thumbBtn.attributes("draggable")).toBe("true");
+
+    // Right-clicking opens the native remote attachment menu.
+    await thumbBtn.trigger("contextmenu");
+    const { invoke } = await import("@tauri-apps/api/core");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0",
+      index: 0,
+    });
+
     await thumbBtn.trigger("click");
     await flushPromises();
 
     expect(history.previewOpen.value).toBe(true);
     expect(history.previewOwnerId.value).toBe("popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0");
     expect(history.previewPanelContext.remote?.value).toBe(true);
+  });
+
+  it("handles Quick Look from history context menus, remote reply pictures, and underlying owner IDs", async () => {
+    expect(underlyingPopupOwnerId("popup-history:req-1::e2")).toBe("req-1");
+    expect(underlyingPopupOwnerId("popup-remote-history:remote/mac:r1::hp:rx:0")).toBe("remote/mac:r1");
+    expect(underlyingPopupOwnerId("plain-req")).toBe("plain-req");
+
+    const remoteTurn: RemoteSessionExchange = {
+      id: "rx-reply",
+      at: 1_700_000_130_000,
+      channel: "popup",
+      markdown: true,
+      message: "Check the reply picture.",
+      attachments: 0,
+      pictures: [],
+      qs: [
+        {
+          text: "Attach screenshot",
+          selected: [],
+          input: "Here it is",
+          images: 1,
+          files: 0,
+          pictures: [
+            {
+              assetId: "hp:rx-reply:q0:0",
+              name: "reply-shot.png",
+              size: 2400,
+              mime: "image/png",
+              isImage: true,
+              thumb: "AAAA",
+            },
+          ],
+        },
+      ],
+      notes: 0,
+      attachmentAnnotations: [],
+    };
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "remote",
+      items: [remoteTurn],
+      more: false,
+    });
+
+    const { wrapper, history } = mountThread({ requestId: "remote/mac-a:r2", isRemote: true });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    // Remote reply picture exposes silent cloud fetch, deterministic drag gating, and right-click menu.
+    const replyThumb = wrapper.find(".sh-reply-thumbs .thumb");
+    expect(replyThumb.classes()).toContain("remote-pending");
+    expect(replyThumb.attributes("draggable")).toBe("false");
+    await replyThumb.get("button.thumb-cloud-action").trigger("click");
+    await flushPromises();
+    expect(remoteAttachmentFetchMock).toHaveBeenCalledWith(
+      "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0",
+      0,
+    );
+    expect(history.previewOpen.value).toBe(false);
+    expect(replyThumb.classes()).not.toContain("remote-pending");
+    expect(replyThumb.attributes("draggable")).toBe("true");
+
+    // Quick Look from the native context menu opens preview even when nothing was previewed yet,
+    // and invoking Quick Look a second time keeps the preview open instead of toggling closed.
+    const showHandler = eventListeners.get("popup-preview-show");
+    expect(showHandler).toBeDefined();
+    showHandler!({
+      payload: { requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0", index: 0 },
+    });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0");
+
+    showHandler!({
+      payload: { requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0", index: 0 },
+    });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Collapsing while an async history link lookup is in flight cancels the outgoing remote read
+    // and ignores the stale link result.
+    let resolveDelayedLink!: (v: unknown) => void;
+    remoteHistoryLinkMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveDelayedLink = resolve; }),
+    );
+    const pendingLink = history.openRemoteLinkedFile(remoteTurn, "docs/late.md");
+    history.collapse();
+    await flushPromises();
+    const { invoke } = await import("@tauri-apps/api/core");
+    expect(invoke).toHaveBeenCalledWith(
+      "popup_preview_cancel_read",
+      expect.objectContaining({ requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0" }),
+    );
+    resolveDelayedLink({
+      kind: "file",
+      index: 0,
+      file: { path: "hi:rx-reply:0", name: "late.md", size: 10, isImage: false },
+    });
+    await pendingLink;
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(false);
   });
 
   it("keeps the current request anchored with zero drift during open/folding, peeks a modest sliver, and restores scroll position on close", async () => {

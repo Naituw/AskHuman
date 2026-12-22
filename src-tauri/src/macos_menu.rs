@@ -26,6 +26,11 @@ const TAG_QUICKLOOK: isize = 3;
 const TAG_COPY_FILE: isize = 4;
 const TAG_COPY_PATH: isize = 5;
 const TAG_OPEN_BROWSER: isize = 6;
+const TAG_REMOTE_DOWNLOAD: isize = 10;
+const TAG_REMOTE_SAVE_AS: isize = 11;
+const TAG_REMOTE_OPEN: isize = 12;
+const TAG_REMOTE_REVEAL_SAVED: isize = 13;
+const TAG_REMOTE_COPY_FILE: isize = 14;
 const TAG_OPEN_WITH_OTHER: isize = 99;
 const TAG_APP_BASE: isize = 100;
 
@@ -36,6 +41,8 @@ struct Ivars {
     path: String,
     /// Owner id and index when the menu belongs to a preview panel attachment (Popup or History).
     owner: Option<(String, usize)>,
+    /// True when the menu targets a remote Mac-to-Mac popup attachment.
+    remote: bool,
     app_urls: RefCell<Vec<Retained<NSURL>>>,
 }
 
@@ -62,17 +69,27 @@ define_class!(
 );
 
 impl Target {
-    fn new(app: AppHandle, path: String, owner: Option<(String, usize)>) -> Retained<Self> {
+    fn new(
+        app: AppHandle,
+        path: String,
+        owner: Option<(String, usize)>,
+        remote: bool,
+    ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Ivars {
             app,
             path,
             owner,
+            remote,
             app_urls: RefCell::new(Vec::new()),
         });
         unsafe { msg_send![super(this), init] }
     }
 
     unsafe fn perform(&self, tag: isize) {
+        if self.ivars().remote {
+            self.perform_remote(tag);
+            return;
+        }
         let path = self.ivars().path.clone();
         if let Some((owner_id, index)) = &self.ivars().owner {
             let Some(window) =
@@ -153,6 +170,77 @@ impl Target {
             }
             _ => {}
         }
+    }
+
+    fn perform_remote(&self, tag: isize) {
+        let Some((owner_id, index)) = self.ivars().owner.clone() else {
+            return;
+        };
+        let Some(window) = owner_window(&self.ivars().app, &owner_id).map(|w| w.as_ref().window())
+        else {
+            return;
+        };
+        if !crate::app::attachment_owner::is_remote(&window, &owner_id) {
+            return;
+        }
+        if tag == TAG_QUICKLOOK {
+            let _ = window.emit(
+                "popup-preview-show",
+                serde_json::json!({ "requestId": owner_id, "index": index }),
+            );
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            let res = match tag {
+                TAG_REMOTE_DOWNLOAD => crate::commands::run_remote_attachment_download(
+                    window.clone(),
+                    owner_id.clone(),
+                    index,
+                )
+                .await
+                .map(|_| ()),
+                TAG_REMOTE_SAVE_AS => crate::commands::run_remote_attachment_save_as(
+                    window.clone(),
+                    owner_id.clone(),
+                    index,
+                )
+                .await
+                .map(|_| ()),
+                TAG_REMOTE_OPEN => crate::commands::run_remote_attachment_open(
+                    window.clone(),
+                    owner_id.clone(),
+                    index,
+                )
+                .await
+                .map(|_| ()),
+                TAG_REMOTE_REVEAL_SAVED => {
+                    crate::commands::run_remote_attachment_reveal_saved(
+                        window.clone(),
+                        owner_id.clone(),
+                        index,
+                    )
+                    .await
+                }
+                TAG_REMOTE_COPY_FILE => crate::commands::run_remote_attachment_copy_file(
+                    window.clone(),
+                    owner_id.clone(),
+                    index,
+                )
+                .await
+                .map(|_| ()),
+                _ => Ok(()),
+            };
+            if let Err(err) = res {
+                let _ = window.emit(
+                    "popup-preview-action-failed",
+                    serde_json::json!({
+                        "requestId": owner_id,
+                        "index": index,
+                        "reason": err,
+                    }),
+                );
+            }
+        });
     }
 
     /// 「其他…」：弹系统选择器（限定 /Applications 下的 .app）选应用打开。
@@ -244,6 +332,28 @@ pub fn reveal_file(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Write a local file URL onto the system general pasteboard on the AppKit main thread.
+pub fn copy_file_to_pasteboard(path: &str) -> Result<(), String> {
+    if MainThreadMarker::new().is_none() {
+        return Err("copying a file requires the main thread".into());
+    }
+    if !std::path::Path::new(path).is_file() {
+        return Err("attachment no longer exists".into());
+    }
+    unsafe {
+        let pb = general_pasteboard();
+        let url = file_url(path);
+        let _: () = msg_send![pb, clearContents];
+        let arr = NSArray::from_slice(&[&*url]);
+        let ok: bool = msg_send![pb, writeObjects: &*arr];
+        if ok {
+            Ok(())
+        } else {
+            Err("pasteboard refused the file".into())
+        }
+    }
+}
+
 /// 用指定应用打开文件（采用稳定的 openFile:withApplication:）。
 unsafe fn open_with(path: &str, app_url: &NSURL) {
     let ws = workspace();
@@ -302,35 +412,37 @@ unsafe fn app_icon_16(app_url: &NSURL) -> *mut AnyObject {
     icon
 }
 
-unsafe fn new_menu() -> *mut AnyObject {
+unsafe fn new_menu() -> Retained<AnyObject> {
     let cls = AnyClass::get(c"NSMenu").expect("NSMenu");
     let m: *mut AnyObject = msg_send![cls, alloc];
     let m: *mut AnyObject = msg_send![m, init];
-    let _: () = msg_send![m, setAutoenablesItems: false];
-    m
+    let menu = Retained::from_raw(m).expect("NSMenu init returned null");
+    let _: () = msg_send![&*menu, setAutoenablesItems: false];
+    menu
 }
 
 unsafe fn add_item(
-    menu: *mut AnyObject,
+    menu: &AnyObject,
     title: &str,
     tag: isize,
     target: &Target,
-) -> *mut AnyObject {
+) -> Retained<AnyObject> {
     let cls = AnyClass::get(c"NSMenuItem").expect("NSMenuItem");
     let item: *mut AnyObject = msg_send![cls, alloc];
     let t = NSString::from_str(title);
     let empty = NSString::from_str("");
     let item: *mut AnyObject =
         msg_send![item, initWithTitle: &*t, action: sel!(menuAction:), keyEquivalent: &*empty];
-    let _: () = msg_send![item, setTag: tag];
+    let item = Retained::from_raw(item).expect("NSMenuItem init returned null");
+    let _: () = msg_send![&*item, setTag: tag];
     let target_obj: *const Target = target;
-    let _: () = msg_send![item, setTarget: target_obj];
-    let _: () = msg_send![item, setEnabled: true];
-    let _: () = msg_send![menu, addItem: item];
+    let _: () = msg_send![&*item, setTarget: target_obj];
+    let _: () = msg_send![&*item, setEnabled: true];
+    let _: () = msg_send![menu, addItem: &*item];
     item
 }
 
-unsafe fn add_separator(menu: *mut AnyObject) {
+unsafe fn add_separator(menu: &AnyObject) {
     let cls = AnyClass::get(c"NSMenuItem").expect("NSMenuItem");
     let sep: *mut AnyObject = msg_send![cls, separatorItem];
     let _: () = msg_send![menu, addItem: sep];
@@ -359,7 +471,7 @@ fn show_context(app: AppHandle, path: String, owner: Option<(String, usize)>) {
         .as_ref()
         .and_then(|(id, _)| owner_window(&app, id))
         .and_then(|w| w.ns_window().ok());
-    let target = Target::new(app, path.clone(), owner);
+    let target = Target::new(app, path.clone(), owner, false);
 
     unsafe {
         let menu = new_menu();
@@ -367,14 +479,14 @@ fn show_context(app: AppHandle, path: String, owner: Option<(String, usize)>) {
         // 打开
         if markdown {
             add_item(
-                menu,
+                &menu,
                 tr(lang, "menu.openBrowser"),
                 TAG_OPEN_BROWSER,
                 &target,
             );
         }
         add_item(
-            menu,
+            &menu,
             tr(
                 lang,
                 if markdown {
@@ -392,21 +504,21 @@ fn show_context(app: AppHandle, path: String, owner: Option<(String, usize)>) {
         let submenu = new_menu();
         for (i, app_url) in apps.iter().enumerate() {
             let item = add_item(
-                submenu,
+                &submenu,
                 &app_display_name(app_url, lang),
                 TAG_APP_BASE + i as isize,
                 &target,
             );
             let icon = app_icon_16(app_url);
             if !icon.is_null() {
-                let _: () = msg_send![item, setImage: icon];
+                let _: () = msg_send![&*item, setImage: icon];
             }
         }
         if !apps.is_empty() {
-            add_separator(submenu);
+            add_separator(&submenu);
         }
         add_item(
-            submenu,
+            &submenu,
             tr(lang, "menu.other"),
             TAG_OPEN_WITH_OTHER,
             &target,
@@ -420,26 +532,27 @@ fn show_context(app: AppHandle, path: String, owner: Option<(String, usize)>) {
         let null: *mut AnyObject = std::ptr::null_mut();
         let ow_item: *mut AnyObject =
             msg_send![ow_item, initWithTitle: &*ow_title, action: null, keyEquivalent: &*empty];
-        let _: () = msg_send![ow_item, setSubmenu: submenu];
-        let _: () = msg_send![menu, addItem: ow_item];
+        let ow_item = Retained::from_raw(ow_item).expect("NSMenuItem init returned null");
+        let _: () = msg_send![&*ow_item, setSubmenu: &*submenu];
+        let _: () = msg_send![&*menu, addItem: &*ow_item];
 
-        add_separator(menu);
+        add_separator(&menu);
         add_item(
-            menu,
+            &menu,
             &tr(lang, "menu.quickLook").replace("{name}", &name),
             TAG_QUICKLOOK,
             &target,
         );
-        add_item(menu, tr(lang, "menu.revealInFinder"), TAG_REVEAL, &target);
+        add_item(&menu, tr(lang, "menu.revealInFinder"), TAG_REVEAL, &target);
 
-        add_separator(menu);
+        add_separator(&menu);
         add_item(
-            menu,
+            &menu,
             &tr(lang, "menu.copyFile").replace("{name}", &name),
             TAG_COPY_FILE,
             &target,
         );
-        add_item(menu, tr(lang, "menu.copyPath"), TAG_COPY_PATH, &target);
+        add_item(&menu, tr(lang, "menu.copyPath"), TAG_COPY_PATH, &target);
 
         // Associate panel menus with their invoking window, including keyboard activation.
         let event_cls = AnyClass::get(c"NSEvent").expect("NSEvent");
@@ -456,8 +569,83 @@ fn show_context(app: AppHandle, path: String, owner: Option<(String, usize)>) {
             }
         }
         let _: bool =
-            msg_send![menu, popUpMenuPositioningItem: nil_item, atLocation: loc, inView: view];
+            msg_send![&*menu, popUpMenuPositioningItem: nil_item, atLocation: loc, inView: view];
     }
     // target 在此前一直被栈持有；popUp 为模态，动作在返回前同步执行完。
+    drop(target);
+}
+
+/// Native macOS context menu for a remote Mac-to-Mac popup attachment.
+pub fn show_remote_attachment(
+    app: AppHandle,
+    owner_id: String,
+    index: usize,
+    name: String,
+    available: bool,
+    has_saved: bool,
+) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let lang = Lang::current();
+    let owner_ns_window = owner_window(&app, &owner_id).and_then(|w| w.ns_window().ok());
+    let target = Target::new(app, String::new(), Some((owner_id, index)), true);
+
+    unsafe {
+        let menu = new_menu();
+
+        let dl = add_item(
+            &menu,
+            tr(lang, "menu.download"),
+            TAG_REMOTE_DOWNLOAD,
+            &target,
+        );
+        let _: () = msg_send![&*dl, setEnabled: available];
+        let save = add_item(&menu, tr(lang, "menu.saveAs"), TAG_REMOTE_SAVE_AS, &target);
+        let _: () = msg_send![&*save, setEnabled: available];
+
+        add_separator(&menu);
+        let open = add_item(&menu, tr(lang, "menu.open"), TAG_REMOTE_OPEN, &target);
+        let _: () = msg_send![&*open, setEnabled: available];
+        add_item(
+            &menu,
+            &tr(lang, "menu.quickLook").replace("{name}", &name),
+            TAG_QUICKLOOK,
+            &target,
+        );
+        if has_saved {
+            add_item(
+                &menu,
+                tr(lang, "menu.revealInFinder"),
+                TAG_REMOTE_REVEAL_SAVED,
+                &target,
+            );
+        }
+
+        add_separator(&menu);
+        let copy = add_item(
+            &menu,
+            &tr(lang, "menu.copyFile").replace("{name}", &name),
+            TAG_REMOTE_COPY_FILE,
+            &target,
+        );
+        let _: () = msg_send![&*copy, setEnabled: available];
+
+        let event_cls = AnyClass::get(c"NSEvent").expect("NSEvent");
+        let mut loc: NSPoint = msg_send![event_cls, mouseLocation];
+        let nil_item: *mut AnyObject = std::ptr::null_mut();
+        let mut view: *mut AnyObject = std::ptr::null_mut();
+        if let Some(window) = owner_ns_window {
+            let window = window as *mut AnyObject;
+            view = msg_send![window, contentView];
+            if !view.is_null() {
+                loc = msg_send![window, convertPointFromScreen: loc];
+                let nil_view: *mut AnyObject = std::ptr::null_mut();
+                loc = msg_send![view, convertPoint: loc, fromView: nil_view];
+            }
+        }
+        let _: bool =
+            msg_send![&*menu, popUpMenuPositioningItem: nil_item, atLocation: loc, inView: view];
+    }
     drop(target);
 }

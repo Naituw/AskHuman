@@ -13,7 +13,7 @@ export function createPopupContexts(scope?: PopupScope) {
       name: file.name,
       size: ctx.formatBytes(file.size),
       thumb: ctx.thumbs.value[file.path],
-      missing: ctx.missing.value.has(file.path),
+      missing: ctx.isRemote.value ? ctx.remoteAttachmentState(index) === "gone" : ctx.missing.value.has(file.path),
       notes: ctx.attachmentAnnotations.countForAttachment(index, file.path),
     }))),
     // On a remote popup, map the origin repo to this Mac's synced todo project key so TodoRefPanel recognizes same-project todos.

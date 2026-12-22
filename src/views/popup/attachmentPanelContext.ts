@@ -30,6 +30,9 @@ export type AttachmentPanelContext = Pick<Attachments,
   | "browserActionError" | "browserErrorIndex" | "showPreviewMenu" | "revealFile"
   | "panelContent" | "panelLoading" | "panelReadingState" | "readingState"
   | "onAttachmentDragStart" | "previewActionError" | "previewTransition" | "previewLayout"
+  | "remoteReadyPaths" | "remoteSaved" | "remoteSavedBannerIndex" | "remoteDownloading" | "remoteDownloadError"
+  | "remoteAttachmentState" | "fetchRemoteAttachment" | "downloadRemoteAttachment" | "saveRemoteAttachmentAs"
+  | "openRemoteAttachment" | "revealRemoteSaved" | "dismissRemoteSavedNotice"
   | "activeBlock" | "activeBlockId" | "isInlineBlockPreview" | "activateBlock" | "blockMode"
   // A todo the text refers to opens beside it like a block does (docs/message-elements.json, `todo-ref`).
   | "activeTodoId" | "activateTodo"
@@ -37,6 +40,10 @@ export type AttachmentPanelContext = Pick<Attachments,
   // Back, the text routes clicks and draws the selected state.
   | "isLinkedPreview" | "canGoBack" | "goBack" | "activateLink" | "showLinkMenu" | "activeLinkPaths"
 > & {
+  /** Per-index remote download errors (optional for hosts/mocks that only expose `remoteDownloadError`). */
+  remoteErrors?: Readonly<Ref<Readonly<Record<number, string>>>>;
+  remoteErrorBannerIndex?: Readonly<Ref<number | null>>;
+  dismissRemoteErrorNotice?: () => void;
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
   /** Optional calm origin subtitle shown under the file name (e.g. inline session history turn time). */

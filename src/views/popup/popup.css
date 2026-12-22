@@ -22,6 +22,12 @@
 .attachment-preview .attachment-preview-open { width: 112px; flex: 0 0 112px; }
 .attachment-browser-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 6px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .attachment-browser-error button { border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 4px 6px; font-size: 12px; cursor: pointer; }
+.attachment-saved-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; padding: 7px 10px; border-radius: 7px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--text-primary); font-size: 12px; overflow-wrap: anywhere; }
+.attachment-saved-notice button { border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 3px 8px; font-size: 12px; cursor: pointer; }
+.attachment-saved-notice .notice-dismiss,
+.attachment-browser-error .notice-dismiss { margin-left: auto; border: none; background: transparent; color: var(--text-secondary); padding: 2px 6px; font-size: 14px; line-height: 1; }
+.attachment-saved-notice .notice-dismiss:hover,
+.attachment-browser-error .notice-dismiss:hover { color: var(--text-primary); }
 .attachment-preview button:where(:not(.blk-btn, .attachment-preview-markdown *)):hover:not(:disabled) { background: var(--hover); }
 .attachment-preview button:disabled { opacity: .35; cursor: default; }
 .attachment-preview button:focus-visible, .attachment-preview-body:focus-visible, .attachment-image-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -36,6 +42,10 @@
 .attachment-preview-markdown { padding: 18px 22px 32px; user-select: text; }
 .attachment-preview-markdown .table-block:not(.is-card) { --surface-overlay: var(--bg); }
 .attachment-preview-notice { margin: 0; padding: 10px 14px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; }
+.attachment-preview-saved-notice { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: color-mix(in srgb, var(--accent) 9%, var(--bg)); color: var(--text-primary); border-bottom: var(--hairline) solid var(--border); }
+.attachment-preview-saved-notice > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-preview-saved-notice > button { flex: 0 0 auto; border: var(--hairline) solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 2px 8px; font-size: 11.5px; cursor: pointer; }
+.attachment-preview-saved-notice > button.notice-dismiss { border-color: transparent; background: transparent; color: var(--text-secondary); padding: 2px 5px; font-size: 13px; }
 .attachment-diff { position: relative; font: 12px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 4; user-select: text; }
 .attachment-diff-line { position: absolute; left: 0; right: 0; height: 22px; display: flex; white-space: pre; }
 .attachment-diff-line code { font: inherit; padding: 0 12px; }
@@ -1304,15 +1314,47 @@ pre code mark.popup-find-hit-current {
   cursor: default;
   outline: none;
   box-shadow: var(--clickable-shadow);
+  transition: background 150ms ease, box-shadow 180ms ease;
 }
 .attachment:hover {
   background: var(--control-hover-bg);
+}
+/* Remote attachment still on the origin Mac: quiet flat hairline outline (not dashed, not accent-highlighted)
+   that becomes a solid raised local pill once viewed or fetched into local cache. */
+.attachment.remote-pending {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 16%, transparent);
+  cursor: pointer;
+}
+.attachment.remote-pending:hover:not(.selected):not(:focus-visible) {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 24%, transparent);
+}
+.attachment.remote-pending.selected:hover,
+.attachment.remote-pending:focus-visible:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+.attachment.remote-too-large {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 10%, transparent);
+  cursor: default;
+}
+.attachment.remote-too-large .att-icon {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.attachment.remote-too-large .att-name {
+  color: var(--text-tertiary);
+}
+.attachment.remote-too-large .att-size {
+  color: color-mix(in srgb, #d97706 85%, var(--text-primary));
 }
 .attachment.selected,
 .attachment:focus-visible {
   box-shadow: 0 0 0 2px var(--accent);
 }
 .att-icon {
+  position: relative;
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
@@ -1323,6 +1365,14 @@ pre code mark.popup-find-hit-current {
   border-radius: 50%;
   overflow: hidden;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: background 160ms ease, color 160ms ease;
+}
+.att-icon-action {
+  appearance: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
 }
 .att-icon.is-image {
   border-radius: 7px;
@@ -1336,6 +1386,44 @@ pre code mark.popup-find-hit-current {
 .att-icon svg {
   width: 15px;
   height: 15px;
+}
+.att-icon svg.att-cloud-glyph {
+  width: 16px;
+  height: 16px;
+}
+.attachment.remote-pending .att-icon:not(.is-image) {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+}
+.attachment.remote-pending .att-icon:not(.is-image):hover {
+  background: color-mix(in srgb, var(--text-primary) 15%, transparent);
+  color: var(--text-primary);
+}
+.att-cloud-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.50);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 140ms ease;
+}
+.attachment.remote-pending .att-icon.is-image:hover .att-cloud-scrim {
+  background: rgba(0, 0, 0, 0.62);
+}
+.att-cloud-scrim svg {
+  width: 16px;
+  height: 16px;
+  filter: drop-shadow(0 0.75px 1.5px rgba(0, 0, 0, 0.48));
+}
+@keyframes att-cloud-rotate {
+  to { transform: rotate(360deg); }
+}
+.att-icon svg.att-cloud-spin {
+  width: 14px;
+  height: 14px;
+  animation: att-cloud-rotate 0.85s linear infinite;
 }
 .att-meta {
   display: inline-flex;
@@ -3808,6 +3896,47 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.thumb.remote-pending {
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+.thumb.remote-too-large,
+.thumb.missing {
+  opacity: 0.55;
+}
+.thumb-cloud-action {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.56);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 140ms ease;
+}
+.thumb-cloud-action:hover {
+  background: rgba(0, 0, 0, 0.72);
+}
+.thumb-cloud-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thumb-cloud-action svg {
+  width: 14px;
+  height: 14px;
+}
+.thumb-cloud-action svg.att-cloud-spin {
+  width: 12px;
+  height: 12px;
+  animation: att-cloud-rotate 0.85s linear infinite;
 }
 .sh-meta-pill {
   font-size: 11px;

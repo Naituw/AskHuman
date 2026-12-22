@@ -242,6 +242,47 @@ export const openTerminalPath = (path: string) => invoke<void>("open_terminal_pa
 export const popupPreviewLink = (requestId: string, path: string) =>
   invoke<LinkedFile>("popup_preview_link", { requestId, path });
 
+export interface RemoteSavedInfo {
+  path: string;
+  fileName: string;
+}
+
+export interface RemoteAttachmentStates {
+  readyPaths: Record<number, string>;
+  savedFiles: Record<number, RemoteSavedInfo>;
+  historyReadyPaths: Record<string, string>;
+}
+
+export interface RemoteFetchResult {
+  exportPath: string;
+  name: string;
+  size: number;
+}
+
+export interface RemoteDownloadResult {
+  path: string;
+  fileName: string;
+  exportPath: string;
+}
+
+export const popupRemoteAttachmentStates = (requestId: string) =>
+  invoke<RemoteAttachmentStates>("popup_remote_attachment_states", { requestId });
+
+export const popupRemoteAttachmentFetch = (requestId: string, index: number) =>
+  invoke<RemoteFetchResult>("popup_remote_attachment_fetch", { requestId, index });
+
+export const popupRemoteAttachmentDownload = (requestId: string, index: number) =>
+  invoke<RemoteDownloadResult>("popup_remote_attachment_download", { requestId, index });
+
+export const popupRemoteAttachmentSaveAs = (requestId: string, index: number) =>
+  invoke<RemoteDownloadResult | null>("popup_remote_attachment_save_as", { requestId, index });
+
+export const popupRemoteAttachmentOpen = (requestId: string, index: number) =>
+  invoke<RemoteFetchResult>("popup_remote_attachment_open", { requestId, index });
+
+export const popupRemoteAttachmentRevealSaved = (requestId: string, index: number) =>
+  invoke<void>("popup_remote_attachment_reveal_saved", { requestId, index });
+
 export const popupSessionHistory = (
   requestId: string,
   beforeMs: number,

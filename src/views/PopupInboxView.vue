@@ -43,6 +43,7 @@ import { inboxVisibleLeft } from "./popup/inboxCoordinates";
 import { bodyWidthOf, previewLayoutOf, usedWidths } from "./popup/inboxPreviewLayout";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
 import { type Delivery, compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
+import { underlyingPopupOwnerId } from "./popup/usePopupSessionHistory";
 import "./popup/workspace.css";
 
 const { t } = useI18n();
@@ -1046,7 +1047,10 @@ const dispatchNativePreview: NativePreviewDispatch = (requestId, prepare) => {
     if (!update) return;
     if (update.index === null) {
       if (nativeSurfaceId !== requestId) return;
-    } else if (!mayShow || nativePaused || disposed || presentedPreviewOwner() !== requestId) return;
+    } else {
+      const presented = presentedPreviewOwner();
+      if (!mayShow || nativePaused || disposed || presented === null || underlyingPopupOwnerId(requestId) !== presented) return;
+    }
     nativeSurfaceId = update.index === null ? null : requestId;
     await invoke("popup_preview_native", { ...update });
   };

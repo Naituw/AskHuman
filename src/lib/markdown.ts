@@ -168,9 +168,15 @@ export const markdownReady: Promise<void> = Promise.all([
       } else if (settings.remoteInlineAssets && local) {
         const norm = normalizeInlineHref(source);
         const match = norm ? settings.remoteInlineAssets.get(norm.refKey) : undefined;
-        if (match?.status === "file" && match.asset) {
+        if (match?.status === "file" && match.asset && !match.asset.gone && !match.asset.tooLarge) {
           token.attrSet("data-local-image", source);
           token.attrSet("data-remote-inline-asset", match.asset.assetId);
+        } else if (match) {
+          const status = match.asset?.gone ? "missing" : match.asset?.tooLarge ? "too_large" : match.status;
+          token.attrSet("data-remote-inline-status", status);
+          token.attrSet("data-remote-inline-name", match.asset?.name ?? match.name ?? norm?.canonical ?? "");
+        } else {
+          token.attrSet("data-remote-inline-status", "missing");
         }
         token.attrs = token.attrs?.filter(([name]) => name !== "src") ?? null;
       }
@@ -215,11 +221,15 @@ export const markdownReady: Promise<void> = Promise.all([
           token.attrSet("data-md-file", match.status === "directory" ? "folder"
             : fileIcon(match.asset?.name ?? match.name ?? norm.canonical));
           markFileLinkCodeLabel(tokens, idx, href, norm.canonical);
-          if (match.status === "file" && match.asset) {
+          token.attrSet("draggable", "false");
+          if (match.status === "file" && match.asset && !match.asset.gone && !match.asset.tooLarge) {
             token.attrSet("data-local-file", href);
+            token.attrSet("data-remote-inline-asset", match.asset.assetId);
             if (!token.attrGet("title")) token.attrSet("title", match.asset.name);
           } else {
+            const status = match.asset?.gone ? "missing" : match.asset?.tooLarge ? "too_large" : match.status;
             token.attrJoin("class", "md-inline-unavailable");
+            token.attrSet("data-remote-inline-status", status);
             token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
           }
         }

@@ -437,11 +437,52 @@
   cursor: pointer;
 }
 .markdown-local-image:focus-visible,
-button.markdown-image-error:focus-visible {
+button.markdown-image-error:focus-visible,
+button.markdown-remote-image:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 button.markdown-image-error { cursor: pointer; }
+button.markdown-remote-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 5px 11px 5px 6px;
+  border: var(--hairline) solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 140ms ease, box-shadow 160ms ease;
+}
+button.markdown-remote-image:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+button.markdown-remote-image.is-active {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.markdown-remote-image-thumb {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
+.markdown-remote-image-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.md-inline-unavailable {
+  color: var(--text-tertiary);
+  cursor: default;
+  text-decoration: none;
+}
 .markdown-body pre {
   font: 13px/1.58 var(--font-mono);
   background: var(--md-pre);

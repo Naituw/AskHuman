@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { nextTick, shallowRef } from "vue";
+import { nextTick, ref, shallowRef } from "vue";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
 import { markdownReady } from "../lib/markdown";
@@ -555,5 +555,65 @@ describe("MarkdownContent in a window with an attachment panel", () => {
     wrapper.get("a").element.dispatchEvent(right);
     expect(right.defaultPrevented).toBe(false);
     expect(wrapper.get("a").classes("is-active")).toBe(false);
+  });
+
+  it("activates and opens the attachment menu for verified remote inline file links without probing receiver disk", async () => {
+    const { normalizeInlineHref } = await import("../lib/inlineRef");
+    const refKey = normalizeInlineHref("docs/plan.md")!.refKey;
+    const { context } = panel();
+    context.remote = ref(true);
+    context.remoteInlineAssets = ref(new Map([
+      [refKey, {
+        refKeys: [refKey],
+        status: "file",
+        asset: { assetId: "in:0", name: "plan.md", size: 42, mime: "text/markdown", isImage: false },
+      }],
+    ]));
+    const wrapper = await mountIn(context, "[plan](docs/plan.md)", { remote: true });
+    const link = wrapper.get("a[data-local-file]");
+    const left = mouse("click");
+    link.element.dispatchEvent(left);
+    expect(left.defaultPrevented).toBe(true);
+    expect(context.activateLink).toHaveBeenCalledExactlyOnceWith("docs/plan.md", left);
+    const right = mouse("contextmenu");
+    link.element.dispatchEvent(right);
+    expect(right.defaultPrevented).toBe(true);
+    expect(context.showLinkMenu).toHaveBeenCalledExactlyOnceWith("docs/plan.md");
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it("renders accessible remote inline images, explains unavailable links, and disables native URL dragging", async () => {
+    const { normalizeInlineHref } = await import("../lib/inlineRef");
+    const imgKey = normalizeInlineHref("shots/ui.png")!.refKey;
+    const largeKey = normalizeInlineHref("videos/big.mov")!.refKey;
+    const { context } = panel();
+    context.remote = ref(true);
+    context.remoteInlineAssets = ref(new Map([
+      [imgKey, {
+        refKeys: [imgKey],
+        status: "file",
+        asset: { assetId: "in:img0", name: "ui.png", size: 512, mime: "image/png", isImage: true, thumb: "AAAA" },
+      }],
+      [largeKey, {
+        refKeys: [largeKey],
+        status: "too_large",
+        name: "big.mov",
+      }],
+    ]));
+    const wrapper = await mountIn(context, "![](shots/ui.png) [video](videos/big.mov)", { remote: true });
+
+    // Empty-alt remote inline image is hydrated into a focusable button with filename label and non-draggable.
+    const remoteBtn = wrapper.get("button.markdown-remote-image");
+    expect(remoteBtn.text()).toContain("ui.png");
+    expect(remoteBtn.attributes("draggable")).toBe("false");
+    remoteBtn.element.dispatchEvent(mouse("click"));
+    expect(context.activateLink).toHaveBeenCalledExactlyOnceWith("shots/ui.png", expect.any(MouseEvent));
+    remoteBtn.element.dispatchEvent(mouse("contextmenu"));
+    expect(context.showLinkMenu).toHaveBeenCalledExactlyOnceWith("shots/ui.png");
+
+    // Oversized remote link explains why it is unavailable and disables native drag.
+    const unavailableLink = wrapper.get("a.md-inline-unavailable");
+    expect(unavailableLink.attributes("title")).toContain("10 MB");
+    expect(unavailableLink.attributes("draggable")).toBe("false");
   });
 });

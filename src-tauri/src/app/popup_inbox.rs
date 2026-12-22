@@ -247,6 +247,43 @@ type RemoteHistoryAssetCache = HashMap<(String, String), std::path::PathBuf>;
 type RemoteHistoryAssetMeta = HashMap<(String, String), crate::ios::wire::AssetRef>;
 type RemoteHistoryInlineAssets = HashMap<(String, String), Vec<crate::ios::wire::InlineAssetRef>>;
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum RemoteAssetKey {
+    Request {
+        id: String,
+        index: usize,
+        variant: Option<String>,
+    },
+    History {
+        id: String,
+        asset_id: String,
+    },
+}
+
+impl RemoteAssetKey {
+    pub(super) fn request_id(&self) -> &str {
+        match self {
+            Self::Request { id, .. } | Self::History { id, .. } => id,
+        }
+    }
+}
+
+pub(super) struct RemoteInflight {
+    pub(super) generation: u64,
+    pub(super) cancelable: std::sync::atomic::AtomicBool,
+    pub(super) tx:
+        tokio::sync::watch::Sender<Option<Result<crate::models::FileAttachment, String>>>,
+    pub(super) rx:
+        tokio::sync::watch::Receiver<Option<Result<crate::models::FileAttachment, String>>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSavedInfo {
+    pub path: String,
+    pub file_name: String,
+}
+
 pub struct Inbox {
     pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
     pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
@@ -256,7 +293,13 @@ pub struct Inbox {
     pub(super) remote_history_assets: Mutex<RemoteHistoryAssetCache>,
     pub(super) remote_history_asset_meta: Mutex<RemoteHistoryAssetMeta>,
     pub(super) remote_history_inline_assets: Mutex<RemoteHistoryInlineAssets>,
+    pub(super) remote_inflight: Mutex<HashMap<RemoteAssetKey, std::sync::Arc<RemoteInflight>>>,
+    pub(super) remote_exported_paths: Mutex<HashMap<RemoteAssetKey, std::path::PathBuf>>,
+    pub(super) remote_saved_paths: Mutex<HashMap<RemoteAssetKey, RemoteSavedInfo>>,
+    pub(super) remote_active_preview_gens: Mutex<HashMap<String, (u64, u64)>>,
+    pub(super) remote_transfer_gen: std::sync::atomic::AtomicU64,
     pub(super) remote_asset_root: std::path::PathBuf,
+    pub(super) remote_export_root: std::path::PathBuf,
     recoverable: bool,
     inner: Mutex<Inner>,
     tx: UnboundedSender<ClientMsg>,
@@ -268,6 +311,10 @@ pub struct Inbox {
 impl Drop for Inbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.remote_asset_root);
+        #[cfg(test)]
+        {
+            let _ = std::fs::remove_dir_all(&self.remote_export_root);
+        }
     }
 }
 #[derive(Serialize)]
@@ -311,6 +358,13 @@ impl Inbox {
             "askhuman-remote-preview-{}-{seq}",
             std::process::id()
         ));
+        #[cfg(test)]
+        let remote_export_root = std::env::temp_dir().join(format!(
+            "askhuman-remote-export-test-{}-{seq}",
+            std::process::id()
+        ));
+        #[cfg(not(test))]
+        let remote_export_root = std::env::temp_dir().join("askhuman-remote-exports");
         Self {
             upload_events: tokio::sync::broadcast::channel(32).0,
             asset_events: tokio::sync::broadcast::channel(32).0,
@@ -320,7 +374,13 @@ impl Inbox {
             remote_history_assets: Mutex::new(HashMap::new()),
             remote_history_asset_meta: Mutex::new(HashMap::new()),
             remote_history_inline_assets: Mutex::new(HashMap::new()),
+            remote_inflight: Mutex::new(HashMap::new()),
+            remote_exported_paths: Mutex::new(HashMap::new()),
+            remote_saved_paths: Mutex::new(HashMap::new()),
+            remote_active_preview_gens: Mutex::new(HashMap::new()),
+            remote_transfer_gen: std::sync::atomic::AtomicU64::new(1_000_000),
             remote_asset_root,
+            remote_export_root,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
             tx,
@@ -457,6 +517,30 @@ impl Inbox {
             .lock()
             .unwrap()
             .insert((id.to_owned(), asset_id), path);
+        true
+    }
+    pub(super) fn commit_remote_exported_path(
+        &self,
+        key: RemoteAssetKey,
+        path: std::path::PathBuf,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        if !state.requests.contains_key(key.request_id()) {
+            return false;
+        }
+        self.remote_exported_paths.lock().unwrap().insert(key, path);
+        true
+    }
+    pub(super) fn commit_remote_saved_path(
+        &self,
+        key: RemoteAssetKey,
+        info: RemoteSavedInfo,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        if !state.requests.contains_key(key.request_id()) {
+            return false;
+        }
+        self.remote_saved_paths.lock().unwrap().insert(key, info);
         true
     }
     pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {

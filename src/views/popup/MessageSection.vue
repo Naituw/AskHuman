@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // 共享 Message 区（描述 + AI→人附件 + 复制/源码工具条），顶部常驻、不随题切换。
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { desktopPlatform } from "../../lib/platform";
 import MessageTools from "./MessageTools.vue";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
@@ -38,10 +40,70 @@ const {
   onAttachmentPointerDown,
   onAttachmentDragStart,
   onAttachmentContextMenu,
+  remoteAttachmentState,
+  fetchRemoteAttachment,
+  remoteSaved,
+  remoteSavedBannerIndex,
+  remoteErrors,
+  remoteErrorBannerIndex,
+  revealRemoteSaved,
+  dismissRemoteSavedNotice,
+  dismissRemoteErrorNotice,
+  fileAt,
   formatBytes,
   findPrefix,
   attachmentAnnotations,
 } = ctx;
+
+const offPreviewSavedNotice = computed(() => {
+  if (!isRemoteMode()) return null;
+  const idx = remoteSavedBannerIndex?.value ?? null;
+  if (idx === null || idx === selectedFile.value) return null;
+  const info = remoteSaved?.value?.[idx];
+  return info ? { index: idx, info } : null;
+});
+
+const offPreviewErrorNotice = computed(() => {
+  if (!isRemoteMode()) return null;
+  const idx = remoteErrorBannerIndex?.value ?? null;
+  if (idx === null || idx === selectedFile.value) return null;
+  const reason = remoteErrors?.value?.[idx];
+  if (!reason) return null;
+  const name = fileAt?.(idx)?.name ?? attachments.value[idx]?.name ?? "";
+  return { index: idx, name, reason };
+});
+
+function isRemoteMode(): boolean {
+  return Boolean(isRemote?.value);
+}
+
+function isRemotePending(index: number): boolean {
+  if (!isRemoteMode()) return false;
+  const state = remoteAttachmentState(index);
+  return state === "remote" || state === "loading";
+}
+
+function isRemoteLoading(index: number): boolean {
+  return isRemoteMode() && remoteAttachmentState(index) === "loading";
+}
+
+function isRemoteTooLarge(index: number): boolean {
+  return isRemoteMode() && remoteAttachmentState(index) === "tooLarge";
+}
+
+function isAttachmentMissing(file: { path: string }, index: number): boolean {
+  return isRemoteMode() ? remoteAttachmentState(index) === "gone" : missing.value.has(file.path);
+}
+
+function isAttachmentDraggable(index: number): boolean {
+  return !isRemoteMode() || remoteAttachmentState(index) === "ready";
+}
+
+function attachmentSizeText(file: { path: string; size: number }, index: number): string {
+  if (isAttachmentMissing(file, index)) return t("popup.preview.missing");
+  if (isRemoteTooLarge(index)) return `${formatBytes(file.size)} · ${t("popup.preview.tooLargeShort")}`;
+  return formatBytes(file.size);
+}
 </script>
 
 <template>
@@ -94,15 +156,53 @@ const {
           :ref="(el) => setAttRef(el as Element | null, i)"
           class="attachment"
           :data-attachment-index="i"
-          :class="{ selected: selectedFile === i, missing: missing.has(file.path) }"
+          :class="{
+            selected: selectedFile === i,
+            missing: isAttachmentMissing(file, i),
+            'remote-pending': isRemotePending(i),
+            'remote-loading': isRemoteLoading(i),
+            'remote-too-large': isRemoteTooLarge(i),
+          }"
           tabindex="0"
-          :draggable="!isRemote"
+          :draggable="isAttachmentDraggable(i)"
           :title="isRemote ? file.name : file.path"
           @click="selectFile(i, $event)"
-          @dragstart="onAttachmentDragStart(file, $event)"
+          @dragstart="onAttachmentDragStart(file, $event, i)"
           @contextmenu="onAttachmentContextMenu(file, i, $event)"
         >
-          <span class="att-icon" :class="{ 'is-image': thumbs[file.path] }" data-find-skip>
+          <button
+            v-if="isRemotePending(i)"
+            type="button"
+            class="att-icon att-icon-action"
+            :class="{ 'is-image': thumbs[file.path] }"
+            :title="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
+            :aria-label="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
+            data-find-skip
+            @click.stop="fetchRemoteAttachment(i)"
+          >
+            <template v-if="thumbs[file.path]">
+              <img :src="thumbs[file.path]" alt="" />
+              <span class="att-cloud-scrim" aria-hidden="true">
+                <svg v-if="isRemoteLoading(i)" class="att-cloud-spin" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M10 3a7 7 0 1 1-4.95 2.05" />
+                </svg>
+                <svg v-else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6.2 13.5H5.3A3.05 3.05 0 0 1 5.05 7.42 4.45 4.45 0 0 1 13.62 6.55 3.15 3.15 0 0 1 14.65 13.5H13.8" />
+                  <path d="M10 10.1v6.7" />
+                  <path d="M7.65 14.45 10 16.8l2.35-2.35" />
+                </svg>
+              </span>
+            </template>
+            <svg v-else-if="isRemoteLoading(i)" class="att-cloud-spin" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M10 3a7 7 0 1 1-4.95 2.05" />
+            </svg>
+            <svg v-else class="att-cloud-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.2 13.5H5.3A3.05 3.05 0 0 1 5.05 7.42 4.45 4.45 0 0 1 13.62 6.55 3.15 3.15 0 0 1 14.65 13.5H13.8" />
+              <path d="M10 10.1v6.7" />
+              <path d="M7.65 14.45 10 16.8l2.35-2.35" />
+            </svg>
+          </button>
+          <span v-else class="att-icon" :class="{ 'is-image': thumbs[file.path] }" data-find-skip>
             <img v-if="thumbs[file.path]" :src="thumbs[file.path]" alt="" />
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 3v4a1 1 0 0 0 1 1h4" />
@@ -111,7 +211,7 @@ const {
           </span>
           <span class="att-meta">
             <span class="att-name" :data-find-seg="`${findPrefix}att-${i}`">{{ file.name }}</span>
-            <span class="att-size" data-find-skip>{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
+            <span class="att-size" data-find-skip>{{ attachmentSizeText(file, i) }}</span>
           </span>
           <span
             v-if="attachmentAnnotations && attachmentAnnotations.countForAttachment(i, file.path) > 0"
@@ -131,6 +231,16 @@ const {
       <div v-if="refusedDrag" class="attachment-browser-error" role="alert">
         <span>{{ refusedDrag.name }} — {{ t("popup.preview.missing") }}</span>
       </div>
+    </div>
+    <!-- Off-preview remote save & failure feedback (rendered even for inline-only Markdown messages). -->
+    <div v-if="offPreviewSavedNotice" class="attachment-saved-notice" role="status" v-bind="memberAttrs">
+      <span>{{ t("popup.preview.savedTo", { name: offPreviewSavedNotice.info.fileName }) }}</span>
+      <button type="button" @click="revealRemoteSaved(offPreviewSavedNotice.index)">{{ t(`popup.preview.reveal.${desktopPlatform}`) }}</button>
+      <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="dismissRemoteSavedNotice()">×</button>
+    </div>
+    <div v-if="offPreviewErrorNotice" class="attachment-browser-error" role="alert" v-bind="memberAttrs">
+      <span>{{ offPreviewErrorNotice.name ? `${offPreviewErrorNotice.name} — ` : "" }}{{ t(`popup.preview.${offPreviewErrorNotice.reason}`) }}</span>
+      <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="dismissRemoteErrorNotice()">×</button>
     </div>
   </template>
 

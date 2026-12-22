@@ -31,7 +31,7 @@ pub mod popup_preview_actions;
 pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
 pub mod popup_reload;
-mod popup_remote;
+pub mod popup_remote;
 mod popup_scroll_phase;
 pub(crate) mod popup_size;
 pub(crate) mod popup_title;

@@ -213,7 +213,7 @@ pub fn file(
 /// read anything: every read goes through [`file`].
 pub fn check_window(window: &Window, owner_id: &str) -> Result<(), String> {
     match window.label() {
-        POPUP => super::popup_preview::request(window, owner_id).map(|_| ()),
+        POPUP => super::popup_preview::request(window, underlying_request_id(owner_id)).map(|_| ()),
         HISTORY => history_entry(owner_id).map(|_| ()),
         _ => Err(unavailable()),
     }

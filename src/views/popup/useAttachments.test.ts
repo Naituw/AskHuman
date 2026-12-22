@@ -17,6 +17,19 @@ const mocks = vi.hoisted(() => ({
   popupPreviewLink: vi.fn(async (_owner: string, path: string): Promise<unknown> => ({
     kind: "file", index: 3, file: { path, name: path.split("/").pop(), size: 7, isImage: false },
   })),
+  popupRemoteAttachmentStates: vi.fn(async () => ({ readyPaths: {}, savedFiles: {}, historyReadyPaths: {} })),
+  popupRemoteAttachmentFetch: vi.fn(async (_id: string, index: number) => ({
+    exportPath: `/tmp/askhuman-remote-exports/hash/${index}.patch`, name: `${index}.patch`, size: 128,
+  })),
+  popupRemoteAttachmentDownload: vi.fn(async (_id: string, index: number) => ({
+    path: `/Users/me/Downloads/${index}.patch`, fileName: `${index}.patch`,
+    exportPath: `/tmp/askhuman-remote-exports/hash/${index}.patch`,
+  })),
+  popupRemoteAttachmentSaveAs: vi.fn(async () => null),
+  popupRemoteAttachmentOpen: vi.fn(async (_id: string, index: number) => ({
+    exportPath: `/tmp/askhuman-remote-exports/hash/${index}.patch`, name: `${index}.patch`, size: 128,
+  })),
+  popupRemoteAttachmentRevealSaved: vi.fn(async () => {}),
   platform: { value: "mac" as "mac" | "windows" | "linux" },
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
@@ -24,6 +37,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../../lib/ipc", () => ({
   fileIconDataUrl: mocks.fileIconDataUrl, openPath: mocks.openPath, attachmentsExist: mocks.attachmentsExist,
   readImageDataUrl: vi.fn(async () => ""), showAttachmentMenu: vi.fn(async () => {}), popupPreviewLink: mocks.popupPreviewLink,
+  popupRemoteAttachmentStates: mocks.popupRemoteAttachmentStates,
+  popupRemoteAttachmentFetch: mocks.popupRemoteAttachmentFetch,
+  popupRemoteAttachmentDownload: mocks.popupRemoteAttachmentDownload,
+  popupRemoteAttachmentSaveAs: mocks.popupRemoteAttachmentSaveAs,
+  popupRemoteAttachmentOpen: mocks.popupRemoteAttachmentOpen,
+  popupRemoteAttachmentRevealSaved: mocks.popupRemoteAttachmentRevealSaved,
 }));
 vi.mock("../../lib/platform", async importOriginal => {
   const actual = await importOriginal<typeof import("../../lib/platform")>();
@@ -699,6 +718,205 @@ describe("same-window attachment activation", () => {
       expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(link);
       expect(state.previewOpen.value).toBe(false);
       error.mockRestore(); state.disposeAttachments();
+    });
+  });
+
+  describe("remote Mac-to-Mac attachments", () => {
+    it("starts uncached pills non-draggable, fetches silently on cloud icon click, and enables 0ms drag once ready", async () => {
+      const remoteFiles: FileAttachment[] = [
+        { path: "a1", name: "spec.md", size: 2048, isImage: false },
+        { path: "a2", name: "huge.mov", size: 15 * 1024 * 1024, isImage: false },
+      ];
+      const remoteMeta = ref([
+        { assetId: "a1", name: "spec.md", size: 2048, mime: "text/markdown", isImage: false, tooLarge: false, gone: false },
+        { assetId: "a2", name: "huge.mov", size: 15 * 1024 * 1024, mime: "video/quicktime", isImage: false, tooLarge: true, gone: false },
+      ]);
+      const state = useAttachments({
+        attachments: computed(() => remoteFiles),
+        requestId: computed(() => "remote/mac:r1"),
+        remote: ref(true),
+        remoteAttachments: remoteMeta,
+      });
+      await state.initAttachmentPreviewListeners();
+      const wrapper = mount(MessageSection, {
+        global: {
+          plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+          provide: {
+            [PopupCtxKey as symbol]: {
+              ...state,
+              isRemote: ref(true),
+              attachments: computed(() => remoteFiles),
+              request: ref(null),
+              showDescription: ref(true),
+              messageText: ref(""),
+              viewSource: ref(false),
+              copiedMessage: ref(false),
+              copyMessage: vi.fn(),
+            } as unknown as PopupContext,
+          },
+        },
+      });
+      try {
+        await settle();
+        const chips = wrapper.findAll(".attachment");
+        // First pill: remote-pending, non-draggable, exposes left cloud-fetch button.
+        expect(chips[0].classes()).toContain("remote-pending");
+        expect(chips[0].attributes("draggable")).toBe("false");
+        expect(chips[0].find("button.att-icon-action").exists()).toBe(true);
+        // Dragging an uncached remote pill does not call startDrag.
+        await chips[0].trigger("dragstart");
+        expect(mocks.startDrag).not.toHaveBeenCalled();
+
+        // Second pill: tooLarge, calm unavailable state, no cloud button, non-draggable.
+        expect(chips[1].classes()).toContain("remote-too-large");
+        expect(chips[1].attributes("draggable")).toBe("false");
+        expect(chips[1].find("button.att-icon-action").exists()).toBe(false);
+        expect(chips[1].find(".att-size").text()).toContain("Over 10 MB");
+
+        // Right-clicking a remote pill opens the native remote attachment menu.
+        await chips[0].trigger("contextmenu");
+        expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", { requestId: "remote/mac:r1", index: 0 });
+
+        // Clicking the left cloud icon silently fetches without opening preview.
+        await chips[0].get("button.att-icon-action").trigger("click");
+        await settle();
+        expect(mocks.popupRemoteAttachmentFetch).toHaveBeenCalledExactlyOnceWith("remote/mac:r1", 0);
+        expect(state.selectedFile.value).toBeNull();
+        expect(chips[0].classes()).not.toContain("remote-pending");
+        expect(chips[0].attributes("draggable")).toBe("true");
+
+        // Dragging the now-ready pill immediately passes the persistent exportPath to startDrag.
+        await chips[0].trigger("dragstart");
+        expect(mocks.startDrag).toHaveBeenCalledExactlyOnceWith(
+          { item: ["/tmp/askhuman-remote-exports/hash/0.patch"], icon: fallbackDragIcon },
+          expect.any(Function),
+        );
+      } finally {
+        wrapper.unmount();
+        state.disposeAttachments();
+      }
+    });
+
+    it("hydrates already-cached remote attachments and tracks backend ready/saved events", async () => {
+      mocks.popupRemoteAttachmentStates.mockResolvedValueOnce({
+        readyPaths: { 0: "/tmp/askhuman-remote-exports/h0/0.patch" },
+        savedFiles: { 0: { path: "/Users/me/Downloads/0.patch", fileName: "0.patch" } },
+        historyReadyPaths: {},
+      });
+      const state = useAttachments({
+        attachments: computed(() => files),
+        requestId: computed(() => "remote/mac:r2"),
+        remote: ref(true),
+      });
+      await state.initAttachmentPreviewListeners();
+      await settle();
+      expect(state.remoteAttachmentState(0)).toBe("ready");
+      expect(state.remoteAttachmentState(1)).toBe("remote");
+      expect(state.remoteSaved.value[0]?.fileName).toBe("0.patch");
+
+      // Backend event from preview read marks index 1 ready without needing a separate fetch.
+      mocks.listeners.get("popup-remote-attachment-ready")!({
+        payload: { requestId: "remote/mac:r2", index: 1, exportPath: "/tmp/askhuman-remote-exports/h1/1.patch" },
+      });
+      expect(state.remoteAttachmentState(1)).toBe("ready");
+
+      // Download action records saved state and sets the saved banner for the selected attachment.
+      state.showPreview(1);
+      await state.downloadRemoteAttachment(1);
+      expect(mocks.popupRemoteAttachmentDownload).toHaveBeenCalledWith("remote/mac:r2", 1);
+      expect(state.remoteSaved.value[1]?.fileName).toBe("1.patch");
+      expect(state.remoteSavedBannerIndex.value).toBe(1);
+      await state.revealFile(1);
+      expect(mocks.popupRemoteAttachmentRevealSaved).toHaveBeenCalledWith("remote/mac:r2", 1);
+      state.disposeAttachments();
+    });
+
+    it("isolates per-index download busy/error state, surfaces off-preview notices, and keeps nested cloud button Enter/Space local", async () => {
+      let resolveFirst!: (value: { path: string; fileName: string; exportPath: string }) => void;
+      mocks.popupRemoteAttachmentDownload.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveFirst = resolve; }),
+      );
+      mocks.popupRemoteAttachmentFetch.mockRejectedValueOnce("notFound");
+      const remoteFiles: FileAttachment[] = [
+        { path: "a1", name: "alpha.pdf", size: 2048, isImage: false },
+        { path: "a2", name: "beta.png", size: 4096, isImage: true },
+      ];
+      const remoteMeta = ref([
+        { assetId: "a1", name: "alpha.pdf", size: 2048, mime: "application/pdf", isImage: false, tooLarge: false, gone: false },
+        { assetId: "a2", name: "beta.png", size: 4096, mime: "image/png", isImage: true, tooLarge: false, gone: false },
+      ]);
+      const state = useAttachments({
+        attachments: computed(() => remoteFiles),
+        requestId: computed(() => "remote/mac:r3"),
+        remote: ref(true),
+        remoteAttachments: remoteMeta,
+      });
+      await state.initAttachmentPreviewListeners();
+      const wrapper = mount(MessageSection, {
+        global: {
+          plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+          provide: {
+            [PopupCtxKey as symbol]: {
+              ...state,
+              isRemote: ref(true),
+              attachments: computed(() => remoteFiles),
+              request: ref(null),
+              showDescription: ref(true),
+              messageText: ref(""),
+              viewSource: ref(false),
+              copiedMessage: ref(false),
+              copyMessage: vi.fn(),
+            } as unknown as PopupContext,
+          },
+        },
+      });
+      try {
+        await settle();
+
+        // 1. Pressing Enter/Space on the inner cloud button must not be intercepted by handleAttachmentKey.
+        const cloudBtn = wrapper.findAll(".attachment")[0].get("button.att-icon-action").element;
+        const enterEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+        Object.defineProperty(enterEvent, "target", { value: cloudBtn });
+        expect(state.handleAttachmentKey(enterEvent)).toBe(false);
+        expect(state.selectedFile.value).toBeNull();
+
+        // 2. Cloud fetch failure with wire error `notFound` renders off-preview missing notice on the card.
+        await state.fetchRemoteAttachment(1);
+        await settle();
+        expect(state.remoteErrors.value[1]).toBe("missing");
+        expect(wrapper.find(".attachment-browser-error").text()).toContain("beta.png");
+        expect(wrapper.find(".attachment-browser-error").text()).toContain("no longer exists");
+
+        // 3. Starting download on index 0 while selecting index 1 keeps busy flag isolated to index 0.
+        state.showPreview(0);
+        const dlPromise = state.downloadRemoteAttachment(0);
+        expect(state.remoteDownloading.value).toBe(true);
+        state.showPreview(1);
+        expect(state.remoteDownloading.value).toBe(false);
+        expect(state.isRemoteDownloading(0)).toBe(true);
+
+        // 4. Completing download on index 0 while preview is closed renders off-preview saved notice with Reveal.
+        state.stopPreview();
+        resolveFirst({
+          path: "/Users/me/Downloads/alpha.pdf",
+          fileName: "alpha.pdf",
+          exportPath: "/tmp/askhuman-remote-exports/h0/alpha.pdf",
+        });
+        await dlPromise;
+        await settle();
+        expect(state.isRemoteDownloading(0)).toBe(false);
+        expect(wrapper.find(".attachment-saved-notice").text()).toContain("alpha.pdf");
+
+        // 5. Clicking Reveal after the saved file was deleted clears the stale saved notice and reports missing.
+        mocks.popupRemoteAttachmentRevealSaved.mockRejectedValueOnce("saved attachment no longer exists");
+        await wrapper.get(".attachment-saved-notice button").trigger("click");
+        await settle();
+        expect(wrapper.find(".attachment-saved-notice").exists()).toBe(false);
+        expect(state.remoteErrors.value[0]).toBe("missing");
+      } finally {
+        wrapper.unmount();
+        state.disposeAttachments();
+      }
     });
   });
 });

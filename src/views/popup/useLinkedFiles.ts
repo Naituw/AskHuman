@@ -149,7 +149,6 @@ export function useLinkedFiles(deps: {
 
   /** Right click: the attachment menu, for the file the link names. A directory has no menu. */
   function showLinkMenu(path: string): void {
-    if (deps.remote?.value) return;
     const owner = deps.ownerId.value, token = ++menu;
     popupPreviewLink(owner, path).then(result => {
       if (!current(owner, token, menu)) return;

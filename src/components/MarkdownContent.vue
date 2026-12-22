@@ -140,10 +140,86 @@ function eventElement(event: Event): Element | null {
 }
 /** The file of a local image under the event (the failed-image button is not one: it opens the original). */
 function localImageAt(event: Event): string | null {
-  return eventElement(event)?.closest("img[data-local-image]")?.getAttribute("data-local-image") || null;
+  return eventElement(event)
+    ?.closest("img[data-local-image], button.markdown-remote-image[data-local-image]")
+    ?.getAttribute("data-local-image") || null;
 }
 function localLinkAt(event: Event): string | null {
   return eventElement(event)?.closest("a[data-local-file]")?.getAttribute("data-local-file") || null;
+}
+
+function remoteThumbDataUrl(thumb: string | null | undefined): string {
+  const raw = thumb?.trim();
+  if (!raw) return "";
+  if (raw.startsWith("data:")) return raw;
+  const std = raw.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = (4 - (std.length % 4)) % 4;
+  return `data:image/jpeg;base64,${std}${"=".repeat(pad)}`;
+}
+
+function hydrateRemoteInlineElements(element: HTMLElement): void {
+  const remoteMap = panel?.remoteInlineAssets?.value;
+  const byAssetId = new Map<string, { name: string; thumb?: string | null; size: number }>();
+  if (remoteMap) {
+    for (const item of remoteMap.values()) {
+      if (item.asset) byAssetId.set(item.asset.assetId, item.asset);
+    }
+  }
+
+  // Unavailable remote links keep their file icon and explain why they cannot be opened.
+  for (const link of Array.from(element.querySelectorAll<HTMLElement>("a.md-inline-unavailable[data-remote-inline-status]"))) {
+    const status = link.getAttribute("data-remote-inline-status") ?? "";
+    const reason = status === "too_large" || status === "tooLarge"
+      ? t("popup.preview.tooLarge")
+      : status === "missing"
+        ? t("popup.preview.missing")
+        : "";
+    if (reason) link.title = reason;
+    link.setAttribute("aria-disabled", "true");
+    link.setAttribute("draggable", "false");
+  }
+
+  // Remote inline images replace empty-src <img> tags with visible, focusable buttons (with
+  // wire thumbnails when supplied) or explicit unavailable notices.
+  for (const img of Array.from(element.querySelectorAll<HTMLImageElement>("img[data-remote-inline-asset]"))) {
+    const source = img.getAttribute("data-local-image") ?? "";
+    const assetId = img.getAttribute("data-remote-inline-asset") ?? "";
+    if (!source || !assetId) continue;
+    const meta = byAssetId.get(assetId);
+    const label = img.alt?.trim() || meta?.name || source;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "markdown-remote-image";
+    btn.setAttribute("data-local-image", source);
+    btn.setAttribute("data-remote-inline-asset", assetId);
+    btn.setAttribute("draggable", "false");
+    btn.setAttribute("aria-label", label);
+    btn.title = meta?.name || label;
+    const thumbUrl = remoteThumbDataUrl(meta?.thumb);
+    if (thumbUrl) {
+      const thumbImg = document.createElement("img");
+      thumbImg.src = thumbUrl;
+      thumbImg.alt = "";
+      thumbImg.draggable = false;
+      thumbImg.className = "markdown-remote-image-thumb";
+      btn.appendChild(thumbImg);
+    }
+    const text = document.createElement("span");
+    text.className = "markdown-remote-image-label";
+    text.textContent = label;
+    btn.appendChild(text);
+    img.replaceWith(btn);
+  }
+
+  for (const img of Array.from(element.querySelectorAll<HTMLImageElement>("img[data-remote-inline-status]"))) {
+    const status = img.getAttribute("data-remote-inline-status") ?? "missing";
+    const name = img.alt?.trim() || img.getAttribute("data-remote-inline-name") || "";
+    const notice = document.createElement("span");
+    notice.className = "markdown-image-error";
+    const reason = t(status === "too_large" || status === "tooLarge" ? "common.imageTooLarge" : "common.imageUnavailable");
+    notice.textContent = name ? `${reason} · ${name}` : reason;
+    img.replaceWith(notice);
+  }
 }
 
 // ----- References to todos (docs/message-elements.json, `todo-ref`) -----
@@ -269,15 +345,21 @@ function applyTodoRefs(anchors = todoRefAnchors()): void {
   }
 }
 
+function allowInlineFileLink(): boolean {
+  if (!panel) return false;
+  if (!isRemote.value) return true;
+  return (panel.remoteInlineAssets?.value?.size ?? 0) > 0;
+}
+
 /**
  * Click or Enter on a local image or on a link to a local file: the panel gets it (docs/specs/popup-file-links.md
  * §3.2). An image comes first, since it may sit inside a link.
  */
 function activateLocal(event: Event, activation: LinkActivation, path: string | null): boolean {
-  if (!panel || !path || isRemote.value) return false;
+  if (!path || !allowInlineFileLink()) return false;
   event.preventDefault();
   event.stopPropagation();
-  panel.activateLink(path, activation);
+  panel!.activateLink(path, activation);
   return true;
 }
 
@@ -289,7 +371,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 }
 
 function onRootContextmenu(event: MouseEvent): void {
-  const path = panel && !isRemote.value ? localImageAt(event) ?? localLinkAt(event) : null;
+  const path = allowInlineFileLink() ? localImageAt(event) ?? localLinkAt(event) : null;
   if (!panel || !path) return;
   event.preventDefault();
   panel.showLinkMenu(path);
@@ -300,7 +382,7 @@ function applyActiveLinks(): void {
   const element = root.value;
   if (!panel || !element) return;
   const active = panel.activeLinkPaths.value;
-  for (const node of Array.from(element.querySelectorAll<HTMLElement>("a[data-local-file], img[data-local-image]"))) {
+  for (const node of Array.from(element.querySelectorAll<HTMLElement>("a[data-local-file], img[data-local-image], button.markdown-remote-image[data-local-image]"))) {
     const path = node.getAttribute("data-local-file") ?? node.getAttribute("data-local-image") ?? "";
     const on = path !== "" && active.has(path);
     node.classList.toggle("is-active", on);
@@ -803,6 +885,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
   if (!isRemote.value) imageCleanup = hydrateImages(element, {
     t, panel: !!panel, changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),
   });
+  else hydrateRemoteInlineElements(element);
   applyActiveLinks();
   watchTodoRefsInDom();
   if (props.enableMermaid) {

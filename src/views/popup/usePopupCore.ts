@@ -1498,8 +1498,10 @@ export function usePopupCore(scope?: PopupScope) {
     () => request.value?.message.files ?? []
   );
 
+  const remoteAttachments = computed(() => remoteOrigin.value?.attachments ?? []);
+
   // ===== 子域接线：附件 / 自更新 =====
-  const attach = useAttachments({ remote: isRemote, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
+  const attach = useAttachments({ remote: isRemote, remoteAttachments, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
     replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null });
   const update = useUpdateState({ codeCopyLabels });
 
@@ -2687,6 +2689,9 @@ export function usePopupCore(scope?: PopupScope) {
     onActivatePreview: () => {
       if (attach.previewOpen.value) attach.stopPreview(true);
     },
+    onDraggingOutChange: (dragging) => {
+      attach.draggingOut.value = dragging;
+    },
   });
 
   const combinedPreviewOpen = computed(() => attach.previewOpen.value || sessionHistory.previewOpen.value);
@@ -3139,7 +3144,7 @@ export function usePopupCore(scope?: PopupScope) {
     // In-page find (⌘/Ctrl+F, Esc while open, ⌘G, …) goes before business shortcuts.
     if (!showCancelConfirm.value && !showConfirmCloseWarning.value && find.value.handleFindKeydown(e)) return;
     if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
-        && (e.target as Element | null)?.closest?.(".markdown-body button, .ng-reply button, .footer button, .confirm-overlay button, .inbox-sidebar button, .inbox-row-menu, .asp-popover")) return;
+        && (e.target as Element | null)?.closest?.(".markdown-body button, .markdown-body a[data-local-file], .ng-reply button, .footer button, .confirm-overlay button, .inbox-sidebar button, .inbox-row-menu, .asp-popover")) return;
     if (isConfirm.value) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -3194,7 +3199,7 @@ export function usePopupCore(scope?: PopupScope) {
     if (e.key === "Escape" && attachmentKey(e)) return;
     // Esc in the reply field being typed in only leaves the field (it never closes the window).
     if (e.key === "Escape" && (scope?.groupKind === "note" || mixedSend.value) && group!.escapeKey(e)) return;
-    if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb .remove, .attachment-preview button, .attachment-preview a")) {
+    if (e.key === "Enter" && (e.target as Element | null)?.closest(".attachment, .thumb-preview, .thumb-cloud-action, .thumb .remove, .attachment-saved-notice button, .attachment-browser-error button, .attachment-preview button, .attachment-preview a")) {
       if (attachmentKey(e)) return;
       if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return;
     }

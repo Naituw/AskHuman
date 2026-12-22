@@ -1,12 +1,94 @@
 //! Translate the native popup form to an Origin-owned operation before crossing IPC.
-use super::popup_inbox::Inbox;
+use super::attachment_owner::{parse_popup_remote_history_owner, underlying_request_id};
+use super::popup_inbox::{Inbox, RemoteAssetKey, RemoteInflight, RemoteSavedInfo};
 use crate::ios::wire;
 use crate::ipc::{ClientMsg, DesktopEvent, DesktopOp, PopupOrigin, PopupRef};
 use crate::models::FileAttachment;
 use base64::Engine as _;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+const EXPORT_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+const EXPORT_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
+const EXPORT_PRUNE_INTERVAL_SECS: u64 = 5 * 60;
+const EXPORT_PRUNE_BYTE_THRESHOLD: u64 = 32 * 1024 * 1024;
+const MAX_FILENAME_BYTES: usize = 180;
+const MAX_EXTENSION_BYTES: usize = 32;
+
+#[derive(Clone, Debug)]
+pub struct RemoteAssetMeta {
+    pub name: String,
+    pub too_large: bool,
+    pub gone: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFetchResult {
+    pub export_path: String,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDownloadResult {
+    pub path: String,
+    pub file_name: String,
+    pub export_path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAttachmentStates {
+    pub ready_paths: HashMap<usize, String>,
+    pub saved_files: HashMap<usize, RemoteSavedInfo>,
+    pub history_ready_paths: HashMap<String, String>,
+}
+
+struct InflightGuard<'a> {
+    map: &'a std::sync::Mutex<HashMap<RemoteAssetKey, Arc<RemoteInflight>>>,
+    key: RemoteAssetKey,
+    generation: u64,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.map.lock().unwrap();
+        if guard
+            .get(&self.key)
+            .is_some_and(|entry| entry.generation == self.generation)
+        {
+            guard.remove(&self.key);
+        }
+    }
+}
+
+/// Classify backend remote-download errors into preview `Unavailable` reasons when applicable.
+pub fn classify_remote_preview_error(err: &str) -> Option<&'static str> {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("toolarge")
+        || lower.contains("too_large")
+        || lower.contains("transfer limit")
+        || lower.contains("size limit")
+    {
+        return Some("tooLarge");
+    }
+    if lower.contains("no longer available")
+        || lower.contains("does not exist")
+        || lower.contains("notfound")
+        || lower.contains("not_found")
+        || lower == "gone"
+    {
+        return Some("missing");
+    }
+    None
+}
 
 impl Inbox {
     pub(super) async fn address_submission(
@@ -283,7 +365,10 @@ impl Inbox {
     }
 
     pub(super) fn clear_remote_assets_for(&self, id: &str) -> tauri::async_runtime::JoinHandle<()> {
-        // Revoke both caches before the terminal event. Both writers use the same request subtree.
+        // Revoke transient preview caches and wake any in-flight waiters before the terminal
+        // event. Exported drag/open files remain on disk under `remote_export_root` (bounded by
+        // TTL/size pruning) so dropped paths in terminals or external apps stay valid after the
+        // popup closes.
         self.remote_assets
             .lock()
             .unwrap()
@@ -300,6 +385,37 @@ impl Inbox {
             .lock()
             .unwrap()
             .retain(|(req_id, _), _| req_id != id);
+        self.remote_exported_paths
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.request_id() != id);
+        self.remote_saved_paths
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.request_id() != id);
+        self.remote_active_preview_gens
+            .lock()
+            .unwrap()
+            .retain(|owner_id, _| underlying_request_id(owner_id) != id);
+        let retired: Vec<Arc<RemoteInflight>> = {
+            let mut map = self.remote_inflight.lock().unwrap();
+            let keys: Vec<RemoteAssetKey> = map
+                .keys()
+                .filter(|key| key.request_id() == id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for entry in retired {
+            entry.tx.send_if_modified(|slot| {
+                if slot.is_none() {
+                    *slot = Some(Err("popup request is no longer pending".into()));
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         let req_dir = self.remote_request_dir(id);
         tauri::async_runtime::spawn_blocking(move || {
             let _ = std::fs::remove_dir_all(req_dir);
@@ -311,6 +427,26 @@ impl Inbox {
         self.remote_history_assets.lock().unwrap().clear();
         self.remote_history_asset_meta.lock().unwrap().clear();
         self.remote_history_inline_assets.lock().unwrap().clear();
+        self.remote_exported_paths.lock().unwrap().clear();
+        self.remote_saved_paths.lock().unwrap().clear();
+        self.remote_active_preview_gens.lock().unwrap().clear();
+        let retired: Vec<Arc<RemoteInflight>> = self
+            .remote_inflight
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in retired {
+            entry.tx.send_if_modified(|slot| {
+                if slot.is_none() {
+                    *slot = Some(Err("popup request is no longer pending".into()));
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         let _ = std::fs::remove_dir_all(&self.remote_asset_root);
     }
 
@@ -319,12 +455,101 @@ impl Inbox {
         self.remote_asset_root.join(&hash[..24])
     }
 
-    pub fn cancel_remote_read(&self, id: &str, generation: u64) {
-        if let Ok(show) = self.request(id) {
+    fn next_remote_transfer_generation(&self) -> u64 {
+        self.remote_transfer_gen.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Allocate a globally unique transport generation for a preview read and supersede any
+    /// previous preview transfer belonging to the same preview owner.
+    pub fn begin_remote_preview_transfer(&self, owner_id: &str, ui_generation: u64) -> u64 {
+        let wire_gen = self.next_remote_transfer_generation();
+        let superseded = {
+            let mut gens = self.remote_active_preview_gens.lock().unwrap();
+            match gens.get(owner_id).copied() {
+                Some((prev_ui, _)) if prev_ui > ui_generation => None,
+                Some((_, prev_wire)) => {
+                    gens.insert(owner_id.to_owned(), (ui_generation, wire_gen));
+                    Some(prev_wire)
+                }
+                None => {
+                    gens.insert(owner_id.to_owned(), (ui_generation, wire_gen));
+                    None
+                }
+            }
+        };
+        if let Some(prev_wire) = superseded {
+            self.cancel_remote_preview_wire(owner_id, prev_wire);
+        }
+        wire_gen
+    }
+
+    /// Clear the active preview transfer mapping once `wire_generation` finishes.
+    pub fn finish_remote_preview_transfer(&self, owner_id: &str, wire_generation: u64) {
+        let mut gens = self.remote_active_preview_gens.lock().unwrap();
+        if gens
+            .get(owner_id)
+            .is_some_and(|(_, wire)| *wire == wire_generation)
+        {
+            gens.remove(owner_id);
+        }
+    }
+
+    /// Cancel the active preview transfer for `owner_id` if it was started at or before
+    /// `ui_generation` (for example when closing the preview panel increments the UI token).
+    pub fn cancel_remote_preview_transfer(&self, owner_id: &str, ui_generation: u64) {
+        let wire_to_cancel = {
+            let mut gens = self.remote_active_preview_gens.lock().unwrap();
+            match gens.get(owner_id).copied() {
+                Some((active_ui, active_wire)) if active_ui <= ui_generation => {
+                    gens.remove(owner_id);
+                    Some(active_wire)
+                }
+                _ => None,
+            }
+        };
+        if let Some(wire_gen) = wire_to_cancel {
+            self.cancel_remote_preview_wire(owner_id, wire_gen);
+        }
+    }
+
+    /// Cancel a specific transport generation unless a non-preview action promoted it.
+    pub fn cancel_remote_preview_wire(&self, owner_id: &str, wire_generation: u64) {
+        self.finish_remote_preview_transfer(owner_id, wire_generation);
+        let req_id = underlying_request_id(owner_id);
+        let retired = {
+            let mut map = self.remote_inflight.lock().unwrap();
+            let matching_key = map
+                .iter()
+                .find(|(key, entry)| {
+                    key.request_id() == req_id && entry.generation == wire_generation
+                })
+                .map(|(key, _)| key.clone());
+            if let Some(key) = matching_key {
+                if let Some(entry) = map.get(&key) {
+                    if !entry.cancelable.load(Ordering::Acquire) {
+                        return;
+                    }
+                }
+                map.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = retired {
+            entry.tx.send_if_modified(|slot| {
+                if slot.is_none() {
+                    *slot = Some(Err("remote attachment download cancelled".into()));
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        if let Ok(show) = self.request(req_id) {
             if let Some(request) = show.remote_ref() {
                 let _ = self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupLoadCancel {
                     request,
-                    generation,
+                    generation: wire_generation,
                 })));
             }
         }
@@ -364,6 +589,18 @@ impl Inbox {
         generation: u64,
         variant: Option<String>,
     ) -> Result<FileAttachment, String> {
+        self.resolve_remote_preview_file_inner(id, index, generation, variant, true)
+            .await
+    }
+
+    async fn resolve_remote_preview_file_inner(
+        &self,
+        id: &str,
+        index: usize,
+        generation: u64,
+        variant: Option<String>,
+        cancelable: bool,
+    ) -> Result<FileAttachment, String> {
         let show = self.request(id)?;
         let request = show
             .remote_ref()
@@ -381,16 +618,97 @@ impl Inbox {
             return Err("remote attachment exceeds transfer limit".into());
         }
         let cache_key = (id.to_owned(), index, variant.clone());
-        if let Some(existing) = self.remote_assets.lock().unwrap().get(&cache_key).cloned() {
-            if existing.is_file() {
-                return Ok(FileAttachment {
-                    path: existing.to_string_lossy().into_owned(),
-                    name: asset.name,
-                    size: asset.size,
-                    is_image: asset.is_image,
-                });
+        let inflight_key = RemoteAssetKey::Request {
+            id: id.to_owned(),
+            index,
+            variant: variant.clone(),
+        };
+
+        for _ in 0..2 {
+            if let Some(existing) = self.remote_assets.lock().unwrap().get(&cache_key).cloned() {
+                if existing.is_file() {
+                    return Ok(FileAttachment {
+                        path: existing.to_string_lossy().into_owned(),
+                        name: asset.name,
+                        size: asset.size,
+                        is_image: asset.is_image,
+                    });
+                }
+            }
+
+            let slot = {
+                let mut map = self.remote_inflight.lock().unwrap();
+                if let Some(entry) = map.get(&inflight_key) {
+                    if !cancelable {
+                        entry.cancelable.store(false, Ordering::Release);
+                    }
+                    Err(entry.rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    let entry = Arc::new(RemoteInflight {
+                        generation,
+                        cancelable: AtomicBool::new(cancelable),
+                        tx,
+                        rx,
+                    });
+                    map.insert(inflight_key.clone(), entry.clone());
+                    Ok(entry)
+                }
+            };
+
+            match slot {
+                Ok(entry) => {
+                    let _guard = InflightGuard {
+                        map: &self.remote_inflight,
+                        key: inflight_key.clone(),
+                        generation,
+                    };
+                    let mut cancel_rx = entry.rx.clone();
+                    let result = self
+                        .fetch_remote_preview_bytes(
+                            id,
+                            &request,
+                            index,
+                            generation,
+                            variant.clone(),
+                            &asset,
+                            &mut cancel_rx,
+                        )
+                        .await;
+                    entry.tx.send_if_modified(|slot| {
+                        if slot.is_none() {
+                            *slot = Some(result.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    return result;
+                }
+                Err(mut rx) => {
+                    if rx.wait_for(|v| v.is_some()).await.is_ok() {
+                        if let Some(res) = rx.borrow().clone() {
+                            return res;
+                        }
+                    }
+                    // Initiator future dropped before producing a result; retry as the new initiator.
+                }
             }
         }
+        Err("remote attachment download cancelled".into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_remote_preview_bytes(
+        &self,
+        id: &str,
+        request: &PopupRef,
+        index: usize,
+        generation: u64,
+        variant: Option<String>,
+        asset: &wire::AssetRef,
+        cancel_rx: &mut tokio::sync::watch::Receiver<Option<Result<FileAttachment, String>>>,
+    ) -> Result<FileAttachment, String> {
         let mut events = self.asset_events.subscribe();
         self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupAssetGet {
             request: request.clone(),
@@ -400,24 +718,36 @@ impl Inbox {
         })))?;
         let event = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                match events.recv().await {
-                    Ok(DesktopEvent::PopupAssetResult {
-                        request: ev_req,
-                        index: ev_index,
-                        generation: ev_gen,
-                        variant: ev_variant,
-                        data,
-                        error,
-                    }) if ev_req == request
-                        && ev_index == index
-                        && ev_gen == generation
-                        && (variant.is_none() || ev_variant == variant || ev_variant.is_none()) =>
-                    {
-                        return Ok::<_, String>((data, error));
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.wait_for(|v| v.is_some()) => {
+                        return match changed {
+                            Ok(val) => match val.as_ref() {
+                                Some(Err(err)) => Err(err.clone()),
+                                _ => Err("remote attachment download cancelled".into()),
+                            },
+                            Err(_) => Err("remote attachment download cancelled".into()),
+                        };
                     }
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return Err("remote attachment channel closed".into()),
+                    msg = events.recv() => match msg {
+                        Ok(DesktopEvent::PopupAssetResult {
+                            request: ev_req,
+                            index: ev_index,
+                            generation: ev_gen,
+                            variant: ev_variant,
+                            data,
+                            error,
+                        }) if ev_req == *request
+                            && ev_index == index
+                            && ev_gen == generation
+                            && (variant.is_none() || ev_variant == variant || ev_variant.is_none()) =>
+                        {
+                            return Ok::<_, String>((data, error));
+                        }
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => return Err("remote attachment channel closed".into()),
+                    }
                 }
             }
         })
@@ -439,6 +769,7 @@ impl Inbox {
             .join(format!("{index}-{}", variant.as_deref().unwrap_or("orig")));
         let file_name = sanitized_preview_filename(&asset.name, index);
         let path = write_private_preview_file(&dir, &file_name, &bytes)?;
+        let cache_key = (id.to_owned(), index, variant);
         // Verify the request is still pending while inserting into the cache so a concurrent
         // terminal cleanup cannot race ahead and orphan this file on disk.
         let still_pending = self.commit_remote_asset(id, cache_key, path.clone());
@@ -449,7 +780,7 @@ impl Inbox {
         }
         Ok(FileAttachment {
             path: path.to_string_lossy().into_owned(),
-            name: asset.name,
+            name: asset.name.clone(),
             size: bytes.len() as u64,
             is_image: asset.is_image,
         })
@@ -640,6 +971,17 @@ impl Inbox {
         asset_id: &str,
         generation: u64,
     ) -> Result<FileAttachment, String> {
+        self.resolve_remote_history_preview_file_inner(id, asset_id, generation, true)
+            .await
+    }
+
+    async fn resolve_remote_history_preview_file_inner(
+        &self,
+        id: &str,
+        asset_id: &str,
+        generation: u64,
+        cancelable: bool,
+    ) -> Result<FileAttachment, String> {
         let request = self
             .request(id)?
             .remote_ref()
@@ -658,22 +1000,98 @@ impl Inbox {
             return Err("remote attachment exceeds transfer limit".into());
         }
         let cache_key = (id.to_owned(), asset_id.to_owned());
-        if let Some(existing) = self
-            .remote_history_assets
-            .lock()
-            .unwrap()
-            .get(&cache_key)
-            .cloned()
-        {
-            if existing.is_file() {
-                return Ok(FileAttachment {
-                    path: existing.to_string_lossy().into_owned(),
-                    name: asset.name,
-                    size: asset.size,
-                    is_image: asset.is_image,
-                });
+        let inflight_key = RemoteAssetKey::History {
+            id: id.to_owned(),
+            asset_id: asset_id.to_owned(),
+        };
+
+        for _ in 0..2 {
+            if let Some(existing) = self
+                .remote_history_assets
+                .lock()
+                .unwrap()
+                .get(&cache_key)
+                .cloned()
+            {
+                if existing.is_file() {
+                    return Ok(FileAttachment {
+                        path: existing.to_string_lossy().into_owned(),
+                        name: asset.name,
+                        size: asset.size,
+                        is_image: asset.is_image,
+                    });
+                }
+            }
+
+            let slot = {
+                let mut map = self.remote_inflight.lock().unwrap();
+                if let Some(entry) = map.get(&inflight_key) {
+                    if !cancelable {
+                        entry.cancelable.store(false, Ordering::Release);
+                    }
+                    Err(entry.rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    let entry = Arc::new(RemoteInflight {
+                        generation,
+                        cancelable: AtomicBool::new(cancelable),
+                        tx,
+                        rx,
+                    });
+                    map.insert(inflight_key.clone(), entry.clone());
+                    Ok(entry)
+                }
+            };
+
+            match slot {
+                Ok(entry) => {
+                    let _guard = InflightGuard {
+                        map: &self.remote_inflight,
+                        key: inflight_key.clone(),
+                        generation,
+                    };
+                    let mut cancel_rx = entry.rx.clone();
+                    let result = self
+                        .fetch_remote_history_bytes(
+                            id,
+                            &request,
+                            asset_id,
+                            generation,
+                            &asset,
+                            &mut cancel_rx,
+                        )
+                        .await;
+                    entry.tx.send_if_modified(|slot| {
+                        if slot.is_none() {
+                            *slot = Some(result.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    return result;
+                }
+                Err(mut rx) => {
+                    if rx.wait_for(|v| v.is_some()).await.is_ok() {
+                        if let Some(res) = rx.borrow().clone() {
+                            return res;
+                        }
+                    }
+                }
             }
         }
+        Err("remote attachment download cancelled".into())
+    }
+
+    async fn fetch_remote_history_bytes(
+        &self,
+        id: &str,
+        request: &PopupRef,
+        asset_id: &str,
+        generation: u64,
+        asset: &wire::AssetRef,
+        cancel_rx: &mut tokio::sync::watch::Receiver<Option<Result<FileAttachment, String>>>,
+    ) -> Result<FileAttachment, String> {
         let mut events = self.history_events.subscribe();
         self.send(ClientMsg::DesktopV7(Box::new(
             DesktopOp::PopupSessionHistoryAssetGet {
@@ -685,20 +1103,32 @@ impl Inbox {
         )))?;
         let event = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                match events.recv().await {
-                    Ok(DesktopEvent::PopupSessionHistoryAssetResult {
-                        request: ev_req,
-                        asset_id: ev_asset,
-                        generation: ev_gen,
-                        data,
-                        error,
-                        ..
-                    }) if ev_req == request && ev_asset == asset_id && ev_gen == generation => {
-                        return Ok::<_, String>((data, error));
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.wait_for(|v| v.is_some()) => {
+                        return match changed {
+                            Ok(val) => match val.as_ref() {
+                                Some(Err(err)) => Err(err.clone()),
+                                _ => Err("remote attachment download cancelled".into()),
+                            },
+                            Err(_) => Err("remote attachment download cancelled".into()),
+                        };
                     }
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return Err("remote history attachment channel closed".into()),
+                    msg = events.recv() => match msg {
+                        Ok(DesktopEvent::PopupSessionHistoryAssetResult {
+                            request: ev_req,
+                            asset_id: ev_asset,
+                            generation: ev_gen,
+                            data,
+                            error,
+                            ..
+                        }) if ev_req == *request && ev_asset == asset_id && ev_gen == generation => {
+                            return Ok::<_, String>((data, error));
+                        }
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => return Err("remote history attachment channel closed".into()),
+                    }
                 }
             }
         })
@@ -730,9 +1160,483 @@ impl Inbox {
         }
         Ok(FileAttachment {
             path: path.to_string_lossy().into_owned(),
-            name: asset.name,
+            name: asset.name.clone(),
             size: bytes.len() as u64,
             is_image: asset.is_image,
+        })
+    }
+
+    fn remote_owner_key(&self, owner_id: &str, index: usize) -> Result<RemoteAssetKey, String> {
+        if let Some((req_id, asset_id)) = parse_popup_remote_history_owner(owner_id) {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            Ok(RemoteAssetKey::History {
+                id: req_id.to_owned(),
+                asset_id: asset_id.to_owned(),
+            })
+        } else {
+            Ok(RemoteAssetKey::Request {
+                id: owner_id.to_owned(),
+                index,
+                variant: None,
+            })
+        }
+    }
+
+    pub fn remote_owner_meta(
+        &self,
+        owner_id: &str,
+        index: usize,
+    ) -> Result<RemoteAssetMeta, String> {
+        if let Some((req_id, asset_id)) = parse_popup_remote_history_owner(owner_id) {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            let _ = self
+                .request(req_id)?
+                .remote_ref()
+                .ok_or_else(|| "not a remote popup".to_string())?;
+            let asset = self
+                .remote_history_asset_meta
+                .lock()
+                .unwrap()
+                .get(&(req_id.to_owned(), asset_id.to_owned()))
+                .cloned()
+                .ok_or_else(|| "unknown remote history attachment".to_string())?;
+            return Ok(RemoteAssetMeta {
+                name: asset.name,
+                too_large: asset.too_large,
+                gone: asset.gone,
+            });
+        }
+        let show = self.request(owner_id)?;
+        let Some(PopupOrigin::Remote(origin)) = show.origin else {
+            return Err("not a remote popup".into());
+        };
+        let asset = origin_asset_at(&origin, index)
+            .ok_or_else(|| "invalid attachment index".to_string())?;
+        Ok(RemoteAssetMeta {
+            name: asset.name.clone(),
+            too_large: asset.too_large,
+            gone: asset.gone,
+        })
+    }
+
+    pub fn remote_owner_states(&self, owner_id: &str) -> Result<RemoteAttachmentStates, String> {
+        if let Some((req_id, asset_id)) = parse_popup_remote_history_owner(owner_id) {
+            let _ = self
+                .request(req_id)?
+                .remote_ref()
+                .ok_or_else(|| "not a remote popup".to_string())?;
+            let key = RemoteAssetKey::History {
+                id: req_id.to_owned(),
+                asset_id: asset_id.to_owned(),
+            };
+            let mut ready_paths = HashMap::new();
+            // Scope the mutex lookup before falling back to materialization so Rust 2021
+            // temporary drop rules cannot hold `remote_exported_paths` across the `else` branch.
+            let existing_export = self
+                .remote_exported_paths
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned();
+            if let Some(path) = existing_export.filter(|p| p.is_file()) {
+                ready_paths.insert(0, path.to_string_lossy().into_owned());
+            } else if let Ok(result) = self.materialize_cached_remote_owner(owner_id, 0) {
+                ready_paths.insert(0, result.export_path);
+            }
+            let mut saved_files = HashMap::new();
+            let existing_saved = self.remote_saved_paths.lock().unwrap().get(&key).cloned();
+            if let Some(info) = existing_saved.filter(|info| Path::new(&info.path).is_file()) {
+                saved_files.insert(0, info);
+            }
+            return Ok(RemoteAttachmentStates {
+                ready_paths,
+                saved_files,
+                history_ready_paths: HashMap::new(),
+            });
+        }
+
+        let _ = self
+            .request(owner_id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+
+        // Ensure any cached preview/history files that predate an export request also have
+        // materialized export paths available for immediate drag-and-drop.
+        let cached_indices: Vec<usize> = self
+            .remote_assets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|((req_id, idx, variant), path)| {
+                (req_id == owner_id && variant.is_none() && path.is_file()).then_some(*idx)
+            })
+            .collect();
+        for idx in cached_indices {
+            let key = RemoteAssetKey::Request {
+                id: owner_id.to_owned(),
+                index: idx,
+                variant: None,
+            };
+            let has_export = self
+                .remote_exported_paths
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .is_some_and(|p| p.is_file());
+            if !has_export {
+                let _ = self.materialize_cached_remote_owner(owner_id, idx);
+            }
+        }
+        let cached_history_ids: Vec<String> = self
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|((req_id, asset_id), path)| {
+                (req_id == owner_id && path.is_file()).then_some(asset_id.clone())
+            })
+            .collect();
+        for asset_id in cached_history_ids {
+            let key = RemoteAssetKey::History {
+                id: owner_id.to_owned(),
+                asset_id: asset_id.clone(),
+            };
+            let has_export = self
+                .remote_exported_paths
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .is_some_and(|p| p.is_file());
+            if !has_export {
+                let history_owner = format!(
+                    "{}{owner_id}::{asset_id}",
+                    super::attachment_owner::POPUP_REMOTE_HISTORY_PREFIX
+                );
+                let _ = self.materialize_cached_remote_owner(&history_owner, 0);
+            }
+        }
+
+        // Filter by `owner_id` before hitting the filesystem so unrelated cards are never stat'd.
+        let owned_exports: Vec<(RemoteAssetKey, PathBuf)> = self
+            .remote_exported_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.request_id() == owner_id)
+            .map(|(key, path)| (key.clone(), path.clone()))
+            .collect();
+        let mut ready_paths = HashMap::new();
+        let mut history_ready_paths = HashMap::new();
+        for (key, path) in owned_exports {
+            if !path.is_file() {
+                continue;
+            }
+            match key {
+                RemoteAssetKey::Request {
+                    index,
+                    variant: None,
+                    ..
+                } => {
+                    ready_paths.insert(index, path.to_string_lossy().into_owned());
+                }
+                RemoteAssetKey::History { asset_id, .. } => {
+                    history_ready_paths.insert(asset_id, path.to_string_lossy().into_owned());
+                }
+                _ => {}
+            }
+        }
+
+        let owned_saved: Vec<(usize, RemoteSavedInfo)> = self
+            .remote_saved_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, info)| match key {
+                RemoteAssetKey::Request {
+                    id,
+                    index,
+                    variant: None,
+                } if id == owner_id => Some((*index, info.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut saved_files = HashMap::new();
+        for (index, info) in owned_saved {
+            if Path::new(&info.path).is_file() {
+                saved_files.insert(index, info);
+            }
+        }
+
+        Ok(RemoteAttachmentStates {
+            ready_paths,
+            saved_files,
+            history_ready_paths,
+        })
+    }
+
+    pub fn saved_remote_owner_path(&self, owner_id: &str, index: usize) -> Result<PathBuf, String> {
+        let key = self.remote_owner_key(owner_id, index)?;
+        let info = self
+            .remote_saved_paths
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| "remote attachment has not been saved yet".to_string())?;
+        let path = PathBuf::from(&info.path);
+        if !path.is_file() {
+            self.remote_saved_paths.lock().unwrap().remove(&key);
+            return Err("saved attachment no longer exists".into());
+        }
+        Ok(path)
+    }
+
+    pub fn has_saved_remote_owner_file(&self, owner_id: &str, index: usize) -> bool {
+        self.saved_remote_owner_path(owner_id, index).is_ok()
+    }
+
+    /// Returns true only for paths materialized by this host for a pending remote attachment.
+    pub fn is_exported_remote_path(&self, path: &str) -> bool {
+        let candidate = Path::new(path);
+        self.remote_exported_paths
+            .lock()
+            .unwrap()
+            .values()
+            .any(|exported| exported == candidate && exported.is_file())
+    }
+
+    fn active_export_dir_names(&self, extra_keep: &str) -> HashSet<String> {
+        let mut keep = HashSet::new();
+        keep.insert(extra_keep.to_owned());
+        for path in self.remote_exported_paths.lock().unwrap().values() {
+            if let Some(dir_name) = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+            {
+                keep.insert(dir_name.to_owned());
+            }
+        }
+        keep
+    }
+
+    fn materialize_export_for_key(
+        &self,
+        key: RemoteAssetKey,
+        file: &FileAttachment,
+        fallback_index: usize,
+    ) -> Result<PathBuf, String> {
+        let existing = self
+            .remote_exported_paths
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned();
+        if let Some(existing) = existing {
+            if existing.is_file() {
+                touch_file_mtime(&existing);
+                return Ok(existing);
+            }
+        }
+        let (path, dir_name, bytes_written) = materialize_remote_export_file(
+            &self.remote_export_root,
+            Path::new(&file.path),
+            &file.name,
+            fallback_index,
+        )?;
+        if !self.commit_remote_exported_path(key, path.clone()) {
+            return Err("popup request is no longer pending".into());
+        }
+        let protected = self.active_export_dir_names(&dir_name);
+        maybe_prune_export_cache(&self.remote_export_root, protected, bytes_written);
+        Ok(path)
+    }
+
+    /// Materialize a persistent export file from an already-cached remote preview file.
+    pub fn materialize_cached_remote_owner(
+        &self,
+        owner_id: &str,
+        index: usize,
+    ) -> Result<RemoteFetchResult, String> {
+        let (file, key, fallback_index) =
+            if let Some((req_id, asset_id)) = parse_popup_remote_history_owner(owner_id) {
+                if index != 0 {
+                    return Err("invalid attachment index".into());
+                }
+                let file = self.cached_remote_history_preview_file(req_id, asset_id)?;
+                (
+                    file,
+                    RemoteAssetKey::History {
+                        id: req_id.to_owned(),
+                        asset_id: asset_id.to_owned(),
+                    },
+                    0,
+                )
+            } else {
+                let file = self.cached_remote_preview_file(owner_id, index)?;
+                (
+                    file,
+                    RemoteAssetKey::Request {
+                        id: owner_id.to_owned(),
+                        index,
+                        variant: None,
+                    },
+                    index,
+                )
+            };
+        let export_path = self.materialize_export_for_key(key, &file, fallback_index)?;
+        Ok(RemoteFetchResult {
+            export_path: export_path.to_string_lossy().into_owned(),
+            name: file.name,
+            size: file.size,
+        })
+    }
+
+    async fn ensure_remote_owner_file(
+        &self,
+        owner_id: &str,
+        index: usize,
+    ) -> Result<(FileAttachment, PathBuf, RemoteAssetKey), String> {
+        let generation = self.next_remote_transfer_generation();
+        let (file, key, fallback_index) =
+            if let Some((req_id, asset_id)) = parse_popup_remote_history_owner(owner_id) {
+                if index != 0 {
+                    return Err("invalid attachment index".into());
+                }
+                let file = self
+                    .resolve_remote_history_preview_file_inner(req_id, asset_id, generation, false)
+                    .await?;
+                (
+                    file,
+                    RemoteAssetKey::History {
+                        id: req_id.to_owned(),
+                        asset_id: asset_id.to_owned(),
+                    },
+                    0,
+                )
+            } else {
+                let file = self
+                    .resolve_remote_preview_file_inner(owner_id, index, generation, None, false)
+                    .await?;
+                (
+                    file,
+                    RemoteAssetKey::Request {
+                        id: owner_id.to_owned(),
+                        index,
+                        variant: None,
+                    },
+                    index,
+                )
+            };
+        let export_path = self.materialize_export_for_key(key.clone(), &file, fallback_index)?;
+        Ok((file, export_path, key))
+    }
+
+    /// Fetch a remote attachment into local cache and materialize its persistent export path.
+    pub async fn fetch_remote_owner_file(
+        &self,
+        owner_id: &str,
+        index: usize,
+    ) -> Result<RemoteFetchResult, String> {
+        let (file, export_path, _) = self.ensure_remote_owner_file(owner_id, index).await?;
+        Ok(RemoteFetchResult {
+            export_path: export_path.to_string_lossy().into_owned(),
+            name: file.name,
+            size: file.size,
+        })
+    }
+
+    /// Download a remote attachment into the user's system Downloads directory with automatic
+    /// collision avoidance (`name (1).ext`).
+    pub async fn download_remote_owner_to_downloads(
+        &self,
+        owner_id: &str,
+        index: usize,
+    ) -> Result<RemoteDownloadResult, String> {
+        let downloads_dir = default_downloads_dir()
+            .ok_or_else(|| "could not locate the system Downloads directory".to_string())?;
+        self.download_remote_owner_to_dir(owner_id, index, &downloads_dir)
+            .await
+    }
+
+    pub(crate) async fn download_remote_owner_to_dir(
+        &self,
+        owner_id: &str,
+        index: usize,
+        dir: &Path,
+    ) -> Result<RemoteDownloadResult, String> {
+        let (file, export_path, key) = self.ensure_remote_owner_file(owner_id, index).await?;
+        let fallback_index = if parse_popup_remote_history_owner(owner_id).is_some() {
+            0
+        } else {
+            index
+        };
+        let safe_name = sanitized_preview_filename(&file.name, fallback_index);
+        let dest_dir = dir.to_path_buf();
+        // Always copy from the private 0600 preview source so external edits to an opened export
+        // can never alter subsequent downloads.
+        let src = PathBuf::from(&file.path);
+        let (saved_path, actual_name) = tauri::async_runtime::spawn_blocking(move || {
+            let bytes = std::fs::read(&src).map_err(|e| e.to_string())?;
+            write_unique_download_file(&dest_dir, &safe_name, &bytes)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let path_str = saved_path.to_string_lossy().into_owned();
+        self.commit_remote_saved_path(
+            key,
+            RemoteSavedInfo {
+                path: path_str.clone(),
+                file_name: actual_name.clone(),
+            },
+        );
+        Ok(RemoteDownloadResult {
+            path: path_str,
+            file_name: actual_name,
+            export_path: export_path.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// Fetch (if needed) and save a remote attachment to a user-selected destination path.
+    pub async fn save_remote_owner_to_path(
+        &self,
+        owner_id: &str,
+        index: usize,
+        dest: &Path,
+    ) -> Result<RemoteDownloadResult, String> {
+        let (file, export_path, key) = self.ensure_remote_owner_file(owner_id, index).await?;
+        // Read from the private 0600 preview source rather than the externally openable export.
+        let src = PathBuf::from(&file.path);
+        let dest_buf = dest.to_path_buf();
+        tauri::async_runtime::spawn_blocking(move || {
+            let bytes = std::fs::read(&src).map_err(|e| e.to_string())?;
+            write_atomic_file(&dest_buf, &bytes)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let file_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_owned();
+        let path_str = dest.to_string_lossy().into_owned();
+        self.commit_remote_saved_path(
+            key,
+            RemoteSavedInfo {
+                path: path_str.clone(),
+                file_name: file_name.clone(),
+            },
+        );
+        Ok(RemoteDownloadResult {
+            path: path_str,
+            file_name,
+            export_path: export_path.to_string_lossy().into_owned(),
         })
     }
 
@@ -940,41 +1844,376 @@ impl Inbox {
     }
 }
 
-fn sanitized_preview_filename(raw_name: &str, index: usize) -> String {
-    let base = Path::new(raw_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    let ext = Path::new(base)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            e.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .take(16)
-                .collect::<String>()
+pub fn default_downloads_dir() -> Option<PathBuf> {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .or_else(dirs::desktop_dir)
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Sanitize a remote filename for safe local preview, drag-out, and download while preserving
+/// Unicode characters, spaces, and punctuation allowed by macOS, Windows, and Linux filesystems.
+pub fn sanitized_preview_filename(raw_name: &str, index: usize) -> String {
+    let base = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\0')
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
         })
-        .filter(|e| !e.is_empty());
-    let stem = Path::new(base)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(|s| {
-            s.chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .take(48)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '_'))
-        .unwrap_or_else(|| format!("attachment-{index}"));
-    match ext {
+        .collect::<String>();
+    let cleaned = base.trim().trim_end_matches(['.', ' ']).trim();
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.' || c == '_') {
+        return format!("attachment-{index}");
+    }
+
+    let (raw_stem, raw_ext) = match cleaned.rfind('.') {
+        Some(dot) if dot > 0 => {
+            let ext = &cleaned[dot + 1..];
+            if !ext.is_empty()
+                && ext.len() <= MAX_EXTENSION_BYTES
+                && !ext.chars().any(char::is_whitespace)
+            {
+                (&cleaned[..dot], Some(ext))
+            } else {
+                (cleaned, None)
+            }
+        }
+        _ => (cleaned, None),
+    };
+
+    let stem_trimmed = raw_stem.trim().trim_end_matches(['.', ' ']);
+    let mut stem = if stem_trimmed.is_empty() || stem_trimmed.chars().all(|c| c == '.' || c == '_')
+    {
+        format!("attachment-{index}")
+    } else if is_windows_reserved_stem(stem_trimmed) {
+        format!("_{stem_trimmed}")
+    } else {
+        stem_trimmed.to_owned()
+    };
+
+    let max_stem_bytes = match raw_ext {
+        Some(ext) => MAX_FILENAME_BYTES.saturating_sub(ext.len() + 1),
+        None => MAX_FILENAME_BYTES,
+    };
+    if stem.len() > max_stem_bytes {
+        stem = truncate_utf8_bytes(&stem, max_stem_bytes)
+            .trim_end_matches(['.', ' '])
+            .to_owned();
+        if stem.is_empty() {
+            stem = format!("attachment-{index}");
+        }
+    }
+
+    match raw_ext {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem,
+    }
+}
+
+fn split_filename_stem_ext(name: &str) -> (&str, Option<&str>) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => (&name[..dot], Some(&name[dot + 1..])),
+        _ => (name, None),
+    }
+}
+
+fn write_unique_download_file(
+    dir: &Path,
+    safe_name: &str,
+    bytes: &[u8],
+) -> Result<(PathBuf, String), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (stem, ext) = split_filename_stem_ext(safe_name);
+    for n in 0usize..10_000 {
+        let candidate = if n == 0 {
+            safe_name.to_owned()
+        } else {
+            match ext {
+                Some(ext) => format!("{stem} ({n}).{ext}"),
+                None => format!("{stem} ({n})"),
+            }
+        };
+        let path = dir.join(&candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(bytes).and_then(|_| file.flush()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err.to_string());
+                }
+                return Ok((path, candidate));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate a unique filename in Downloads".into())
+}
+
+fn touch_file_mtime(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    let tmp = dest.with_file_name(format!(".askhuman-save-{}.tmp", uuid::Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn materialize_remote_export_file(
+    export_root: &Path,
+    source: &Path,
+    raw_name: &str,
+    fallback_index: usize,
+) -> Result<(PathBuf, String, u64), String> {
+    let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
+    let file_name = sanitized_preview_filename(raw_name, fallback_index);
+    // Include the sanitized filename in the hash so identical payloads under different names
+    // live in separate export directories and prune independently.
+    let mut hasher = Sha256::new();
+    hasher.update(file_name.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(&bytes);
+    let hash = format!("{:x}", hasher.finalize());
+    let dir_name = hash[..16].to_owned();
+    let dir = export_root.join(&dir_name);
+    let target = dir.join(&file_name);
+
+    create_private_dir(export_root)?;
+    create_private_dir(&dir)?;
+
+    let already_matches = std::fs::metadata(&target)
+        .map(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+        .unwrap_or(false);
+    if already_matches {
+        touch_file_mtime(&target);
+        return Ok((target, dir_name, 0));
+    }
+
+    let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        if let Err(err) = f.write_all(&bytes).and_then(|_| f.flush()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.to_string());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = std::fs::write(&tmp, &bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.to_string());
+        }
+    }
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok((target, dir_name, bytes.len() as u64))
+}
+
+fn maybe_prune_export_cache(
+    export_root: &Path,
+    protected_dirs: HashSet<String>,
+    bytes_written: u64,
+) {
+    static LAST_PRUNE_SECS: AtomicU64 = AtomicU64::new(0);
+    static BYTES_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
+    static PRUNE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+    let accumulated = if bytes_written > 0 {
+        BYTES_SINCE_PRUNE.fetch_add(bytes_written, Ordering::Relaxed) + bytes_written
+    } else {
+        BYTES_SINCE_PRUNE.load(Ordering::Relaxed)
+    };
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_PRUNE_SECS.load(Ordering::Relaxed);
+    let due_by_time = now.saturating_sub(prev) >= EXPORT_PRUNE_INTERVAL_SECS;
+    let due_by_bytes = accumulated >= EXPORT_PRUNE_BYTE_THRESHOLD;
+    if !due_by_time && !due_by_bytes {
+        return;
+    }
+    if PRUNE_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    LAST_PRUNE_SECS.store(now, Ordering::Release);
+    BYTES_SINCE_PRUNE.store(0, Ordering::Release);
+    let root = export_root.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("ah-export-prune".into())
+        .spawn(move || {
+            prune_export_cache_now(
+                &root,
+                &protected_dirs,
+                Duration::from_secs(EXPORT_CACHE_TTL_SECS),
+                EXPORT_CACHE_MAX_BYTES,
+            );
+            PRUNE_RUNNING.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        PRUNE_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn dir_size_and_mtime(dir: &Path) -> (u64, SystemTime) {
+    let mut size = 0u64;
+    let mut newest = std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    size = size.saturating_add(meta.len());
+                }
+                if let Ok(modified) = meta.modified() {
+                    if modified > newest {
+                        newest = modified;
+                    }
+                }
+            }
+        }
+    }
+    (size, newest)
+}
+
+fn prune_export_cache_now(
+    export_root: &Path,
+    protected_dirs: &HashSet<String>,
+    max_age: Duration,
+    max_bytes: u64,
+) {
+    let Ok(entries) = std::fs::read_dir(export_root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut remaining: Vec<(PathBuf, u64, SystemTime, bool)> = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let is_keep = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| protected_dirs.contains(n));
+        let (size, modified) = dir_size_and_mtime(&path);
+        let expired = !is_keep
+            && now
+                .duration_since(modified)
+                .map(|age| age > max_age)
+                .unwrap_or(false);
+        if expired {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        remaining.push((path, size, modified, is_keep));
+    }
+
+    if total_bytes <= max_bytes {
+        return;
+    }
+    remaining.sort_by_key(|(_, _, modified, _)| *modified);
+    for (path, size, _, is_keep) in remaining {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if is_keep {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+        }
     }
 }
 
@@ -1190,17 +2429,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitized_preview_filename_strips_traversal_and_preserves_extension() {
+    fn sanitized_preview_filename_strips_traversal_and_preserves_unicode() {
         assert_eq!(sanitized_preview_filename("../../etc/passwd", 0), "passwd");
         assert_eq!(
-            sanitized_preview_filename("/Users/alice/my report (1).pdf", 2),
-            "my_report__1_.pdf"
+            sanitized_preview_filename("/Users/me/my report (1).pdf", 2),
+            "my report (1).pdf"
+        );
+        assert_eq!(
+            sanitized_preview_filename(r"C:\secret\notes:1.txt", 4),
+            "notes_1.txt"
         );
         assert_eq!(sanitized_preview_filename("...", 3), "attachment-3");
-        assert_eq!(
-            sanitized_preview_filename("中文图.PNG", 1),
-            "attachment-1.PNG"
-        );
+        assert_eq!(sanitized_preview_filename("中文图.PNG", 1), "中文图.PNG");
+        assert_eq!(sanitized_preview_filename("CON.txt", 5), "_CON.txt");
+        assert_eq!(sanitized_preview_filename(".gitignore", 6), ".gitignore");
     }
 
     #[test]
@@ -1905,5 +3147,353 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode(raw_jpeg)
             )
         );
+    }
+
+    #[test]
+    fn write_unique_download_file_avoids_collisions_and_preserves_unicode() {
+        let dir =
+            std::env::temp_dir().join(format!("askhuman-remote-dl-unit-{}", uuid::Uuid::new_v4()));
+        let (p0, n0) = write_unique_download_file(&dir, "架构图.png", b"a").unwrap();
+        let (p1, n1) = write_unique_download_file(&dir, "架构图.png", b"b").unwrap();
+        let (p2, n2) = write_unique_download_file(&dir, "架构图.png", b"c").unwrap();
+        let (_, m0) = write_unique_download_file(&dir, "Makefile", b"1").unwrap();
+        let (_, m1) = write_unique_download_file(&dir, "Makefile", b"2").unwrap();
+        assert_eq!(n0, "架构图.png");
+        assert_eq!(n1, "架构图 (1).png");
+        assert_eq!(n2, "架构图 (2).png");
+        assert_eq!(m0, "Makefile");
+        assert_eq!(m1, "Makefile (1)");
+        assert_eq!(std::fs::read(&p0).unwrap(), b"a");
+        assert_eq!(std::fs::read(&p1).unwrap(), b"b");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_remote_preview_error_maps_limit_and_missing_cleanly() {
+        assert_eq!(
+            classify_remote_preview_error("remote attachment exceeds transfer limit"),
+            Some("tooLarge")
+        );
+        assert_eq!(classify_remote_preview_error("tooLarge"), Some("tooLarge"));
+        assert_eq!(
+            classify_remote_preview_error("remote attachment is no longer available"),
+            Some("missing")
+        );
+        assert_eq!(classify_remote_preview_error("notFound"), Some("missing"));
+        assert_eq!(classify_remote_preview_error("network timeout"), None);
+    }
+
+    #[tokio::test]
+    async fn concurrent_remote_fetches_deduplicate_and_resist_preview_cancel() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = std::sync::Arc::new(Inbox::new(tx, 1, false));
+        let mut show = sample_remote_show("remote/r-dedup", true, "ask");
+        if let Some(PopupOrigin::Remote(ref mut origin)) = show.origin {
+            origin.attachments[0].name = "架构图.png".into();
+        }
+        inbox.insert_for_test(show);
+
+        let inbox_preview = inbox.clone();
+        let preview_task = tokio::spawn(async move {
+            inbox_preview
+                .resolve_remote_preview_file("remote/r-dedup", 0, 1, None)
+                .await
+        });
+        let first_req = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let req_ref = match first_req {
+            ClientMsg::DesktopV7(op) => match *op {
+                DesktopOp::PopupAssetGet {
+                    request,
+                    index: 0,
+                    generation: 1,
+                    variant: None,
+                } => request,
+                other => panic!("unexpected op: {other:?}"),
+            },
+            other => panic!("unexpected msg: {other:?}"),
+        };
+
+        // Second non-preview fetch joins the same in-flight transfer and marks it non-cancelable.
+        let inbox_fetch = inbox.clone();
+        let fetch_task = tokio::spawn(async move {
+            inbox_fetch
+                .fetch_remote_owner_file("remote/r-dedup", 0)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A preview cancel for generation 1 must NOT send PopupLoadCancel now.
+        inbox.cancel_remote_preview_wire("remote/r-dedup", 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "deduped non-preview fetch must neither re-request nor send PopupLoadCancel"
+        );
+
+        let _ = inbox.asset_events.send(DesktopEvent::PopupAssetResult {
+            request: req_ref,
+            index: 0,
+            generation: 1,
+            variant: None,
+            data: Some(base64::engine::general_purpose::STANDARD.encode(b"IMGDATA")),
+            error: None,
+        });
+
+        let preview_file = preview_task.await.unwrap().unwrap();
+        let fetched = fetch_task.await.unwrap().unwrap();
+        assert_eq!(std::fs::read(&preview_file.path).unwrap(), b"IMGDATA");
+        assert_eq!(std::fs::read(&fetched.export_path).unwrap(), b"IMGDATA");
+        assert!(fetched.export_path.ends_with("架构图.png"));
+        assert!(inbox.is_exported_remote_path(&fetched.export_path));
+
+        // Cleanup removes the transient preview cache but keeps the exported file alive on disk.
+        let cleanup = inbox.clear_remote_assets_for("remote/r-dedup");
+        cleanup.await.unwrap();
+        assert!(!Path::new(&preview_file.path).exists());
+        assert!(!inbox.is_exported_remote_path(&fetched.export_path));
+        assert!(Path::new(&fetched.export_path).is_file());
+        assert_eq!(std::fs::read(&fetched.export_path).unwrap(), b"IMGDATA");
+    }
+
+    #[tokio::test]
+    async fn download_save_as_and_states_hydrate_active_and_history_remote_assets() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = std::sync::Arc::new(Inbox::new(tx, 1, false));
+        let mut show = sample_remote_show("remote/r-dl", true, "ask");
+        if let Some(PopupOrigin::Remote(ref mut origin)) = show.origin {
+            origin.attachments[0].name = "中文报告 (1).pdf".into();
+        }
+        inbox.insert_for_test(show);
+
+        let inbox_resp = inbox.clone();
+        let responder = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if let ClientMsg::DesktopV7(op) = msg {
+                    if let DesktopOp::PopupAssetGet {
+                        request,
+                        index,
+                        generation,
+                        variant,
+                    } = *op
+                    {
+                        let _ = inbox_resp
+                            .asset_events
+                            .send(DesktopEvent::PopupAssetResult {
+                                request,
+                                index,
+                                generation,
+                                variant,
+                                data: Some(
+                                    base64::engine::general_purpose::STANDARD.encode(b"PDF-BYTES"),
+                                ),
+                                error: None,
+                            });
+                        break;
+                    }
+                }
+            }
+        });
+
+        let dl_dir =
+            std::env::temp_dir().join(format!("askhuman-remote-dl-test-{}", uuid::Uuid::new_v4()));
+        let saved = inbox
+            .download_remote_owner_to_dir("remote/r-dl", 0, &dl_dir)
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(saved.file_name, "中文报告 (1).pdf");
+        assert_eq!(std::fs::read(&saved.path).unwrap(), b"PDF-BYTES");
+        assert_eq!(
+            inbox.saved_remote_owner_path("remote/r-dl", 0).unwrap(),
+            PathBuf::from(&saved.path)
+        );
+
+        // Second download hits cache (no second peer op) and auto-disambiguates the filename.
+        let saved2 = inbox
+            .download_remote_owner_to_dir("remote/r-dl", 0, &dl_dir)
+            .await
+            .unwrap();
+        assert_eq!(saved2.file_name, "中文报告 (1) (1).pdf");
+
+        // Save As writes atomically to an explicit path.
+        let custom_dest = dl_dir.join("custom/out.pdf");
+        let saved_as = inbox
+            .save_remote_owner_to_path("remote/r-dl", 0, &custom_dest)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&saved_as.path).unwrap(), b"PDF-BYTES");
+
+        // Hydration reports both ready_paths and saved_files.
+        let states = inbox.remote_owner_states("remote/r-dl").unwrap();
+        assert_eq!(states.ready_paths.get(&0), Some(&saved.export_path));
+        assert_eq!(
+            states.saved_files.get(&0).map(|s| s.path.as_str()),
+            Some(saved_as.path.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&dl_dir);
+    }
+
+    #[test]
+    fn prune_export_cache_enforces_size_limit_while_sparing_protected_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "askhuman-export-prune-unit-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let old_dir = root.join("aaaa000000000001");
+        let keep_dir = root.join("bbbb000000000002");
+        let other_active = root.join("cccc000000000003");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("old.bin"), vec![1u8; 64]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir_all(&other_active).unwrap();
+        std::fs::write(other_active.join("active.bin"), vec![3u8; 64]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        std::fs::write(keep_dir.join("new.bin"), vec![2u8; 64]).unwrap();
+
+        let protected =
+            HashSet::from(["bbbb000000000002".to_owned(), "cccc000000000003".to_owned()]);
+        prune_export_cache_now(&root, &protected, Duration::from_secs(3600), 130);
+        assert!(!old_dir.exists());
+        assert!(keep_dir.join("new.bin").is_file());
+        assert!(other_active.join("active.bin").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn history_owner_states_materializes_cached_file_without_deadlock() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let show = sample_remote_show("remote/r-hstate", true, "ask");
+        inbox.insert_for_test(show);
+        let asset: wire::AssetRef = serde_json::from_value(serde_json::json!({
+            "assetId": "hp:ex-1:m:0",
+            "name": "diagram.png",
+            "size": 4,
+            "mime": "image/png",
+            "isImage": true
+        }))
+        .unwrap();
+        inbox
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .insert(("remote/r-hstate".into(), "hp:ex-1:m:0".into()), asset);
+        let dir = inbox.remote_request_dir("remote/r-hstate").join("history");
+        let cached = write_private_preview_file(&dir, "diagram.png", b"PNG!").unwrap();
+        assert!(inbox.commit_remote_history_asset("remote/r-hstate", "hp:ex-1:m:0".into(), cached));
+
+        let owner = format!(
+            "{}remote/r-hstate::hp:ex-1:m:0",
+            super::super::attachment_owner::POPUP_REMOTE_HISTORY_PREFIX
+        );
+        let states = inbox.remote_owner_states(&owner).unwrap();
+        let exported = states.ready_paths.get(&0).expect("export materialized");
+        assert_eq!(std::fs::read(exported).unwrap(), b"PNG!");
+    }
+
+    #[tokio::test]
+    async fn editing_opened_export_does_not_corrupt_subsequent_downloads() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let show = sample_remote_show("remote/r-edit", true, "ask");
+        inbox.insert_for_test(show);
+        let dir = inbox.remote_request_dir("remote/r-edit").join("0-orig");
+        let cached = write_private_preview_file(&dir, "doc.txt", b"ORIGINAL").unwrap();
+        assert!(inbox.commit_remote_asset(
+            "remote/r-edit",
+            ("remote/r-edit".into(), 0, None),
+            cached
+        ));
+
+        let first = inbox
+            .fetch_remote_owner_file("remote/r-edit", 0)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&first.export_path).unwrap(), b"ORIGINAL");
+
+        // Simulate an external editor modifying the opened export file in place.
+        std::fs::write(&first.export_path, b"TAMPERED").unwrap();
+
+        let dl_dir =
+            std::env::temp_dir().join(format!("askhuman-remote-edit-dl-{}", uuid::Uuid::new_v4()));
+        let downloaded = inbox
+            .download_remote_owner_to_dir("remote/r-edit", 0, &dl_dir)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&downloaded.path).unwrap(), b"ORIGINAL");
+
+        let save_dest = dl_dir.join("saved-copy.txt");
+        let saved = inbox
+            .save_remote_owner_to_path("remote/r-edit", 0, &save_dest)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&saved.path).unwrap(), b"ORIGINAL");
+
+        let _ = std::fs::remove_dir_all(&dl_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_file_preserves_existing_file_on_write_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("askhuman-atomic-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("important.txt");
+        std::fs::write(&dest, b"KEEP-ME").unwrap();
+        // Make parent directory read-only so creating the sibling temp file fails while the
+        // destination file itself remains writable (a direct `fs::write` fallback would truncate it).
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let res = write_atomic_file(&dest, b"OVERWRITE");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"KEEP-ME");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn preview_transfer_cancel_targets_exact_wire_gen_and_wakes_immediately() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = std::sync::Arc::new(Inbox::new(tx, 1, false));
+        inbox.insert_for_test(sample_remote_show("remote/r-cancel", true, "ask"));
+
+        let wire1 = inbox.begin_remote_preview_transfer("remote/r-cancel", 1);
+        let inbox_bg = inbox.clone();
+        let task = tokio::spawn(async move {
+            inbox_bg
+                .resolve_remote_preview_file("remote/r-cancel", 0, wire1, None)
+                .await
+        });
+
+        let get_msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            get_msg,
+            ClientMsg::DesktopV7(op) if matches!(*op, DesktopOp::PopupAssetGet { generation, .. } if generation == wire1)
+        ));
+
+        // Closing the preview panel sends UI generation 2 (> 1); cancel must retire wire1.
+        inbox.cancel_remote_preview_transfer("remote/r-cancel", 2);
+
+        let cancel_msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            cancel_msg,
+            ClientMsg::DesktopV7(op) if matches!(*op, DesktopOp::PopupLoadCancel { generation, .. } if generation == wire1)
+        ));
+
+        let res = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("cancelled task must wake immediately without waiting 20s")
+            .unwrap();
+        assert!(res.is_err());
     }
 }

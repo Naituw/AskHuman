@@ -2784,24 +2784,53 @@ pub async fn popup_preview_read(
         if !epoch.current(&request_id, generation) {
             return Err("stale attachment read".into());
         }
-        let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
-        let file = if let Some((req_id, asset_id)) =
+        let wire_gen = inbox.begin_remote_preview_transfer(&request_id, generation);
+        if !epoch.current(&request_id, generation) {
+            inbox.cancel_remote_preview_wire(&request_id, wire_gen);
+            return Err("stale attachment read".into());
+        }
+        let resolved = if let Some((req_id, asset_id)) =
             crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
         {
             if index != 0 {
+                inbox.cancel_remote_preview_wire(&request_id, wire_gen);
                 return Err("invalid attachment index".into());
             }
             inbox
-                .resolve_remote_history_preview_file(req_id, asset_id, generation)
-                .await?
+                .resolve_remote_history_preview_file(req_id, asset_id, wire_gen)
+                .await
         } else {
             inbox
-                .resolve_remote_preview_file(&request_id, index, generation, None)
-                .await?
+                .resolve_remote_preview_file(&request_id, index, wire_gen, None)
+                .await
+        };
+        inbox.finish_remote_preview_transfer(&request_id, wire_gen);
+        let file = match resolved {
+            Ok(file) => file,
+            Err(err) => {
+                if let Some(reason) = crate::app::popup_remote::classify_remote_preview_error(&err)
+                {
+                    if inbox.active(&request_id) && epoch.current(&request_id, generation) {
+                        return Ok(crate::attachment_preview::Loaded {
+                            request_id,
+                            index,
+                            generation,
+                            content: crate::attachment_preview::Content::Unavailable { reason },
+                        });
+                    }
+                }
+                return Err(err);
+            }
         };
         if !inbox.active(&request_id) || !epoch.current(&request_id, generation) {
-            inbox.cancel_remote_read(underlying, generation);
+            inbox.cancel_remote_preview_wire(&request_id, wire_gen);
             return Err("stale attachment read".into());
+        }
+        // Materialize the persistent export path right when the remote bytes land so the
+        // attachment pill and preview image become immediately draggable, even for files whose
+        // preview content falls back to `unsupported`.
+        if let Ok(ready) = inbox.materialize_cached_remote_owner(&request_id, index) {
+            emit_remote_attachment_ready(&window, &request_id, index, &ready.export_path);
         }
         file.path
     } else {
@@ -3043,8 +3072,7 @@ pub fn popup_preview_cancel_read(
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
         {
-            let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
-            inbox.cancel_remote_read(underlying, generation);
+            inbox.cancel_remote_preview_transfer(&request_id, generation);
         }
     }
     Ok(())
@@ -3080,7 +3108,14 @@ pub async fn popup_preview_reveal(
     request_id: String,
     index: usize,
 ) -> Result<(), String> {
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return run_remote_attachment_reveal_saved(window, request_id, index).await;
+    }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, true)?.path;
+    reveal_local_path(&window, path).await
+}
+
+async fn reveal_local_path(window: &tauri::Window, path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -3094,6 +3129,7 @@ pub async fn popup_preview_reveal(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = window;
         tauri::async_runtime::spawn_blocking(move || {
             crate::app::popup_preview_actions::reveal(&path)
         })
@@ -3101,12 +3137,316 @@ pub async fn popup_preview_reveal(
         .map_err(|e| e.to_string())?
     }
 }
+
+fn emit_remote_attachment_ready(
+    window: &tauri::Window,
+    request_id: &str,
+    index: usize,
+    export_path: &str,
+) {
+    let payload = if let Some((req_id, asset_id)) =
+        crate::app::attachment_owner::parse_popup_remote_history_owner(request_id)
+    {
+        serde_json::json!({
+            "requestId": request_id,
+            "parentRequestId": req_id,
+            "assetId": asset_id,
+            "index": index,
+            "exportPath": export_path,
+        })
+    } else {
+        serde_json::json!({
+            "requestId": request_id,
+            "index": index,
+            "exportPath": export_path,
+        })
+    };
+    let _ = window.emit("popup-remote-attachment-ready", payload);
+}
+
+fn emit_remote_attachment_saved(
+    window: &tauri::Window,
+    request_id: &str,
+    index: usize,
+    saved: &crate::app::popup_remote::RemoteDownloadResult,
+) {
+    emit_remote_attachment_ready(window, request_id, index, &saved.export_path);
+    let _ = window.emit(
+        "popup-remote-attachment-saved",
+        serde_json::json!({
+            "requestId": request_id,
+            "index": index,
+            "path": saved.path,
+            "fileName": saved.file_name,
+            "exportPath": saved.export_path,
+        }),
+    );
+}
+
+#[tauri::command]
+pub fn popup_remote_attachment_states(
+    window: tauri::Window,
+    request_id: String,
+) -> Result<crate::app::popup_remote::RemoteAttachmentStates, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    inbox.remote_owner_states(&request_id)
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_fetch(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let result = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &result.export_path);
+    Ok(result)
+}
+
+pub(crate) async fn run_remote_attachment_download(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteDownloadResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let saved = inbox
+        .download_remote_owner_to_downloads(&request_id, index)
+        .await?;
+    emit_remote_attachment_saved(&window, &request_id, index, &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_download(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteDownloadResult, String> {
+    run_remote_attachment_download(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_save_as(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::app::popup_remote::RemoteDownloadResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let meta = inbox.remote_owner_meta(&request_id, index)?;
+    if meta.gone {
+        return Err("remote attachment is no longer available".into());
+    }
+    if meta.too_large {
+        return Err("remote attachment exceeds transfer limit".into());
+    }
+    let fallback_index =
+        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
+            0
+        } else {
+            index
+        };
+    let safe_name =
+        crate::app::popup_remote::sanitized_preview_filename(&meta.name, fallback_index);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .set_parent(&window);
+    if let Some(dir) = crate::app::popup_remote::default_downloads_dir() {
+        builder = builder.set_directory(dir);
+    }
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let Some(picked) = rx.await.map_err(|_| "save dialog was closed".to_string())? else {
+        return Ok(None);
+    };
+    let dest = picked
+        .into_path()
+        .map_err(|e| format!("invalid destination path: {e}"))?;
+    let saved = inbox
+        .save_remote_owner_to_path(&request_id, index, &dest)
+        .await?;
+    emit_remote_attachment_saved(&window, &request_id, index, &saved);
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_save_as(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::app::popup_remote::RemoteDownloadResult>, String> {
+    run_remote_attachment_save_as(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_open(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let fetched = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &fetched.export_path);
+    let open_target = fetched.export_path.clone();
+    blocking_command(move || open_with_system(&open_target)).await?;
+    Ok(fetched)
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_open(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    run_remote_attachment_open(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_copy_file(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let fetched = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &fetched.export_path);
+    #[cfg(target_os = "macos")]
+    {
+        let path = fetched.export_path.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window
+            .app_handle()
+            .run_on_main_thread(move || {
+                let _ = tx.send(crate::macos_menu::copy_file_to_pasteboard(&path));
+            })
+            .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())??;
+    }
+    Ok(fetched)
+}
+
+pub(crate) async fn run_remote_attachment_reveal_saved(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<(), String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    let path = inbox
+        .saved_remote_owner_path(&request_id, index)?
+        .to_string_lossy()
+        .into_owned();
+    reveal_local_path(&window, path).await
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_reveal_saved(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<(), String> {
+    run_remote_attachment_reveal_saved(window, request_id, index).await
+}
+
 #[tauri::command]
 pub fn popup_preview_menu(
     window: tauri::Window,
     request_id: String,
     index: usize,
 ) -> Result<(), String> {
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        if !inbox.active(&request_id) {
+            return Err("Popup request is not active".into());
+        }
+        let meta = inbox.remote_owner_meta(&request_id, index)?;
+        let available = !meta.too_large && !meta.gone;
+        let has_saved = inbox.has_saved_remote_owner_file(&request_id, index);
+        let app = window.app_handle().clone();
+        app.clone()
+            .run_on_main_thread(move || {
+                #[cfg(target_os = "macos")]
+                crate::macos_menu::show_remote_attachment(
+                    app, request_id, index, meta.name, available, has_saved,
+                );
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = app;
+                    let _ = crate::app::popup_preview_actions::remote_menu(
+                        &window,
+                        &request_id,
+                        index,
+                        &meta.name,
+                        available,
+                        has_saved,
+                    );
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, true)?.path;
     let app = window.app_handle().clone();
     app.clone()
@@ -3284,7 +3624,17 @@ pub async fn file_icon_data_url(
     path: String,
     request_id: Option<String>,
 ) -> Result<String, String> {
-    crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())?;
+    if let Err(err) =
+        crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())
+    {
+        let allowed_export = window.label() == crate::app::attachment_owner::POPUP
+            && app
+                .try_state::<crate::app::popup_inbox::Inbox>()
+                .is_some_and(|inbox| inbox.is_exported_remote_path(&path));
+        if !allowed_export {
+            return Err(err);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();

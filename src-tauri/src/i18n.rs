@@ -222,6 +222,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "title.setup" => pick(lang, "AskHuman Setup", "AskHuman 设置向导"),
 
         // —— macOS 附件右键菜单 ——
+        "menu.download" => pick(lang, "Download", "下载"),
+        "menu.saveAs" => pick(lang, "Save As…", "存储为…"),
         "menu.open" => pick(lang, "Open", "打开"),
         "menu.openBrowser" => pick(lang, "Open in browser", "浏览器打开"),
         "menu.openOriginal" => pick(lang, "Open original file", "打开原文件"),
