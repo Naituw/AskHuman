@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import AgentCollaborationCard from "../AgentCollaborationCard.vue";
 import AgentNotesCard from "../AgentNotesCard.vue";
 import CollaborationStyleEditor from "../CollaborationStyleEditor.vue";
 import { useSettingsContext } from "../context";
@@ -44,5 +43,4 @@ const config = computed(() => ctx.config.value!);
   </SGroup>
 
   <SessionTitleCard />
-  <AgentCollaborationCard />
 </template>

@@ -1019,6 +1019,7 @@ export default {
     agentCollaboration: {
       title: "Agent Collaboration",
       enabled: "Enable Agent Collaboration",
+      enabledDesc: "Off by default. While off, Agent-to-Agent CLI/MCP commands and supervision takeover controls are hidden and disabled.",
       defaultPolicy: "Default policy",
       defaultPolicyDesc: "All seven agents use this policy unless a target or pair rule overrides it. Only the daemon asks for confirmation, once per request.",
       adoptPolicy: "Taking over supervision",

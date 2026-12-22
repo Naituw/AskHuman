@@ -530,7 +530,8 @@ const collaboration = computed(() => {
   return { links, children, placementLabel };
 });
 
-const canAdopt = computed(() => !!sel.value?.sessionId && !isRemoteSel.value &&
+const collaborationEnabled = ref(false);
+const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
   !sel.value.supervisorSessionId && sel.value.state !== "ended");
 const adopting = ref(false);
 const supervisionError = ref("");
@@ -1499,6 +1500,9 @@ onMounted(() => {
     followAppearance(init),
     subscribe("history-updated", reloadTitles),
     subscribe("history-titles-updated", reloadTitles),
+    subscribe<{ enabled?: boolean }>("agent-collaboration-updated", ({ payload }) => {
+      collaborationEnabled.value = Boolean(payload?.enabled);
+    }),
   ]).catch(err => console.warn("agents listener failed", err));
 
   const initialAway = away.value;
@@ -1509,6 +1513,7 @@ onMounted(() => {
     if (unmounted) return;
     newTaskSupported.value = settings.newTaskSupported;
     submitBareEnter.value = settings.popupSubmitKey === "enter";
+    collaborationEnabled.value = Boolean(settings.agentCollaborationEnabled);
   }).catch(() => {});
   void connectV7();
   void loadRecentProjects();

@@ -3373,7 +3373,7 @@ tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the end
             &schema,
             "/properties/whats_next/properties/options/description",
         );
-        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true)
+        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true, false)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");

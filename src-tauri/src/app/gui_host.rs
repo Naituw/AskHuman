@@ -3456,6 +3456,9 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
         if let Err(error) = app.emit("settings-updated", &cfg.general) {
             eprintln!("[gui-host] emit settings update: {error}");
         }
+        if let Err(error) = app.emit("agent-collaboration-updated", &cfg.agent_collaboration) {
+            eprintln!("[gui-host] emit agent collaboration update: {error}");
+        }
     }
     let persistent = cfg.general.new_window_design;
     let prev_persistent = old.general.new_window_design;

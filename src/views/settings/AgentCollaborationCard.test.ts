@@ -9,6 +9,7 @@ import { AGENT_IDS } from "./nav";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 vi.mock("./context", () => ({ useSettingsContext }));
+vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='todo-sync' />" } }));
 vi.mock("../../lib/ipc", () => ({ saveAgentCollaborationSettings: vi.fn() }));
 
 const save = vi.mocked(saveAgentCollaborationSettings);
@@ -40,7 +41,8 @@ beforeEach(() => {
 it.each(["en", "zh"] as const)("renders all seven targets uniformly without emoji in %s", locale => {
   i18n.global.locale.value = locale;
   const { wrapper, control } = mountCard();
-  expect(wrapper.get("h2").text()).toBe(locale === "en" ? "Agent Collaboration" : "Agent 协作");
+  expect(wrapper.get("h2").text()).toContain(locale === "en" ? "Agent Collaboration" : "Agent 协作");
+  expect(wrapper.get("h2 .sx-badge").text()).toBe(i18n.global.t("settings.ui.common.experimental"));
   expect(wrapper.text()).not.toMatch(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u20E3/u);
   expect(wrapper.text()).not.toContain("settings.agentCollaboration.");
   expect(control("defaultPolicy").element.value).toBe("ask");
@@ -51,6 +53,49 @@ it.each(["en", "zh"] as const)("renders all seven targets uniformly without emoj
     expect(select.element.value).toBe("");
     expect(select.findAll("option").map(option => option.element.value)).toEqual(["", "ask", "allow", "deny"]);
   }
+});
+
+it("hides policy controls when off by default", () => {
+  const agentCollaboration: AgentCollaborationConfig = {
+    enabled: false,
+    defaultPolicy: "ask",
+    adoptPolicy: "ask",
+    targets: {},
+    pairs: {},
+    maxDepth: 4,
+    maxChildrenPerParent: 16,
+    allowYoloSpawn: false,
+    rexPlacement: "auto",
+  };
+  useSettingsContext.mockReturnValue({ config: ref({ agentCollaboration }) });
+  const wrapper = mount(AgentCollaborationCard, { global: { plugins: [i18n] } });
+  expect(wrapper.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
+  expect(wrapper.find('[data-testid="defaultPolicy"]').exists()).toBe(false);
+});
+
+it("lives in Labs and appears when experimental features are listed", async () => {
+  const { default: LabsPage } = await import("./pages/LabsPage.vue");
+  const config = ref({
+    experimental: { enabled: false },
+    agentCollaboration: {
+      enabled: false,
+      defaultPolicy: "ask",
+      adoptPolicy: "ask",
+      targets: {},
+      pairs: {},
+      maxDepth: 4,
+      maxChildrenPerParent: 16,
+      allowYoloSpawn: false,
+      rexPlacement: "auto",
+    },
+  });
+  useSettingsContext.mockReturnValue({ config, persist: vi.fn(), jumpElement: ref("") });
+  const hidden = mount(LabsPage, { global: { plugins: [i18n] } });
+  expect(hidden.find("#agent-collaboration").exists()).toBe(false);
+  config.value.experimental.enabled = true;
+  const shown = mount(LabsPage, { global: { plugins: [i18n] } });
+  expect(shown.find("#agent-collaboration").exists()).toBe(true);
+  expect(shown.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
 });
 
 it("hides controls immediately and rolls back a failed save inline", async () => {

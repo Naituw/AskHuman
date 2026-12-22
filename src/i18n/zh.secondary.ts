@@ -1010,6 +1010,7 @@ export default {
     agentCollaboration: {
       title: "Agent 协作",
       enabled: "启用 Agent 协作",
+      enabledDesc: "默认关闭。关闭时，Agent 间协作的 CLI/MCP 命令及控制台托管入口均不可见且不可调用。",
       defaultPolicy: "默认策略",
       defaultPolicyDesc: "七种 Agent 均沿用此策略，除非另设目标或配对规则。只有守护进程会请求确认，每次请求只询问一次。",
       adoptPolicy: "接管监督权",

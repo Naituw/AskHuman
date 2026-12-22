@@ -3649,6 +3649,8 @@ pub struct AgentsInit {
     popup_submit_key: String,
     /// Whether a supported platform terminal is available for creating Agent tasks.
     new_task_supported: bool,
+    /// Whether the Labs Agent-collaboration master switch is currently enabled.
+    agent_collaboration_enabled: bool,
 }
 
 #[tauri::command]
@@ -3664,6 +3666,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
             new_task_supported: crate::integrations::agent_launch::terminal_available_for(
                 config.agent_tasks.terminal,
             ),
+            agent_collaboration_enabled: config.agent_collaboration.enabled,
         }
     })
     .await
@@ -5767,12 +5770,14 @@ pub fn refresh_session_title_instructions(
 
 #[tauri::command]
 pub async fn save_agent_collaboration_settings(
+    app: AppHandle,
     settings: crate::config::AgentCollaborationConfig,
     previous: Option<crate::config::AgentCollaborationConfig>,
 ) -> Result<crate::config::AgentCollaborationConfig, String> {
     let saved =
         blocking_command(move || save_agent_collaboration_settings_sync(settings, previous))
             .await?;
+    let _ = app.emit("agent-collaboration-updated", &saved);
     crate::client::notify_config_changed_if_running().await;
     Ok(saved)
 }
@@ -8826,6 +8831,7 @@ mod tests {
         }
         let previous = save_agent_collaboration_settings_sync(
             AgentCollaborationConfig {
+                enabled: true,
                 pairs: [("claude->pi".into(), Deny), ("pi->codex".into(), Ask)].into(),
                 targets: [("pi".into(), Ask)].into(),
                 ..Default::default()

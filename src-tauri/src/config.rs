@@ -682,6 +682,12 @@ impl AppConfig {
     pub fn agent_notes_enabled() -> bool {
         Self::load_without_secrets().experimental.agent_notes
     }
+
+    /// Whether the Labs Agent-collaboration switch is on. Read straight from the config file for
+    /// CLI help/subcommands and the MCP server without touching the keychain.
+    pub fn agent_collaboration_enabled() -> bool {
+        Self::load_without_secrets().agent_collaboration.enabled
+    }
 }
 
 /// Terminal application used for CLI Agent launches and popup "open in terminal" (macOS supports Rex).
@@ -972,7 +978,7 @@ impl RexPlacementMode {
 }
 
 fn default_collab_enabled() -> bool {
-    true
+    false
 }
 
 fn default_collab_max_depth() -> u8 {
@@ -1989,6 +1995,19 @@ mod tests {
         let legacy = dir.path().join("legacy-missing.json");
         let cfg = AppConfig::try_load_without_secrets_from(&primary, Some(&legacy)).unwrap();
         assert!(!cfg.session_title.enabled());
+        assert!(!cfg.agent_collaboration.enabled);
+    }
+
+    #[test]
+    fn agent_collaboration_defaults_off_independently_of_labs_visibility() {
+        assert!(!AppConfig::default().agent_collaboration.enabled);
+        let labs_only: AppConfig =
+            serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
+        assert!(labs_only.experimental.enabled);
+        assert!(!labs_only.agent_collaboration.enabled);
+        let explicit_on: AppConfig =
+            serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
+        assert!(explicit_on.agent_collaboration.enabled);
     }
 
     #[cfg(unix)]

@@ -1302,6 +1302,8 @@ export interface AgentsInit {
   popupSubmitKey: PopupSubmitKey;
   /** Whether a supported platform terminal is available for creating Agent tasks. */
   newTaskSupported: boolean;
+  /** Whether the Labs Agent-collaboration master switch is currently enabled. */
+  agentCollaborationEnabled?: boolean;
 }
 
 export type AgentKind = "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity" | "dsh";

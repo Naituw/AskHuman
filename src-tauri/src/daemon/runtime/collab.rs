@@ -2042,6 +2042,9 @@ pub(super) fn gui_adopt_session(
     supervisor: AgentKind,
     sid: &str,
 ) -> Value {
+    if !state.config.lock().unwrap().agent_collaboration.enabled {
+        return error("agentCollaborationDisabled");
+    }
     let child = (agent, id.into());
     let sup = (supervisor, sid.into());
     let audit = audit_entry(
@@ -2838,7 +2841,11 @@ mod supervision_tests {
 
     fn fixture(dir: &std::path::Path) -> Arc<ServerState> {
         let state = super::super::test_state(dir);
-        state.config.lock().unwrap().channels.popup.enabled = false;
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.channels.popup.enabled = false;
+            cfg.agent_collaboration.enabled = true;
+        }
         state.draining.store(false, Ordering::SeqCst);
         state.agents.upsert_working(PARENT, SID, None, None);
         for id in ["first", "second"] {
@@ -3663,5 +3670,18 @@ mod supervision_tests {
         assert!(same_executable(&link_str, &real_str));
         assert!(!same_executable(&other_str, &real_str));
         assert!(!same_executable(&other_str, &link_str));
+    }
+
+    #[test]
+    fn gui_adopt_is_rejected_while_collaboration_is_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.agents.upsert_working(PARENT, SID, None, None);
+        state.agents.upsert_working(CHILD, "first", None, None);
+        assert!(!state.config.lock().unwrap().agent_collaboration.enabled);
+        let rejected = gui_adopt_session(&state, CHILD, "first", PARENT, SID);
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(rejected["code"], "agentCollaborationDisabled");
+        assert!(state.agents.supervisor_of(CHILD, "first").is_none());
     }
 }

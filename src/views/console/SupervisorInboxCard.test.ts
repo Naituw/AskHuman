@@ -52,7 +52,7 @@ beforeEach(() => {
   localStorage.clear();
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   invoke.mockReset().mockImplementation(async (cmd: string) => {
-    if (cmd === "agents_init") return { theme: "light", lang: "en", newTaskSupported: true };
+    if (cmd === "agents_init") return { theme: "light", lang: "en", newTaskSupported: true, agentCollaborationEnabled: true };
     if (cmd === "away_cached") return { global: null, sessions: [], escalatedWaiting: 0 };
     if (cmd === "interject_peek") return { text: "", entries: 0, attachments: [] };
     if (cmd === "collab_read_supervisor_inbox") return [item];
@@ -147,6 +147,15 @@ describe("AgentsView supervision", () => {
       targetAgent: "claude", targetSessionId: "target", supervisorAgent: "codex", supervisorSessionId: "lead",
     });
     expect(w.find("dialog").exists()).toBe(false);
+  });
+
+  it("hides adoption entries when Agent collaboration is disabled and updates live", async () => {
+    await open(agent("target"), lead);
+    await send("agent-collaboration-updated", { enabled: false });
+    await w.get('[data-testid="console-more"]').trigger("click");
+    expect(w.find(".adopt").exists()).toBe(false);
+    await send("agent-collaboration-updated", { enabled: true });
+    expect(w.find(".adopt").exists()).toBe(true);
   });
 
   it("loads by count, refreshes after override, and jumps to the child", async () => {

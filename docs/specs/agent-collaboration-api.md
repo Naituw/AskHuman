@@ -19,7 +19,7 @@
 | **D7** | 嵌套深度、并发与权限防越权 | ✅ 已定 | 参照 Orca（默认深度 4）/ T3 Code / Claude Code（5 层）：**最大嵌套深度默认 `4` 层**（可配，防环硬上限 `16`）、**单父同时活跃子会话上限默认 `16` 个**（可配）；默认子会话权限 `agent-default`（仅父级本身处于 YOLO/全权限或设置显式允许才可派 `yolo`，防提权越狱），支持 `read-only`；默认继承父 `cwd`（允许 `--cwd`，本期暂不自动建 git worktree） |
 | **D8** | Orca / T3 Code 风格进度观测（`list` / `read` / `wait`） | ✅ 已定 | 参考 Orca（`worker-show` / `worker-read`、`--full --json`、`clipped`）与 T3 Code（`t3_thread_list` / `t3_thread_read`、`limit`、`maxCharsPerItem`、`quiescence` 静默判定），实现三段式高信噪比进度抽象（真实静默态 + Daemon 内存实时活动轨 + 有界 Tail 消息），并同步反哺 Agents 控制台面板（详见 §2.3） |
 | **D9** | 零二次审批的语义授权门禁 | ✅ 已定 | 宿主侧对 `AskHuman agents ...` 统一免批（`SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`），**Daemon 作为唯一语义授权门禁**（绝不出现二次弹窗），按 `pairs["from->to"]` → `targets[to]` → `defaultPolicy`（统一默认 `ask`）三层匹配；命中 `ask` 时弹唯一 1 张 AskHuman 语义确认卡（`仅本次` / `总是允许 A→B` / `总是允许所有→B` / `拒绝` / `总是拒绝 A→B`）；`adopt` 默认 `ask` 防静默劫持（详见 §2.4） |
-| **D10** | 托管提示词克制原则 | ✅ 已定 | 暂不写入所有会话的常驻 `<mandatory_interaction_protocol>` 系统提示词，避免无故增加常驻 token 或诱导 Agent 平时乱串门；通过 `AskHuman --agent-help`、`AskHuman agents help`、MCP `agents` 工具描述与用户按需指令/Skill 发现使用 |
+| **D10** | 托管提示词与实验室总开关克制原则 | ✅ 已定 | 暂不写入所有会话的常驻 `<mandatory_interaction_protocol>` 系统提示词；整个 Agent 协作功能默认在 **「设置 → 实验室」** 以单一总开关 `agentCollaboration.enabled`（**默认 `false`**）收口。关闭时对 AI 与人类隐藏全部 10 个协作子命令（`--agent-help`、`--help`、`agents help` 均不提及）、从 MCP `tools/list` 完全移除 `agents`（0 token）、拒绝全部 `Op::Collab` 与控制台 `adoptSession` RPC，并隐藏控制台「托管给主 Agent」入口；被动数据驱动 UI（侧栏嵌套树、标签、iOS 芯片、`ActivityRail`）不做多余开关判断 |
 | **D11** | 上下文感知的子终端就地放置 | ✅ 已定 | 按父 Agent 所在终端上下文原生就地打开子 Agent（**零焦点抢夺、零 UI 脚本模拟按键**）：**Rex** 自适应混合（1–2 个右 40% 分屏主占左 60%，第 3+ 个自动切同 Tab Floating Layer 扑克牌叠层，支持 `--placement` 覆盖）；**Terminal.app** 原生 `do script in new tab "" next to <parentTab>`；**iTerm2** 同窗 Tab/分屏；**tmux** `new-window -a -d`；终端父会话优先就地 CLI 放置，正常退出自动关子窗格、异常保留现场（支持 `--keep-open`）（详见 §2.6） |
 | **D12** | 主 Agent 接收与回复子 `AskHuman` 形态 | ✅ 已定 | **收件箱为唯一真源（`agents inbox`，复用 `ServerState.requests` + `prune_inbox`）+ 轻量摘要指针通知**：子 `ask` / `--whats-next` / `TurnEnd` 只通过 `AgentMessenger` 投递 2–4 行可合并摘要指针，主 Agent 按需调 `agents inbox` 读完整实时请求并经 `agents reply <reqId>` 答复/批准结束/打回/升级；`agents list` / `read` / `wait` 全链路透出 `waitingSupervisor` 与 `pendingRequest`；子进程退出/断连/解绑/人类抢答时与弹窗一致自动清空收件箱并撤回队列中的过时指针；子侧返回保持 100% 标准格式并顶部标注 `[answered_by: supervisor <kind>:<short_id>]`（详见 §2.7） |
 | **D13** | 控制台嵌套呈现与零 Emoji 视觉铁律 | ✅ 已定 | **侧边栏嵌套树**：① 正常派生子会话按实线导轨缩进挂在父级下（最多缩进 3 级收口，支持折叠显示子计数）；② **解绑（`detach`）后提升为顶层会话**并保留轻量「来自父树」溯源标记；③ **收编（`adopt`）的独立会话以虚线导轨挂在监督者下**并标「托管」；④ 橙色铃铛严格只留给等待**人类**，等待主 Agent 使用靛蓝气泡；⑤ **全端 UI 严禁使用任何 Emoji / 廉价符号**，Desktop 与 iOS 一律使用单色精细矢量 SVG / SF Symbols 图标对齐 AskHuman 原生质感 |
@@ -137,7 +137,7 @@ AskHuman agents history [--session <id>] [--limit N] [--json]
 1. **配置模型（`~/.askhuman/config.json`，全部 7 家平等统一、默认值统一 `ask`，零特判）**：
    ```json
    "agentCollaboration": {
-     "enabled": true,
+     "enabled": false,
      "defaultPolicy": "ask",
      "targets": {
        // 缺省继承 defaultPolicy ("ask")；用户按需覆盖为 "allow" | "ask" | "deny"
@@ -252,7 +252,7 @@ AskHuman agents history [--session <id>] [--limit N] [--json]
   - 落地 `agents/collab/`（策略矩阵、零二次审批门禁、乒乓熔断、持久化 `PeerAuditLog`、`ActivityTimeline` 内存进度轨）；
   - 开放 CLI `AskHuman agents list | read | wait | send | history` 与单个 MCP 聚合工具 `agents`；
   - 扩充 `permission_memory.rs` 自调用白名单（消除非 YOLO 二次审批）；
-  - Settings → Agents 新增统一 7 家协作授权矩阵设置区；
+  - Settings → 实验室（`LabsPage`）新增统一 7 家协作总开关（默认关闭）与授权矩阵设置区；
   - Agents 控制台详情区接入 `ActivityTimeline` 实时进度轨（解决看不出进度的问题）。
 - **Phase 2 · `spawn` 子 Agent 创建 + 上下文感知终端就地放置（D11）+ 全 7 家血缘树（`parentSessionId`）+ 控制台/iOS 树形视图**：
   - 复用 `task_launch::start_task` 实现 `agents spawn`（CLI & MCP），打通 Desktop/Host 同步绑定 + 终端 `PendingSpawn` 原子绑定，落实深度（4）、并发（16）、权限不越级护栏；

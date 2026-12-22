@@ -10,6 +10,14 @@ use std::time::Duration;
 
 pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(360);
 
+pub(super) fn disabled_message(lang: Lang) -> String {
+    t(
+        lang,
+        "Agent collaboration is disabled. Enable it in Settings → Labs.",
+        "Agent 协作未开启，请在「设置 → 实验室」中启用。",
+    )
+}
+
 pub(super) fn usage(sub: &str, lang: Lang) -> String {
     let (syntax, en, zh) = match sub {
         "list" => ("[--all] [--tree] [--title <substr>] [--limit N] [--json]", "List sessions and their current activity.", "列出会话及当前活动。"),
@@ -530,6 +538,9 @@ fn render_receipt(sub: &str, result: &Value) -> String {
 }
 
 fn render(result: &Value, lang: Lang) -> String {
+    if result["code"] == "agentCollaborationDisabled" {
+        return disabled_message(lang);
+    }
     if result["code"] == "requestClosed" {
         let reason = field(result, "reason");
         let detail = match reason {

@@ -184,18 +184,6 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.experimental.noteAlert"),
     t("settings.experimental.noteAlertTip"),
   ]);
-  add(behavior, "agent-collaboration", t("settings.agentCollaboration.title"), [
-    t("settings.agentCollaboration.defaultPolicy"),
-    t("settings.agentCollaboration.adoptPolicy"),
-    t("settings.agentCollaboration.targets"),
-    t("settings.agentCollaboration.pairs"),
-    t("settings.agentCollaboration.maxDepth"),
-    t("settings.agentCollaboration.maxChildrenPerParent"),
-    t("settings.agentCollaboration.yoloDesc"),
-    t("settings.agentCollaboration.rexPlacement"),
-    "Agent Collaboration",
-    "Agent 协作",
-  ]);
   add(behavior, "session-title", t("settings.sessionTitle.title"), [
     t("settings.sessionTitle.enabledTitle"),
     t("settings.sessionTitle.enabledTip"),
@@ -372,6 +360,19 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(labs);
   add(labs, "labs-master", t("settings.experimental.enableLabel"));
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
+  add(labs, "agent-collaboration", t("settings.agentCollaboration.title"), [
+    t("settings.agentCollaboration.enabledDesc"),
+    t("settings.agentCollaboration.defaultPolicy"),
+    t("settings.agentCollaboration.adoptPolicy"),
+    t("settings.agentCollaboration.targets"),
+    t("settings.agentCollaboration.pairs"),
+    t("settings.agentCollaboration.maxDepth"),
+    t("settings.agentCollaboration.maxChildrenPerParent"),
+    t("settings.agentCollaboration.yoloDesc"),
+    t("settings.agentCollaboration.rexPlacement"),
+    "Agent Collaboration",
+    "Agent 协作",
+  ]);
 
   // ——— About ———
   const about = at("about");

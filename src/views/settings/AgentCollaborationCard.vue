@@ -69,8 +69,12 @@ function changeLimit(key: keyof typeof limits, input: HTMLInputElement) {
 </script>
 
 <template>
-  <SGroup v-if="settings" id="agent-collaboration" :title="label('title')">
-    <SRow :title="label('enabled')">
+  <SGroup v-if="settings" id="agent-collaboration">
+    <template #title>
+      {{ label("title") }}
+      <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
+    </template>
+    <SRow :title="label('enabled')" :desc="label('enabledDesc')">
       <SSwitch :model-value="settings.enabled" :label="label('enabled')" :disabled="!!pending"
         testid="collaboration-enabled" @change="enabled => save({ enabled })" />
     </SRow>
