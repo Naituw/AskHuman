@@ -881,5 +881,30 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(cascade(flags, "transition")).toContain("top");
       });
     });
+
+    it("keeps the masked workspace navigation on a steady compositing layer in both stylesheet orders", async () => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+      const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+      const orders = [
+        ["sidebar before workspace", `${css}\n${workspaceCss}`],
+        ["workspace before sidebar", `${workspaceCss}\n${css}`],
+      ] as const;
+      for (const [label, sheet] of orders) {
+        const both = createCascade(sheet);
+        document.body.innerHTML = `
+          <div class="inbox-root inbox-workspace inbox-native inbox-expanded">
+            <aside class="inbox-sidebar"><div class="sb-lift"><nav class="inbox-navigation"></nav></div></aside>
+          </div>
+          <div class="inbox-root inbox-native inbox-expanded">
+            <aside class="inbox-sidebar"><div class="sb-lift"><nav class="inbox-navigation"></nav></div></aside>
+          </div>`;
+        const workspaceNav = document.querySelector(".inbox-workspace .inbox-navigation")!;
+        const classicNav = document.querySelector(".inbox-root:not(.inbox-workspace) .inbox-navigation")!;
+        expect(both(workspaceNav, "isolation"), label).toBe("isolate");
+        expect(both(workspaceNav, "mask-image"), label).toContain("linear-gradient(");
+        expect(both(workspaceNav, "transform"), label).toBe("translateZ(0)");
+        expect(both(classicNav, "transform"), label).toBeUndefined();
+      }
+    });
   });
 });

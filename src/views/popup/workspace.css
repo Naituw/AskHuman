@@ -550,6 +550,11 @@ button.workspace-counts:active { background:var(--ws-selected); }
    filters off the controls themselves so fixed menus stay relative to the window. */
 .inbox-workspace .inbox-navigation {
   isolation:isolate;
+  /* Keep the masked scroll container on a steady GPU compositing layer even when short
+     (scrollHeight <= clientHeight): dynamically promoting a non-composited masked scroller
+     when a row animates after window reactivation drops .popup-shell's backing on macOS WebKit.
+     Safe because all row/device menus teleport to body and no position:fixed descendant lives here. */
+  transform:translateZ(0);
   /* The track and its inner gap occupy the original 8px margin plus the 6px divider. */
   margin-right:-6px;
   padding-inline:8px 3px;
