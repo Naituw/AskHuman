@@ -1,70 +1,53 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, unref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { saveAgentCollaborationSettings } from "../../lib/ipc";
-import type { AgentCollaborationConfig, AgentId, CollabPolicy, RexPlacementMode } from "../../lib/types";
+import type { AgentId, CollabPolicy } from "../../lib/types";
 import { useSettingsContext } from "./context";
-import { AGENT_IDS } from "./nav";
 import { AGENT_TITLES } from "./navLabels";
+import SAdvanced from "./shell/SAdvanced.vue";
 import SCallout from "./shell/SCallout.vue";
 import SGroup from "./shell/SGroup.vue";
+import SInfo from "./shell/SInfo.vue";
 import SRow from "./shell/SRow.vue";
+import SSeg from "./shell/SSeg.vue";
 import SSwitch from "./shell/SSwitch.vue";
+import { useAgentCollaboration } from "./useAgentCollaboration";
 
 const { t } = useI18n();
-const { config } = useSettingsContext();
-const pending = ref<AgentCollaborationConfig>();
-const settings = computed(() => pending.value ?? config.value?.agentCollaboration);
-const error = ref("");
-const policies = ["ask", "allow", "deny"] as const;
-const placements = ["auto", "split", "float", "tab"] as const;
-const limits = { maxDepth: 16, maxChildrenPerParent: 64 } as const;
-const from = ref<AgentId>("claude");
-const to = ref<AgentId>("codex");
-const policy = ref<CollabPolicy>("ask");
-const pair = computed(() => `${from.value}->${to.value}`);
+const ctx = useSettingsContext();
+const onMac = computed(() => unref(ctx.isMac) !== false);
+const { settings, busy, error, save, removePair, clearPairs } = useAgentCollaboration();
+
 const label = (key: string) => t(`settings.agentCollaboration.${key}`);
+const policyChoices = ["ask", "allow", "deny"] as const;
+const defaultOptions = computed(() =>
+  policyChoices.map((value) => ({ value, label: label(value), testid: `defaultPolicy-${value}` })),
+);
+const adoptOptions = computed(() =>
+  policyChoices.map((value) => ({ value, label: label(value), testid: `adoptPolicy-${value}` })),
+);
 
-async function save(change: Partial<AgentCollaborationConfig>) {
-  if (!config.value || !settings.value || pending.value) return;
-  error.value = "";
-  const previous = settings.value;
-  pending.value = { ...previous, ...change };
-  try {
-    const saved = await saveAgentCollaborationSettings(pending.value, previous);
-    config.value.agentCollaboration = saved;
-  } catch (reason) {
-    error.value = String(reason);
-  } finally {
-    pending.value = undefined;
-  }
-}
+const pairEntries = computed(() =>
+  Object.entries(settings.value?.pairs ?? {}) as [string, CollabPolicy][],
+);
+const pairsOpen = ref(false);
+watch(
+  () => pairEntries.value.length,
+  (count) => {
+    if (count === 0) pairsOpen.value = false;
+  },
+);
 
-function targetChanged(id: AgentId, value: CollabPolicy | "") {
-  const targets = { ...settings.value!.targets };
-  if (value) targets[id] = value;
-  else delete targets[id];
-  save({ targets });
-}
-
-function removePair(key: string) {
-  const pairs = { ...settings.value!.pairs };
-  delete pairs[key];
-  save({ pairs });
-}
-
-function pairTitle(key: string) {
+function pairTitle(key: string): string {
   const [source, target] = key.split("->") as AgentId[];
-  return t("settings.agentCollaboration.pairTitle", { from: AGENT_TITLES[source], to: AGENT_TITLES[target] });
+  return t("settings.agentCollaboration.pairTitle", {
+    from: AGENT_TITLES[source] ?? source,
+    to: AGENT_TITLES[target] ?? target,
+  });
 }
 
-function changeLimit(key: keyof typeof limits, input: HTMLInputElement) {
-  const value = input.valueAsNumber;
-  if (!Number.isInteger(value) || value < 1 || value > limits[key]) {
-    input.value = String(settings.value![key]);
-    return;
-  }
-  save({ [key]: value });
+function toggleRexOptimize(optimize: boolean) {
+  void save({ rexPlacement: optimize ? "auto" : "tab" });
 }
 </script>
 
@@ -73,77 +56,160 @@ function changeLimit(key: keyof typeof limits, input: HTMLInputElement) {
     <template #title>
       {{ label("title") }}
       <span class="sx-badge">{{ t("settings.ui.common.experimental") }}</span>
+      <SInfo :text="label('desc')" />
     </template>
-    <SRow :title="label('enabled')" :desc="label('enabledDesc')">
-      <SSwitch :model-value="settings.enabled" :label="label('enabled')" :disabled="!!pending"
-        testid="collaboration-enabled" @change="enabled => save({ enabled })" />
+
+    <SRow id="agent-collaboration-enabled" :title="label('enabled')" :tip="label('enabledDesc')">
+      <SSwitch
+        :model-value="settings.enabled"
+        :label="label('enabled')"
+        :disabled="busy"
+        testid="collaboration-enabled"
+        @change="(enabled: boolean) => save({ enabled })"
+      />
     </SRow>
+
     <template v-if="settings.enabled">
-      <SRow v-for="key in (['defaultPolicy', 'adoptPolicy'] as const)" :key="key"
-        :title="label(key)" :desc="label(key + 'Desc')">
-        <select class="select" :aria-label="label(key)" :data-testid="key" :disabled="!!pending"
-          :value="settings[key]" @change="save({ [key]: ($event.target as HTMLSelectElement).value })">
-          <option v-for="p in policies" :key="p" :value="p">{{ label(p) }}</option>
-        </select>
+      <SRow id="agent-collaboration-default" :title="label('defaultPolicy')" :tip="label('defaultPolicyDesc')">
+        <SSeg
+          :model-value="settings.defaultPolicy"
+          :options="defaultOptions"
+          :label="label('defaultPolicy')"
+          :disabled="busy"
+          @change="(defaultPolicy: CollabPolicy) => save({ defaultPolicy })"
+        />
       </SRow>
-      <SRow :title="label('targets')" :desc="label('targetsDesc')" />
-      <SRow v-for="id in AGENT_IDS" :key="id" :title="AGENT_TITLES[id]">
-        <select class="select" :aria-label="AGENT_TITLES[id]" :data-testid="`target-${id}`"
-          :disabled="!!pending" :value="settings.targets[id] ?? ''"
-          @change="targetChanged(id, ($event.target as HTMLSelectElement).value as CollabPolicy | '')">
-          <option value="">{{ t("settings.agentCollaboration.inherit", { policy: label(settings.defaultPolicy) }) }}</option>
-          <option v-for="p in policies" :key="p" :value="p">{{ label(p) }}</option>
-        </select>
+
+      <SRow
+        v-if="pairEntries.length > 0"
+        id="agent-collaboration-pairs"
+        :title="label('pairs')"
+        :tip="label('pairsDesc')"
+      >
+        <button
+          class="btn"
+          type="button"
+          data-testid="pairs-manage"
+          :disabled="busy"
+          @click="pairsOpen = true"
+        >
+          {{ t("settings.agentCollaboration.managePairs", { n: pairEntries.length }) }}
+        </button>
       </SRow>
-      <SRow :title="label('pairs')" :desc="label('pairsDesc')">
-        <template #below>
-          <div class="pair-controls">
-            <select v-model="from" class="select" :aria-label="label('from')" data-testid="pair-from">
-              <option v-for="id in AGENT_IDS" :key="id" :value="id">{{ AGENT_TITLES[id] }}</option>
-            </select>
-            <span>{{ label("to") }}</span>
-            <select v-model="to" class="select" :aria-label="label('target')" data-testid="pair-to">
-              <option v-for="id in AGENT_IDS" :key="id" :value="id">{{ AGENT_TITLES[id] }}</option>
-            </select>
-            <select v-model="policy" class="select" :aria-label="label('pairPolicy')" data-testid="pair-policy">
-              <option v-for="p in policies" :key="p" :value="p">{{ label(p) }}</option>
-            </select>
-            <button class="btn" type="button" data-testid="pair-add" :disabled="!!pending || !!settings.pairs[pair]"
-              @click="save({ pairs: { ...settings.pairs, [pair]: policy } })">{{ label("add") }}</button>
-          </div>
-        </template>
-      </SRow>
-      <SRow v-for="(value, key) in settings.pairs" :key="key" :title="pairTitle(key)">
-        <span>{{ label(value) }}</span>
-        <button class="btn" type="button" :disabled="!!pending" data-testid="pair-remove"
-          @click="removePair(key)">{{ label("remove") }}</button>
-      </SRow>
-      <SRow v-for="(max, key) in limits" :key="key" :title="label(key)">
-        <input class="input num" type="number" min="1" :max="max" :value="settings[key]"
-          :aria-label="label(key)" :data-testid="key" :disabled="!!pending"
-          @change="changeLimit(key, $event.target as HTMLInputElement)" />
-      </SRow>
-      <SRow :title="label('allowYoloSpawn')" :desc="label('yoloDesc')">
-        <SSwitch :model-value="settings.allowYoloSpawn" :label="label('allowYoloSpawn')" :disabled="!!pending"
-          testid="allowYoloSpawn" @change="allowYoloSpawn => save({ allowYoloSpawn })" />
-      </SRow>
-      <SRow :title="label('rexPlacement')">
-        <select class="select" :aria-label="label('rexPlacement')" data-testid="rexPlacement"
-          :disabled="!!pending" :value="settings.rexPlacement"
-          @change="save({ rexPlacement: ($event.target as HTMLSelectElement).value as RexPlacementMode })">
-          <option v-for="mode in placements" :key="mode" :value="mode">{{ label(mode) }}</option>
-        </select>
-      </SRow>
+
+      <SAdvanced>
+        <SRow id="agent-collaboration-adopt" :title="label('adoptPolicy')" :tip="label('adoptPolicyDesc')">
+          <SSeg
+            :model-value="settings.adoptPolicy"
+            :options="adoptOptions"
+            :label="label('adoptPolicy')"
+            :disabled="busy"
+            @change="(adoptPolicy: CollabPolicy) => save({ adoptPolicy })"
+          />
+        </SRow>
+
+        <SRow id="agent-collaboration-yolo" :title="label('allowYoloSpawn')" :tip="label('yoloDesc')">
+          <SSwitch
+            :model-value="settings.allowYoloSpawn"
+            :label="label('allowYoloSpawn')"
+            :disabled="busy"
+            testid="allowYoloSpawn"
+            @change="(allowYoloSpawn: boolean) => save({ allowYoloSpawn })"
+          />
+        </SRow>
+
+        <SRow
+          v-if="onMac"
+          id="agent-collaboration-rex"
+          :title="label('rexOptimizeTitle')"
+          :tip="label('rexOptimizeTip')"
+        >
+          <SSwitch
+            :model-value="settings.rexPlacement !== 'tab'"
+            :label="label('rexOptimizeTitle')"
+            :disabled="busy"
+            testid="rex-optimize"
+            @change="toggleRexOptimize"
+          />
+        </SRow>
+      </SAdvanced>
     </template>
   </SGroup>
   <SCallout v-if="error" tone="err" role="alert">{{ error }}</SCallout>
+
+  <div v-if="pairsOpen && pairEntries.length > 0" class="workspace-panel-backdrop" @click.self="pairsOpen = false">
+    <section
+      class="workspace-panel collab-pairs-panel"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="label('pairs')"
+    >
+      <header class="workspace-panel-toolbar">
+        <button class="workspace-toolbar-done" type="button" data-testid="pairs-done" @click="pairsOpen = false">
+          {{ label("done") }}
+        </button>
+        <h2>{{ label("pairs") }}</h2>
+        <button
+          v-if="pairEntries.length > 1"
+          class="btn"
+          type="button"
+          data-testid="pairs-clear"
+          :disabled="busy"
+          @click="clearPairs"
+        >
+          {{ label("clearAll") }}
+        </button>
+        <span v-else class="collab-toolbar-spacer" aria-hidden="true" />
+      </header>
+
+      <div class="collab-pairs-list">
+        <div v-for="[key, value] in pairEntries" :key="key" class="collab-pair-row">
+          <span class="collab-pair-title">{{ pairTitle(key) }}</span>
+          <span class="collab-pair-policy">{{ label(value) }}</span>
+          <button
+            class="btn"
+            type="button"
+            data-testid="pair-remove"
+            :disabled="busy"
+            @click="removePair(key)"
+          >
+            {{ label("remove") }}
+          </button>
+        </div>
+      </div>
+    </section>
+  </div>
 </template>
 
 <style scoped>
-.pair-controls {
+.collab-pairs-panel {
+  max-width: 460px;
+}
+.collab-toolbar-spacer {
+  width: 48px;
+}
+.collab-pairs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+}
+.collab-pair-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sx-surface-soft, rgba(127, 127, 127, 0.08));
+}
+.collab-pair-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.collab-pair-policy {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 </style>

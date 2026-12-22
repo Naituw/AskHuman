@@ -17,8 +17,13 @@ import { revealSettingsTarget } from "../targetAction";
 import AgentPage from "./AgentPage.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
+const saveAgentCollaborationSettings = vi.hoisted(() => vi.fn(async (settings) => settings));
 
 vi.mock("../context", () => ({ useSettingsContext }));
+vi.mock("../../../lib/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/ipc")>()),
+  saveAgentCollaborationSettings,
+}));
 vi.mock("../CursorDesktopSettings.vue", () => ({ default: { template: '<div class="cursor-desktop-settings-stub"><slot name="launch" /></div>' } }));
 vi.mock("../CursorMaxCard.vue", () => ({ default: { template: '<div class="cursor-max-stub" />' } }));
 vi.mock("../CodexDesktopSettings.vue", () => ({ default: { template: '<div class="codex-desktop-settings-stub"><slot name="launch" /></div>' } }));
@@ -1084,6 +1089,55 @@ describe("AgentPage", () => {
       const group = wrapper.get("#manual-integration");
       expect(group.get("h2 .sx-info").attributes("data-tip")).toBe(t("settings.integration.manualLifecycleHint"));
       expect(group.find(".sx-group-footer").exists()).toBe(false);
+    });
+
+    it("shows the per-Agent collaboration policy row in the regular capability list only when Labs collaboration is on", async () => {
+      saveAgentCollaborationSettings.mockClear();
+      const disabled = mountAgent("codex", modeStatus({ mode: "cli" }), {
+        change: (context) => {
+          context.config.value!.agentCollaboration = {
+            enabled: false,
+            defaultPolicy: "ask",
+            adoptPolicy: "ask",
+            targets: {},
+            pairs: {},
+            maxDepth: 4,
+            maxChildrenPerParent: 16,
+            allowYoloSpawn: false,
+            rexPlacement: "auto",
+          };
+        },
+      });
+      expect(disabled.wrapper.find("#agent-collab-codex").exists()).toBe(false);
+
+      const enabled = mountAgent("codex", modeStatus({ mode: "cli" }), {
+        change: (context) => {
+          context.config.value!.agentCollaboration = {
+            enabled: true,
+            defaultPolicy: "ask",
+            adoptPolicy: "ask",
+            targets: {},
+            pairs: {},
+            maxDepth: 4,
+            maxChildrenPerParent: 16,
+            allowYoloSpawn: false,
+            rexPlacement: "auto",
+          };
+        },
+      });
+      const row = enabled.wrapper.get("#agent-collab-codex");
+      expect(row.element.closest(".sx-adv")).toBeNull();
+      expect(row.get('[data-testid="agent-collab-default"]').attributes("aria-pressed")).toBe("true");
+      await row.get('[data-testid="agent-collab-allow"]').trigger("click");
+      expect(saveAgentCollaborationSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ targets: { codex: "allow" } }),
+        expect.objectContaining({ targets: {} }),
+      );
+      await row.get('[data-testid="agent-collab-default"]').trigger("click");
+      expect(saveAgentCollaborationSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ targets: {} }),
+        expect.objectContaining({ targets: { codex: "allow" } }),
+      );
     });
   });
 });

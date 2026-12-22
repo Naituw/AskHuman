@@ -252,7 +252,7 @@ AskHuman agents history [--session <id>] [--limit N] [--json]
   - 落地 `agents/collab/`（策略矩阵、零二次审批门禁、乒乓熔断、持久化 `PeerAuditLog`、`ActivityTimeline` 内存进度轨）；
   - 开放 CLI `AskHuman agents list | read | wait | send | history` 与单个 MCP 聚合工具 `agents`；
   - 扩充 `permission_memory.rs` 自调用白名单（消除非 YOLO 二次审批）；
-  - Settings → 实验室（`LabsPage`）新增统一 7 家协作总开关（默认关闭）与授权矩阵设置区；
+  - Settings → 实验室（`LabsPage`）提供克制的「Agent 协作」总开关（默认关闭）+ 全局默认策略 + 折叠高级选项（接管监督权、子 Agent YOLO、macOS Rex 标签页布局优化开关）+ 按需展示的已记住配对规则管理弹窗；单 Agent 的调用授权策略归位到各 Agent 自己的设置页（仅在总开关开启时展示）；深度/并发上限作为后台护栏保留在 `config.json`、不污染设置界面；
   - Agents 控制台详情区接入 `ActivityTimeline` 实时进度轨（解决看不出进度的问题）。
 - **Phase 2 · `spawn` 子 Agent 创建 + 上下文感知终端就地放置（D11）+ 全 7 家血缘树（`parentSessionId`）+ 控制台/iOS 树形视图**：
   - 复用 `task_launch::start_task` 实现 `agents spawn`（CLI & MCP），打通 Desktop/Host 同步绑定 + 终端 `PendingSpawn` 原子绑定，落实深度（4）、并发（16）、权限不越级护栏；
