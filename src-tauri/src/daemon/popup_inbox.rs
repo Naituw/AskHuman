@@ -12,6 +12,8 @@ pub struct Lease {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedHost {
+    #[serde(default)]
+    pub fingerprint: Option<crate::daemon::lifecycle::Fingerprint>,
     pub lease: Lease,
     pub pid: u32,
     #[serde(default)]
@@ -132,10 +134,8 @@ pub struct Host<T> {
     pending_settings: Vec<(String, tokio::sync::oneshot::Sender<()>)>,
     recovery_pid: Option<u32>,
     recovery_birth: Option<String>,
-    /// The host of the current lease was restored from the previous image across a live update
-    /// ([`Host::restore`]), so it was started by an older build than this daemon. Cleared when the
-    /// next lease begins.
-    adopted: bool,
+    host_fingerprint: Option<crate::daemon::lifecycle::Fingerprint>,
+    adopted_outdated: bool,
     /// True when the connected host advertised draft-preserving reload handoff support.
     reload_handoff: bool,
     /// Active reload waiting for the retiring host to persist its draft snapshot.
@@ -165,7 +165,8 @@ impl<T> Default for Host<T> {
             pending_settings: Vec::new(),
             recovery_pid: None,
             recovery_birth: None,
-            adopted: false,
+            host_fingerprint: None,
+            adopted_outdated: false,
             reload_handoff: false,
             reloading: None,
             owned_child: None,
@@ -173,14 +174,25 @@ impl<T> Default for Host<T> {
     }
 }
 impl<T: Clone> Host<T> {
+    #[cfg(test)]
     pub fn restore(saved: SavedHost) -> Self {
+        Self::restore_for_image(saved, crate::daemon::lifecycle::current_fingerprint())
+    }
+
+    pub fn restore_for_image(
+        saved: SavedHost,
+        startup_fp: crate::daemon::lifecycle::Fingerprint,
+    ) -> Self {
         Self {
             generation: saved.lease.generation,
             phase: Phase::Starting(saved.lease),
             recovery_pid: Some(saved.pid),
             recovery_birth: saved.birth,
             recovered: false,
-            adopted: true,
+            host_fingerprint: saved.fingerprint,
+            adopted_outdated: saved
+                .fingerprint
+                .is_none_or(|fp| fp.differs_from(&startup_fp)),
             ..Self::default()
         }
     }
@@ -189,7 +201,7 @@ impl<T: Clone> Host<T> {
     /// yet. Such a host outlives the update only for the requests it held: what it runs is older
     /// than this daemon, so once it is idle it is replaced instead of kept warm.
     pub fn adopted(&self) -> bool {
-        self.adopted && !matches!(self.phase, Phase::Absent)
+        self.adopted_outdated && !matches!(self.phase, Phase::Absent)
     }
 
     pub fn set_reload_handoff(&mut self, supported: bool) {
@@ -369,6 +381,7 @@ impl<T: Clone> Host<T> {
             Phase::Absent => return None,
         };
         Some(SavedHost {
+            fingerprint: self.host_fingerprint,
             lease: lease.clone(),
             pid: self.recovery_pid?,
             birth: self.recovery_birth.clone(),
@@ -376,7 +389,7 @@ impl<T: Clone> Host<T> {
     }
 
     pub fn can_suspend(&self) -> bool {
-        self.requests.is_empty() || self.saved().is_some()
+        !self.is_reloading() && (self.requests.is_empty() || self.saved().is_some())
     }
 
     pub fn detach(&mut self) {
@@ -399,7 +412,8 @@ impl<T: Clone> Host<T> {
         self.phase = Phase::Starting(lease.clone());
         self.recovery_pid = None;
         self.recovery_birth = None;
-        self.adopted = false;
+        self.adopted_outdated = false;
+        self.host_fingerprint = Some(crate::daemon::lifecycle::current_fingerprint());
         self.reload_handoff = false;
         self.reloading = None;
         self.legacy_forms = None;
@@ -795,6 +809,7 @@ mod tests {
     #[test]
     fn retaining_a_host_for_handoff_preserves_the_lease_without_a_reopened_notice() {
         let mut host = Host::<()>::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 7,
                 token: "saved".into(),
@@ -810,6 +825,7 @@ mod tests {
     #[test]
     fn a_retained_host_that_cannot_reconnect_still_warns_when_rebuilt() {
         let mut host = Host::<()>::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 7,
                 token: "saved".into(),
@@ -1066,6 +1082,7 @@ mod tests {
 
     fn restored(generation: u64) -> Host<()> {
         Host::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation,
                 token: "saved".into(),
@@ -1073,6 +1090,18 @@ mod tests {
             pid: std::process::id(),
             birth: Some("born".into()),
         })
+    }
+
+    #[test]
+    fn restored_host_is_outdated_only_across_different_images() {
+        let mut saved = restored(7).saved().unwrap();
+        let fp = crate::daemon::lifecycle::Fingerprint { size: 1, hash: 42 };
+        saved.fingerprint = Some(fp);
+        assert!(!Host::<()>::restore_for_image(saved.clone(), fp).adopted());
+        let other = crate::daemon::lifecycle::Fingerprint { hash: 43, ..fp };
+        let old = Host::<()>::restore_for_image(saved, other);
+        assert!(old.adopted());
+        assert_eq!(old.saved().unwrap().fingerprint, Some(fp));
     }
 
     #[test]
@@ -1386,6 +1415,7 @@ mod tests {
     #[test]
     fn reload_handoff_preserves_requests_without_burning_failure_budget_or_setting_recovered() {
         let mut host = Host::<()>::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 7,
                 token: "old".into(),
@@ -1412,6 +1442,7 @@ mod tests {
         };
         assert_eq!(generation, 7);
         assert!(host.is_reloading());
+        assert!(!host.can_suspend());
 
         // Concurrent reload request coalesces onto the same in-flight handoff.
         let (w2, _rx2) = tokio::sync::oneshot::channel();
@@ -1458,6 +1489,7 @@ mod tests {
     #[test]
     fn reload_refuses_older_host_without_force_and_allows_force_restart() {
         let mut host = Host::<()>::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 3,
                 token: "legacy".into(),
@@ -1494,6 +1526,7 @@ mod tests {
     #[test]
     fn reload_abort_or_timeout_keeps_existing_host_and_requests_intact() {
         let mut host = Host::<()>::restore(SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 9,
                 token: "tok".into(),

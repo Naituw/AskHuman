@@ -2367,10 +2367,25 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             });
         }
         "restart_daemon" => {
-            tauri::async_runtime::spawn(async {
-                let _ = crate::client::request_stop(false).await;
-                crate::client::wait_until_down(Duration::from_secs(5)).await;
-                let _ = crate::client::ensure_running().await;
+            let handle = app.clone();
+            hold_while(async move {
+                use crate::client::DaemonRestartOutcome;
+                use tauri_plugin_dialog::DialogExt;
+                let (key, reason) = match crate::client::restart_daemon_graceful().await {
+                    DaemonRestartOutcome::Restarted => return,
+                    DaemonRestartOutcome::Deferred { reason, .. } => {
+                        ("tray.restartDaemonDeferred", reason)
+                    }
+                    DaemonRestartOutcome::Blocked { reason, .. } => {
+                        ("tray.restartDaemonFailed", reason)
+                    }
+                };
+                let lang = handle.state::<HostState>().lang();
+                handle
+                    .dialog()
+                    .message(i18n::tr(lang, key).replace("{e}", &reason))
+                    .title("AskHuman")
+                    .show(|_| {});
             });
         }
         "stop_daemon" => {

@@ -122,6 +122,9 @@ pub struct StatusInfo {
     /// True when the active Popup Host supports lossless draft-preserving reload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub popup_host_reloadable: bool,
+    /// Unique identifier generated once per running daemon process image (omitted by older daemons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 /// Two differently built AskHuman binaries keep replacing each other's daemon, so the daemon now
@@ -1595,6 +1598,7 @@ mod tests {
         assert!(info.exe_path.is_empty());
         assert!(info.fingerprint.is_none());
         assert!(info.binary_conflict.is_none());
+        assert!(info.instance_id.is_none());
     }
 
     /// The binary facts survive a round trip, and a payload from a newer daemon with fields this
@@ -1628,13 +1632,16 @@ mod tests {
             }),
             popup_host_adopted: false,
             popup_host_reloadable: false,
+            instance_id: Some("inst-1".into()),
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains(r#""exePath":"/bin/AskHuman""#));
         assert!(json.contains(r#""binaryConflict":{"sinceMs":1"#));
+        assert!(json.contains(r#""instanceId":"inst-1""#));
         let back: StatusInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back.fingerprint, Some(Fingerprint { size: 5, hash: 9 }));
         assert_eq!(back.binary_conflict.unwrap().client_pid, 11);
+        assert_eq!(back.instance_id.as_deref(), Some("inst-1"));
 
         let newer = json.replacen('{', r#"{"somethingNew":true,"#, 1);
         assert!(serde_json::from_str::<StatusInfo>(&newer).is_ok());

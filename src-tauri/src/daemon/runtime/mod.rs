@@ -311,6 +311,9 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
     // 与 Daemon 自身的任务跑在同一运行时上（不初始化任何 GUI / AppKit）。
     // A failed exec resumes this image; the installation path may already name its replacement.
     let startup_fp = lifecycle::current_fingerprint();
+    let instance_id = uuid::Uuid::new_v4().to_string();
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut first_serve = true;
     // Unix retries exec in this image; Windows returns after handing the lock to its child.
     #[cfg_attr(windows, allow(clippy::never_loop))]
     loop {
@@ -321,7 +324,13 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
             intent.clone(),
             startup_fp,
             inherited.clone(),
+            &instance_id,
+            first_serve,
         ));
+        #[cfg(unix)]
+        {
+            first_serve = false;
+        }
         let intent = *intent.lock().unwrap();
         #[cfg(target_os = "macos")]
         if intent == super::handoff::Intent::MoveToGui {
@@ -415,14 +424,15 @@ fn read_config_file_stamp() -> Option<ConfigFileStamp> {
     })
 }
 
-struct ServerState {
+pub(super) struct ServerState {
     pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
-    pub(super) pending_spawns: Mutex<collab::PendingSpawns>,
+    pending_spawns: Mutex<collab::PendingSpawns>,
     pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
     pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
     pub(super) collab_notify: Arc<tokio::sync::Notify>,
     startup_fp: lifecycle::Fingerprint,
+    instance_id: String,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
     /// may name a path that no longer exists (Linux `... (deleted)`).
     exe_path: String,
@@ -438,6 +448,8 @@ struct ServerState {
     /// 排空状态（graceful drain）：true 时拒绝新 Submit/Detect，在途请求服务到完结后退出。
     draining: AtomicBool,
     drain_watch_started: AtomicBool,
+    drain_generation: std::sync::atomic::AtomicU64,
+    idle_exit: AtomicBool,
     force_stop: AtomicBool,
     exit_intent: Mutex<super::handoff::Intent>,
     closing: AtomicBool,
@@ -573,12 +585,15 @@ fn test_state_with_native(
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
+        instance_id: String::new(),
         exe_path: String::new(),
         restart_hold: Default::default(),
         started_at: 0,
         active: AtomicUsize::new(1),
         last_active: Mutex::new(Instant::now()),
         shutdown: Default::default(),
+        drain_generation: Default::default(),
+        idle_exit: AtomicBool::new(false),
         drain_watch_started: AtomicBool::new(false),
         force_stop: AtomicBool::new(false),
         draining: AtomicBool::new(true),
@@ -1045,6 +1060,7 @@ struct UpdateSnapshot {
     latest_version: String,
     /// 新二进制已落盘、待 drain 换新生效。
     pending: bool,
+    pending_fp: Option<lifecycle::Fingerprint>,
 }
 
 /// 启动时从 `update.json` 还原快照：available 据本地版本重算；
@@ -1072,6 +1088,7 @@ fn update_snapshot_from_state(st: &crate::update::state::UpdateState) -> UpdateS
         available,
         latest_version: st.latest_version.clone(),
         pending: st.pending,
+        pending_fp: None,
     }
 }
 
@@ -1117,7 +1134,10 @@ fn refresh_update_snapshot(state: &Arc<ServerState>) {
         let changed = current.available != next.available
             || current.latest_version != next.latest_version
             || current.pending != next.pending;
-        *current = next;
+        *current = UpdateSnapshot {
+            pending_fp: current.pending_fp,
+            ..next
+        };
         changed
     };
     if changed {
@@ -1166,7 +1186,8 @@ fn check_pending_update(state: &Arc<ServerState>) {
     }
     let changed = {
         let mut u = state.update.lock().unwrap();
-        let was = u.pending;
+        let was = u.pending && u.pending_fp == Some(now_fp);
+        u.pending_fp = Some(now_fp);
         u.pending = true;
         !was
     };
@@ -1175,11 +1196,7 @@ fn check_pending_update(state: &Arc<ServerState>) {
         log("binary on disk changed; marking update pending");
         broadcast_popup_state(state, update_state_msg(state));
         broadcast_tray_state(state);
-        // 主动换新（与 Hello 分支同一套语义，spec self-update）：盘上二进制已变即触发排空换新，
-        // 不再被动等下一次握手。长连接（状态窗口订阅 / 工作中 agent）只保活、自身不再发 Hello，
-        // 若无人握手旧 daemon 会一直停在旧二进制——这里主动 begin_drain 补上：有在途 ASK 则排空到
-        // 完结再退（不打断），无在途立即退；退出前 persist 的 agent 注册表由新 daemon load 复核恢复。
-        // 受 ASKHUMAN_DAEMON_AUTORESTART 开关控制（默认开），与 Hello 分支保持一致。
+        // Long-lived clients may never send another Hello. Start the handoff once per target.
         let auto_restart = std::env::var("ASKHUMAN_DAEMON_AUTORESTART")
             .map(|v| v != "0")
             .unwrap_or(true)
@@ -1196,7 +1213,7 @@ fn check_pending_update(state: &Arc<ServerState>) {
                 client: None,
             });
             log(&format!(
-                "binary on disk changed; draining for restart (exe={} fp {} -> {})",
+                "binary on disk changed; preparing live update (exe={} fp {} -> {})",
                 state.exe_path,
                 state.startup_fp.short(),
                 now_fp.short(),
@@ -1212,6 +1229,8 @@ async fn serve(
     exit: Arc<Mutex<super::handoff::Intent>>,
     startup_fp: lifecycle::Fingerprint,
     inherited: Arc<inherited::Inherited>,
+    instance_id: &str,
+    first_serve: bool,
 ) -> i32 {
     super::recovery::enter_daemon();
     let listener = match transport::bind() {
@@ -1221,7 +1240,8 @@ async fn serve(
             return 1;
         }
     };
-    let exe_path = std::env::current_exe()
+    let exe_path = crate::executable::launch_path()
+        .or_else(|_| std::env::current_exe())
         .map(|path| path.display().to_string())
         .unwrap_or_default();
     let started_at = now_secs();
@@ -1350,12 +1370,15 @@ async fn serve(
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
         startup_fp,
+        instance_id: instance_id.to_owned(),
         exe_path,
         restart_hold: restart_guard::HoldState::default(),
         started_at,
         active: AtomicUsize::new(0),
         last_active: Mutex::new(Instant::now()),
         shutdown: tokio::sync::Notify::new(),
+        drain_generation: Default::default(),
+        idle_exit: AtomicBool::new(false),
         drain_watch_started: AtomicBool::new(false),
         force_stop: AtomicBool::new(false),
         draining: AtomicBool::new(false),
@@ -1457,12 +1480,7 @@ async fn serve(
                 return;
             };
             while term.recv().await.is_some() {
-                request_exit(&state, super::handoff::Intent::Stop);
-                if state.registry.active_count() > 0 {
-                    log("SIGTERM received with active requests; draining");
-                    begin_drain(&state);
-                } else {
-                    log("SIGTERM received; shutting down");
+                if request_stop(&state, false, "SIGTERM") {
                     state.shutdown.notify_one();
                 }
             }
@@ -1530,6 +1548,7 @@ async fn serve(
                 }
                 if idle_exit_due(&state, timeout) {
                     log("idle timeout reached; shutting down");
+                    state.idle_exit.store(true, Ordering::SeqCst);
                     state.shutdown.notify_one();
                     break;
                 }
@@ -1754,35 +1773,54 @@ async fn serve(
         }));
     }
 
-    super::handoff::healthy(startup_fp);
+    if first_serve {
+        super::handoff::healthy(startup_fp);
+    }
     let mut connections = Vec::<tokio::task::JoinHandle<()>>::new();
     loop {
         tokio::select! {
             _ = state.shutdown.notified() => {
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop {
-                    if let Some(runtime) = &state.recovery {
-                        runtime.abort_update(&state).await;
+                use super::handoff::Intent;
+                // A notification may outlive the drain that sent it.
+                let _transition = match &state.recovery {
+                    Some(r) => Some(r.transition.lock().await),
+                    None => None,
+                };
+                let current_intent = *state.exit_intent.lock().unwrap();
+                let committed = state.recovery.as_ref().is_some_and(|r| r.committed.load(Ordering::SeqCst));
+                let force = state.force_stop.load(Ordering::SeqCst);
+                match current_intent {
+                    Intent::Exit if !state.idle_exit.load(Ordering::SeqCst) && !force => continue,
+                    Intent::Exit => {}
+                    Intent::Stop => {
+                        if let Some(runtime) = &state.recovery {
+                            if !committed { runtime.abort_update(&state).await; }
+                        }
+                        if !force && state.registry.active_count() > 0 {
+                            begin_drain(&state);
+                            continue;
+                        }
                     }
+                    Intent::ReplaceOwnBinary if !committed && !state.draining.load(Ordering::SeqCst) => continue,
+                    _ if !committed && !replacement_drain_ready(&state) => {
+                        begin_drain(&state);
+                        continue;
+                    }
+                    _ => {}
                 }
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
-                    && !state.force_stop.load(Ordering::SeqCst) && state.registry.active_count() > 0 {
-                    begin_drain(&state);
-                    continue;
-                }
-                if *state.exit_intent.lock().unwrap()!=super::handoff::Intent::Stop && !state.recovery.as_ref().is_some_and(|r|r.committed.load(Ordering::SeqCst)) && !replacement_drain_ready(&state) {
-                    begin_drain(&state);continue;
-                }
+                let intent = state.exit_intent.lock().unwrap();
+                if *intent != current_intent { continue; }
                 #[cfg(windows)]
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary
-                    && !state.recovery.as_ref().is_some_and(|runtime| runtime.committed.load(Ordering::SeqCst)) {
+                if current_intent == Intent::ReplaceOwnBinary && !committed {
                     if let Err(error) = super::handoff::prepare() {
                         log(&format!("update handoff preparation failed; keeping the old daemon: {error}"));
-                        request_exit(&state, super::handoff::Intent::Stop);
-                        state.draining.store(false, Ordering::SeqCst);
-                        broadcast_tray_state(&state);
+                        let mut intent = intent;
+                        intent.clear_to_exit();
+                        cancel_drain(&state);
                         continue;
                     }
                 }
+                state.closing.store(true, Ordering::SeqCst);
                 break;
             },
             accepted = listener.accept() => match accepted {
@@ -1796,7 +1834,6 @@ async fn serve(
         }
     }
 
-    state.closing.store(true, Ordering::SeqCst);
     for task in &background_tasks {
         task.abort();
     }
@@ -2479,6 +2516,7 @@ async fn control_loop_from(
                     continue;
                 }
                 if restarting {
+                    state.draining.store(true, Ordering::SeqCst);
                     log(&format!(
                         "stale binary/protocol detected; shutting down for restart ({yield_detail})"
                     ));
@@ -2515,6 +2553,7 @@ async fn control_loop_from(
                     im_connections: active_im_connections(state),
                     draining: state.draining.load(Ordering::SeqCst),
                     channel_issues: channel_issue_infos(),
+                    instance_id: Some(state.instance_id.clone()),
                     exe_path: state.exe_path.clone(),
                     fingerprint: Some(state.startup_fp),
                     binary_conflict: state.restart_hold.snapshot(now_ms()).map(|hold| {
@@ -2534,22 +2573,11 @@ async fn control_loop_from(
                 let _ = ipc::write_msg(w, &ServerMsg::Status(info)).await;
             }
             ClientMsg::Stop { force } => {
-                if force {
-                    // Commit the stop before acknowledging it to an exiting GUI process.
-                    state.force_stop.store(true, Ordering::SeqCst);
-                    state.closing.store(true, Ordering::SeqCst);
-                    state.draining.store(true, Ordering::SeqCst);
-                }
-                request_exit(state, super::handoff::Intent::Stop);
+                let shutdown = request_stop(state, force, "stop");
                 let _ = ipc::write_msg(w, &ServerMsg::Stopping).await;
-                // 默认 graceful：有在途请求时排空后退出；`--force` 或无在途 → 立即退出。
-                if !force && state.registry.active_count() > 0 {
-                    log("graceful stop requested; draining");
-                    begin_drain(state);
-                    return Control::Closed;
+                if shutdown {
+                    state.shutdown.notify_one();
                 }
-                log("stop requested");
-                state.shutdown.notify_one();
                 return Control::Closed;
             }
             ClientMsg::Submit(task) => return Control::Submit(Box::new(task)),
@@ -3208,10 +3236,47 @@ fn replacement_drain_ready(state: &ServerState) -> bool {
 
 fn request_exit(state: &ServerState, next: super::handoff::Intent) {
     let mut intent = state.exit_intent.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst) {
+        return;
+    }
     intent.request(next);
     if *intent == super::handoff::Intent::Stop {
         ios_multiplex::RemoteBridge::detach_for_stop(state);
     }
+}
+
+fn request_stop(state: &Arc<ServerState>, force: bool, source: &str) -> bool {
+    let mut intent = state.exit_intent.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst)
+        || state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.committed.load(Ordering::SeqCst))
+    {
+        return false;
+    }
+    intent.request(super::handoff::Intent::Stop);
+    ios_multiplex::RemoteBridge::detach_for_stop(state);
+    state.draining.store(true, Ordering::SeqCst);
+    if force {
+        state.force_stop.store(true, Ordering::SeqCst);
+        state.closing.store(true, Ordering::SeqCst);
+        log(&format!("{source} requested (force)"));
+    } else if state.registry.active_count() > 0 {
+        log(&format!("{source} received with active requests; draining"));
+        begin_drain(state);
+        return false;
+    } else {
+        log(&format!("{source} requested; shutting down"));
+    }
+    true
+}
+
+pub(super) fn cancel_drain(state: &Arc<ServerState>) {
+    state.drain_generation.fetch_add(1, Ordering::SeqCst);
+    state.drain_watch_started.store(false, Ordering::SeqCst);
+    state.draining.store(false, Ordering::SeqCst);
+    broadcast_tray_state(state);
 }
 
 fn begin_drain(state: &Arc<ServerState>) {
@@ -3219,6 +3284,7 @@ fn begin_drain(state: &Arc<ServerState>) {
     if state.drain_watch_started.swap(true, Ordering::SeqCst) {
         return;
     }
+    let my_gen = state.drain_generation.fetch_add(1, Ordering::SeqCst) + 1;
     // 方案6：进入排空即回收热实例（它是旧二进制；新 daemon 起来后再补热）。`draining` 已置位，
     // 故后续不会再补热；排空期到来的请求走冷路径（现有 drain 语义）。
     recycle_warm(state);
@@ -3226,6 +3292,11 @@ fn begin_drain(state: &Arc<ServerState>) {
     let state = state.clone();
     tokio::spawn(async move {
         loop {
+            if !state.draining.load(Ordering::SeqCst)
+                || state.drain_generation.load(Ordering::SeqCst) != my_gen
+            {
+                return;
+            }
             if replacement_drain_ready(&state)
                 || (*state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
                     && state.registry.active_count() == 0)
@@ -3723,6 +3794,10 @@ async fn run_internal_collab_confirm(
     agent_session_title: Option<String>,
     ttl: Duration,
 ) -> Result<Option<crate::models::ConfirmResult>, String> {
+    let admission = match &state.recovery {
+        Some(runtime) => Some(runtime.admit().await),
+        None => None,
+    };
     if state.draining.load(Ordering::SeqCst) {
         return Ok(None);
     }
@@ -3746,6 +3821,7 @@ async fn run_internal_collab_confirm(
         agent_console_session_id,
         ttl,
     )?;
+    drop(admission);
     let request_id = entry.request_id.clone();
     let mut guard = CollabConfirmGuard {
         state: state.clone(),
@@ -7037,6 +7113,11 @@ fn stop_cmd(force: bool) -> i32 {
     // Which process launchd runs for this instance, read before the stop: see `release_stopped_instance_job`.
     let stopping = super::spawn::instance_job_pid();
     block_on(async {
+        let before = if force {
+            None
+        } else {
+            client::request_status().await
+        };
         if !client::request_stop(force).await {
             // `false` is also what a daemon that accepts the connection and never answers gives,
             // and that one is running: only a status probe that finds nothing listening says
@@ -7062,7 +7143,13 @@ fn stop_cmd(force: bool) -> i32 {
             return 0;
         }
         println!("askhuman daemon: stopping");
-        wait_stopped(force).await;
+        if matches!(
+            wait_stopped(force, before).await,
+            StopWaitOutcome::SupersededByRestart
+        ) {
+            eprintln!("askhuman daemon: stop was superseded by a restart; daemon is still running");
+            return 1;
+        }
         super::spawn::release_stopped_instance_job(stopping);
         println!("askhuman daemon: stopped");
         0
@@ -7070,12 +7157,49 @@ fn stop_cmd(force: bool) -> i32 {
 }
 
 fn restart_cmd(force: bool) -> i32 {
+    if !force {
+        use client::DaemonRestartOutcome::*;
+        return match block_on(client::restart_daemon_graceful()) {
+            Restarted => {
+                println!("askhuman daemon: restarted");
+                0
+            }
+            Deferred {
+                reason,
+                active_requests,
+            } => {
+                eprintln!("askhuman daemon: update deferred ({reason}; {active_requests} active request(s)); the daemon remains active for new requests and will switch automatically once they finish (use --force to restart now, interrupting them)");
+                75
+            }
+            Blocked {
+                reason,
+                active_requests,
+                draining,
+            } => {
+                let force_hint = if reason.contains("--force") {
+                    ""
+                } else if active_requests > 0 {
+                    " (use --force to restart now, interrupting them)"
+                } else {
+                    " (use --force to force a restart)"
+                };
+                if draining {
+                    eprintln!("askhuman daemon: cannot restart ({reason}){force_hint}");
+                } else if active_requests > 0 {
+                    eprintln!("askhuman daemon: cannot restart without interrupting {active_requests} active request(s) ({reason}); the daemon remains active for new requests{force_hint}");
+                } else {
+                    eprintln!("askhuman daemon: restart failed ({reason}){force_hint}");
+                }
+                1
+            }
+        };
+    }
     // An explicit restart starts over: forget which binaries swapped the daemon so far, otherwise
     // the new daemon would re-enter the hold it was restarted to leave.
     restart_guard::clear();
     block_on(async {
-        if client::request_stop(force).await {
-            wait_stopped(force).await;
+        if client::request_stop(true).await {
+            wait_stopped(true, None).await;
         }
         match client::ensure_running().await {
             Ok(()) => {
@@ -7090,6 +7214,11 @@ fn restart_cmd(force: bool) -> i32 {
     })
 }
 
+enum StopWaitOutcome {
+    Stopped,
+    SupersededByRestart,
+}
+
 /// 等 Daemon 下线。force：限时即可；graceful：可能在排空（等在途请求完结），
 /// 无限等待并周期性打印进度与强制提示。
 ///
@@ -7097,27 +7226,49 @@ fn restart_cmd(force: bool) -> i32 {
 /// endpoint *or a different pid answers*. Another client routinely spawns the successor within a
 /// second of the old one exiting, and a loop keyed on connectivity alone would then spin forever
 /// (silently, as the successor is not draining).
-async fn wait_stopped(force: bool) {
+async fn wait_stopped(force: bool, before: Option<StatusInfo>) -> StopWaitOutcome {
     if force {
         client::wait_until_down(Duration::from_secs(5)).await;
-        return;
+        return StopWaitOutcome::Stopped;
     }
-    // The pid of the daemon that was asked to stop, as long as it still answers. One that has gone silent already is
-    // either gone or in its shutdown sequence, and the loop below tells those apart: taking "no answer" for "gone"
-    // here would end the wait while the daemon still holds its endpoint.
-    let initial = client::request_status().await.map(|info| info.pid);
+    // The pid and instance id captured before or immediately after Stop. A newer daemon sets
+    // `draining=true` before replying `Stopping`, so any non-draining status afterwards means a
+    // restart superseded this stop.
+    let initial = match before {
+        Some(info) => Some(info),
+        None => client::request_status().await,
+    };
+    let initial_pid = initial.as_ref().map(|info| info.pid);
+    let initial_instance_id = initial.as_ref().and_then(|info| info.instance_id.clone());
+    let mut saw_draining =
+        initial_instance_id.is_some() || initial.as_ref().is_some_and(|info| info.draining);
     let mut last_hint: Option<Instant> = None;
     loop {
         match client::request_status().await {
-            // Silent but still accepting = shutdown sequence in progress; keep waiting.
+            // Silent or socket missing: wait out shutdown cleanup and any in-flight exec handoff
+            // so we never treat a live restart's brief socket unlink as a completed stop.
             None => {
-                if transport::connect().await.is_err() {
-                    return; // 已下线。
+                let lock_free = matches!(lifecycle::acquire_lock(), Ok(Some(_)));
+                if transport::connect().await.is_err()
+                    && lock_free
+                    && !super::handoff::active_handoff()
+                {
+                    return StopWaitOutcome::Stopped;
                 }
             }
             // Another instance answers (any, if the one asked to stop had gone silent before): it took over.
-            Some(info) if initial.is_none_or(|pid| info.pid != pid) => return,
+            Some(info) if Some(info.pid) != initial_pid => return StopWaitOutcome::Stopped,
+            Some(info)
+                if (saw_draining && !info.draining)
+                    || (initial_instance_id.is_some()
+                        && info.instance_id != initial_instance_id) =>
+            {
+                return StopWaitOutcome::SupersededByRestart
+            }
             Some(info) => {
+                if info.draining {
+                    saw_draining = true;
+                }
                 if info.draining && last_hint.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
                 {
                     eprintln!(
@@ -7214,6 +7365,27 @@ mod tests {
     use crate::i18n::Lang;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn cancelled_drain_invalidates_the_only_watchdog() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        begin_drain(&state);
+        let generation = state.drain_generation.load(Ordering::SeqCst);
+        begin_drain(&state);
+        assert_eq!(state.drain_generation.load(Ordering::SeqCst), generation);
+        cancel_drain(&state);
+        assert!(!state.draining.load(Ordering::SeqCst));
+        assert!(!state.drain_watch_started.load(Ordering::SeqCst));
+        assert_ne!(state.drain_generation.load(Ordering::SeqCst), generation);
+        tokio::task::yield_now().await;
+        tokio::select! {
+            biased;
+            _ = state.shutdown.notified() => panic!("cancelled drain requested shutdown"),
+            _ = std::future::ready(()) => {}
+        }
+    }
 
     #[test]
     fn daemon_help_precedes_argument_validation_and_execution() {

@@ -154,8 +154,7 @@ async fn desktop_op(
             None => None,
         };
         let intent = state.exit_intent.lock().unwrap();
-        if *intent != crate::daemon::handoff::Intent::Exit || state.draining.load(Ordering::SeqCst)
-        {
+        if !accepts_writes(state, *intent) {
             return Err("daemon is draining".into());
         }
         state.remote.inner.lock().unwrap().active_control_writes += 1;

@@ -473,12 +473,15 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         ),
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
+        instance_id: String::new(),
         exe_path: String::new(),
         restart_hold: Default::default(),
         started_at: 0,
         active: AtomicUsize::new(1),
         last_active: Mutex::new(Instant::now()),
         shutdown: Default::default(),
+        drain_generation: Default::default(),
+        idle_exit: AtomicBool::new(false),
         drain_watch_started: AtomicBool::new(false),
         force_stop: AtomicBool::new(false),
         draining: AtomicBool::new(true),
@@ -1519,6 +1522,7 @@ async fn a_host_kept_across_a_live_update_is_not_kept_warm_once_it_is_idle() {
     // Whatever replaces the host must not become a real process in a test.
     state.closing.store(true, Ordering::SeqCst);
     *state.popup_inbox.lock().unwrap() = Host::restore(SavedHost {
+        fingerprint: None,
         lease: Lease {
             generation: 7,
             token: "saved".into(),
@@ -1671,6 +1675,7 @@ mod adopted_hosts {
     /// Publishes the saved host the way the end of a restore does, and returns its generation.
     fn adopt(state: &Arc<ServerState>, pid: u32, birth: Option<&str>) -> u64 {
         let saved = SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 7,
                 token: "saved".into(),
@@ -1825,6 +1830,7 @@ mod adopted_hosts {
     #[test]
     fn only_a_start_time_that_matches_the_one_on_record_identifies_a_host() {
         let saved = |birth: Option<&str>| SavedHost {
+            fingerprint: None,
             lease: Lease {
                 generation: 1,
                 token: "t".into(),
@@ -2031,6 +2037,7 @@ async fn adopted_v6_host_finishes_local_forms_without_acquiring_remote_forms() {
     let state = state();
     let (ask, _) = request(&state);
     let saved = crate::daemon::popup_inbox::SavedHost {
+        fingerprint: None,
         lease: Lease {
             generation: 7,
             token: "adopted".into(),
@@ -2115,6 +2122,7 @@ async fn adopted_reloadable_host_receives_outdated_and_hands_off_on_reload() {
     let state = state();
     let (ask, _) = request(&state);
     *state.popup_inbox.lock().unwrap() = Host::restore(SavedHost {
+        fingerprint: None,
         lease: Lease {
             generation: 7,
             token: "adopted-v7".into(),

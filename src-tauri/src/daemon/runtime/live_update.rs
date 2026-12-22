@@ -1,6 +1,7 @@
 //! Recoverable callers wait on durable requests instead of owning their lifetime through a socket.
 
 use super::*;
+use crate::daemon::handoff::Intent;
 use crate::daemon::recovery::{
     Call, ClientOperation, Event, Outcome, OwnedCall, OwnedEffect, Request, RequestContext, Saved,
     Store, Task, VERSION,
@@ -90,9 +91,9 @@ pub(super) struct Runtime {
     admission: Arc<tokio::sync::RwLock<()>>,
     restoring: AtomicBool,
     initialized: AtomicBool,
-    update_running: AtomicBool,
+    update_worker: Mutex<UpdateWorker>,
     pub committed: AtomicBool,
-    transition: tokio::sync::Mutex<()>,
+    pub(super) transition: tokio::sync::Mutex<()>,
     pub suspending: AtomicBool,
     last_prune_ms: std::sync::atomic::AtomicI64,
 }
@@ -171,8 +172,7 @@ impl Runtime {
     }
 
     pub async fn abort_update(&self, state: &Arc<ServerState>) {
-        let _transition = self.transition.lock().await;
-        if self.suspending.load(Ordering::SeqCst) {
+        if !self.committed.load(Ordering::SeqCst) && self.suspending.load(Ordering::SeqCst) {
             self.resume_surfaces(state).await;
         }
     }
@@ -215,7 +215,7 @@ impl Runtime {
             admission: Arc::new(tokio::sync::RwLock::new(())),
             restoring: AtomicBool::new(true),
             initialized: AtomicBool::new(false),
-            update_running: AtomicBool::new(false),
+            update_worker: Mutex::new(UpdateWorker::Idle),
             committed: AtomicBool::new(false),
             transition: tokio::sync::Mutex::new(()),
             suspending: AtomicBool::new(false),
@@ -237,7 +237,7 @@ impl Runtime {
 
     #[cfg(target_os = "macos")]
     pub(super) async fn prepare_gui_handoff(&self, state: &ServerState) -> bool {
-        use crate::daemon::handoff::Intent;
+        let _transition = self.transition.lock().await;
 
         // A recoverable submit owns this mutex until its worker starts. Close both admission
         // paths in the same order, so a request cannot be persisted while the daemon exits.
@@ -350,7 +350,10 @@ impl Runtime {
         state: &Arc<ServerState>,
     ) -> Result<watch::Receiver<Option<Event>>> {
         let _submitting = self.submissions.lock().await;
-        if self.is_restoring() || self.suspending.load(Ordering::SeqCst) {
+        if self.is_restoring()
+            || self.suspending.load(Ordering::SeqCst)
+            || state.draining.load(Ordering::SeqCst)
+        {
             anyhow::bail!("daemon update is in progress");
         }
         let hash = format!("{:x}", sha2::Sha256::digest(serde_json::to_vec(&task)?));
@@ -829,6 +832,23 @@ pub(super) async fn handle(
         return;
     };
     let (call, subscribed) = match operation {
+        ClientOperation::DaemonRestart { yield_if_idle } => {
+            let (reply, notify_shutdown) =
+                runtime.request_daemon_restart(state, yield_if_idle).await;
+            let _ = send(
+                &mut writer,
+                Event::DaemonRestartResult {
+                    status: reply.status.into(),
+                    reason: reply.reason,
+                    active_requests: reply.active_requests,
+                },
+            )
+            .await;
+            if notify_shutdown {
+                state.shutdown.notify_one();
+            }
+            return;
+        }
         ClientOperation::Popup {
             token,
             pid,
@@ -940,46 +960,300 @@ pub(super) async fn handle(
     }
 }
 
-/// An unsupported legacy waiter postpones replacement while this daemon keeps accepting work.
+struct Target {
+    path: std::path::PathBuf,
+    fingerprint: lifecycle::Fingerprint,
+    compatible: bool,
+}
+
+async fn probe_target_capabilities() -> Result<Target> {
+    let target = crate::executable::launch_path()?;
+    let fingerprint = lifecycle::fingerprint_at(&target);
+    // The commit step proves the target did not change since this measurement; a target that
+    // cannot even be measured now has nothing to compare against.
+    if fingerprint.is_unknown() {
+        anyhow::bail!("cannot read the installed binary");
+    }
+    let mut command = tokio::process::Command::new(&target);
+    crate::development::clear_client_context(command.as_std_mut());
+    command.arg("--recovery-capabilities");
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+    anyhow::ensure!(
+        output.status.success(),
+        "installed binary failed its capability probe"
+    );
+    let capabilities: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    anyhow::ensure!(
+        capabilities["desktopProtocol"].is_u64(),
+        "invalid recovery capabilities"
+    );
+    let current = crate::daemon::recovery::capabilities();
+    let incompatible = capabilities["desktopProtocol"] != ipc::PROTOCOL_VERSION
+        || capabilities["multiplexCheckpoint"] != 1
+        || capabilities["recovery"] != VERSION
+        || capabilities["maxSchema"].as_u64().unwrap_or(0)
+            < current["maxSchema"].as_u64().unwrap_or(0)
+        || capabilities["minSchema"].as_u64().unwrap_or(u64::MAX)
+            > current["maxSchema"].as_u64().unwrap_or(0);
+    Ok(Target {
+        path: target,
+        fingerprint,
+        compatible: !incompatible,
+    })
+}
+
+struct DaemonRestartReply {
+    status: &'static str,
+    reason: Option<String>,
+    active_requests: usize,
+}
+
+enum Preparation {
+    Committed,
+    Blocked(String),
+}
+
+enum UpdateWorker {
+    Idle,
+    Running,
+    Incompatible(lifecycle::Fingerprint),
+}
+
+/// Clears an uncommitted `ReplaceOwnBinary` intent only when no drain is active, so an existing
+/// drain is never orphaned and activity-mode idle exit stays unblocked.
+fn clear_idle_replacement_intent(state: &ServerState) {
+    let mut intent = state.exit_intent.lock().unwrap();
+    if *intent == Intent::ReplaceOwnBinary && !state.draining.load(Ordering::SeqCst) {
+        intent.clear_to_exit();
+    }
+}
+
+/// A temporary blocker postpones replacement while the daemon keeps accepting work.
 pub(super) fn begin(state: &Arc<ServerState>) {
     let Some(runtime) = state.recovery.clone() else {
-        begin_drain(state);
         return;
     };
-    if runtime.update_running.swap(true, Ordering::SeqCst) {
-        return;
+    let mut worker = runtime.update_worker.lock().unwrap();
+    match *worker {
+        UpdateWorker::Running => return,
+        UpdateWorker::Incompatible(fp) if fp == lifecycle::launch_fingerprint() => {
+            drop(worker);
+            clear_idle_replacement_intent(state);
+            return;
+        }
+        _ => *worker = UpdateWorker::Running,
     }
+    drop(worker);
     let state = state.clone();
     tokio::spawn(async move {
         loop {
-            if state.closing.load(Ordering::SeqCst)
-                || *state.exit_intent.lock().unwrap()
-                    != super::super::handoff::Intent::ReplaceOwnBinary
+            // Retire under the same lock an explicit restart holds when it promises a retry.
+            let transition = runtime.transition.lock().await;
+            if runtime.restarting(&state)
+                || *state.exit_intent.lock().unwrap() != Intent::ReplaceOwnBinary
+                || !crate::development::routing::replacement_compatible()
             {
-                break;
+                *runtime.update_worker.lock().unwrap() = UpdateWorker::Idle;
+                return;
             }
-            match runtime.prepare(&state).await {
-                Ok(true) => {
+            let fp = lifecycle::launch_fingerprint();
+
+            let target = match probe_target_capabilities().await {
+                Ok(target) if target.compatible => target,
+                Ok(_) => {
+                    log("cannot live update daemon: installed binary has incompatible recovery capabilities");
+                    {
+                        let mut worker = runtime.update_worker.lock().unwrap();
+                        if lifecycle::launch_fingerprint() != fp {
+                            continue;
+                        }
+                        *worker = UpdateWorker::Incompatible(fp);
+                    }
+                    clear_idle_replacement_intent(&state);
+                    return;
+                }
+                Err(error) => {
+                    // Keep retrying transient probe failures (such as a temporary busy/exec timeout)
+                    // rather than caching them as permanent incompatibility for this fingerprint.
+                    log(&format!("waiting to complete the daemon update: {error}"));
+                    drop(transition);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+            match runtime.prepare(&state, target).await {
+                Ok(Preparation::Committed) => {
+                    *runtime.update_worker.lock().unwrap() = UpdateWorker::Idle;
                     state.shutdown.notify_one();
                     return;
                 }
-                Ok(false) if state.drain_watch_started.load(Ordering::SeqCst) => break,
-                Ok(false) => {}
+                Ok(Preparation::Blocked(_)) => {}
                 Err(error) => log(&format!("waiting to complete the daemon update: {error}")),
             }
+            drop(transition);
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        runtime.update_running.store(false, Ordering::SeqCst);
     });
 }
 
 impl Runtime {
-    fn supported_requests(&self, state: &ServerState) -> Result<bool> {
-        if self.is_restoring()
-            || self.store.has_legacy_waiters()?
-            || self.store.pending_daemon_results()?
+    fn restarting(&self, state: &ServerState) -> bool {
+        state.closing.load(Ordering::SeqCst)
+            || self.committed.load(Ordering::SeqCst)
+            || self.suspending.load(Ordering::SeqCst)
+    }
+
+    async fn request_daemon_restart(
+        &self,
+        state: &Arc<ServerState>,
+        yield_if_idle: bool,
+    ) -> (DaemonRestartReply, bool) {
+        let _transition = self.transition.lock().await;
+        let reply = |status, reason, notify| {
+            (
+                DaemonRestartReply {
+                    status,
+                    reason,
+                    active_requests: state.registry.active_count(),
+                },
+                notify,
+            )
+        };
+        let blocked = |reason| reply("blocked", Some(reason), false);
         {
-            return Ok(false);
+            let mut intent = state.exit_intent.lock().unwrap();
+            if self.restarting(state) {
+                return reply("restarting", None, false);
+            }
+            // Clear any pre-existing drain (from Stop or YieldToClient) before evaluating restart.
+            // Any Stop arriving after this lock is released still owns the exit.
+            if state.draining.load(Ordering::SeqCst) {
+                cancel_drain(state);
+                intent.clear_to_exit();
+            }
+        }
+        let target = if yield_if_idle {
+            None
+        } else {
+            if !crate::development::routing::replacement_compatible() {
+                return blocked("installed binary is incompatible with the current fixture".into());
+            }
+            match probe_target_capabilities().await {
+                Ok(target) => Some(target),
+                Err(error) => return blocked(error.to_string()),
+            }
+        };
+        if target.as_ref().is_some_and(|t| !t.compatible)
+            && (!replacement_drain_ready(state) || state.registry.held_count() != 0)
+        {
+            return blocked("installed binary has incompatible recovery capabilities".into());
+        }
+        if target.as_ref().is_none_or(|t| !t.compatible) {
+            let _submitting = self.submissions.lock().await;
+            let Ok(_admission) =
+                tokio::time::timeout(Duration::from_secs(15), self.close_admission()).await
+            else {
+                return blocked("timed out waiting for active request admission".into());
+            };
+            let mut intent = state.exit_intent.lock().unwrap();
+            if *intent == Intent::Stop {
+                return blocked("restart interrupted by explicit stop".into());
+            }
+            if !replacement_drain_ready(state)
+                || state.registry.held_count() != 0
+                || self.is_restoring()
+            {
+                return blocked(
+                    if yield_if_idle {
+                        "cannot switch to a different AskHuman binary while requests are active"
+                    } else {
+                        "installed binary has incompatible recovery capabilities"
+                    }
+                    .into(),
+                );
+            }
+            if let Some(target) = target {
+                if !lifecycle::fingerprint_at(&target.path).same_as(&target.fingerprint) {
+                    return blocked("update target changed during handoff".into());
+                }
+                intent.override_for_restart();
+            } else {
+                *intent = Intent::YieldToClient;
+            }
+            if state.draining.load(Ordering::SeqCst) {
+                cancel_drain(state);
+            }
+            state.draining.store(true, Ordering::SeqCst);
+            return reply("restarting", None, true);
+        }
+        {
+            let mut worker = self.update_worker.lock().unwrap();
+            if matches!(*worker, UpdateWorker::Incompatible(_)) {
+                *worker = UpdateWorker::Idle;
+            }
+        }
+        let result = match self.blocking_reason(state) {
+            Ok(None) => {
+                {
+                    let mut intent = state.exit_intent.lock().unwrap();
+                    if *intent == Intent::Stop {
+                        return blocked("restart interrupted by explicit stop".into());
+                    }
+                    intent.override_for_restart();
+                }
+                self.prepare(state, target.unwrap()).await
+            }
+            Ok(Some(reason)) => Ok(Preparation::Blocked(reason)),
+            Err(error) => Err(error),
+        };
+        let mut intent = state.exit_intent.lock().unwrap();
+        if *intent == Intent::Stop {
+            return blocked("restart interrupted by explicit stop".into());
+        }
+        let reason = match result {
+            Ok(Preparation::Committed) => return reply("restarting", None, true),
+            Ok(Preparation::Blocked(reason))
+                if lifecycle::launch_fingerprint().differs_from(&state.startup_fp) =>
+            {
+                if state.draining.load(Ordering::SeqCst) {
+                    cancel_drain(state);
+                }
+                intent.override_for_restart();
+                drop(intent);
+                begin(state);
+                return reply("deferred", Some(reason), false);
+            }
+            Err(error) if lifecycle::launch_fingerprint().differs_from(&state.startup_fp) => {
+                if state.draining.load(Ordering::SeqCst) {
+                    cancel_drain(state);
+                }
+                intent.override_for_restart();
+                drop(intent);
+                begin(state);
+                return reply("deferred", Some(error.to_string()), false);
+            }
+            Ok(Preparation::Blocked(reason)) => reason,
+            Err(error) => error.to_string(),
+        };
+        if state.draining.load(Ordering::SeqCst) {
+            cancel_drain(state);
+        }
+        intent.clear_to_exit();
+        blocked(reason)
+    }
+
+    fn blocking_reason(&self, state: &ServerState) -> Result<Option<String>> {
+        if self.is_restoring() {
+            return Ok(Some("daemon is still restoring requests".into()));
+        }
+        if self.store.has_legacy_waiters()? {
+            return Ok(Some(
+                "legacy caller(s) without recovery support are waiting".into(),
+            ));
+        }
+        if self.store.pending_daemon_results()? {
+            return Ok(Some("pending daemon-side request writes".into()));
         }
         if state
             .registry
@@ -987,7 +1261,9 @@ impl Runtime {
             .iter()
             .any(|entry| entry.request().recovery.is_none())
         {
-            return Ok(false);
+            return Ok(Some(
+                "legacy caller(s) without recovery support are waiting".into(),
+            ));
         }
         if state
             .registry
@@ -995,10 +1271,12 @@ impl Runtime {
             .iter()
             .any(|entry| entry.pairing.is_none() && entry.coordinator.recovery().is_none())
         {
-            return Ok(false);
+            return Ok(Some(
+                "a confirmation without recovery support is waiting".into(),
+            ));
         }
         if !state.popup_inbox.lock().unwrap().can_suspend() {
-            return Ok(false);
+            return Ok(Some("popup host cannot suspend right now".into()));
         }
         for entry in state
             .registry
@@ -1027,52 +1305,39 @@ impl Runtime {
                     .is_none()
                 && !inbox::retained_popup(&entry)
             {
-                return Ok(false);
+                return Ok(Some("an independent popup cannot suspend right now".into()));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
-    async fn prepare(&self, state: &Arc<ServerState>) -> Result<bool> {
-        if !crate::development::routing::replacement_compatible() {
-            return Ok(false);
+    async fn prepare(&self, state: &Arc<ServerState>, target: Target) -> Result<Preparation> {
+        let mut event = serde_json::to_value(Event::Updating)?;
+        let _submitting = self.submissions.lock().await;
+        let Ok(admission) =
+            tokio::time::timeout(Duration::from_secs(15), self.close_admission()).await
+        else {
+            return Ok(Preparation::Blocked(
+                "timed out waiting for active request admission".into(),
+            ));
+        };
+        if let Some(reason) = self.blocking_reason(state)? {
+            return Ok(Preparation::Blocked(reason));
         }
-        let _transition = self.transition.lock().await;
-        let target = crate::executable::launch_path()?;
-        let fingerprint = lifecycle::fingerprint_at(&target);
-        // The commit step proves the target did not change since this measurement; a target that
-        // cannot even be measured now has nothing to compare against.
-        if fingerprint.is_unknown() {
-            return Ok(false);
-        }
-        let mut command = tokio::process::Command::new(&target);
-        crate::development::clear_client_context(command.as_std_mut());
-        command.arg("--recovery-capabilities");
-        command.kill_on_drop(true);
-        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
-        let capabilities: serde_json::Value =
-            serde_json::from_slice(&output.stdout).unwrap_or_default();
-        let current = crate::daemon::recovery::capabilities();
-        if !output.status.success()
-            || capabilities["desktopProtocol"] != ipc::PROTOCOL_VERSION
-            || capabilities["multiplexCheckpoint"] != 1
-            || capabilities["recovery"] != VERSION
-            || capabilities["maxSchema"].as_u64().unwrap_or(0)
-                < current["maxSchema"].as_u64().unwrap_or(0)
-            || capabilities["minSchema"].as_u64().unwrap_or(u64::MAX)
-                > current["maxSchema"].as_u64().unwrap_or(0)
         {
-            begin_drain(state);
-            return Ok(false);
+            let intent = state.exit_intent.lock().unwrap();
+            anyhow::ensure!(
+                *intent == Intent::ReplaceOwnBinary,
+                "update interrupted by explicit stop"
+            );
+            let host = state.popup_inbox.lock().unwrap();
+            if !host.can_suspend() {
+                return Ok(Preparation::Blocked(
+                    "popup host cannot suspend right now".into(),
+                ));
+            }
+            self.suspending.store(true, Ordering::SeqCst);
         }
-        let admission =
-            tokio::time::timeout(Duration::from_secs(15), self.close_admission()).await?;
-        if !self.supported_requests(state)?
-            || *state.exit_intent.lock().unwrap() != super::super::handoff::Intent::ReplaceOwnBinary
-        {
-            return Ok(false);
-        }
-        self.suspending.store(true, Ordering::SeqCst);
         crate::daemon::recovery::set_handoff(true);
         state.draining.store(true, Ordering::SeqCst);
         let contexts: Vec<_> = self
@@ -1087,7 +1352,6 @@ impl Runtime {
             context.suspend();
         }
         let announcement = state.popup_announcement.begin();
-        let mut event = serde_json::to_value(Event::Updating)?;
         event["handoffId"] = announcement.clone().into();
         let updating = ServerMsg::Recovery {
             version: VERSION,
@@ -1173,17 +1437,18 @@ impl Runtime {
             self.store
                 .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(state))?;
             anyhow::ensure!(
-                lifecycle::fingerprint_at(&target).same_as(&fingerprint),
+                lifecycle::fingerprint_at(&target.path).same_as(&target.fingerprint),
                 "update target changed during handoff"
             );
+            let intent = state.exit_intent.lock().unwrap();
             anyhow::ensure!(
-                *state.exit_intent.lock().unwrap()
-                    == super::super::handoff::Intent::ReplaceOwnBinary,
+                *intent == Intent::ReplaceOwnBinary,
                 "update interrupted by explicit stop"
             );
             #[cfg(windows)]
             super::super::handoff::prepare()?;
             self.committed.store(true, Ordering::SeqCst);
+            drop(intent);
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -1194,7 +1459,7 @@ impl Runtime {
         }
         // Requests accepted at the final boundary remain on disk for the successor.
         drop(admission);
-        Ok(true)
+        Ok(Preparation::Committed)
     }
 
     pub async fn repair_surfaces(&self, state: &Arc<ServerState>) {
@@ -1299,8 +1564,14 @@ impl Runtime {
         }
         self.suspending.store(false, Ordering::SeqCst);
         crate::daemon::recovery::set_handoff(false);
-        if *state.exit_intent.lock().unwrap() != super::super::handoff::Intent::Stop {
-            state.draining.store(false, Ordering::SeqCst);
+        {
+            let intent = state.exit_intent.lock().unwrap();
+            if *intent != Intent::Stop {
+                state.draining.store(false, Ordering::SeqCst);
+            }
+        }
+        if state.closing.load(Ordering::SeqCst) {
+            return;
         }
         state.dd_router.invalidate();
         state.fs_router.invalidate();
@@ -1329,6 +1600,75 @@ impl Runtime {
         );
         broadcast_tray_state(state);
     }
+}
+
+#[tokio::test]
+async fn blocked_restart_clears_yield_to_client_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = test_state(dir.path());
+    let runtime = Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    *state.exit_intent.lock().unwrap() = Intent::YieldToClient;
+    begin_drain(&state);
+    assert!(state.draining.load(Ordering::SeqCst));
+    let (reply, shutdown) = runtime.request_daemon_restart(&state, true).await;
+    assert_eq!(reply.status, "blocked");
+    assert!(!shutdown);
+    assert!(!state.draining.load(Ordering::SeqCst));
+    assert_eq!(*state.exit_intent.lock().unwrap(), Intent::Exit);
+}
+
+#[tokio::test]
+async fn idle_yield_survives_a_disconnected_restart_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = test_state(dir.path());
+    let runtime = Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    *state.exit_intent.lock().unwrap() = Intent::Stop;
+    begin_drain(&state);
+    let (reply, shutdown) = runtime.request_daemon_restart(&state, true).await;
+    assert_eq!(reply.status, "blocked");
+    assert!(!shutdown);
+    assert!(!state.draining.load(Ordering::SeqCst));
+    assert_eq!(*state.exit_intent.lock().unwrap(), Intent::Exit);
+
+    runtime.restoring.store(false, Ordering::SeqCst);
+    let (caller, writer) = tokio::io::duplex(256);
+    drop(caller);
+    handle(
+        VERSION,
+        serde_json::to_value(ClientOperation::DaemonRestart {
+            yield_if_idle: true,
+        })
+        .unwrap(),
+        Box::new(tokio::io::empty()),
+        Box::new(writer),
+        &state,
+    )
+    .await;
+    assert_eq!(*state.exit_intent.lock().unwrap(), Intent::YieldToClient);
+    assert!(state.draining.load(Ordering::SeqCst));
+    tokio::select! {
+        biased;
+        _ = state.shutdown.notified() => {}
+        _ = std::future::ready(()) => panic!("lost shutdown on write failure"),
+    }
+}
+
+#[tokio::test]
+async fn late_stop_cannot_abort_a_committed_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = test_state(dir.path());
+    let runtime = Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    *state.exit_intent.lock().unwrap() = Intent::ReplaceOwnBinary;
+    runtime.suspending.store(true, Ordering::SeqCst);
+    runtime.committed.store(true, Ordering::SeqCst);
+    assert!(!request_stop(&state, true, "stop"));
+    runtime.abort_update(&state).await;
+    assert_eq!(*state.exit_intent.lock().unwrap(), Intent::ReplaceOwnBinary);
+    assert!(runtime.committed.load(Ordering::SeqCst));
+    assert!(runtime.suspending.load(Ordering::SeqCst));
 }
 
 #[cfg(test)]

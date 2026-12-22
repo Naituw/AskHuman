@@ -16,6 +16,34 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap as Map, VecDeque};
 use tokio::sync::broadcast;
 
+fn accepts_writes(state: &ServerState, intent: crate::daemon::handoff::Intent) -> bool {
+    use crate::daemon::handoff::Intent;
+    matches!(intent, Intent::Exit | Intent::ReplaceOwnBinary)
+        && !state.draining.load(Ordering::SeqCst)
+        && !state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.suspending.load(Ordering::SeqCst))
+}
+
+#[test]
+fn pending_replacement_accepts_writes_until_suspension_or_drain() {
+    use crate::daemon::handoff::Intent;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = test_state(dir.path());
+    let runtime =
+        live_update::Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry)
+            .unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    assert!(!accepts_writes(&state, Intent::ReplaceOwnBinary));
+    state.draining.store(false, Ordering::SeqCst);
+    assert!(accepts_writes(&state, Intent::ReplaceOwnBinary));
+    assert!(!accepts_writes(&state, Intent::Stop));
+    assert!(!accepts_writes(&state, Intent::YieldToClient));
+    runtime.suspending.store(true, Ordering::SeqCst);
+    assert!(!accepts_writes(&state, Intent::ReplaceOwnBinary));
+}
+
 const MAX_WITHDRAWN_SUBMISSIONS: usize = 256;
 /// How many accepted answers wait for their request to be reported ended. One only stays when that report
 /// never comes, which a request that was won here and then unpaired is.
@@ -383,10 +411,7 @@ impl RemoteBridge {
     ) -> bool {
         let intent = state.exit_intent.lock().unwrap();
         let existing = state.registry.remote_by_origin(host, &summary.id);
-        if existing.is_none()
-            && (*intent != crate::daemon::handoff::Intent::Exit
-                || state.draining.load(Ordering::SeqCst))
-        {
+        if existing.is_none() && !accepts_writes(state, *intent) {
             return false;
         }
         let restored = state

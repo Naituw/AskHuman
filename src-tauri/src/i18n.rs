@@ -1816,6 +1816,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "tray.startDaemon" => pick(lang, "Start Background Service", "启动后台服务"),
         "tray.restartDaemon" => pick(lang, "Restart Background Service", "重启后台服务"),
+        "tray.restartDaemonDeferred" => pick(
+            lang,
+            "Background service update is deferred while legacy requests finish ({e}). New questions remain available.",
+            "后台服务将在旧版请求完成后自动切换更新（{e}），期间新提问不受影响。",
+        ),
+        "tray.restartDaemonFailed" => pick(
+            lang,
+            "Could not restart the background service: {e}",
+            "无法重启后台服务：{e}",
+        ),
         "tray.stopDaemon" => pick(lang, "Stop Background Service", "停止后台服务"),
         // 有「工作中」agent 时隐藏「停止」项（停了也会被 hook/下次 ask 立即拉起），代以本行灰色说明。
         "tray.stopDaemonBlocked" => pick(

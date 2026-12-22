@@ -12,6 +12,7 @@ use crate::ipc::{
     self, transport, ClientHello, ClientMsg, DetectRequest, HelloStatus, ServerMsg, StatusInfo,
 };
 use std::io::{Error, ErrorKind};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::BufReader;
 use transport::{OwnedReadHalf, OwnedWriteHalf};
@@ -1029,6 +1030,296 @@ pub async fn register_launch(record: &crate::integrations::agent_launch::LaunchR
 pub async fn cancel_launch(id: String) {
     if let Ok((_reader, mut writer)) = connect_split().await {
         let _ = ipc::write_msg(&mut writer, &ClientMsg::CancelLaunch { id }).await;
+    }
+}
+
+/// Outcome of a graceful (non-`--force`) daemon restart requested by CLI or Tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonRestartOutcome {
+    /// The daemon restarted into a verified new instance (or started when absent).
+    Restarted,
+    /// The installed binary changed, but a temporary condition postponed immediate handoff; the
+    /// daemon remains open for new requests and will switch automatically once finished.
+    Deferred {
+        reason: String,
+        active_requests: usize,
+    },
+    /// Restart could not proceed without interrupting active work or failed to complete.
+    Blocked {
+        reason: String,
+        active_requests: usize,
+        draining: bool,
+    },
+}
+
+/// Gracefully restart the daemon via lossless live handoff without entering indefinite draining.
+pub async fn restart_daemon_graceful() -> DaemonRestartOutcome {
+    crate::daemon::restart_guard::clear();
+    let before_meta = lifecycle::read_meta();
+    match request_status_result().await {
+        Ok(Some(before)) => restart_running(&before)
+            .await
+            .unwrap_or_else(|e| blocked(e, before.active_requests, before.draining)),
+        Ok(None) => match ensure_running().await {
+            Ok(()) => DaemonRestartOutcome::Restarted,
+            Err(e) => blocked(e, 0, false),
+        },
+        Err(e) if e.kind() == ErrorKind::TimedOut => match ensure_running().await {
+            Ok(()) => match request_status_result().await {
+                // If the original daemon merely had a slow Status probe and survived ensure_running,
+                // run the live restart now instead of claiming a restart that never happened.
+                Ok(Some(now))
+                    if before_meta.as_ref().is_some_and(|meta| {
+                        meta.pid == now.pid
+                            && now
+                                .fingerprint
+                                .is_some_and(|fp| fp.same_as(&meta.fingerprint))
+                    }) =>
+                {
+                    restart_running(&now)
+                        .await
+                        .unwrap_or_else(|err| blocked(err, now.active_requests, now.draining))
+                }
+                Ok(Some(_)) => DaemonRestartOutcome::Restarted,
+                Ok(None) => blocked("daemon is not answering after recovery", 0, false),
+                Err(err) => blocked(err, 0, false),
+            },
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                match request_status_result().await {
+                    // The daemon was draining (not wedged): rescue it via the explicit restart RPC.
+                    Ok(Some(now)) => restart_running(&now)
+                        .await
+                        .unwrap_or_else(|e| blocked(e, now.active_requests, now.draining)),
+                    Ok(None) => blocked(err, 0, false),
+                    Err(e) => blocked(e, 0, false),
+                }
+            }
+            Err(err) => blocked(err, 0, false),
+        },
+        Err(e) => blocked(e, 0, false),
+    }
+}
+
+fn blocked(reason: impl ToString, active_requests: usize, draining: bool) -> DaemonRestartOutcome {
+    DaemonRestartOutcome::Blocked {
+        reason: reason.to_string(),
+        active_requests,
+        draining,
+    }
+}
+
+fn same_installation(caller_path: &Path, daemon_exe: &str) -> bool {
+    !daemon_exe.is_empty()
+        && crate::development::state::same_path(caller_path, Path::new(daemon_exe))
+}
+
+async fn restart_running(before: &StatusInfo) -> std::io::Result<DaemonRestartOutcome> {
+    use crate::daemon::recovery::{ClientOperation, Event, VERSION};
+    let caller = crate::executable::launch_path().or_else(|_| std::env::current_exe())?;
+    let same_install = same_installation(&caller, &before.exe_path);
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    // Hello can initiate an update before the daemon receives the explicit restart.
+    let event: Event = within(Duration::from_secs(60), "DaemonRestart", async {
+        let (mut reader, mut writer) = connect_split().await?;
+        let op = ClientOperation::DaemonRestart {
+            yield_if_idle: !same_install,
+        };
+        let msg = ClientMsg::Recover {
+            version: VERSION,
+            operation: serde_json::to_value(op)?,
+        };
+        ipc::write_msg(&mut writer, &msg).await?;
+        match ipc::read_msg::<_, ServerMsg>(&mut reader).await? {
+            Some(ServerMsg::Recovery {
+                version: VERSION,
+                event,
+            }) => Ok(serde_json::from_value(event)?),
+            Some(ServerMsg::Error { message }) => Err(Error::other(message)),
+            _ => Err(Error::other("missing or invalid daemon restart response")),
+        }
+    })
+    .await?;
+    match event {
+        Event::DaemonRestartResult {
+            status,
+            reason,
+            active_requests,
+        } => match status.as_str() {
+            "restarting" => {
+                let expected = lifecycle::launch_fingerprint();
+                if same_install {
+                    wait_for_restarted(before, expected, started_ms, Duration::from_secs(20))
+                        .await?;
+                } else {
+                    wait_for_yield(before).await?;
+                    start_and_verify(before, expected).await?;
+                }
+                Ok(DaemonRestartOutcome::Restarted)
+            }
+            "deferred" => Ok(DaemonRestartOutcome::Deferred {
+                reason: reason.unwrap_or_else(|| "legacy requests in flight".into()),
+                active_requests,
+            }),
+            "blocked" => Ok(blocked(
+                reason.unwrap_or_else(|| "active requests cannot be migrated".into()),
+                active_requests,
+                false,
+            )),
+            _ => Err(Error::other(format!(
+                "unexpected daemon restart status: {status}"
+            ))),
+        },
+        Event::Unavailable => restart_previous(before, same_install).await,
+        _ => Err(Error::other("unexpected daemon restart event")),
+    }
+}
+
+fn instance_changed(before: &StatusInfo, now: &StatusInfo) -> bool {
+    before.pid != now.pid
+        || matches!((&before.instance_id, &now.instance_id), (Some(a), Some(b)) if a != b)
+}
+
+fn is_successor(before: &StatusInfo, now: &StatusInfo, expected: lifecycle::Fingerprint) -> bool {
+    !now.draining
+        && instance_changed(before, now)
+        && (expected.is_unknown() || now.fingerprint.is_some_and(|fp| fp.same_as(&expected)))
+}
+
+async fn start_and_verify(
+    before: &StatusInfo,
+    expected: lifecycle::Fingerprint,
+) -> std::io::Result<()> {
+    ensure_running().await?;
+    if request_status_result()
+        .await?
+        .is_some_and(|now| is_successor(before, &now, expected))
+    {
+        Ok(())
+    } else {
+        Err(Error::other("could not verify the restarted daemon"))
+    }
+}
+
+async fn wait_for_yield(before: &StatusInfo) -> std::io::Result<()> {
+    within(
+        Duration::from_secs(5),
+        "waiting for previous daemon to exit",
+        async {
+            loop {
+                match request_status_result().await {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(now)) if instance_changed(before, &now) => return Ok(()),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+                    _ => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        },
+    )
+    .await
+}
+
+async fn wait_for_restarted(
+    before: &StatusInfo,
+    expected: lifecycle::Fingerprint,
+    started_ms: u64,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        // The socket disappears during exec. Starting a daemon here would race the successor.
+        let absent = match request_status_result().await {
+            Ok(Some(now)) if is_successor(before, &now, expected) => return Ok(()),
+            Ok(Some(now))
+                if now.instance_id == before.instance_id
+                    && crate::daemon::handoff::failed_since(started_ms) =>
+            {
+                return Err(Error::other(
+                    "daemon update executable failed to start; old daemon recovered",
+                ))
+            }
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+            Err(_) => false,
+        };
+        if Instant::now() >= deadline {
+            if absent && !crate::daemon::handoff::failed_since(started_ms) {
+                return start_and_verify(before, expected).await;
+            }
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "timed out waiting for a verified daemon restart",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn restart_previous(
+    before: &StatusInfo,
+    same_install: bool,
+) -> std::io::Result<DaemonRestartOutcome> {
+    let expected = lifecycle::launch_fingerprint();
+    let binary_changed = before
+        .fingerprint
+        .is_some_and(|fp| expected.differs_from(&fp));
+    let draining = "previous daemon is already draining; answer active requests or use --force";
+    if before.draining {
+        return Ok(blocked(draining, before.active_requests, true));
+    }
+    if !same_install
+        || !binary_changed
+        || before.protocol_version != ipc::PROTOCOL_VERSION
+        || before.recovery_version != crate::daemon::recovery::VERSION
+    {
+        return Ok(blocked(
+            "previous daemon does not support live restart; use --force to restart immediately",
+            before.active_requests,
+            false,
+        ));
+    }
+
+    notify_update_state_changed().await;
+    match hello_status_result(HANDSHAKE_TIMEOUT).await? {
+        Some(HelloStatus::Ok) => {}
+        Some(HelloStatus::Restarting) => {
+            wait_for_yield(before).await?;
+            start_and_verify(before, expected).await?;
+            return Ok(DaemonRestartOutcome::Restarted);
+        }
+        Some(HelloStatus::Draining) => return Ok(blocked(draining, before.active_requests, true)),
+        None => {
+            return Err(Error::other(
+                "previous daemon disappeared before update handshake",
+            ))
+        }
+    }
+    let mut latest_active = before.active_requests;
+    let mut latest_draining = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match request_status_result().await {
+            Ok(Some(now)) => {
+                latest_active = now.active_requests;
+                latest_draining = now.draining;
+                if !now.draining && now.fingerprint.is_some_and(|fp| fp.same_as(&expected)) {
+                    return Ok(DaemonRestartOutcome::Restarted);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Ok(blocked(
+                "previous daemon did not switch to the updated binary (check ASKHUMAN_DAEMON_AUTORESTART or legacy callers)",
+                latest_active,
+                latest_draining,
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -2709,6 +3000,44 @@ mod tests {
         .unwrap();
         status.fingerprint = fp;
         status
+    }
+
+    #[test]
+    fn installation_matches_only_the_same_nonempty_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("AskHuman");
+        std::fs::write(&entry, b"fixture").unwrap();
+        let daemon = entry.to_str().unwrap();
+        assert!(same_installation(&entry, daemon));
+        assert!(!same_installation(&entry, ""));
+        let other = dir.path().join("other");
+        std::fs::copy(&entry, &other).unwrap();
+        assert!(!same_installation(&other, daemon));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&entry, &link).unwrap();
+            assert!(same_installation(&link, daemon));
+        }
+    }
+
+    #[test]
+    fn restart_requires_a_ready_new_instance_with_the_expected_image() {
+        let fp = lifecycle::Fingerprint { size: 10, hash: 20 };
+        let mut before = sample_status(ipc::PROTOCOL_VERSION, Some(fp), false);
+        before.instance_id = Some("old".into());
+        let mut now = before.clone();
+        assert!(
+            !is_successor(&before, &now, fp),
+            "failed exec resumed the old image"
+        );
+        now.instance_id = Some("new".into());
+        assert!(is_successor(&before, &now, fp));
+        now.draining = true;
+        assert!(!is_successor(&before, &now, fp));
+        now.draining = false;
+        now.fingerprint = Some(lifecycle::Fingerprint { size: 10, hash: 21 });
+        assert!(!is_successor(&before, &now, fp));
     }
 
     #[test]

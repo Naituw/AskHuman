@@ -212,23 +212,19 @@ impl Listener {
         }
         #[cfg(windows)]
         {
-            let server = {
-                let mut slot = self.next.lock().await;
-                slot.take().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "named pipe listener unavailable",
-                    )
-                })?
-            };
-            if let Err(error) = server.connect().await {
-                let mut slot = self.next.lock().await;
+            // Keep the pending pipe instance inside `self.next` across `connect().await` so
+            // `tokio::select!` cancellation in `serve()` never drops the sole listening pipe.
+            let mut slot = self.next.lock().await;
+            if slot.is_none() {
+                *slot = Some(create_windows_server(&self.endpoint, false)?);
+            }
+            if let Err(error) = slot.as_ref().unwrap().connect().await {
                 *slot = Some(create_windows_server(&self.endpoint, false)?);
                 return Err(error);
             }
+            let server = slot.take().unwrap();
             // Pre-create the next instance before handing the connected pipe to a task.
-            let replacement = create_windows_server(&self.endpoint, false)?;
-            *self.next.lock().await = Some(replacement);
+            *slot = Some(create_windows_server(&self.endpoint, false)?);
             Ok((
                 Stream {
                     inner: StreamInner::Server(server),

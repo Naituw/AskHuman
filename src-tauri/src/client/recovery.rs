@@ -419,7 +419,8 @@ async fn run_call(
                                         | Event::PopupLease { .. }
                                         | Event::HostOutdated
                                         | Event::HostReload { .. }
-                                        | Event::HostReloadResult { .. },
+                                        | Event::HostReloadResult { .. }
+                                        | Event::DaemonRestartResult { .. },
                                     ) => {}
                                 }
                             }

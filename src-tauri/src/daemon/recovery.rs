@@ -185,6 +185,13 @@ pub enum ClientOperation {
         #[serde(default = "default_true")]
         ok: bool,
     },
+    /// Request a lossless live handoff/restart of the running daemon without entering indefinite
+    /// draining. When `yield_if_idle` is true (caller runs from a different installation path),
+    /// the daemon exits cleanly only if completely idle under its submission/admission locks.
+    DaemonRestart {
+        #[serde(default)]
+        yield_if_idle: bool,
+    },
     WarmPopup {
         pid: u32,
     },
@@ -239,6 +246,14 @@ pub enum Event {
         message: Option<String>,
         #[serde(default)]
         pending_count: usize,
+    },
+    /// Outcome of a `ClientOperation::DaemonRestart` request from CLI or tray.
+    DaemonRestartResult {
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default)]
+        active_requests: usize,
     },
 }
 

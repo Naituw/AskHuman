@@ -16,6 +16,14 @@ pub(super) enum Intent {
 }
 
 impl Intent {
+    pub(super) fn override_for_restart(&mut self) {
+        *self = Self::ReplaceOwnBinary;
+    }
+
+    pub(super) fn clear_to_exit(&mut self) {
+        *self = Self::Exit;
+    }
+
     pub(super) fn request(&mut self, next: Self) {
         // An explicit stop/signal wins over disk polling and late Hello messages.
         if *self != Self::Stop && (next != Self::YieldToClient || *self == Self::Exit) {
@@ -54,6 +62,19 @@ fn load() -> Option<Record> {
 
 pub fn failed() -> bool {
     load().is_some_and(|record| record.failed)
+}
+
+pub fn failed_since(since_ms: u64) -> bool {
+    load().is_some_and(|record| record.failed && record.at_ms >= since_ms)
+}
+
+/// Whether a live handoff record is currently in flight across an exec/lock boundary.
+pub(super) fn active_handoff() -> bool {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    load().is_some_and(|record| !record.failed && now_ms.saturating_sub(record.at_ms) < 30_000)
 }
 
 pub(super) fn healthy(current: Fingerprint) {
@@ -222,6 +243,15 @@ pub(super) fn replace(_lock: &LockGuard, _background: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_restart_can_replace_a_stop_and_roll_back() {
+        let mut intent = Intent::Stop;
+        intent.override_for_restart();
+        assert_eq!(intent, Intent::ReplaceOwnBinary);
+        intent.clear_to_exit();
+        assert_eq!(intent, Intent::Exit);
+    }
+
     #[test]
     fn a_stop_cannot_be_overridden_by_update_polling() {
         let mut intent = Intent::default();

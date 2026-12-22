@@ -740,7 +740,7 @@ pub(super) fn adopt_host(state: &ServerState, saved: SavedHost) -> Host<Interact
         &saved,
         crate::daemon::recovery::process_birth(pid).as_deref(),
     );
-    let mut host = Host::restore(saved);
+    let mut host = Host::restore_for_image(saved, state.startup_fp);
     if identified {
         // Attached before the host is published: no way of giving the lease up can come first.
         let inherited = state.inherited.clone();
@@ -1045,11 +1045,21 @@ pub(super) async fn request_popup_reload(state: &Arc<ServerState>, force: bool) 
     prune_inbox(state);
     refresh_inbox_config_if_disk_changed(state);
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let start = state
-        .popup_inbox
-        .lock()
-        .unwrap()
-        .request_reload(force, Some(reply_tx));
+    let start = {
+        let mut host = state.popup_inbox.lock().unwrap();
+        if state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.suspending.load(Ordering::SeqCst))
+        {
+            return ReloadOutcome {
+                status: "busy".into(),
+                message: Some("daemon update is in progress".into()),
+                pending_count: 0,
+            };
+        }
+        host.request_reload(force, Some(reply_tx))
+    };
     match start {
         ReloadStart::Immediate(outcome) => outcome,
         ReloadStart::Coalesced => reply_rx.await.unwrap_or(ReloadOutcome {
