@@ -1977,6 +1977,7 @@ export default {
     changeProject: "切换项目",
     noProjectSelected: "未选择项目",
     todosHeading: "待办",
+    todoCount: "{n} 条待办",
     todosExpand: "展开其余 {n} 条待办",
     todosCollapse: "收起",
     cancel: "取消",

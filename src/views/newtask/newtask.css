@@ -1394,14 +1394,13 @@ select.nt-select:disabled { opacity: 0.55; }
   margin-top: 5px;
 }
 .ntc-top-card {
+  position: relative;
   border: var(--hairline) solid var(--ws-rule);
   background: var(--ws-group);
   color: var(--text-primary);
   border-radius: 9px;
-  padding: 0 8px 0 0;
+  padding: 0;
   display: flex;
-  align-items: center;
-  gap: 0;
   min-width: 0;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
@@ -1422,15 +1421,12 @@ select.nt-select:disabled { opacity: 0.55; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
-  padding: 8px 2px 8px 10px;
+  padding: 7px 10px 8px;
   display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.ntc-top-card-main.no-pin {
-  padding-right: 2px;
+  flex-direction: column;
+  gap: 2px;
 }
 .ntc-top-card-main:focus,
 .ntc-top-card-main:focus-visible {
@@ -1439,18 +1435,21 @@ select.nt-select:disabled { opacity: 0.55; }
 .ntc-top-card:has(.ntc-top-card-main:focus-visible) {
   box-shadow: var(--focus-ring);
 }
-.ntc-top-card-copy {
-  flex: 1 1 auto;
-  min-width: 0;
+.ntc-top-card-head {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 22px;
+}
+.ntc-top-card-main.has-pin .ntc-top-card-head {
+  padding-right: 24px;
 }
 .ntc-top-card-name {
   font-size: 12.5px;
   font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1459,7 +1458,6 @@ select.nt-select:disabled { opacity: 0.55; }
   font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
   font-size: 10px;
   color: var(--text-tertiary);
-  margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1479,7 +1477,8 @@ select.nt-select:disabled { opacity: 0.55; }
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 4px;
+  transition: background-color 0.12s ease;
 }
 .ntc-proj-row:hover,
 .ntc-proj-row.kbd-active {
@@ -1502,7 +1501,7 @@ select.nt-select:disabled { opacity: 0.55; }
   padding: 0 2px 0 9px;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
 }
 .ntc-proj-row-main.no-pin {
   padding-right: 2px;
@@ -1514,23 +1513,32 @@ select.nt-select:disabled { opacity: 0.55; }
 .ntc-proj-row:has(.ntc-proj-row-main:focus-visible) {
   box-shadow: var(--focus-ring);
 }
+.ntc-pin-btn,
+.ntc-pin-static {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.ntc-top-card > .ntc-pin-btn,
+.ntc-top-card > .ntc-pin-static {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 1;
+}
 .ntc-pin-btn {
   appearance: none;
   border: 0;
   background: transparent;
-  width: 0;
-  height: 22px;
-  margin-left: 0;
   padding: 0;
-  overflow: hidden;
   border-radius: 6px;
-  flex: none;
-  display: grid;
-  place-items: center;
   cursor: pointer;
   color: var(--text-tertiary);
   opacity: 0;
-  transition: width 0.12s ease, margin-left 0.12s ease, opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  transform: scale(0.9);
+  transition: opacity 0.12s ease, transform 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 .ntc-pin-btn svg {
   width: 12px;
@@ -1541,9 +1549,8 @@ select.nt-select:disabled { opacity: 0.55; }
   stroke-linejoin: round;
 }
 .ntc-pin-btn.pinned {
-  width: 22px;
-  margin-left: 4px;
   opacity: 1;
+  transform: scale(1);
   color: var(--accent-orange, #ff9500);
 }
 .ntc-pin-btn.pinned svg {
@@ -1555,9 +1562,8 @@ select.nt-select:disabled { opacity: 0.55; }
 .ntc-proj-row:hover .ntc-pin-btn,
 .ntc-proj-row:focus-within .ntc-pin-btn,
 .ntc-proj-row.kbd-active .ntc-pin-btn {
-  width: 22px;
-  margin-left: 4px;
   opacity: 1;
+  transform: scale(1);
 }
 .ntc-pin-btn:hover:not(:disabled) {
   background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 8%, transparent));
@@ -1565,14 +1571,19 @@ select.nt-select:disabled { opacity: 0.55; }
 }
 .ntc-pin-btn:focus-visible {
   outline: none;
-  width: 22px;
-  margin-left: 4px;
   opacity: 1;
+  transform: scale(1);
   box-shadow: var(--focus-ring);
 }
 .ntc-pin-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ntc-pin-btn {
+    transform: none;
+    transition: opacity 0.01ms;
+  }
 }
 .ntc-folder-icon {
   width: 14px;
@@ -1598,9 +1609,6 @@ select.nt-select:disabled { opacity: 0.55; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 .ntc-proj-row-path {
   font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
@@ -1613,20 +1621,37 @@ select.nt-select:disabled { opacity: 0.55; }
   white-space: nowrap;
 }
 .ntc-star {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   flex: none;
   fill: var(--accent-orange, #ff9500);
   stroke: none;
 }
 .ntc-todo-count {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5.5px;
+  border-radius: 5.5px;
   font-size: 10px;
   font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 999px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   background: var(--ntc-todo-bg);
   color: var(--ntc-todo-ink);
+}
+.ntc-todo-icon {
+  width: 10.5px;
+  height: 10.5px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.95;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .ntc-check-icon {
   width: 13px;

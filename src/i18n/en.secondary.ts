@@ -2003,6 +2003,7 @@ export default {
     changeProject: "Change project",
     noProjectSelected: "No project selected",
     todosHeading: "Todos",
+    todoCount: "{n} todo | {n} todos",
     todosExpand: "Show {n} more todos",
     todosCollapse: "Show less",
     cancel: "Cancel",

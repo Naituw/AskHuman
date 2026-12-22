@@ -120,6 +120,10 @@ function pinActionLabel(project: NewTaskProject): string {
   return `${action}: ${project.label}`;
 }
 
+function todoCountLabel(count: number): string {
+  return t("newTask.todoCount", { n: count }, count);
+}
+
 function togglePin(project: NewTaskProject): void {
   kbdPath.value = project.path;
   pendingPinFocusPath.value = project.path;
@@ -383,23 +387,29 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="ntc-top-card-main"
-                  :class="{ 'kbd-active': kbdIndex === idx, 'no-pin': !canPin }"
+                  :class="{ 'kbd-active': kbdIndex === idx, 'has-pin': canPin || project.pinned }"
                   :data-project-path="project.path"
                   @focus="kbdPath = project.path"
                   @click="pick(project)"
                 >
-                  <span class="ntc-top-card-copy">
-                    <span class="ntc-top-card-name">
-                      <svg v-if="project.pinned && !canPin" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                  <span class="ntc-top-card-head">
+                    <span class="ntc-top-card-name">{{ project.label }}</span>
+                    <span
+                      v-if="todoCountOf(project) > 0"
+                      class="ntc-todo-count"
+                      :title="todoCountLabel(todoCountOf(project))"
+                      :aria-label="todoCountLabel(todoCountOf(project))"
+                    >
+                      <svg class="ntc-todo-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3" y="3" width="18" height="18" rx="4" />
+                        <path d="m7 12 3 3 7-7" />
                       </svg>
-                      <span>{{ project.label }}</span>
-                    </span>
-                    <span class="ntc-top-card-path" :title="shownPathOf(project)">
-                      {{ shownPathOf(project) }}
+                      <span>{{ todoCountOf(project) }}</span>
                     </span>
                   </span>
-                  <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
+                  <span class="ntc-top-card-path" :title="shownPathOf(project)">
+                    {{ shownPathOf(project) }}
+                  </span>
                 </button>
                 <button
                   v-if="canPin"
@@ -418,6 +428,11 @@ onBeforeUnmount(() => {
                     <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
                   </svg>
                 </button>
+                <span v-else-if="project.pinned" class="ntc-pin-static" aria-hidden="true">
+                  <svg class="ntc-star" viewBox="0 0 24 24">
+                    <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                  </svg>
+                </span>
               </div>
             </div>
           </div>
@@ -452,16 +467,22 @@ onBeforeUnmount(() => {
                   <svg class="ntc-folder-icon" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
                   </svg>
-                  <span class="ntc-proj-row-name">
-                    <svg v-if="project.pinned && !canPin" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                  <span class="ntc-proj-row-name">{{ project.label }}</span>
+                  <span
+                    v-if="todoCountOf(project) > 0"
+                    class="ntc-todo-count"
+                    :title="todoCountLabel(todoCountOf(project))"
+                    :aria-label="todoCountLabel(todoCountOf(project))"
+                  >
+                    <svg class="ntc-todo-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="3" y="3" width="18" height="18" rx="4" />
+                      <path d="m7 12 3 3 7-7" />
                     </svg>
-                    <span>{{ project.label }}</span>
+                    <span>{{ todoCountOf(project) }}</span>
                   </span>
                   <span class="ntc-proj-row-path" :title="shownPathOf(project)">
                     {{ shownPathOf(project) }}
                   </span>
-                  <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
                   <svg v-if="isCurrent(project)" class="ntc-check-icon" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M2.5 8.5 6 12 13.5 4.5" />
                   </svg>
@@ -483,6 +504,11 @@ onBeforeUnmount(() => {
                     <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
                   </svg>
                 </button>
+                <span v-else-if="project.pinned" class="ntc-pin-static" aria-hidden="true">
+                  <svg class="ntc-star" viewBox="0 0 24 24">
+                    <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                  </svg>
+                </span>
               </div>
             </div>
           </div>

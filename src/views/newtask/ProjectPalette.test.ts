@@ -1,5 +1,5 @@
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import type { ConsoleHost } from "../../lib/desktopV7";
 import type { NewTaskProject } from "../../lib/types";
@@ -51,8 +51,20 @@ describe("ProjectPalette", () => {
     // Zero overlap between Top-4 cards and the rest list, and duplicate path removed.
     expect(topPaths.filter((p) => restPaths.includes(p))).toEqual([]);
     expect(w.findAll('[data-project-path="/work/proj-1"]')).toHaveLength(1);
-    expect(w.get('[data-project-path="/work/proj-1"] .ntc-todo-count').text()).toBe("3");
-    expect(w.get('[data-project-path="/work/proj-6"] .ntc-todo-count').text()).toBe("2");
+    const topBadge = w.get('[data-project-path="/work/proj-1"] .ntc-top-card-head .ntc-todo-count');
+    expect(topBadge.text()).toBe("3");
+    expect(topBadge.find(".ntc-todo-icon").exists()).toBe(true);
+    expect(topBadge.attributes("title")).toBe("3 todos");
+    expect(topBadge.attributes("aria-label")).toBe("3 todos");
+
+    // On list rows, the todo badge sits beside the project name before the path so hover stars never shift it.
+    const rowMain = w.get('[data-project-path="/work/proj-6"]');
+    const rowChildren = Array.from(rowMain.element.children).map((el) => el.className.toString());
+    expect(rowChildren.indexOf("ntc-todo-count")).toBeGreaterThan(rowChildren.indexOf("ntc-proj-row-name"));
+    expect(rowChildren.indexOf("ntc-todo-count")).toBeLessThan(rowChildren.indexOf("ntc-proj-row-path"));
+    expect(rowMain.get(".ntc-todo-count").text()).toBe("2");
+    expect(rowMain.find(".ntc-todo-count .ntc-todo-icon").exists()).toBe(true);
+    expect(rowMain.get(".ntc-todo-count").attributes("title")).toBe("2 todos");
 
     // Searching merges everything into a single filtered list under the stationary search input.
     await w.get('[data-testid="nt-project-search"]').setValue("proj-2");
@@ -253,7 +265,52 @@ describe("ProjectPalette", () => {
       global: { plugins: [i18n] },
     });
     expect(remoteW.find('[data-pin-path]').exists()).toBe(false);
-    expect(remoteW.find(".ntc-star").exists()).toBe(true);
+    expect(remoteW.find(".ntc-pin-static .ntc-star").exists()).toBe(true);
     remoteW.unmount();
+  });
+
+  it("formats singular and localized todo badge labels and keeps pin hover animation free of width reflow", async () => {
+    i18n.global.locale.value = "en";
+    const enW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects: makeProjects(2),
+        todoCounts: { "/work/proj-1": 1 },
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(enW.get('[data-project-path="/work/proj-1"] .ntc-todo-count').attributes("title")).toBe("1 todo");
+    enW.unmount();
+
+    i18n.global.locale.value = "zh";
+    const zhW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects: makeProjects(2),
+        todoCounts: { "/work/proj-1": 7 },
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(zhW.get('[data-project-path="/work/proj-1"] .ntc-todo-count').attributes("title")).toBe("7 条待办");
+    zhW.unmount();
+
+    // Regression guard: hover pin reveal must only animate opacity/transform, never width or margin-left.
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const css = readFileSync("src/views/newtask/newtask.css", "utf8");
+    const pinRule = css.match(/\.ntc-pin-btn\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(pinRule).toContain("opacity");
+    expect(pinRule).not.toMatch(/\bwidth\s*:\s*0\b/);
+    expect(pinRule).not.toMatch(/transition[^;]*\bwidth\b/);
+    expect(pinRule).not.toMatch(/transition[^;]*\bmargin-left\b/);
+    const rowNameRule = css.match(/\.ntc-proj-row-name\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rowNameRule).toContain("flex: none;");
   });
 });
