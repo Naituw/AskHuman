@@ -135,5 +135,5 @@ export function usePopupAgentStatus(active: Ref<boolean>) {
     waitingState.clear();
     setClockRunning(false);
   });
-  return { summary, anchors, nowMs, setClockRunning };
+  return { hosts, summary, anchors, nowMs, setClockRunning };
 }

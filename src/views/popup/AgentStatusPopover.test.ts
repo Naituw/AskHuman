@@ -2,7 +2,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, nextTick, ref } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import en from "../../i18n/en";
+import enPopup from "../../i18n/en.popup";
 import { connectDesktopV7, type ConsoleHost, type DesktopV7Client, type DesktopV7Event } from "../../lib/desktopV7";
 import InboxSidebar from "./InboxSidebar.vue";
 import { summarizePopupAgents } from "./agentStatusModel";
@@ -12,19 +12,26 @@ vi.mock("../../lib/desktopV7", async importOriginal => ({
   ...await importOriginal<typeof import("../../lib/desktopV7")>(), connectDesktopV7: vi.fn(),
 }));
 
-const agent = { kind: "codex", sessionId: "root", title: "Build", state: "working", startedAt: 60, lastActivity: 120 };
+vi.mock("../../lib/ipc", async importOriginal => ({
+  ...await importOriginal<typeof import("../../lib/ipc")>(),
+  sessionMarksLoad: async () => ({}), sessionMarksRemoteLoad: async () => ({}),
+  sessionTitlePinned: async () => false, sessionEditMark: async (_kind: string, _id: string, mark: unknown) => ({ mark }),
+}));
+
+const agent = { cwd: "/Users/me/sample-app", currentTool: { name: "Read", object: "src/main.ts", at: 120 }, kind: "codex", sessionId: "root", title: "Build", state: "working", startedAt: 60, lastActivity: 120 };
 const local: ConsoleHost = {
   hostId: "local", hostName: "Local", online: true, brokerConnected: false, receivePaused: false, recentProjects: [],
   agents: [agent, { ...agent, sessionId: "child", title: "Review", supervisorSessionId: "root", quiescence: "waitingSupervisor" }],
 };
 const remote = { ...local, hostId: "peer", hostName: "Mac Studio", agents: [
-  { ...agent, title: "Approve", lastActivityAt: 120, waitingRequestId: "q", waitingPreview: "Proceed?", detached: true },
+  { ...agent, title: "Approve", project: { key: agent.cwd, name: "SampleApp" }, lastActivityAt: 120, waitingRequestId: "q", waitingPreview: "Proceed?", detached: true },
 ] };
 const summary = summarizePopupAgents([local, remote]);
 let wrapper: VueWrapper;
 afterEach(() => {
   wrapper.unmount();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -33,10 +40,10 @@ function sidebar(status = summary, extra: { newTaskSupported?: boolean } = {}) {
     attachTo: document.body,
     props: {
       persistent: true, projects: [], selectedId: null, arriving: new Set<string>(), flashed: new Set<string>(),
-      blocked: false, motion: null, collapsingGroup: null, agentStatus: status, agentNowMs: 300000,
+      blocked: false, motion: null, collapsingGroup: null, agentStatus: status, agentHosts: [local, remote], agentNowMs: 300000,
       ...extra,
     },
-    global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })] },
+    global: { plugins: [createI18n({ legacy: false, locale: "en", messages: { en: enPopup } })] },
   });
   return wrapper.get(".workspace-tools button");
 }
@@ -82,8 +89,15 @@ describe("persistent Agent button", () => {
     expect(rows[1].textContent).toContain("Managed");
     expect(rows[1].querySelector(".bubble")).toBeTruthy();
     expect(panel()!.querySelectorAll(".bell")).toHaveLength(1);
-    expect(rows[2].textContent).toContain("Mac Studio");
-    expect(rows[2].textContent).toContain("Proceed?");
+    const heads = panel()!.querySelectorAll(".asp-dev-head");
+    expect(heads).toHaveLength(2);
+    expect(heads[0].textContent).toContain("This Mac");
+    expect(heads[1].textContent).toContain("Mac Studio");
+    expect(Array.from(panel()!.querySelectorAll(".asp-proj-name"), el => el.textContent?.trim())).toEqual(["sample-app", "SampleApp"]);
+    expect(rows[0].title).toBe("Build\nRunning · 4m\nRead main.ts");
+    expect(rows[2].title).toBe("Approve\nWaiting for your reply · 3m\nProceed?");
+    expect(rows[2].textContent).not.toContain("Proceed?");
+    for (const row of rows) expect(row.querySelector(".asp-time + .asp-ind-slot:last-child")).toBeTruthy();
     expect(rows[2].textContent).toContain("Detached");
     expect(rows[2].querySelector("time")?.textContent).toBe("3m");
     expect(document.activeElement).toBe(rows[0]);
@@ -102,19 +116,155 @@ describe("persistent Agent button", () => {
     expect(wrapper.emitted("openAgent")).toEqual([["peer", "root"], ["local", "root"]]);
   });
 
+  const menu = () => document.querySelector<HTMLElement>(".asp-row-menu");
+  async function rightClick(key = "root") {
+    const row = panel()!.querySelector<HTMLButtonElement>(`[data-session-key="${key}"]`)!;
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 90 }));
+    await nextTick();
+    await nextTick();
+    expect(row.classList.contains("menu-open")).toBe(true);
+    return row;
+  }
+  const tools = () => Array.from(menu()!.querySelectorAll<HTMLElement>("[data-session-tool]"), el => el.dataset.sessionTool);
+  async function clickMenu(item: HTMLElement) {
+    item.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await nextTick();
+    expect(panel()).toBeTruthy();
+    item.click();
+    await flushPromises();
+    expect(menu()).toBeNull();
+  }
+
+  it("shows flat local projects and pins hover until the menu releases focus", async () => {
+    vi.useFakeTimers();
+    const button = sidebar(summarizePopupAgents([local]));
+    await button.trigger("pointerenter");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(panel()!.querySelector(".asp-dev-head")).toBeNull();
+    expect(panel()!.querySelector(".asp-proj-name")?.getAttribute("title")).toBe(agent.cwd);
+    await button.trigger("pointerleave");
+    const row = await rightClick();
+    expect(tools()).toEqual(["console", "history", "todos", "folder", "terminal", "copyId"]);
+    await vi.advanceTimersByTimeAsync(250);
+    panel()!.dispatchEvent(new Event("pointerleave"));
+    await button.trigger("pointerleave");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(menu()).toBeTruthy();
+    press("ArrowDown");
+    expect(document.activeElement).toBe(menu()!.querySelector('[data-session-tool="history"]'));
+    press("ArrowUp");
+    expect(document.activeElement).toBe(menu()!.querySelector('[data-session-tool="console"]'));
+    press("Escape");
+    await nextTick();
+    await nextTick();
+    expect(menu()).toBeNull();
+    expect(panel()).toBeTruthy();
+    expect(document.activeElement).toBe(row);
+    press("Escape");
+    await nextTick();
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(button.element);
+  });
+
+  it("tracks remote mark capabilities while keeping remote session tools available", async () => {
+    await sidebar(summarizePopupAgents([remote])).trigger("keydown", { key: "ArrowDown" });
+    expect(panel()!.querySelector(".asp-dev-head")?.textContent).toContain("Mac Studio");
+    await rightClick("peer::root");
+    expect(tools()).toEqual(["console", "history", "copyId"]);
+    expect(menu()!.textContent).toContain("Mac Studio runs an older AskHuman");
+    await wrapper.setProps({ agentHosts: [{ ...remote, online: false }] });
+    expect(menu()!.textContent).toContain("Mac Studio is offline");
+    await wrapper.setProps({ agentHosts: [{ ...remote, caps: { sessionMarks: true } }] });
+    expect(menu()!.querySelector(".smm-swatch")).toBeTruthy();
+    press("Tab");
+    await nextTick();
+    expect(menu()).toBeNull();
+    expect(panel()).toBeTruthy();
+  });
+
+  it("keeps the popover and restores row focus after copying or choosing a swatch", async () => {
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    for (const selector of ['[data-session-tool="copyId"]', ".smm-swatch"]) {
+      const row = await rightClick("child");
+      await clickMenu(menu()!.querySelector<HTMLElement>(selector)!);
+      expect(panel()).toBeTruthy();
+      expect(document.activeElement).toBe(row);
+    }
+    expect(wrapper.emitted("agentRowTool")).toMatchObject([["copyId", { sessionId: "child" }]]);
+  });
+
+  it.each(["console", "history", "folder"])("closes both layers and forwards %s", async tool => {
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    await rightClick();
+    await clickMenu(menu()!.querySelector<HTMLElement>(`[data-session-tool="${tool}"]`)!);
+    expect(panel()).toBeNull();
+    expect(wrapper.emitted("agentRowTool")).toMatchObject([[tool, { sessionId: "root", hostId: "local" }]]);
+  });
+
+  it("opens the sidebar mark editor after dismissing both layers", async () => {
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    await rightClick();
+    const edit = Array.from(menu()!.querySelectorAll<HTMLButtonElement>("[data-mark-item]")).find(el => el.textContent?.includes("Edit mark"));
+    await clickMenu(edit!);
+    expect(panel()).toBeNull();
+    expect(document.querySelector('[data-testid="session-mark-editor"]')).toBeTruthy();
+  });
+
+  it("dismisses both layers on a press outside the menu and popover", async () => {
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    await rightClick();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    document.body.click();
+    await nextTick();
+    expect(menu()).toBeNull();
+    expect(panel()).toBeNull();
+  });
+
+  it("renders silent children using popup-catalog labels and switches menus cleanly between rows", async () => {
+    const withSilent: ConsoleHost = {
+      ...local,
+      agents: [agent, { ...agent, sessionId: "quiet", title: "Audit", parentSessionId: "root", silent: true }],
+    };
+    await sidebar(summarizePopupAgents([withSilent])).trigger("keydown", { key: "ArrowDown" });
+    const silentRow = panel()!.querySelector<HTMLButtonElement>('[data-session-key="quiet"]')!;
+    expect(silentRow.textContent).toContain("Silent");
+    await rightClick("root");
+    // Right-clicking another row dismisses the first menu on secondary pointerdown and opens the new menu without stealing focus or swallowing clicks.
+    silentRow.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 }));
+    await rightClick("quiet");
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    expect(silentRow.classList.contains("menu-open")).toBe(true);
+    await clickMenu(menu()!.querySelector<HTMLElement>('[data-session-tool="copyId"]')!);
+    expect(wrapper.emitted("agentRowTool")).toMatchObject([["copyId", { sessionId: "quiet" }]]);
+  });
+
+  it("unpins when the target disappears from the live summary", async () => {
+    vi.useFakeTimers();
+    await sidebar().trigger("keydown", { key: "ArrowDown" });
+    await rightClick("peer::root");
+    await wrapper.setProps({ agentStatus: summarizePopupAgents([local]) });
+    expect(menu()).toBeNull();
+    panel()!.dispatchEvent(new Event("pointerleave"));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(panel()).toBeNull();
+  });
+
   it("clamps to the viewport and repositions on resize", async () => {
     const button = sidebar();
     let top = 360;
     vi.spyOn(button.element, "getBoundingClientRect").mockImplementation(() => new DOMRect(window.innerWidth - 40, top, 36, 40));
     await button.trigger("keydown", { key: "ArrowDown" });
     await nextTick();
-    expect(panel()?.style.left).toBe(window.innerWidth - 356 + "px");
+    expect(panel()?.style.left).toBe(window.innerWidth - 408 + "px");
     expect(panel()?.style.bottom).toBe(window.innerHeight - top + 8 + "px");
     expect(panel()?.style.maxHeight).toBe("344px");
-    top = 510;
+    vi.stubGlobal("innerWidth", 360);
+    top = 720;
     window.dispatchEvent(new Event("resize"));
     await nextTick();
-    expect(panel()?.style.maxHeight).toBe("414px");
+    expect(panel()?.style.left).toBe("8px");
+    expect(panel()?.style.maxHeight).toBe("640px");
     panel()!.querySelector<HTMLButtonElement>(".asp-footer")!.click();
     expect(wrapper.emitted("openAgentsWindow")).toEqual([[]]);
   });

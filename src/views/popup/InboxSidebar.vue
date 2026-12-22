@@ -23,7 +23,9 @@ import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import UnreadRipple from "./UnreadRipple.vue";
-import type { AgentKind, PopupInboxRequest } from "../../lib/types";
+import type { ConsoleHost } from "../../lib/desktopV7";
+import { isOtherMac } from "../../lib/sessionMarkStore";
+import type { AgentKind, AgentRecord, PopupInboxRequest } from "../../lib/types";
 import { useSessionMarks } from "../../lib/useSessionMarks";
 import { inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
 import { pageCounts, type PageRow, type ProjectRows } from "./requestPageProjection";
@@ -40,6 +42,7 @@ export type DeviceAction = "agents" | "pause" | "resume" | "settings";
 
 const props = defineProps<{
   persistent?: boolean;
+  agentHosts?: readonly ConsoleHost[];
   agentStatus?: PopupAgentStatusSummary | null;
   agentNowMs?: number;
   agentAnchors?: AgentDurationAnchors;
@@ -66,6 +69,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   toggle: [];
+  agentRowTool: [tool: SessionTool, record: AgentRecord];
   openAgent: [hostId: string, sessionId: string];
   openAgentsWindow: [];
   openNewTask: [];
@@ -181,13 +185,19 @@ const tools = ["agents", "todos", "history", "settings"] as const;
 const runningAgentCount = computed(() => props.agentStatus?.runningCount ?? 0);
 const agentAnchor = ref<HTMLElement | null>(null);
 const agentPopoverOpen = ref(false);
+const agentMenuOpen = ref(false);
 const agentAutoFocus = ref(false);
 let agentTimer: number | undefined;
 
 function cancelAgentTimer() {
   window.clearTimeout(agentTimer);
 }
+function onAgentMenuOpenChange(open: boolean) {
+  agentMenuOpen.value = open;
+  if (open) cancelAgentTimer();
+}
 function closeAgentPopover(restoreFocus = false) {
+  agentMenuOpen.value = false;
   cancelAgentTimer();
   if (agentPopoverOpen.value) {
     agentPopoverOpen.value = false;
@@ -214,7 +224,7 @@ function enterAgent(event: PointerEvent | KeyboardEvent) {
   else agentTimer = window.setTimeout(open, 150);
 }
 function leaveAgent(event?: PointerEvent) {
-  if (event?.pointerType === "touch") return;
+  if (agentMenuOpen.value || event?.pointerType === "touch") return;
   cancelAgentTimer();
   if (agentPopoverOpen.value) agentTimer = window.setTimeout(closeAgentPopover, 200);
 }
@@ -299,6 +309,12 @@ function openMenu(event: MouseEvent, row: PageRow) {
 }
 // The editor of a mark opens where the menu did and outlives it.
 const editing = ref<{ agentKind: AgentKind; sessionId: string; hostId?: string; hostName?: string; title: string; x: number; y: number } | null>(null);
+function editAgentMark(record: AgentRecord, at: { x: number; y: number }) {
+  editing.value = {
+    agentKind: record.kind, sessionId: record.sessionId, title: record.title || "", ...at,
+    ...(isOtherMac(record.hostId) ? { hostId: record.hostId, hostName: record.hostName || record.hostId } : {}),
+  };
+}
 function editMark() {
   const row = menuRow.value, target = menuTarget.value, at = menu.value;
   menu.value = null;
@@ -498,6 +514,8 @@ function onNavigationMouseDown(event: MouseEvent) {
       </div>
     </div>
     <AgentStatusPopover v-if="persistent && agentPopoverOpen && agentAnchor && props.agentStatus"
+      :hosts="agentHosts" @menu-open-change="onAgentMenuOpenChange"
+      @row-tool="(tool, record) => emit('agentRowTool', tool, record)" @edit-mark="editAgentMark"
       :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors"
       :new-task-supported="newTaskSupported" :auto-focus="agentAutoFocus"
       @pointer-enter="cancelAgentTimer" @pointer-leave="leaveAgent" @close="closeAgentPopover"

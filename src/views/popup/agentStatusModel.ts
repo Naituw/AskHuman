@@ -1,6 +1,8 @@
 import { extractLocalAgents, extractRemoteAgents, recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import type { AgentQuiescence, AgentRecord } from "../../lib/types";
-import { basename } from "../console/model";
+import { displayProjectPath } from "../../lib/projectPath";
+import { buildSessionTree, type TreeRow } from "../console/tree";
+import { basename, compareProjectGroups, compareSessions, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "../console/model";
 
 export function effectiveQuiescence(a: AgentRecord): AgentQuiescence {
   if (a.quiescence) return a.quiescence;
@@ -22,109 +24,95 @@ export function extractOnlineAgents(hosts: readonly ConsoleHost[]): AgentRecord[
     : host.online ? extractRemoteAgents(host) : []);
 }
 
-export function treeParentKey(a: AgentRecord, presentKeys: ReadonlySet<string>): string | null {
-  if (a.parentSessionId && a.detached) return null;
-  const sessionId = a.parentSessionId || a.supervisorSessionId;
-  if (!sessionId || sessionId === a.sessionId) return null;
-  const key = recordSelectionKey({ hostId: a.hostId, sessionId });
-  return presentKeys.has(key) ? key : null;
-}
-
 export function supervisorInboxCount(supervisor: AgentRecord, allActive: readonly AgentRecord[]): number {
   return allActive.filter(s => (s.hostId ?? "local") === (supervisor.hostId ?? "local")
     && s.supervisorSessionId === supervisor.sessionId && effectiveQuiescence(s) === "waitingSupervisor").length;
 }
 
-type Edge = "spawned" | "adopted" | null;
-export interface AgentTreeNode {
+export interface AgentPopoverRow {
   key: string;
   record: AgentRecord;
   quiescence: AgentQuiescence;
-  depth: number;
-  visualDepth: number;
-  edge: Edge;
-  isLast: boolean;
-  ancestorRails: Edge[];
+  tree: TreeRow;
   inboxCount: number;
-  sameProjectAsParent: boolean;
-  children: AgentTreeNode[];
 }
 
-function compareActivePopoverSessions(a: AgentRecord, b: AgentRecord): number {
-  return (a.startedAt || 0) - (b.startedAt || 0)
-    || recordSelectionKey(a).localeCompare(recordSelectionKey(b));
+export interface AgentProjectSection {
+  key: string;
+  label: string;
+  path: string;
+  hostId: string;
+  rows: AgentPopoverRow[];
 }
 
-export function buildPopoverTree(rows: readonly AgentRecord[], allActive: readonly AgentRecord[]): AgentTreeNode[] {
-  const keys = new Set(rows.map(recordSelectionKey));
-  const groups = new Map<string | null, AgentRecord[]>();
-  for (const row of rows) {
-    const parent = treeParentKey(row, keys);
-    if (!groups.has(parent)) groups.set(parent, []);
-    groups.get(parent)!.push(row);
-  }
-
-  const visited = new Set<string>();
-  function branch(parent: AgentTreeNode | null): AgentTreeNode[] {
-    const siblings = (groups.get(parent?.key ?? null) ?? []).filter(r => !visited.has(recordSelectionKey(r)));
-    siblings.sort(compareActivePopoverSessions);
-    const depth = parent ? parent.depth + 1 : 0;
-    const ancestorRails = parent?.edge ? [...parent.ancestorRails, parent.isLast ? null : parent.edge] : [];
-    return siblings.map((record, i) => {
-      const key = recordSelectionKey(record);
-      visited.add(key);
-      const node: AgentTreeNode = {
-        key, record, quiescence: effectiveQuiescence(record),
-        depth, visualDepth: Math.min(depth, 3), ancestorRails, isLast: i === siblings.length - 1,
-        edge: !parent ? null : record.parentSessionId ? "spawned" : "adopted",
-        inboxCount: supervisorInboxCount(record, allActive),
-        sameProjectAsParent: !!parent && (record.cwd ? record.cwd === parent.record.cwd
-          : !!record.projectName && record.projectName === parent.record.projectName),
-        children: [],
-      };
-      node.children = branch(node);
-      return node;
-    });
-  }
-  const roots = branch(null);
-  // Surface any cycle members as roots instead of dropping active sessions.
-  const leftover = rows.filter(r => !visited.has(recordSelectionKey(r)));
-  if (leftover.length) {
-    leftover.sort(compareActivePopoverSessions);
-    for (const record of leftover) {
-      const key = recordSelectionKey(record);
-      if (visited.has(key)) continue;
-      visited.add(key);
-      const node: AgentTreeNode = {
-        key, record, quiescence: effectiveQuiescence(record),
-        depth: 0, visualDepth: 0, ancestorRails: [], isLast: false,
-        edge: null, inboxCount: supervisorInboxCount(record, allActive),
-        sameProjectAsParent: false, children: [],
-      };
-      node.children = branch(node);
-      roots.push(node);
-    }
-    if (roots.length) roots[roots.length - 1].isLast = true;
-  }
-  return roots;
+export interface AgentDeviceSection {
+  hostId: string;
+  isLocal: boolean;
+  hostName: string;
+  hostIcon?: string | null;
+  count: number;
+  projects: AgentProjectSection[];
 }
 
 export interface PopupAgentStatusSummary {
   runningCount: number;
   waitingCount: number;
   totalActive: number;
-  runningNodes: AgentTreeNode[];
-  waitingNodes: AgentTreeNode[];
+  showHostHeaders: boolean;
+  devices: AgentDeviceSection[];
 }
+
+const EMPTY_FOLDED = new Set<string>();
 
 export function summarizePopupAgents(hosts: readonly ConsoleHost[]): PopupAgentStatusSummary {
   const agents = extractOnlineAgents(hosts);
   const running = agents.filter(isBackgroundRunning);
   const waiting = agents.filter(isWaitingHuman);
   const allActive = [...running, ...waiting];
+  const hostById = new Map(hosts.map(host => [host.hostId, host]));
+  const groups = new Map<string, ProjectGroup & { hostId: string; hostName: string }>();
+  for (const a of allActive) {
+    const hostId = a.hostId ?? "local";
+    const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
+    const key = hostId === "local" ? displayProjectPath(rawKey) : `${hostId}::${rawKey}`;
+    let group = groups.get(key);
+    if (!group) {
+      const host = hostById.get(hostId);
+      group = {
+        key, hostId, items: [],
+        label: rawKey === UNKNOWN_PROJECT_KEY ? "" : a.projectName?.trim() || basename(rawKey),
+        path: rawKey === UNKNOWN_PROJECT_KEY ? "" : rawKey,
+        hostName: host?.hostName || a.hostName || hostId,
+        hostIcon: host?.hostIcon ?? a.hostIcon,
+      };
+      groups.set(key, group);
+    }
+    group.items.push(a);
+  }
+
+  for (const group of groups.values()) group.items.sort(compareSessions);
+  const devices: AgentDeviceSection[] = [];
+  for (const { key, label, path, hostId, hostName, hostIcon, items } of [...groups.values()].sort(compareProjectGroups)) {
+    let device = devices[devices.length - 1];
+    if (device?.hostId !== hostId) {
+      device = { hostId, hostName, hostIcon, isLocal: hostId === "local", count: 0, projects: [] };
+      devices.push(device);
+    }
+    const rows = buildSessionTree(items, EMPTY_FOLDED).map(tree => {
+      const { record } = tree;
+      const count = record.pendingInboxCount;
+      return {
+        key: recordSelectionKey(record), record, tree, quiescence: effectiveQuiescence(record),
+        inboxCount: count && count > 0 ? count : supervisorInboxCount(record, allActive),
+      };
+    });
+    device.projects.push({ key, label, path, hostId, rows });
+    device.count += rows.length;
+  }
   return {
     runningCount: running.length, waitingCount: waiting.length, totalActive: allActive.length,
-    runningNodes: buildPopoverTree(running, allActive), waitingNodes: buildPopoverTree(waiting, allActive),
+    showHostHeaders: devices.length > 1 || devices.some(device => !device.isLocal),
+    devices,
   };
 }
 

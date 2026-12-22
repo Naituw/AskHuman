@@ -17,8 +17,10 @@ import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
-import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openNewTask, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
+import { copyToClipboard } from "../lib/clipboard";
+import { isOtherMac } from "../lib/sessionMarkStore";
+import type { AgentRecord, DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
+import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openHistorySession, openNewTask, openPath, openSettings, openTerminalPath, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -691,6 +693,30 @@ async function onDeviceAction(action: DeviceAction, hostId: string, label: strin
 const ROW_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
   terminal: "sourceInfo.terminalFailed", folder: "popup.sessionTools.folderFailed", copyId: "popup.sessionTools.copyFailed",
 };
+async function openAgentRowTool(tool: SessionTool, record: AgentRecord) {
+  const sessionId = record.sessionId.trim();
+  const cwd = record.cwd?.trim();
+  if (tool !== "copyId") {
+    drawer.value = false;
+    await nextTick();
+  }
+  try {
+    if (tool === "console") await openConsoleTarget(record.hostId ?? "local", sessionId);
+    else if (tool === "history") await openHistorySession(record.kind, sessionId);
+    else if (tool === "copyId") {
+      const ok = await copyToClipboard(sessionId);
+      say(t(ok ? "popup.sessionTools.copied" : "popup.sessionTools.copyFailed"), ok ? "info" : "warn");
+    } else if (cwd && !isOtherMac(record.hostId)) {
+      if (tool === "todos") await openTodos(cwd);
+      else if (tool === "folder") await openPath(cwd);
+      else await openTerminalPath(cwd);
+    }
+  } catch (cause) {
+    console.warn("agent session tool failed", tool, cause);
+    const failure = ROW_TOOL_FAILURE[tool];
+    if (failure) say(t(failure), "warn");
+  }
+}
 // The general actions of a list row's right-click menu (docs/specs/persistent-popup-inbox.md). Each one is addressed by the
 // request the row shows, so the row need not be the open one; the menu offers only what that request can do (sessionTools.ts).
 async function openRowTool(tool: SessionTool, id: string) {
@@ -3005,6 +3031,7 @@ onBeforeUnmount(() => {
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
     <InboxSidebar v-if="renderedSidebar || drawer" ref="inboxSidebar"
+      :agent-hosts="agentStatus.hosts.value" @agent-row-tool="openAgentRowTool"
       :agent-status="persistent ? agentStatus.summary.value : null" :agent-now-ms="agentStatus.nowMs.value" :agent-anchors="agentStatus.anchors.value" :new-task-supported="newTaskSupported"
       @agent-popover-toggle="agentStatus.setClockRunning" @open-agent="openAgentFromPopover" @open-agents-window="openAgentsWindowNeutral" @open-new-task="openNewTaskFromPopover"
       :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"

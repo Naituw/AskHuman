@@ -266,6 +266,7 @@ export default {
         waitingHuman: "Waiting for your reply",
         adoptedTag: "Managed",
         detachedTag: "Detached",
+        silentTag: "Silent",
         inboxBadge: "{n} pending requests in supervisor inbox",
         elapsedTitle: "Running {time}",
         waitingTitle: "Waiting {time}",

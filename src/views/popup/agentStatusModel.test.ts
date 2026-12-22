@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ConsoleHost } from "../../lib/desktopV7";
 import type { AgentRecord } from "../../lib/types";
 import {
-  agentDurationMinutes, buildPopoverTree, effectiveQuiescence, formatAgentAction, formatAgentProject,
-  isBackgroundRunning, isWaitingHuman, summarizePopupAgents, treeParentKey,
+  agentDurationMinutes, effectiveQuiescence, formatAgentAction, formatAgentProject,
+  isBackgroundRunning, isWaitingHuman, summarizePopupAgents,
 } from "./agentStatusModel";
 
 function agent(sessionId: string, extra: Partial<AgentRecord> = {}): AgentRecord {
@@ -25,56 +25,73 @@ describe("popup agent status", () => {
     }
   });
 
-  it("counts every active session on local and online peers and partitions before nesting", () => {
-    const remote = { sessionId: "a", kind: "codex", startedAt: 10, lastActivityAt: 110, state: "working" };
-    const result = summarizePopupAgents([
-      host("local", [agent("a"), agent("b", { parentSessionId: "a" }),
-        agent("c", { parentSessionId: "a", waitingRequestId: "q" }), agent("d", { state: "idle" })], false),
-      host("peer", [remote, { ...remote, sessionId: "e", supervisorSessionId: "a", quiescence: "waitingSupervisor" }]),
-      host("offline", [remote], false),
-    ]);
-    expect(result).toMatchObject({ runningCount: 4, waitingCount: 1, totalActive: 5 });
-    expect(result.runningNodes).toMatchObject([
-      { key: "peer::a", inboxCount: 1, children: [{ key: "peer::e", edge: "adopted" }] },
-      { key: "a", inboxCount: 0, children: [{ key: "b", edge: "spawned" }] },
-    ]);
-    expect(result.waitingNodes).toMatchObject([{ key: "c", depth: 0, edge: null }]);
-  });
-
-  it("never reparents missing or detached spawned children to a supervisor", () => {
-    const keys = new Set(["parent", "boss"]);
-    const child = agent("a", { parentSessionId: "parent", supervisorSessionId: "boss" });
-    expect(treeParentKey(child, keys)).toBe("parent");
-    expect(treeParentKey({ ...child, detached: true }, keys)).toBeNull();
-    expect(treeParentKey({ ...child, parentSessionId: "absent" }, keys)).toBeNull();
-    expect(treeParentKey({ ...child, hostId: "peer" }, keys)).toBeNull();
-  });
-
-  it("sorts families stably by startedAt ascending across activity spikes and caps visual indentation", () => {
+  it("groups by device then project, sorting local first and unknown projects last", () => {
     const cwd = "/Users/me/sample-app";
-    const rows = [
-      agent("z", { startedAt: 60, lastActivity: 999 }),
-      agent("a", { startedAt: 60, lastActivity: 100 }),
-      agent("p", { cwd, startedAt: 30, lastActivity: 100 }),
-      agent("b", { parentSessionId: "p", startedAt: 80, lastActivity: 999 }),
-      agent("c", { cwd, parentSessionId: "p", startedAt: 70, lastActivity: 130 }),
-      agent("d", { parentSessionId: "c", startedAt: 90 }),
-      agent("e", { parentSessionId: "d", startedAt: 100 }),
-      agent("f", { parentSessionId: "e", startedAt: 110 }),
+    const remote = { ...agent("a"), lastActivityAt: 110, project: { key: cwd, name: "SampleApp" } };
+    const peers = [
+      host("peer", [remote, { ...remote, sessionId: "e", supervisorSessionId: "a", quiescence: "waitingSupervisor" }]),
+      { ...host("other", [remote]), hostName: "Mac Mini", hostIcon: "macmini" },
     ];
-    const roots = buildPopoverTree(rows, rows);
-    expect(roots.map(n => n.key)).toEqual(["p", "a", "z"]);
-    const [c, b] = roots[0].children;
-    expect(c).toMatchObject({ key: "c", sameProjectAsParent: true, isLast: false });
-    expect(b.isLast).toBe(true);
-    expect(c.children[0].ancestorRails).toEqual(["spawned"]);
-    expect(c.children[0].children[0].children[0]).toMatchObject({ key: "f", depth: 4, visualDepth: 3 });
+    const local = host("local", [
+      agent("a", { cwd, projectName: " SampleApp " }), agent("b"), agent("c", { cwd: "/Users/me/app", waitingRequestId: "q" }),
+      agent("d", { state: "idle" }), agent("f", { state: "ended" }),
+    ], false);
+    const result = summarizePopupAgents([...peers, local, host("offline", [remote], false)]);
+    expect(result).toMatchObject({ runningCount: 5, waitingCount: 1, totalActive: 6, showHostHeaders: true });
+    expect(result.devices).toMatchObject([
+      { isLocal: true, count: 3, projects: [
+        { label: "app", rows: [{ key: "c" }] },
+        { key: cwd, label: "SampleApp", path: cwd, rows: [{ key: "a", inboxCount: 0 }] },
+        { label: "", path: "", rows: [{ key: "b" }] },
+      ] },
+      { hostId: "other", hostName: "Mac Mini", hostIcon: "macmini", count: 1 },
+      { hostId: "peer", count: 2, projects: [{ key: `peer::${cwd}`, rows: [
+        { key: "peer::a", inboxCount: 1 }, { key: "peer::e", tree: { isAdoptedEdge: true, depth: 1 } },
+      ] }] },
+    ]);
+    expect(summarizePopupAgents([local]).showHostHeaders).toBe(false);
+    expect(summarizePopupAgents([peers[0]]).showHostHeaders).toBe(true);
+    expect(summarizePopupAgents([]).devices).toEqual([]);
+  });
 
-    // Spiking lastActivity on newer siblings must not reorder active rows.
-    const spiked = rows.map(r => r.sessionId === "z" || r.sessionId === "b" ? { ...r, lastActivity: 99999 } : r);
-    const rootsAfter = buildPopoverTree(spiked, spiked);
-    expect(rootsAfter.map(n => n.key)).toEqual(["p", "a", "z"]);
-    expect(rootsAfter[0].children.map(n => n.key)).toEqual(["c", "b"]);
+  it("preserves mixed waits, silent children and supervision changes in one project tree", () => {
+    const parent = { parentSessionId: "p", supervisorSessionId: "p" };
+    const { devices } = summarizePopupAgents([host("local", [
+      agent("p", { startedAt: 10, pendingInboxCount: 4 }),
+      agent("a", { ...parent, quiescence: "waitingHuman" }),
+      agent("b", { ...parent, quiescence: "waitingSupervisor" }),
+      agent("c", { silent: true, parentSessionId: "p" }),
+      agent("d", { parentSessionId: "old", supervisorSessionId: "p", adopted: true }),
+      agent("e", { parentSessionId: "p", detached: true }),
+      agent("f", { cwd: "/Users/me/sample-app", supervisorSessionId: "p" }),
+    ].map(row => ({ cwd: "/Users/me/app", ...row })))]);
+    expect(devices[0].projects[0].rows).toMatchObject([
+      { key: "p", inboxCount: 4, tree: { depth: 0, descendantCount: 4 } },
+      { key: "a", quiescence: "waitingHuman", tree: { depth: 1, isAdoptedEdge: false } },
+      { key: "b", quiescence: "waitingSupervisor", tree: { depth: 1 } },
+      { key: "c", tree: { depth: 1, isDetachedFromParent: false } },
+      { key: "d", tree: { depth: 1, isAdoptedEdge: true, isLastSibling: true } },
+      { key: "e", tree: { depth: 0, isDetachedFromParent: true } },
+    ]);
+    expect(devices[0].projects[1].rows[0].tree).toMatchObject({ depth: 0, isCrossProjectSupervised: true });
+  });
+
+  it("keeps startedAt order across activity spikes and state transitions and caps indentation", () => {
+    const rows = [
+      agent("z"), agent("a"), agent("p", { startedAt: 30 }),
+      agent("b", { supervisorSessionId: "p", startedAt: 80 }),
+      agent("c", { supervisorSessionId: "p", startedAt: 70 }),
+      agent("d", { supervisorSessionId: "c" }), agent("e", { supervisorSessionId: "d" }),
+      agent("f", { supervisorSessionId: "e" }),
+    ];
+    for (const waiting of [false, true]) {
+      const changed = rows.map(row => waiting && ["a", "c"].includes(row.sessionId)
+        ? { ...row, waitingRequestId: "q", lastActivity: 99999 } : row);
+      const result = summarizePopupAgents([host("local", changed)]).devices[0].projects[0].rows;
+      expect(result.map(row => row.key)).toEqual(["p", "c", "d", "e", "f", "b", "a", "z"]);
+      expect(result[2].tree.ancestorGuides).toEqual([true]);
+      expect(result[4].tree).toMatchObject({ depth: 4, visualDepth: 3 });
+    }
   });
 
   it("formats project, action and duration according to the audience", () => {
@@ -94,13 +111,10 @@ describe("popup agent status", () => {
   });
 
   it("breaks self-referential and cyclic parent links safely", () => {
-    const a = agent("a", { parentSessionId: "b" });
-    const b = agent("b", { parentSessionId: "a" });
-    const self = agent("self", { parentSessionId: "self" });
-    expect(treeParentKey(self, new Set(["self"]))).toBeNull();
-    const roots = buildPopoverTree([a, b, self], [a, b, self]);
-    expect(roots.map(n => n.key)).toEqual(["self", "a"]);
-    expect(roots[1].children.map(n => n.key)).toEqual(["b"]);
-    expect(roots[1].children[0].children).toEqual([]);
+    const result = summarizePopupAgents([host("local", [
+      agent("a", { supervisorSessionId: "b" }), agent("b", { supervisorSessionId: "a" }),
+      agent("self", { supervisorSessionId: "self" }),
+    ])]);
+    expect(result.devices[0].projects[0].rows.map(row => row.tree.depth)).toEqual([0, 0, 0]);
   });
 });

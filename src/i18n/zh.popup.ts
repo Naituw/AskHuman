@@ -267,6 +267,7 @@ export default {
         waitingHuman: "等待你回复",
         adoptedTag: "托管",
         detachedTag: "来自父树",
+        silentTag: "静默",
         inboxBadge: "主收件箱有 {n} 条待回复请求",
         elapsedTitle: "已运行 {time}",
         waitingTitle: "已等待 {time}",
