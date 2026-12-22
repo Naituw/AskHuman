@@ -26,6 +26,7 @@ defineProps<{
 const emit = defineEmits<{
   launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null, projectPath?: string];
   targetMeta: [meta: { label: string; path: string }];
+  initialPaletteChange: [active: boolean];
   cancel: [];
 }>();
 </script>
@@ -42,6 +43,7 @@ const emit = defineEmits<{
     :todo-counts="todoCounts"
     @launched="(targetHost, agentKey, launchOpId, projectPath) => emit('launched', targetHost, agentKey, launchOpId, projectPath)"
     @target-meta="(meta) => emit('targetMeta', meta)"
+    @initial-palette-change="(active) => emit('initialPaletteChange', active)"
     @cancel="emit('cancel')"
   />
 </template>

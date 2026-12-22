@@ -1190,6 +1190,8 @@ const ntHost = ref<string>("local");
 const ntLocked = ref(false);
 /** Neutral entries open the floating ProjectPalette without silently picking the first workspace. */
 const ntRequireProjectPick = ref(false);
+/** True while the initial neutral ProjectPalette is up (its own Cancel button serves as the single exit). */
+const ntInitialPaletteOpen = ref(false);
 /** Overrides the locked header project label & tooltip when a remote locked path falls back to another workspace. */
 const ntHeaderProject = ref<{ label: string; path: string } | null>(null);
 /** Bumped on explicit New Task openings so retargeting the same project/todo resets the form cleanly. */
@@ -1211,6 +1213,7 @@ function onPlus(projectPath: string, hostId?: string): void {
   ntHost.value = hostId || "local";
   ntLocked.value = true;
   ntRequireProjectPick.value = false;
+  ntInitialPaletteOpen.value = false;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1224,6 +1227,7 @@ function onPlusHost(hostId: string): void {
   ntHost.value = hostId;
   ntLocked.value = false;
   ntRequireProjectPick.value = true;
+  ntInitialPaletteOpen.value = true;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1237,6 +1241,7 @@ function onNewTask(): void {
   ntHost.value = "local";
   ntLocked.value = false;
   ntRequireProjectPick.value = true;
+  ntInitialPaletteOpen.value = true;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1261,6 +1266,7 @@ function openExternalNewTask(
     ntHost.value = cleanHost || "local";
     ntLocked.value = false;
     ntRequireProjectPick.value = true;
+    ntInitialPaletteOpen.value = true;
     ntOpenNonce.value += 1;
     paneMode.value = "newtask";
     return;
@@ -1271,6 +1277,7 @@ function openExternalNewTask(
   ntHost.value = cleanHost || "local";
   ntLocked.value = false;
   ntRequireProjectPick.value = false;
+  ntInitialPaletteOpen.value = false;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1763,7 +1770,7 @@ onBeforeUnmount(() => {
             <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntHeaderProject?.path || ntProject)">{{ ntHeaderProject?.label || basename(ntProject) }}</span>
             <span v-if="ntHost !== 'local'" class="ws-meta-mac ntp-host">{{ hostById.get(ntHost)?.hostName || ntHost }}</span>
           </span>
-          <div class="ws-head-actions">
+          <div v-if="!ntInitialPaletteOpen" class="ws-head-actions">
             <button class="ws-icon-btn" type="button" :title="t('agents.confirmCancel')" :aria-label="t('agents.confirmCancel')" data-testid="new-task-close" @click="paneMode = 'detail'">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </button>
@@ -1781,6 +1788,7 @@ onBeforeUnmount(() => {
           :todo-counts="todoCounts"
           @launched="onLaunched"
           @target-meta="(meta) => { ntHeaderProject = meta; }"
+          @initial-palette-change="(active) => { ntInitialPaletteOpen = active; }"
           @cancel="paneMode = 'detail'"
         />
       </template>

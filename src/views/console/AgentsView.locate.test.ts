@@ -292,7 +292,9 @@ describe("Agents Console session location", () => {
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
     expect(w.get('[data-testid="nt-project-name"]').text()).toBe("No project selected");
 
-    // Cancelling the initial palette without a selected project returns to detail instead of leaving a dead composer.
+    // Initial neutral palette hides the outer topbar X so only the palette's Cancel button is shown.
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(false);
+    expect(w.find('[data-testid="nt-palette-cancel"]').exists()).toBe(true);
     await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
     await flushPromises();
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
@@ -301,9 +303,11 @@ describe("Agents Console session location", () => {
     // Re-open neutrally, pick a project, type a draft, then fire another neutral newTask goto: draft stays intact!
     mocks.emitTauri("agents-goto", { newTask: true });
     await flushPromises();
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(false);
     await w.get('[data-project-path="/work/app"]').trigger("click");
     await flushPromises();
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
     await w.get("#nt-input").setValue("My unsent task");
 
     mocks.emitTauri("agents-goto", { newTask: true });

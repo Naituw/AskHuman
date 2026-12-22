@@ -83,12 +83,8 @@ const navigableProjects = computed<NewTaskProject[]>(() =>
 );
 const kbdIndex = computed<number>(() => {
   const items = navigableProjects.value;
-  if (!items.length) return -1;
-  if (kbdPath.value) {
-    const idx = items.findIndex((p) => p.path === kbdPath.value);
-    if (idx >= 0) return idx;
-  }
-  return 0;
+  if (!items.length || !kbdPath.value) return -1;
+  return items.findIndex((p) => p.path === kbdPath.value);
 });
 
 const listVisible = computed(
@@ -132,7 +128,7 @@ function togglePin(project: NewTaskProject): void {
 
 function clearSearch(): void {
   query.value = "";
-  kbdPath.value = navigableProjects.value[0]?.path ?? "";
+  kbdPath.value = "";
   searchInput.value?.focus();
 }
 
@@ -187,19 +183,19 @@ function onDialogKeydown(event: KeyboardEvent): void {
   if (event.key === "ArrowDown") {
     event.preventDefault();
     event.stopPropagation();
-    const nextIdx = (kbdIndex.value + 1) % items.length;
+    const nextIdx = kbdIndex.value < 0 ? 0 : (kbdIndex.value + 1) % items.length;
     kbdPath.value = items[nextIdx]?.path ?? "";
     scrollActiveIntoView(!inSearch);
   } else if (event.key === "ArrowUp") {
     event.preventDefault();
     event.stopPropagation();
-    const nextIdx = (kbdIndex.value - 1 + items.length) % items.length;
+    const nextIdx = kbdIndex.value < 0 ? items.length - 1 : (kbdIndex.value - 1 + items.length) % items.length;
     kbdPath.value = items[nextIdx]?.path ?? "";
     scrollActiveIntoView(!inSearch);
-  } else if (event.key === "Enter" && inSearch) {
+  } else if (event.key === "Enter" && (inSearch || event.target === dialogCard.value)) {
     event.preventDefault();
     event.stopPropagation();
-    const target = items[kbdIndex.value] ?? items[0];
+    const target = kbdIndex.value >= 0 ? items[kbdIndex.value] : (needle.value ? items[0] : undefined);
     if (target) pick(target);
   }
 }
@@ -212,15 +208,17 @@ watch(
       return;
     }
     query.value = "";
-    kbdPath.value = navigableProjects.value[0]?.path ?? "";
+    // Leave both the search box and project cards unhighlighted on initial open; focus the
+    // dialog container silently so Esc and arrow navigation still work from the keyboard.
+    kbdPath.value = "";
     pendingPinFocusPath.value = null;
-    void nextTick(() => searchInput.value?.focus({ preventScroll: true }));
+    void nextTick(() => dialogCard.value?.focus({ preventScroll: true }));
   },
   { immediate: true },
 );
 
 watch([() => props.browseHost, needle], () => {
-  kbdPath.value = navigableProjects.value[0]?.path ?? "";
+  kbdPath.value = needle.value ? (navigableProjects.value[0]?.path ?? "") : "";
   pendingPinFocusPath.value = null;
 });
 
@@ -247,11 +245,13 @@ watch(
       const activeInsideDialog =
         document.activeElement instanceof HTMLElement &&
         dialogCard.value?.contains(document.activeElement);
-      if (!activeInsideDialog) searchInput.value?.focus({ preventScroll: true });
+      if (!activeInsideDialog) dialogCard.value?.focus({ preventScroll: true });
     }
     if (!items.length) {
       kbdPath.value = "";
-    } else if (!kbdPath.value || !items.some((p) => p.path === kbdPath.value)) {
+    } else if (kbdPath.value && !items.some((p) => p.path === kbdPath.value)) {
+      kbdPath.value = needle.value ? items[0].path : "";
+    } else if (!kbdPath.value && needle.value) {
       kbdPath.value = items[0].path;
     }
   },
@@ -288,31 +288,14 @@ onBeforeUnmount(() => {
       class="ntc-palette-card"
       role="dialog"
       aria-modal="true"
-      :aria-label="t('newTask.projectLabel')"
+      tabindex="-1"
+      :aria-label="t('newTask.chooseProject')"
       @click.stop
       @keydown="onDialogKeydown"
     >
       <div class="ntc-palette-top">
         <div class="ntc-palette-row">
-          <div v-if="hosts.length > 1" class="ntc-device-bar" data-testid="nt-target-host" role="tablist">
-            <button
-              v-for="host in hosts"
-              :key="host.hostId"
-              type="button"
-              role="tab"
-              class="ntc-device-tab"
-              :class="{ active: browseHost === host.hostId }"
-              :aria-selected="browseHost === host.hostId"
-              :disabled="!host.online"
-              :data-host-id="host.hostId"
-              @click="emit('selectHost', host.hostId)"
-            >
-              <DeviceIcon :icon="host.hostIcon" fallback="imac" />
-              <span>{{ host.hostId === "local" ? t("console.macs.thisMac") : (host.hostName || host.hostId) }}</span>
-              <span v-if="!host.online" class="ntc-device-off">{{ t("console.macs.offline") }}</span>
-            </button>
-          </div>
-          <span v-else class="ntc-palette-heading">{{ t("newTask.projectLabel") }}</span>
+          <span class="ntc-palette-heading" data-testid="nt-palette-heading">{{ t("newTask.chooseProject") }}</span>
           <button
             type="button"
             class="ntc-palette-cancel"
@@ -320,6 +303,25 @@ onBeforeUnmount(() => {
             @click="emit('cancel')"
           >
             {{ t("newTask.cancel") }}
+          </button>
+        </div>
+
+        <div v-if="hosts.length > 1" class="ntc-device-bar" data-testid="nt-target-host" role="tablist">
+          <button
+            v-for="host in hosts"
+            :key="host.hostId"
+            type="button"
+            role="tab"
+            class="ntc-device-tab"
+            :class="{ active: browseHost === host.hostId }"
+            :aria-selected="browseHost === host.hostId"
+            :disabled="!host.online"
+            :data-host-id="host.hostId"
+            @click="emit('selectHost', host.hostId)"
+          >
+            <DeviceIcon :icon="host.hostIcon" fallback="imac" />
+            <span class="ntc-device-name">{{ host.hostId === "local" ? t("console.macs.thisMac") : (host.hostName || host.hostId) }}</span>
+            <span v-if="!host.online" class="ntc-device-off">{{ t("console.macs.offline") }}</span>
           </button>
         </div>
 

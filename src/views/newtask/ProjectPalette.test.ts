@@ -115,10 +115,21 @@ describe("ProjectPalette", () => {
     });
 
     const input = w.get('[data-testid="nt-project-search"]');
+    // Always shows explicit Choose a project heading and Cancel button inside the palette header.
+    expect(w.get('[data-testid="nt-palette-heading"]').text()).toBe("Choose a project");
+    expect(w.find('[data-testid="nt-palette-cancel"]').exists()).toBe(true);
+    // Initial open leaves both the search box and all cards unhighlighted.
+    expect(document.activeElement).not.toBe(input.element);
+    expect(w.find(".kbd-active").exists()).toBe(false);
+    // Pressing Enter before typing or arrow navigation does not pick an unhighlighted card.
+    await input.trigger("keydown", { key: "Enter" });
+    expect(w.emitted("selectProject")).toBeUndefined();
     // Legacy IME Enter (keyCode 229) must not pick a project.
     await input.trigger("keydown", { key: "Enter", keyCode: 229 });
     expect(w.emitted("selectProject")).toBeUndefined();
 
+    // ArrowDown from neutral selects card 1, then card 2, then card 3.
+    await input.trigger("keydown", { key: "ArrowDown" });
     await input.trigger("keydown", { key: "ArrowDown" });
     await input.trigger("keydown", { key: "ArrowDown" });
     await input.trigger("keydown", { key: "Enter" });

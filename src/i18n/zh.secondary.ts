@@ -1969,6 +1969,7 @@ export default {
     maxUnknownNote:
       "未能判断它是否需要 Max（缺少 Cursor Desktop 的模型缓存，或在缓存中找不到该模型）。仍会启动并强制关闭 Max，启动后会复查。",
     searchProjects: "搜索项目…",
+    chooseProject: "选择项目",
     noMatchingProjects: "无匹配项目",
     frequentProjects: "常用",
     otherProjects: "其他项目",

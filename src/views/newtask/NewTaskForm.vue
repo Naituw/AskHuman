@@ -102,6 +102,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null, projectPath?: string];
   targetMeta: [meta: { label: string; path: string }];
+  initialPaletteChange: [active: boolean];
   cancel: [];
 }>();
 
@@ -557,6 +558,11 @@ const selectedTodo = ref<{
 /** Set when the selected todo was deleted elsewhere (still launchable via snapshot). */
 const todoMissing = ref(false);
 const inputText = ref("");
+const initialPaletteActive = computed(() => {
+  const hasDraft = Boolean(inputText.value.trim() || selectedTodo.value);
+  return paletteOpen.value && paletteIsInitialNeutral.value && !selectedProject.value && !hasDraft;
+});
+watch(initialPaletteActive, (active) => emit("initialPaletteChange", active), { immediate: true });
 let todoSequence = 0;
 let todoToPreselect = props.initialTodo ?? null;
 

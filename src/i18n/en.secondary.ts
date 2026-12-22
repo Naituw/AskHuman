@@ -1995,6 +1995,7 @@ export default {
     maxUnknownNote:
       "Whether it needs Max could not be determined (no Cursor Desktop model cache, or the model is not in it). The task still starts with Max turned off and is checked again afterwards.",
     searchProjects: "Search projects…",
+    chooseProject: "Choose a project",
     noMatchingProjects: "No matching projects",
     frequentProjects: "Frequent",
     otherProjects: "Other projects",
