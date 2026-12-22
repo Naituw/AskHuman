@@ -24,11 +24,17 @@ mod platform {
 
     unsafe extern "C" {
         fn ah_mini_hover(window: *mut std::ffi::c_void, changed: extern "C" fn(bool));
+        fn ah_peek_hover(
+            window: *mut std::ffi::c_void,
+            slot: i32,
+            changed: extern "C" fn(i32, bool),
+        );
         fn ah_popup_activation_observe(
             window: *mut std::ffi::c_void,
             changed: extern "C" fn(i32),
             minimized: extern "C" fn(i32),
             screens_changed: extern "C" fn(),
+            space_changed: extern "C" fn(),
             activated: extern "C" fn(i32),
         ) -> i32;
     }
@@ -46,6 +52,7 @@ mod platform {
                     .try_state::<crate::app::popup_inbox::Inbox>()
                     .is_some_and(|i| i.persistent())
             {
+                crate::app::inbox_window::dismiss_peeks(app);
                 if let Some(main) = app.get_webview_window("popup") {
                     if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false) {
                         crate::app::macos_notify::clear_all(app);
@@ -53,6 +60,12 @@ mod platform {
                 }
             }
             let _ = app.emit(super::EVENT, is_active);
+        }
+    }
+
+    extern "C" fn space_changed() {
+        if let Some(app) = APP.get() {
+            crate::app::inbox_window::dismiss_peeks(app);
         }
     }
 
@@ -69,6 +82,9 @@ mod platform {
             }
         }
         if let Some(app) = APP.get() {
+            if value != 0 {
+                crate::app::inbox_window::dismiss_peeks(app);
+            }
             if let Some(inbox) = app.try_state::<crate::app::popup_inbox::Inbox>() {
                 inbox.set_inbox_visible(value == 0);
             }
@@ -105,6 +121,24 @@ mod platform {
         }
     }
 
+    extern "C" fn peek_pointer(slot: i32, inside: bool) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit_to(
+                crate::app::inbox_peek::label(slot as usize).as_str(),
+                "popup-peek-pointer",
+                inside,
+            );
+        }
+    }
+
+    pub fn observe_peek(window: &tauri::WebviewWindow, slot: usize) {
+        let _ = APP.set(window.app_handle().clone());
+        if let Ok(ptr) = window.ns_window() {
+            // SAFETY: registered on the main thread with the slot's live NSWindow.
+            unsafe { ah_peek_hover(ptr, slot as i32, peek_pointer) };
+        }
+    }
+
     pub fn observe_mini(window: &tauri::WebviewWindow) {
         let _ = APP.set(window.app_handle().clone());
         if let Ok(ptr) = window.ns_window() {
@@ -122,6 +156,7 @@ mod platform {
                 changed,
                 minimized,
                 screens_changed,
+                space_changed,
                 crate::app::inbox_zorder::record_activated_pid,
             ) != 0
         };
@@ -131,7 +166,7 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use platform::{is_app_active, observe_mini, restore_minimized};
+pub(super) use platform::{is_app_active, observe_mini, observe_peek, restore_minimized};
 
 /// Starts reporting changes (idempotent) and returns whether this process is the active application right now.
 /// The page asks once after it listens; later changes arrive as `popup-app-active` events.

@@ -795,6 +795,7 @@ impl Inbox {
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.set_inbox_visible(false);
+        super::inbox_window::dismiss_peeks(app);
         self.clear_all_remote_assets();
         super::popup_size::flush_pending_geometry();
         if let Some(window) = app.get_webview_window("popup") {

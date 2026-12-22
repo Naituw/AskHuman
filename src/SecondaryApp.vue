@@ -20,6 +20,7 @@ export function secondaryViewLoader(view: string): (() => Promise<{ default: Com
       return import.meta.env.VITE_ASKHUMAN_DEV_WORKBENCH === "1"
         ? () => import("./views/DevelopmentView.vue") : undefined;
     case "popup-mini": return () => import("./views/popup/InboxMiniView.vue");
+    case "popup-peek": return () => import("./views/popup/InboxPeekView.vue");
     case "popup-flight": return () => import("./views/popup/InboxFlightView.vue");
     case "away-capsule": return () => import("./views/AwayCapsuleView.vue");
   }
@@ -43,12 +44,12 @@ export function prepareWindow(view: string, params: URLSearchParams) {
   const theme = params.get("theme");
   if (theme === "light" || theme === "dark") {
     applyTheme(theme);
-  } else if (view === "popup-inbox" || view === "popup-mini" || view === "development" || view === "interject") {
+  } else if (view === "popup-inbox" || view === "popup-mini" || view === "popup-peek" || view === "development" || view === "interject") {
     applyTheme("system");
   }
   // Windows that bootstrap preferences from URL params (and interject before its chunk mounts)
   // subscribe to live settings updates here so startup updates are never dropped.
-  if (view === "popup-inbox" || view === "popup-mini" || view === "development" || view === "interject") {
+  if (view === "popup-inbox" || view === "popup-mini" || view === "popup-peek" || view === "development" || view === "interject") {
     void listen<{ theme?: ThemeMode; language?: string }>("settings-updated", ({ payload }) => {
       if (typeof payload.theme === "string") {
         liveSettings.themeApplied = true;

@@ -793,10 +793,10 @@ function rowCenter(id: string) {
   const scroller = row?.closest<HTMLElement>(".inbox-navigation");
   const nav = scroller && navigationViewport(scroller);
   const dot = (row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot"))?.getBoundingClientRect();
-  if (!nav || !dot?.width) return null;
+  if (!row || !nav || !dot?.width) return null;
   const x = dot.left + dot.width / 2, y = dot.top + dot.height / 2;
   if (x - 5 < nav.left || x + 5 > nav.right || y - 5 < nav.top || y + 5 > nav.bottom) return null;
-  return { x, y };
+  return { x, y, row, nav };
 }
 function revealArrivalRow(id: string) {
   const row = arrivalRow(id), nav = row?.closest<HTMLElement>(".inbox-navigation");
@@ -808,7 +808,7 @@ function revealArrivalRow(id: string) {
 }
 function workspaceLanding(id: string) {
   const settings = document.querySelector(".inbox-settings .settings-arrivals button");
-  const row = !settings && rowCenter(id);
+  const row = !settingsTarget.value && !settings && (renderedSidebar.value || drawer.value) && rowCenter(id);
   if (row) return row;
   const entry = settings ?? root.value?.querySelector(".workspace-counts, .workspace-toggle")
     ?? root.value?.querySelector(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .workspace-back`);
@@ -824,11 +824,26 @@ async function aimWorkspace(ids: string[]) {
     arriving.value.add(id);
     shownArrivals.add(id);
   }
+  const left = inboxVisibleLeft(allocation.value);
+  const preview = root.value?.querySelector(".attachment-preview.drawer:not(.drawer-card-leave-active)")?.getBoundingClientRect();
   const targets = live.flatMap(id => {
     const target = workspaceLanding(id);
     if (!target) { cancelArrival(id); return []; }
-    // The flight surface is positioned from the native window, not the offscreen WebView canvas.
-    return [{ id, x: target.x - inboxVisibleLeft(allocation.value), y: target.y }];
+    // The native window excludes the offscreen WebView canvas reserve.
+    const point = { id, x: target.x - left, y: target.y };
+    if ("row" in target) {
+      const box = target.row.getBoundingClientRect();
+      const top = Math.max(box.top, target.nav.top);
+      const height = Math.min(box.bottom, target.nav.bottom) - top;
+      const right = preview?.width ? Math.min(box.right, preview.left) : box.right;
+      const width = right - box.left;
+      if (width >= 20 && height >= 20) {
+        // Keep the avatar in place when the top of a scrolled row is clipped.
+        const clipTop = top - box.top;
+        return [{ ...point, row: { x: box.left - left, y: top, width, height }, ...(clipTop && { clipTop }) }];
+      }
+    }
+    return [point];
   });
   if (targets.length) await workspace({ kind: "fly", targets });
 }

@@ -1,6 +1,7 @@
 //! The workspace and its compact notification share one Popup Host and one request ledger.
 use super::{
-    away_capsule::Area, inbox_flight, inbox_mini_geometry::Screen, inbox_zorder, popup_inbox::Inbox,
+    away_capsule::Area, inbox_flight, inbox_mini_geometry::Screen, inbox_peek, inbox_zorder,
+    popup_inbox::Inbox,
 };
 use crate::config::InboxMiniStyle;
 use crate::ipc::ClientMsg;
@@ -29,6 +30,7 @@ pub struct Mini {
     list: Mutex<Option<List>>,
     style: Mutex<InboxMiniStyle>,
     pub(super) flight: inbox_flight::Flight,
+    pub(super) peek: inbox_peek::Peek,
     closing: AtomicBool,
     transition: tokio::sync::Mutex<()>,
     requested: AtomicBool,
@@ -258,27 +260,15 @@ pub struct List {
 }
 
 #[derive(Deserialize, Serialize, Clone)]
-struct Row {
-    id: String,
-    members: Vec<String>,
-    title: String,
+pub(super) struct Row {
+    #[serde(flatten)]
+    pub(super) display: inbox_peek::PeekRow,
+    pub(super) members: Vec<String>,
     sequence: u64,
-    arrived: u64,
-    agent: String,
     body: String,
     question: String,
     answers: Vec<String>,
-    badge: String,
-    /// The mark of the session (docs/specs/session-marks.md) as the main window drew it; the small
-    /// window has no store of its own and only passes it on to its rows.
-    #[serde(default)]
-    mark: Option<serde_json::Value>,
-    kind: String,
-    session: Option<String>,
     project: Option<String>,
-    host: Option<String>,
-    draft: bool,
-    unread: bool,
     droppable: bool,
 }
 
@@ -291,6 +281,10 @@ pub enum Delivery {
     Raise,
 }
 
+fn should_alert(arrival: Option<&str>, delivery: Delivery) -> bool {
+    arrival.is_some() && delivery != Delivery::Quiet
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Action {
@@ -298,8 +292,19 @@ pub enum Action {
     Present,
     Fly {
         targets: Vec<inbox_flight::Target>,
+        #[serde(default)]
+        sidebar: Option<inbox_flight::Region>,
     },
     FlightReady,
+    PeekReady {
+        slot: usize,
+    },
+    PeekShow {
+        id: String,
+    },
+    PeekEnded {
+        id: String,
+    },
     FlightEnded {
         id: String,
         landed: bool,
@@ -352,6 +357,7 @@ impl Mini {
             .map(|list| std::mem::take(&mut list.arrivals))
             .unwrap_or_default();
         self.flight.cancel(app);
+        self.peek.clear(app);
         for id in ids {
             let _ = app.emit_to("popup", "popup-flight-settled", (id, false));
         }
@@ -383,6 +389,12 @@ pub fn capture(app: &AppHandle, view: &mut super::popup_reload::WorkspaceView) {
     view.mini = app.state::<Mini>().requested.load(Ordering::SeqCst);
     if let Some(main) = app.get_webview_window("popup") {
         view.minimized = main.is_minimized().unwrap_or(view.minimized);
+    }
+}
+
+pub(super) fn dismiss_peeks(app: &AppHandle) {
+    if let Some(mini) = app.try_state::<Mini>() {
+        mini.peek.clear(app);
     }
 }
 
@@ -500,8 +512,8 @@ fn notify_desktop(app: &AppHandle, list: &List, arrival: &str, delivery: Deliver
     else {
         return;
     };
-    let id = row.id.clone();
-    let title = row.title.clone();
+    let id = row.display.id.clone();
+    let title = row.display.title.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut command = tokio::process::Command::new("notify-send");
@@ -901,7 +913,7 @@ pub async fn popup_workspace(
             display(app, &window, &main).await
         }
         Action::Present => return Err("Expected the notification window".to_owned()),
-        Action::Fly { targets } if matches!(window.label(), LABEL | "popup") => {
+        Action::Fly { targets, sidebar } if matches!(window.label(), LABEL | "popup") => {
             let _guard = mini.transition.lock().await;
             if (window.label() == LABEL) != mini.requested.load(Ordering::SeqCst) {
                 return Ok(None);
@@ -919,21 +931,52 @@ pub async fn popup_workspace(
                         continue;
                     }
                     if let Some(row) = list.rows.iter().find(|r| r.members.contains(&target.id)) {
-                        paths.push((target, row.badge.clone()));
+                        paths.push((target, row.display.badge.clone()));
                     } else {
                         stale.push(target.id);
                     }
                 }
                 (paths, stale)
             };
-            let mut skipped = mini
+            let peek_epoch = mini.peek.epoch();
+            let (mut skipped, peeks) = mini
                 .flight
-                .aim(&window, paths)
+                .aim(&window, paths, sidebar)
                 .await
                 .map_err(|e| e.to_string())?;
+            if !peeks.is_empty() {
+                let requests = {
+                    let current = mini.list.lock().unwrap();
+                    peeks
+                        .into_iter()
+                        .filter_map(|(id, rect, clip_top)| {
+                            let row = current
+                                .as_ref()?
+                                .rows
+                                .iter()
+                                .find(|r| r.members.contains(&id))?;
+                            Some(inbox_peek::PeekRequest {
+                                clip_top,
+                                id,
+                                row: row.display.clone(),
+                                x: rect.x,
+                                y: rect.y,
+                                width: rect.width,
+                                height: rect.height,
+                            })
+                        })
+                        .collect()
+                };
+                mini.peek
+                    .prepare(app, peek_epoch, requests)
+                    .map_err(|e| e.to_string())?;
+            }
             if !skipped.is_empty() {
                 if let Some(list) = mini.list.lock().unwrap().as_mut() {
                     list.arrivals.retain(|id| !skipped.contains(id));
+                }
+                for id in &skipped {
+                    mini.peek.dismiss(app, id);
                 }
             }
             for id in stale {
@@ -945,6 +988,17 @@ pub async fn popup_workspace(
                 .into_iter()
                 .try_for_each(|id| app.emit_to("popup", "popup-flight-settled", (id, false)))
         }
+        Action::PeekReady { slot } if window.label() == inbox_peek::label(slot) => {
+            mini.peek.sync(app, slot)
+        }
+        Action::PeekShow { id } if window.label() == inbox_flight::LABEL => {
+            let _guard = mini.transition.lock().await;
+            mini.peek.show(app, &id)
+        }
+        Action::PeekEnded { id } if inbox_peek::is_label(window.label()) => {
+            mini.peek.dismiss(app, &id);
+            Ok(())
+        }
         Action::FlightReady if window.label() == inbox_flight::LABEL => mini.flight.sync(app),
         Action::FlightEnded { id, landed } if window.label() == inbox_flight::LABEL => {
             let _guard = mini.transition.lock().await;
@@ -952,12 +1006,23 @@ pub async fn popup_workspace(
                 list.arrivals.retain(|current| *current != id);
             }
             mini.flight.retain(app, &mini.arrivals());
+            if landed {
+                mini.peek.caught(app, &id).map_err(|e| e.to_string())?;
+            } else {
+                mini.peek.dismiss(app, &id);
+            }
             app.emit_to("popup", "popup-flight-settled", (id, landed))
         }
-        Action::Fly { .. } | Action::FlightReady | Action::FlightEnded { .. } => {
+        Action::PeekReady { .. }
+        | Action::PeekShow { .. }
+        | Action::PeekEnded { .. }
+        | Action::Fly { .. }
+        | Action::FlightReady
+        | Action::FlightEnded { .. } => {
             return Err("Unexpected flight window".to_owned());
         }
         Action::Select { id } => {
+            mini.peek.clear(app);
             if id.is_empty() || inbox.request(&id).is_ok() {
                 inbox.request_focus(app, id);
             }
@@ -969,6 +1034,7 @@ pub async fn popup_workspace(
             Ok(())
         }
         Action::Foreground => {
+            mini.peek.clear(app);
             if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true) {
                 super::macos_notify::clear_all(app);
                 return_to_main(app, &main).map_err(|e| e.to_string())?;
@@ -976,6 +1042,7 @@ pub async fn popup_workspace(
             Ok(())
         }
         Action::Reveal => {
+            mini.peek.clear(app);
             let _guard = mini.transition.lock().await;
             super::macos_notify::clear_all(app);
             open(app, &main, &inbox, true).await?;
@@ -1029,6 +1096,7 @@ pub async fn popup_workspace(
             Ok(())
         }
         Action::EndPeek { minimized } => {
+            mini.peek.clear(app);
             if minimized {
                 main.minimize()
             } else {
@@ -1036,6 +1104,7 @@ pub async fn popup_workspace(
             }
         }
         Action::Close => {
+            mini.peek.clear(app);
             let _guard = mini.transition.lock().await;
             main_moved(&main.as_ref().window()).map_err(|e| e.to_string())?;
             flush_main_position();
@@ -1068,7 +1137,8 @@ pub async fn popup_workspace(
             }
             #[cfg(target_os = "macos")]
             let _ = main.set_badge_count(Some(list.rows.len() as i64));
-            if arrival.is_some() && delivery != Delivery::Quiet {
+            let alert = should_alert(arrival.as_deref(), delivery);
+            if alert {
                 inbox.notify_arrival(&main);
             }
             // Activation controls raising and reading. Only the open window owns notifications.
@@ -1094,6 +1164,9 @@ pub async fn popup_workspace(
                     .flat_map(|row| row.members.iter().cloned())
                     .collect();
                 super::macos_notify::retain_pending(app, &live_ids);
+                if alert {
+                    let _ = app.run_on_main_thread(crate::macos_dock_icon::bounce_once);
+                }
                 if let Some(arrival_id) = arrival.as_deref() {
                     let config = crate::config::AppConfig::load_without_secrets();
                     let main_foreground = super::popup_activation::is_app_active()
@@ -1113,13 +1186,13 @@ pub async fn popup_workspace(
                         {
                             let payload = super::macos_notify::build_payload(
                                 arrival_id,
-                                &row.title,
+                                &row.display.title,
                                 &row.body,
                                 &row.question,
-                                &row.agent,
-                                row.session.as_deref(),
+                                &row.display.agent,
+                                row.display.session.as_deref(),
                                 row.project.as_deref(),
-                                row.host.as_deref(),
+                                row.display.host.as_deref(),
                             );
                             let play_system_sound = super::macos_notify::should_use_system_sound(
                                 &config.general.popup_sound,
@@ -1148,6 +1221,7 @@ pub async fn popup_workspace(
                 if animate {
                     list.arrivals.extend(arrival);
                 }
+                mini.peek.retain(app, &list.rows, &list.arrivals);
                 *current = Some(list);
             }
             mini.flight.retain(app, &mini.arrivals());
@@ -1174,6 +1248,97 @@ pub async fn popup_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_and_dock_attention_include_auto_raised_arrivals() {
+        assert!(should_alert(Some("a"), Delivery::Normal));
+        assert!(should_alert(Some("a"), Delivery::Raise));
+        assert!(!should_alert(Some("a"), Delivery::Quiet));
+        assert!(!should_alert(None, Delivery::Normal));
+    }
+
+    #[test]
+    fn fly_accepts_an_optional_sidebar() {
+        let mut action = serde_json::json!({"kind": "fly", "targets": []});
+        assert!(matches!(
+            serde_json::from_value(action.clone()).unwrap(),
+            Action::Fly { sidebar: None, .. }
+        ));
+        action["sidebar"] = serde_json::json!({"x": 1, "y": 2, "width": 240, "height": 620});
+        let Action::Fly {
+            sidebar: Some(region),
+            ..
+        } = serde_json::from_value(action).unwrap()
+        else {
+            panic!("expected sidebar");
+        };
+        assert_eq!(
+            (region.x, region.y, region.width, region.height),
+            (1., 2., 240., 620.)
+        );
+    }
+
+    #[test]
+    fn fly_accepts_a_clipped_row_and_a_target_without_one() {
+        let action = serde_json::json!({"kind": "fly", "targets": [
+            {"id": "a", "x": 23, "y": 91, "clipTop": 2, "row": {"x": 2.5, "y": 70, "width": 224, "height": 72}},
+            {"id": "b", "x": 28, "y": 47}
+        ]});
+        let Action::Fly { targets, .. } = serde_json::from_value(action).unwrap() else {
+            panic!("expected fly");
+        };
+        let row = targets[0].row.unwrap();
+        assert_eq!((row.x, row.y, row.width, row.height), (2.5, 70., 224., 72.));
+        assert_eq!(targets[0].clip_top, 2.);
+        assert!(targets[1].row.is_none());
+    }
+
+    #[test]
+    fn peek_actions_use_the_slot_for_ready_and_the_arrival_id_for_show_and_end() {
+        let parse = |value| serde_json::from_value::<Action>(value).unwrap();
+        assert!(matches!(
+            parse(serde_json::json!({"kind":"peekReady", "slot":2})),
+            Action::PeekReady { slot: 2 }
+        ));
+        assert!(
+            matches!(parse(serde_json::json!({"kind":"peekShow", "id":"a"})), Action::PeekShow { id } if id == "a")
+        );
+        assert!(
+            matches!(parse(serde_json::json!({"kind":"peekEnded", "id":"b"})), Action::PeekEnded { id } if id == "b")
+        );
+    }
+
+    #[test]
+    fn compact_rows_share_camel_case_preview_fields_and_accept_older_pages() {
+        let mut row = serde_json::json!({
+            "id":"a", "members":["a"], "title":"Title", "sequence":1, "arrived":3, "agent":"Agent",
+            "body":"Message", "question":"", "answers":[], "badge":"askhuman", "kind":"ask",
+            "draft":false, "unread":true, "droppable":false
+        });
+        let old: Row = serde_json::from_value(row.clone()).unwrap();
+        assert!(old.display.summary.is_empty());
+        assert_eq!(old.display.note_count, 0);
+        assert!(!old.display.show_host);
+        assert!(old.display.host_icon.is_none());
+        assert!(old.display.agent_kind.is_none());
+        row["showHost"] = true.into();
+        row["hostIcon"] = "macbook".into();
+        row["agentKind"] = "codex".into();
+        row["summary"] = "Preview".into();
+        row["summaryClipped"] = true.into();
+        row["noteCount"] = 2.into();
+        row["reportCount"] = 1.into();
+        let updated: Row = serde_json::from_value(row).unwrap();
+        let event = serde_json::to_value(&updated.display).unwrap();
+        assert_eq!(event["showHost"], true);
+        assert_eq!(event["hostIcon"], "macbook");
+        assert_eq!(event["agentKind"], "codex");
+        assert_eq!(event["summary"], "Preview");
+        assert_eq!(event["summaryClipped"], true);
+        assert_eq!(event["noteCount"], 2);
+        assert_eq!(event["reportCount"], 1);
+        assert!(event.get("body").is_none());
+    }
 
     #[test]
     fn updates_opt_into_reopening_and_older_pages_default_to_false() {

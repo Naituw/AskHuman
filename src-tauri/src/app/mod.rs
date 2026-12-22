@@ -9,6 +9,7 @@ pub(crate) mod desktop_connection;
 pub mod gui_host;
 mod inbox_flight;
 mod inbox_mini_geometry;
+mod inbox_peek;
 pub mod inbox_window;
 mod inbox_zorder;
 mod invoke;
@@ -1038,6 +1039,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 // 弹窗：关闭即取消 / 记忆尺寸。
                 "popup" => match event {
                     WindowEvent::CloseRequested { api, .. } => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_size::flush_pending_geometry();
                         use tauri::Emitter;
                         let app = window.app_handle();
@@ -1057,14 +1059,19 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                             let _ = app.emit("popup-close-requested", ());
                         }
                     }
-                    WindowEvent::Resized(size) => persist_popup_size(window, *size),
+                    WindowEvent::Resized(size) => {
+                        inbox_window::dismiss_peeks(window.app_handle());
+                        persist_popup_size(window, *size);
+                    }
                     WindowEvent::Moved(_) => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_preview::moved(window);
                         if let Err(e) = inbox_window::main_moved(window) {
                             stderr_redirect::eprintln_real(&format!("Failed to read inbox position: {e}"));
                         }
                     }
                     WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         persist_popup_size(window, *new_inner_size);
                         popup_preview::moved(window);
                     }
@@ -1082,6 +1089,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Destroyed => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_size::flush_pending_geometry();
                         inbox_window::flush_main_position();
                         if window
@@ -2277,7 +2285,7 @@ fn is_transparent_overlay_window(label: &str) -> bool {
     matches!(
         label,
         inbox_window::LABEL | inbox_flight::LABEL | away_capsule::LABEL
-    )
+    ) || inbox_peek::is_label(label)
 }
 
 /// 对本进程内**全部** WebView 窗口套用窗口背景效果（设置页即时切换 + ConfigChanged 热同步）。
@@ -3501,6 +3509,7 @@ mod material_overlay_tests {
     fn transparent_overlay_filter_excludes_mini_flight_and_away_capsule() {
         assert!(is_transparent_overlay_window(inbox_window::LABEL));
         assert!(is_transparent_overlay_window(inbox_flight::LABEL));
+        assert!(is_transparent_overlay_window(&inbox_peek::label(0)));
         assert!(is_transparent_overlay_window(away_capsule::LABEL));
         assert!(!is_transparent_overlay_window("popup"));
         assert!(!is_transparent_overlay_window("settings"));

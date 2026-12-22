@@ -19,7 +19,7 @@ export const DEFAULT_BAND_LIMIT_PX = 120;
 const DRAG_CLICK_THRESHOLD_PX = 4;
 
 // Borderless auxiliary windows do not use TitleBarStyle::Overlay and stay on standard dragging.
-const NON_OVERLAY_VIEWS = new Set(["popup-flight", "popup-mini", "away-capsule"]);
+const NON_OVERLAY_VIEWS = new Set(["popup-flight", "popup-peek", "popup-mini", "away-capsule"]);
 
 // Elements inside the titlebar band that must never initiate a native window drag.
 const BLOCKER_SELECTOR = [

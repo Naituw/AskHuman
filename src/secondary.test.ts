@@ -64,7 +64,7 @@ describe("secondary windows", () => {
 
   it("only routes secondary views", () => {
     for (const view of ["history", "settings", "agents", "todos", "newtask", "forktask", "interject",
-      "setup", "popup-mini", "popup-flight", "away-capsule"]) {
+      "setup", "popup-mini", "popup-flight", "popup-peek", "away-capsule"]) {
       expect(secondaryViewLoader(view)).toBeTypeOf("function");
     }
     expect(secondaryViewLoader("popup")).toBeUndefined();

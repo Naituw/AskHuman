@@ -199,12 +199,12 @@ pub use platform_impl::{
     bind, host_open, host_open_as_left, host_open_history, spawn_detached, spawn_detached_from,
 };
 pub use platform_impl::{
-    close_settings_if_running, open_target, open_test_popup, query_tray_rect_if_running,
-    reload_config_if_running, shutdown_if_running,
+    close_settings_if_running, open_target, open_test_popup, reload_config_if_running,
+    shutdown_if_running,
 };
 
 mod platform_impl {
-    use super::{HistoryOpenTarget, HostMsg, InterjectTarget, TrayIconRect, WindowKind};
+    use super::{HistoryOpenTarget, HostMsg, InterjectTarget, WindowKind};
     use crate::ipc::{self, transport};
     use std::io::{Error, ErrorKind};
     use std::time::{Duration, Instant};
@@ -253,25 +253,6 @@ mod platform_impl {
     /// Ask an existing GUI Host to close its standalone Settings window without spawning one.
     pub async fn close_settings_if_running() -> bool {
         send_if_running(&HostMsg::CloseSettings).await
-    }
-
-    /// Ask an existing GUI Host for the live status bar icon rect without spawning one.
-    pub async fn query_tray_rect_if_running() -> Option<TrayIconRect> {
-        let stream = connect().await.ok()?;
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
-        ipc::write_msg(&mut writer, &HostMsg::QueryTrayRect)
-            .await
-            .ok()?;
-        match tokio::time::timeout(
-            Duration::from_millis(120),
-            ipc::read_msg::<_, HostMsg>(&mut reader),
-        )
-        .await
-        {
-            Ok(Ok(Some(HostMsg::TrayRect { rect }))) => rect,
-            _ => None,
-        }
     }
 
     async fn send_if_running(msg: &HostMsg) -> bool {

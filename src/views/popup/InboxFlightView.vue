@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { isMac } from "../../lib/platform";
-import type { ArrivalEnd, ArrivalGeometry } from "./inboxArrival";
+import { flightDuration, flyOutDuration, type ArrivalEnd, type ArrivalGeometry } from "./inboxArrival";
 import { workspace } from "./inboxWorkspace";
 import InboxArrivalNotice from "./InboxArrivalNotice.vue";
 
@@ -12,7 +12,16 @@ const notice = ref<InstanceType<typeof InboxArrivalNotice>>();
 let plans = new Map<string, Flight>();
 const finished = new Set<string>();
 let off: UnlistenFn | undefined;
-function measure(id: string) { return plans.get(id) ?? null; }
+function measure(id: string) {
+  const plan = plans.get(id);
+  if (!plan) return null;
+  if (plan.style === "inPlace") return plan;
+  const duration = plan.style === "flyOut" ? flyOutDuration : flightDuration;
+  return { ...plan, flyMs: duration(plan.origin, plan.target) };
+}
+function takeoff(id: string) {
+  void workspace({ kind: "peekShow", id });
+}
 function covered(id: string) {
   return invoke<boolean>("popup_flight_covered", { id }).catch(() => false);
 }
@@ -49,5 +58,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <InboxArrivalNotice ref="notice" :measure="measure" :covered="isMac ? covered : undefined" @settled="finish" />
+  <InboxArrivalNotice ref="notice" :measure="measure" :takeoff="takeoff" :covered="isMac ? covered : undefined" @settled="finish" />
 </template>

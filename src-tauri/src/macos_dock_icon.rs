@@ -288,6 +288,12 @@ pub fn set_dock_icon() {
     });
 }
 
+pub fn bounce_once() {
+    let mtm = MainThreadMarker::new().expect("Dock attention runs on the main thread");
+    NSApplication::sharedApplication(mtm)
+        .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+}
+
 /// 弹窗出现时引起注意：Dock 图标跳动（通知式）+ 角标显示提问个数。
 /// 仅 popup 模式调用。注意：App 已是活跃应用时系统不会跳动。
 pub fn announce_questions(count: usize) {

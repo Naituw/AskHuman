@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import zh from "../../i18n/zh";
 import type { PopupInboxRequest } from "../../lib/types";
@@ -732,8 +732,13 @@ describe("a session's notes as one row of the Sidebar", () => {
   });
 
   describe("how the row is drawn", () => {
-    const css = styleBlock(sidebarSource);
-    const cascade = createCascade(css, { ":hover": ".is-hovered" });
+    let css: string;
+    let cascade: ReturnType<typeof createCascade>;
+    beforeAll(async () => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+      css = readFileSync("src/views/popup/inboxRow.css", "utf8") + styleBlock(sidebarSource);
+      cascade = createCascade(css, { ":hover": ".is-hovered" });
+    });
     function drawn(form: "expanded" | "collapsed" | "measuring", kind: "group" | "single" = "group") {
       const attributes = form === "measuring" ? 'data-view="expanded" data-measure' : `data-view="${form}"`;
       document.body.innerHTML = `

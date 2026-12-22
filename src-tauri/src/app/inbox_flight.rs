@@ -17,11 +17,42 @@ type Point = PhysicalPosition<i32>;
 type Size = tauri::PhysicalSize<u32>;
 type Position = LogicalPosition<f64>;
 
+/// Logical points from the top left. Also matches the CGRect outputs of PopupFlight.swift.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub struct Region {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Deserialize)]
 pub struct Target {
     pub id: String,
     x: f64,
     y: f64,
+    #[serde(default)]
+    pub row: Option<Region>,
+    #[serde(default, rename = "clipTop")]
+    pub clip_top: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+enum FlightStyle {
+    #[default]
+    Window,
+    Peek,
+    FlyOut,
+    InPlace,
+}
+
+impl FlightStyle {
+    fn is_window(&self) -> bool {
+        *self == Self::Window
+    }
 }
 
 #[derive(Clone, Serialize, PartialEq)]
@@ -30,6 +61,8 @@ struct Plan {
     badge: String,
     origin: Position,
     target: Position,
+    #[serde(skip_serializing_if = "FlightStyle::is_window")]
+    style: FlightStyle,
     #[serde(skip)]
     slot: usize,
     #[serde(skip)]
@@ -67,11 +100,8 @@ pub async fn popup_flight_covered(window: WebviewWindow, id: String) -> Result<b
         else {
             return Ok(false);
         };
-        if plan
-            .route
-            .is_some_and(|r| r.landing == routing::Landing::FadeOut)
-        {
-            return Ok(true);
+        if plan.style != FlightStyle::Window {
+            return Ok(false);
         }
         let owner = if plan.mini_anchor.is_some() {
             super::inbox_window::LABEL
@@ -133,16 +163,89 @@ fn slot_for(old: Option<&Plan>, slots: &mut Vec<usize>) -> usize {
 #[cfg(any(target_os = "macos", test))]
 mod routing {
     use super::*;
-    use crate::gui_host::TrayIconRect;
+    pub(super) type Rect = Region;
 
-    // Matches the CGRect outputs of PopupFlight.swift on 64-bit macOS.
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(super) struct Rect {
-        pub x: f64,
-        pub y: f64,
-        pub width: f64,
-        pub height: f64,
+    pub(super) fn clip_row_to_content(
+        row: Region,
+        content_width: f64,
+        content_height: f64,
+        clip_top: f64,
+    ) -> Option<(Rect, f64)> {
+        let Region {
+            x,
+            y,
+            width,
+            height,
+        } = row;
+        if ![x, y, width, height, content_width, content_height]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return None;
+        }
+        let left = x.max(0.);
+        let top = y.max(0.);
+        let width = (x + width).min(content_width) - left;
+        let height = (y + height).min(content_height) - top;
+        (width >= 20. && height >= 20.).then_some((
+            Rect {
+                x: left,
+                y: top,
+                width,
+                height,
+            },
+            clip_top + (-y).max(0.),
+        ))
+    }
+
+    // Probe in content coordinates. AppKit's y-axis is inverted at the native boundary.
+    pub(super) fn hits_owner(
+        avatar: Position,
+        row: Option<Rect>,
+        mut visible: impl FnMut(f64, f64) -> bool,
+    ) -> bool {
+        if !visible(avatar.x, avatar.y) {
+            return false;
+        }
+        let Some(row) = row else { return true };
+        let y = row.y + row.height / 2.;
+        let mid = row.width * 0.5;
+        visible(row.x + mid, y) && visible(row.x + (row.width - 12.).max(mid), y)
+    }
+
+    fn inset(value: f64, start: f64, length: f64) -> f64 {
+        let min = start + 64.;
+        value.clamp(min, (start + length - 64.).max(min))
+    }
+
+    fn center(frame: Rect) -> Position {
+        Position::new(frame.x + frame.width / 2., frame.y + frame.height / 2.)
+    }
+
+    pub(super) fn ray_to_edge(frame: Rect, target: Position) -> Position {
+        let c = center(frame);
+        let (dx, dy) = (target.x - c.x, target.y - c.y);
+        // A zero component puts that pair of edges infinitely far along the ray.
+        let tx = frame.width / (2. * dx.abs());
+        let ty = frame.height / (2. * dy.abs());
+        if !tx.is_finite() && !ty.is_finite() {
+            return Position::new(frame.x + frame.width, c.y);
+        }
+        if tx <= ty {
+            let x = if dx < 0. {
+                frame.x
+            } else {
+                frame.x + frame.width
+            };
+            Position::new(x, inset(c.y + dy * tx, frame.y, frame.height))
+        } else {
+            let y = if dy < 0. {
+                frame.y
+            } else {
+                frame.y + frame.height
+            };
+            Position::new(inset(c.x + dx * ty, frame.x, frame.width), y)
+        }
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -152,34 +255,19 @@ mod routing {
         pub work_area: Rect,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(super) enum DockEdge {
-        Bottom,
-        Left,
-        Right,
-    }
-
     #[derive(Clone, Copy, Debug)]
     pub(super) struct ActiveScreen {
         pub screen: DisplayMetrics,
-        pub hidden_dock: Option<DockEdge>,
-        pub screens_have_separate_spaces: bool,
-        pub rtl: bool,
-        pub notch_areas: Option<[Rect; 2]>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(super) enum Landing {
-        Window,
-        FadeOut,
+        pub space_dir: i32,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(super) struct Route {
         pub screen: DisplayMetrics,
         pub world_target: Position,
-        pub landing: Landing,
-        pub clamp_full_frame: bool,
+        pub style: FlightStyle,
+        pub peek_row: Option<Rect>,
+        pub peek_clip_top: f64,
     }
 
     pub(super) struct Measured {
@@ -187,6 +275,8 @@ mod routing {
         pub badge: String,
         pub point: Position,
         pub hit_owner: bool,
+        pub world_row: Option<Rect>,
+        pub clip_top: f64,
     }
 
     pub(super) struct Snapshot {
@@ -196,82 +286,64 @@ mod routing {
         pub targets: Vec<Measured>,
     }
 
-    impl Snapshot {
-        pub fn needs_active_screen(&self, previous: &[Plan]) -> bool {
-            self.targets.iter().any(|target| {
-                (!self.owner_on_active_space || !target.hit_owner)
-                    && !previous.iter().any(|plan| plan.id == target.id)
-            })
+    fn launch(
+        target: &Measured,
+        owner: DisplayMetrics,
+        on_space: bool,
+        active: Option<ActiveScreen>,
+    ) -> Route {
+        let screen = active.map_or(owner, |a| a.screen);
+        let frame = screen.frame;
+        let fallback = Route {
+            screen,
+            world_target: center(frame),
+            style: FlightStyle::InPlace,
+            peek_row: None,
+            peek_clip_top: 0.,
+        };
+        if screen.display_id != owner.display_id {
+            return Route {
+                style: FlightStyle::FlyOut,
+                world_target: ray_to_edge(frame, target.point),
+                ..fallback
+            };
         }
-    }
-
-    pub(super) fn dock_edge_target(frame: Rect, edge: DockEdge) -> Position {
-        let x = frame.x + frame.width / 2.;
-        let y = frame.y + frame.height / 2.;
-        match edge {
-            DockEdge::Bottom => Position::new(x, frame.y + frame.height - 2.),
-            DockEdge::Left => Position::new(frame.x + 2., y),
-            DockEdge::Right => Position::new(frame.x + frame.width - 2., y),
+        if !on_space {
+            let x = match active.map_or(0, |a| a.space_dir).signum() {
+                -1 => frame.x,
+                1 => frame.x + frame.width,
+                _ => return fallback,
+            };
+            return Route {
+                style: FlightStyle::FlyOut,
+                world_target: Position::new(x, center(frame).y),
+                ..fallback
+            };
         }
-    }
-
-    pub(super) fn resolve_tray_target(
-        active: ActiveScreen,
-        tray: TrayIconRect,
-    ) -> Option<Position> {
-        let frame = active.screen.frame;
-        let cx = tray.x + tray.width / 2.;
-        let close = |a: f64, b: f64| (a - b).abs() <= 1.5;
-        if close(tray.screen_x, frame.x)
-            && close(tray.screen_y, frame.y)
-            && close(tray.screen_width, frame.width)
-            && close(tray.screen_height, frame.height)
-        {
-            return Some(Position::new(cx, tray.y + tray.height / 2.));
-        }
-        let menu_bar_height = active.screen.work_area.y - frame.y;
-        if !active.screens_have_separate_spaces || menu_bar_height < 16. {
-            return None;
-        }
-        let right_side = !active.rtl;
-        let x = if right_side {
-            let dx_right = tray.screen_x + tray.screen_width - cx;
-            frame.x + frame.width - dx_right
+        let window = Route {
+            screen: owner,
+            world_target: target.point,
+            style: FlightStyle::Window,
+            peek_row: None,
+            peek_clip_top: 0.,
+        };
+        if target.hit_owner {
+            window
+        } else if target.world_row.is_some() {
+            Route {
+                style: FlightStyle::Peek,
+                peek_row: target.world_row,
+                peek_clip_top: target.clip_top,
+                ..window
+            }
         } else {
-            let dx_left = cx - tray.screen_x;
-            frame.x + dx_left
-        };
-        let visible = match active.notch_areas {
-            // Keep right-aligned status items on the right side of the notch and RTL left-aligned
-            // items on the left side, so wide-screen offsets never cross into application menus.
-            Some([left, right]) => {
-                let area = if right_side { right } else { left };
-                area.width > 0. && (area.x..=area.x + area.width).contains(&x)
-            }
-            // Without a notch, keep projected status items in the same half of the menu bar.
-            None if right_side => {
-                (frame.x + frame.width / 2.0..=frame.x + frame.width - 8.0).contains(&x)
-            }
-            None => (frame.x + 8.0..=frame.x + frame.width / 2.0).contains(&x),
-        };
-        visible.then(|| Position::new(x, frame.y + menu_bar_height / 2.))
-    }
-
-    fn alternate(active: ActiveScreen, tray: Option<TrayIconRect>) -> Option<Route> {
-        let world_target = match active.hidden_dock {
-            Some(edge) => dock_edge_target(active.screen.frame, edge),
-            None => resolve_tray_target(active, tray?)?,
-        };
-        Some(Route {
-            screen: active.screen,
-            world_target,
-            landing: Landing::FadeOut,
-            clamp_full_frame: true,
-        })
+            fallback
+        }
     }
 
     pub(super) struct Batch {
         pub plans: Vec<Plan>,
+        pub peeks: Vec<(String, Rect, f64)>,
         pub skipped: Vec<String>,
         pub corner: Position,
         pub size: LogicalSize<f64>,
@@ -281,34 +353,34 @@ mod routing {
         snapshot: Snapshot,
         previous: &[Plan],
         active: Option<ActiveScreen>,
-        tray: Option<TrayIconRect>,
     ) -> Batch {
-        let fallback = active.and_then(|screen| alternate(screen, tray));
         let mut skipped = Vec::new();
         let mut paths = Vec::new();
         let mut new_display = None;
         for target in snapshot.targets {
             let old = previous.iter().find(|plan| plan.id == target.id);
-            let window = Route {
-                screen: snapshot.owner_screen,
-                world_target: target.point,
-                landing: Landing::Window,
-                clamp_full_frame: false,
-            };
-            let route = match (old.and_then(|plan| plan.route), fallback) {
-                // Only a window landing follows changes to the receiving layout.
-                (Some(route), _) if route.landing == Landing::FadeOut => route,
-                (Some(_), _) => window,
-                _ if snapshot.owner_on_active_space && target.hit_owner => window,
-                (_, Some(route)) => route,
-                _ if snapshot.owner_on_active_space => Route {
-                    landing: Landing::FadeOut,
-                    ..window
+            let route = match old.and_then(|plan| plan.route) {
+                Some(route) if route.style == FlightStyle::Window => Route {
+                    screen: snapshot.owner_screen,
+                    world_target: target.point,
+                    ..route
                 },
-                _ => {
-                    skipped.push(target.id);
-                    continue;
+                Some(route) if route.style == FlightStyle::Peek && target.world_row.is_some() => {
+                    Route {
+                        screen: snapshot.owner_screen,
+                        world_target: target.point,
+                        peek_row: target.world_row,
+                        peek_clip_top: target.clip_top,
+                        ..route
+                    }
                 }
+                Some(route) => route,
+                None => launch(
+                    &target,
+                    snapshot.owner_screen,
+                    snapshot.owner_on_active_space,
+                    active,
+                ),
             };
             if old.is_none() {
                 new_display = Some(route.screen.display_id);
@@ -348,21 +420,40 @@ mod routing {
             .filter_map(|(_, _, p)| p.map(|p| p.slot))
             .collect();
         let mut plans = Vec::new();
+        let mut peeks = Vec::new();
         let mut corner = Position::default();
         let mut end = Position::default();
         for (target, route, old) in paths {
             let slot = slot_for(old, &mut slots);
             let frame = route.screen.frame;
-            let clip = if route.clamp_full_frame {
-                frame
-            } else {
-                route.screen.work_area
+            let work = route.screen.work_area;
+            let mut origin = center(frame);
+            origin.x += offset(slot);
+            let mut point = route.world_target;
+            let clip = match route.style {
+                FlightStyle::Window | FlightStyle::Peek => {
+                    origin.x = origin.x.clamp(work.x, work.x + work.width);
+                    work
+                }
+                FlightStyle::FlyOut => {
+                    origin.x = inset(origin.x, frame.x, frame.width);
+                    let stagger = slot as f64 * 28.;
+                    if point.x == frame.x || point.x == frame.x + frame.width {
+                        point.y = inset(point.y + stagger, frame.y, frame.height);
+                    } else {
+                        point.x = inset(point.x + stagger, frame.x, frame.width);
+                    }
+                    frame
+                }
+                FlightStyle::InPlace => {
+                    origin.x = inset(origin.x, work.x, work.width);
+                    point = origin;
+                    work
+                }
             };
-            let origin = Position::new(
-                (frame.x + frame.width / 2. + offset(slot)).clamp(clip.x, clip.x + clip.width),
-                frame.y + frame.height / 2.,
-            );
-            let point = route.world_target;
+            if let Some(row) = route.peek_row {
+                peeks.push((target.id.clone(), row, route.peek_clip_top));
+            }
             let dip = (origin.y - point.y).max(0.) / 8.;
             let (left, right) = span(origin.x, point.x, clip.x, clip.width, 164., 0.);
             let (top, bottom) = span(origin.y, point.y, clip.y, clip.height, 164., dip);
@@ -381,7 +472,9 @@ mod routing {
                 slot,
                 origin,
                 target: point,
-                mini_anchor: mini_anchor.filter(|_| route.landing == Landing::Window),
+                style: route.style,
+                mini_anchor: mini_anchor
+                    .filter(|_| matches!(route.style, FlightStyle::Window | FlightStyle::Peek)),
                 route: Some(route),
             });
         }
@@ -394,6 +487,7 @@ mod routing {
         }
         Batch {
             plans,
+            peeks,
             skipped,
             corner,
             size: LogicalSize::new(end.x - corner.x, end.y - corner.y),
@@ -417,49 +511,26 @@ mod macos {
             top: *mut f64,
         ) -> u32;
         fn ah_popup_flight_active(
+            owner: *mut c_void,
             frame: *mut Rect,
             work: *mut Rect,
-            dock: *mut i32,
-            separate_spaces: *mut bool,
-            rtl: *mut bool,
-            has_notch: *mut bool,
-            left: *mut Rect,
-            right: *mut Rect,
+            space_dir: *mut i32,
         ) -> u32;
     }
 
-    fn active_screen() -> Option<ActiveScreen> {
+    fn active_screen(owner: *mut c_void) -> Option<ActiveScreen> {
         let mut screen = DisplayMetrics::default();
-        let (mut dock, mut separate, mut rtl, mut notch) = (0, false, false, false);
-        let (mut left, mut right) = (Rect::default(), Rect::default());
+        let mut space_dir = 0;
         // SAFETY: Swift fills these outputs synchronously on the AppKit thread.
         screen.display_id = unsafe {
             ah_popup_flight_active(
+                owner,
                 &mut screen.frame,
                 &mut screen.work_area,
-                &mut dock,
-                &mut separate,
-                &mut rtl,
-                &mut notch,
-                &mut left,
-                &mut right,
+                &mut space_dir,
             )
         };
-        if screen.display_id == 0 {
-            return None;
-        }
-        Some(ActiveScreen {
-            screen,
-            hidden_dock: match dock {
-                1 => Some(DockEdge::Bottom),
-                2 => Some(DockEdge::Left),
-                3 => Some(DockEdge::Right),
-                _ => None,
-            },
-            screens_have_separate_spaces: separate,
-            rtl,
-            notch_areas: notch.then_some([left, right]),
-        })
+        (screen.display_id != 0).then_some(ActiveScreen { screen, space_dir })
     }
 
     pub(super) async fn measure(
@@ -494,19 +565,51 @@ mod macos {
                 Position::new(frame.origin.x, top - frame.origin.y - frame.size.height)
                     .to_physical(native.backingScaleFactor())
             });
+            let new_launch = |id: &str| !previous.iter().any(|plan| plan.id == id);
+            let active = if targets.iter().any(|(target, _)| new_launch(&target.id)) {
+                active_screen(view.ns_window())
+            } else {
+                None
+            };
+            let local = owner_on_active_space
+                && active.is_none_or(|a| a.screen.display_id == owner_screen.display_id);
+            let owner_num = native.windowNumber();
+            let is_visible = |x, y| {
+                NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                    NSPoint::new(left + x, upper - y),
+                    0,
+                    mtm,
+                ) == owner_num
+            };
             let targets = targets
                 .into_iter()
                 .map(|(target, badge)| {
-                    let point = NSPoint::new(left + target.x, upper - target.y);
-                    let hit_owner = owner_on_active_space
-                        && !previous.iter().any(|p| p.id == target.id)
-                        && NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm)
-                            == native.windowNumber();
+                    let (row, clip_top) = target
+                        .row
+                        .filter(|_| local)
+                        .and_then(|row| {
+                            clip_row_to_content(
+                                row,
+                                content.size.width,
+                                content.size.height,
+                                target.clip_top,
+                            )
+                        })
+                        .map_or((None, 0.), |(row, top)| (Some(row), top));
+                    let hit_owner = local
+                        && new_launch(&target.id)
+                        && hits_owner(Position::new(target.x, target.y), row, is_visible);
                     Measured {
                         id: target.id,
                         badge,
-                        point: Position::new(point.x, top - point.y),
+                        point: Position::new(left + target.x, top - (upper - target.y)),
                         hit_owner,
+                        clip_top,
+                        world_row: row.map(|r| Rect {
+                            x: left + r.x,
+                            y: top - upper + r.y,
+                            ..r
+                        }),
                     }
                 })
                 .collect();
@@ -516,10 +619,6 @@ mod macos {
                 mini_anchor,
                 targets,
             };
-            let active = snapshot
-                .needs_active_screen(&previous)
-                .then(active_screen)
-                .flatten();
             let _ = tx.send((snapshot, active, previous));
         })?;
         rx.await.map_err(|_| tauri::Error::FailedToReceiveMessage)
@@ -567,7 +666,11 @@ fn frame_in_points(
 /// Logical values pass through tao unchanged even when the hidden surface and its
 /// destination are on displays of different scales.
 #[cfg(target_os = "macos")]
-fn cover(window: &WebviewWindow, origin: Position, size: LogicalSize<f64>) -> tauri::Result<()> {
+pub(super) fn cover(
+    window: &WebviewWindow,
+    origin: Position,
+    size: LogicalSize<f64>,
+) -> tauri::Result<()> {
     let (now_origin, now_size) = frame_in_points(
         window.outer_position()?,
         window.outer_size()?,
@@ -624,8 +727,8 @@ fn surface(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             if let Ok(ptr) = w.ns_window() {
                 // SAFETY: this is the window's owning GUI thread.
                 let native = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
-                // One level above the status bar, so the surface can reach both screen edges.
-                native.setLevel(26);
+                // Keep the badge above the row waiting to catch it.
+                native.setLevel(27);
                 native.setCollectionBehavior(
                     native.collectionBehavior()
                         | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary,
@@ -636,15 +739,18 @@ fn surface(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+type Aim = (Vec<String>, Vec<(String, Region, f64)>);
+
 impl Flight {
     #[cfg(target_os = "macos")]
     pub(super) async fn aim(
         &self,
         owner: &WebviewWindow,
         targets: Vec<(Target, String)>,
-    ) -> tauri::Result<Vec<String>> {
+        _sidebar: Option<Region>,
+    ) -> tauri::Result<Aim> {
         if targets.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Aim::default());
         }
         let (epoch, previous) = {
             let guard = self.plans.lock().unwrap();
@@ -652,23 +758,18 @@ impl Flight {
         };
         let (snapshot, active, previous) = macos::measure(owner, targets, previous).await?;
         if snapshot.owner_screen.display_id == 0 {
-            return Ok(Vec::new());
+            return Ok(Aim::default());
         }
-        let tray = if active.is_some_and(|s| s.hidden_dock.is_none()) {
-            crate::gui_host::query_tray_rect_if_running().await
-        } else {
-            None
-        };
         if self.epoch.load(Ordering::SeqCst) != epoch {
-            return Ok(Vec::new());
+            return Ok(Aim::default());
         }
-        let batch = routing::plan_mac_flights(snapshot, &previous, active, tray);
+        let mut batch = routing::plan_mac_flights(snapshot, &previous, active);
         let app = owner.app_handle();
         if batch.plans.is_empty() {
             {
                 let mut guard = self.plans.lock().unwrap();
                 if self.epoch.load(Ordering::SeqCst) != epoch {
-                    return Ok(Vec::new());
+                    return Ok(Aim::default());
                 }
                 guard.clear();
             }
@@ -681,7 +782,12 @@ impl Flight {
             cover(&window, batch.corner, batch.size)?;
             self.publish(&window, epoch, &previous, batch.plans)?;
         }
-        Ok(batch.skipped)
+        // Scrolling can retarget a badge after activation, a move or slot eviction.
+        // Only a new launch may allocate a socket that is no longer present.
+        batch.peeks.retain(|(id, _, _)| {
+            !previous.iter().any(|plan| &plan.id == id) || app.state::<Mini>().peek.contains(id)
+        });
+        Ok((batch.skipped, batch.peeks))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -689,12 +795,13 @@ impl Flight {
         &self,
         owner: &WebviewWindow,
         targets: Vec<(Target, String)>,
-    ) -> tauri::Result<Vec<String>> {
+        _sidebar: Option<Region>,
+    ) -> tauri::Result<Aim> {
         if targets.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Aim::default());
         }
         let Some(screen) = owner.current_monitor()? else {
-            return Ok(Vec::new());
+            return Ok(Aim::default());
         };
         let top = *screen.position();
         let size = *screen.size();
@@ -741,6 +848,7 @@ impl Flight {
                 slot,
                 origin: local(origin),
                 target: local(target),
+                style: FlightStyle::Window,
                 mini_anchor: (owner.label() == super::inbox_window::LABEL).then_some(anchor),
                 #[cfg(test)]
                 route: None,
@@ -751,7 +859,7 @@ impl Flight {
         let extent = Size::new((end.x - corner.x) as u32, (end.y - corner.y) as u32);
         cover(&window, corner, extent)?;
         self.publish(&window, epoch, &previous, plans)?;
-        Ok(Vec::new())
+        Ok(Aim::default())
     }
 
     fn publish(
@@ -832,8 +940,7 @@ pub(super) fn moved(app: &AppHandle, position: Point) {
 #[cfg(test)]
 mod routing_tests {
     use super::routing::*;
-    use super::{Point, Position};
-    use crate::gui_host::TrayIconRect;
+    use super::{FlightStyle, Point, Position, Region};
 
     fn display(id: u32, x: f64, y: f64, width: f64) -> DisplayMetrics {
         DisplayMetrics {
@@ -853,15 +960,19 @@ mod routing_tests {
         }
     }
 
-    fn active(hidden_dock: Option<DockEdge>) -> ActiveScreen {
+    fn active(space_dir: i32) -> ActiveScreen {
         ActiveScreen {
-            screen: display(2, -1200., -200., 1200.),
-            hidden_dock,
-            screens_have_separate_spaces: true,
-            rtl: false,
-            notch_areas: None,
+            screen: display(1, 0., 0., 1600.),
+            space_dir,
         }
     }
+
+    const ROW: Rect = Rect {
+        x: 48.,
+        y: 30.,
+        width: 224.,
+        height: 72.,
+    };
 
     fn target(id: &str, hit_owner: bool) -> Measured {
         Measured {
@@ -869,6 +980,8 @@ mod routing_tests {
             badge: "badge".into(),
             point: Position::new(70.5, 52.25),
             hit_owner,
+            world_row: Some(ROW),
+            clip_top: 3.,
         }
     }
 
@@ -881,268 +994,279 @@ mod routing_tests {
         }
     }
 
-    fn tray(screen: DisplayMetrics, dx_right: f64) -> TrayIconRect {
-        let f = screen.frame;
-        TrayIconRect {
-            x: f.x + f.width - dx_right - 10.,
-            y: f.y + 2.,
-            width: 20.,
-            height: 18.,
-            screen_x: f.x,
-            screen_y: f.y,
-            screen_width: f.width,
-            screen_height: f.height,
-        }
-    }
-
     fn world(batch: &Batch, index: usize) -> Position {
         let point = batch.plans[index].target;
         Position::new(batch.corner.x + point.x, batch.corner.y + point.y)
     }
 
     #[test]
-    fn visible_icon_uses_owner_work_area_without_active_screen_lookup() {
-        let input = snapshot(true, vec![target("visible", true)]);
-        assert!(!input.needs_active_screen(&[]));
-        let batch = plan_mac_flights(input, &[], None, None);
-        let plan = &batch.plans[0];
-        let route = plan.route.unwrap();
-        assert_eq!(route.landing, Landing::Window);
-        assert_eq!(route.screen.display_id, 1);
-        assert!(!route.clamp_full_frame);
-        assert_eq!(batch.corner, Position::new(40., 24.));
-        assert_eq!(world(&batch, 0), Position::new(70.5, 52.25));
-        assert_eq!(plan.mini_anchor, Some(Point::new(100, 60)));
-        assert!(batch.skipped.is_empty());
-    }
-
-    #[test]
-    fn hidden_dock_beats_tray_on_each_edge_of_the_active_display() {
-        for (edge, point) in [
-            (DockEdge::Bottom, Position::new(-600., 698.)),
-            (DockEdge::Left, Position::new(-1198., 250.)),
-            (DockEdge::Right, Position::new(-2., 250.)),
+    fn row_is_clipped_to_content_before_sampling() {
+        let row = || Region {
+            x: 10.,
+            y: 20.,
+            width: 50.,
+            height: 60.,
+        };
+        assert_eq!(
+            clip_row_to_content(row(), 100., 100., 8.),
+            Some((
+                Rect {
+                    x: 10.,
+                    y: 20.,
+                    width: 50.,
+                    height: 60.
+                },
+                8.
+            ))
+        );
+        assert_eq!(
+            clip_row_to_content(
+                Region {
+                    x: -10.,
+                    y: -5.,
+                    ..row()
+                },
+                30.,
+                40.,
+                8.
+            ),
+            Some((
+                Rect {
+                    x: 0.,
+                    y: 0.,
+                    width: 30.,
+                    height: 40.
+                },
+                13.
+            ))
+        );
+        for invalid in [
+            Region {
+                x: f64::NAN,
+                ..row()
+            },
+            Region {
+                height: f64::INFINITY,
+                ..row()
+            },
+            Region {
+                width: 19.99,
+                ..row()
+            },
+            Region {
+                height: 19.,
+                ..row()
+            },
+            Region { x: 99.5, ..row() },
+            Region { y: -70., ..row() },
         ] {
-            let input = snapshot(false, vec![target("off-space", true)]);
-            assert!(input.needs_active_screen(&[]));
-            let screen = active(Some(edge));
-            let batch = plan_mac_flights(input, &[], Some(screen), Some(tray(screen.screen, 100.)));
-            let plan = &batch.plans[0];
-            let route = plan.route.unwrap();
-            assert_eq!(route.landing, Landing::FadeOut);
-            assert_eq!(route.screen, screen.screen);
-            assert!(route.clamp_full_frame);
-            assert_eq!(plan.mini_anchor, None);
-            assert_eq!(world(&batch, 0), point);
-            assert_eq!(batch.corner.x + plan.origin.x, -600.);
-            assert_eq!(batch.corner.y + plan.origin.y, 250.);
-            match edge {
-                DockEdge::Bottom => assert_eq!(batch.corner.y + batch.size.height, 700.),
-                DockEdge::Left => assert_eq!(batch.corner.x, -1200.),
-                DockEdge::Right => assert_eq!(batch.corner.x + batch.size.width, 0.),
-            }
+            assert!(clip_row_to_content(invalid, 100., 100., 0.).is_none());
+        }
+        for extent in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(clip_row_to_content(row(), extent, 100., 0.).is_none());
+            assert!(clip_row_to_content(row(), 100., extent, 0.).is_none());
         }
     }
 
     #[test]
-    fn visible_dock_uses_the_actual_tray_center_even_without_separate_spaces() {
-        let mut screen = active(None);
-        screen.screens_have_separate_spaces = false;
-        let mut icon = tray(screen.screen, 99.5);
-        icon.screen_x += 1.5;
-        icon.screen_height -= 1.;
-        let input = snapshot(true, vec![target("covered", false)]);
-        assert!(input.needs_active_screen(&[]));
-        let batch = plan_mac_flights(input, &[], Some(screen), Some(icon));
-        let route = batch.plans[0].route.unwrap();
-        assert_eq!(route.landing, Landing::FadeOut);
-        assert!(route.clamp_full_frame);
-        assert_eq!(route.screen, screen.screen);
-        assert_eq!(world(&batch, 0), Position::new(-99.5, -189.));
-        assert_eq!(batch.corner.y, -200.);
+    fn any_covered_probe_requires_a_peek_even_when_the_avatar_is_exposed() {
+        let avatar = Position::new(70.5, 52.25);
+        let mut samples = Vec::new();
+        assert!(hits_owner(avatar, Some(ROW), |x, y| {
+            samples.push((x, y));
+            true
+        }));
+        assert_eq!(samples, [(70.5, 52.25), (160., 66.), (260., 66.)]);
+        for covered in samples {
+            assert!(!hits_owner(avatar, Some(ROW), |x, y| (x, y) != covered));
+        }
+        assert!(hits_owner(avatar, None, |x, y| (x, y) == (70.5, 52.25)));
     }
 
     #[test]
-    fn mapped_tray_keeps_right_inset_and_requires_a_visible_menu_bar() {
-        let mut screen = active(None);
-        let input = snapshot(false, vec![target("away", false)]);
-        let icon = tray(input.owner_screen, 95.5);
-        let batch = plan_mac_flights(input, &[], Some(screen), Some(icon));
-        assert_eq!(world(&batch, 0), Position::new(-95.5, -188.));
-        assert_eq!(batch.plans[0].route.unwrap().screen, screen.screen);
-        // Crowded LTR icons projecting past the right half of the menu bar are rejected.
-        for dx in [700., 1000., 1193.] {
+    fn visible_covered_and_missing_rows_share_one_surface() {
+        let mut mini = target("mini", false);
+        mini.world_row = None;
+        let batch = plan_mac_flights(
+            snapshot(
+                true,
+                vec![target("visible", true), target("covered", false), mini],
+            ),
+            &[],
+            Some(active(0)),
+        );
+        assert!(batch.skipped.is_empty());
+        assert_eq!(batch.plans[0].style, FlightStyle::Window);
+        assert_eq!(batch.plans[1].style, FlightStyle::Peek);
+        assert_eq!(batch.plans[2].style, FlightStyle::InPlace);
+        assert_eq!(batch.peeks, [("covered".to_owned(), ROW, 3.)]);
+        assert_eq!(world(&batch, 0), Position::new(70.5, 52.25));
+        assert_eq!(world(&batch, 0), world(&batch, 1));
+        assert_eq!(world(&batch, 2), Position::new(720., 450.));
+        assert_eq!(batch.plans[0].mini_anchor, Some(Point::new(100, 60)));
+        assert_eq!(batch.plans[1].mini_anchor, batch.plans[0].mini_anchor);
+        assert_eq!(batch.plans[2].mini_anchor, None);
+        assert_eq!(batch.corner, Position::new(40., 24.));
+        assert!(batch.corner.y + batch.size.height <= 840.);
+        assert_eq!(
+            serde_json::to_value(&batch.plans[0]).unwrap().get("style"),
+            None
+        );
+        assert_eq!(
+            serde_json::to_value(&batch.plans[1]).unwrap()["style"],
+            "peek"
+        );
+    }
+
+    #[test]
+    fn another_display_uses_the_exact_ray_and_staggers_along_each_edge() {
+        let screen = display(2, -1200., -200., 1200.);
+        let other = ActiveScreen {
+            screen,
+            space_dir: -1,
+        };
+        // The active display center is (-600, 250).
+        for (target_x, target_y, x, y, sx, sy) in [
+            (-1800., 450., -1200., 350., 0., 28.),
+            (600., 50., 0., 150., 0., 28.),
+            (-800., -650., -700., -200., 28., 0.),
+            (-400., 1150., -500., 700., 28., 0.),
+        ] {
+            let mut first = target("first", true);
+            first.point = Position::new(target_x, target_y);
+            let second = Measured {
+                point: first.point,
+                ..target("second", false)
+            };
+            let batch = plan_mac_flights(snapshot(true, vec![first, second]), &[], Some(other));
+            assert!(batch.peeks.is_empty());
+            assert!(batch
+                .plans
+                .iter()
+                .all(|plan| plan.style == FlightStyle::FlyOut && plan.mini_anchor.is_none()));
+            assert_eq!(batch.plans[0].origin.x + batch.corner.x, -600.);
+            assert_eq!(batch.plans[1].origin.x + batch.corner.x, -520.);
+            assert_eq!(world(&batch, 0), Position::new(x, y));
+            assert_eq!(world(&batch, 1), Position::new(x + sx, y + sy));
             assert_eq!(
-                resolve_tray_target(screen, tray(display(1, 0., 0., 1600.), dx)),
-                None
+                serde_json::to_value(&batch.plans[0]).unwrap()["style"],
+                "flyOut"
             );
         }
-        // Under RTL layout, left-aligned status items project from the left edge instead.
-        let mut rtl_screen = screen;
-        rtl_screen.rtl = true;
-        assert_eq!(
-            resolve_tray_target(rtl_screen, tray(display(1, 0., 0., 1600.), 1500.)),
-            Some(Position::new(-1100., -188.))
-        );
-        screen.screens_have_separate_spaces = false;
-        assert_eq!(resolve_tray_target(screen, icon), None);
-        screen.screens_have_separate_spaces = true;
-        screen.screen.work_area.y = screen.screen.frame.y + 15.;
-        assert_eq!(resolve_tray_target(screen, icon), None);
-    }
-
-    #[test]
-    fn mapped_tray_must_fit_on_its_own_side_of_the_notch() {
-        let mut screen = active(None);
-        screen.notch_areas = Some([
-            Rect {
-                x: -1200.,
-                width: 530.,
-                ..Rect::default()
-            },
-            Rect {
-                x: -530.,
-                width: 530.,
-                ..Rect::default()
-            },
-        ]);
-        let input = snapshot(false, vec![target("clipped", false)]);
-        let icon = |dx| tray(input.owner_screen, dx);
-        assert_eq!(
-            resolve_tray_target(screen, icon(530.)),
-            Some(Position::new(-530., -188.))
-        );
-        // Inside the notch gap: rejected.
-        let clipped = icon(600.);
-        assert_eq!(resolve_tray_target(screen, clipped), None);
-        // Under LTR, even a crowded 1000-pt-from-right icon never projects into the left menu area.
-        for dx in [700., 1000.] {
-            assert_eq!(resolve_tray_target(screen, icon(dx)), None);
-        }
-        // Under RTL, a left-aligned status item (200 pt from left) stays in the left auxiliary area.
-        let mut rtl_screen = screen;
-        rtl_screen.rtl = true;
-        assert_eq!(
-            resolve_tray_target(rtl_screen, icon(1400.)),
-            Some(Position::new(-1000., -188.))
-        );
-        let batch = plan_mac_flights(input, &[], Some(screen), Some(clipped));
-        assert!(batch.plans.is_empty());
-        assert_eq!(batch.skipped, ["clipped"]);
-    }
-
-    #[test]
-    fn unavailable_tray_fades_at_the_covered_icon_only_on_the_same_space() {
-        let screen = active(None);
-        let same = snapshot(true, vec![target("covered", false)]);
-        let owner = same.owner_screen;
-        let batch = plan_mac_flights(same, &[], Some(screen), None);
-        let route = batch.plans[0].route.unwrap();
-        assert_eq!(route.landing, Landing::FadeOut);
-        assert_eq!(route.screen, owner);
-        assert!(!route.clamp_full_frame);
-        assert_eq!(batch.corner, Position::new(40., 24.));
-        assert_eq!(world(&batch, 0), Position::new(70.5, 52.25));
-        assert_eq!(batch.plans[0].mini_anchor, None);
-        let away = snapshot(false, vec![target("first", false), target("second", true)]);
-        let empty = plan_mac_flights(away, &batch.plans, Some(screen), None);
-        assert!(empty.plans.is_empty());
-        assert_eq!(empty.skipped, ["first", "second", "covered"]);
-    }
-
-    #[test]
-    fn retargeting_keeps_all_fade_routes_locked_when_the_icon_becomes_visible() {
-        let screen = active(None);
-        for (active, icon) in [
-            (active(Some(DockEdge::Bottom)), None),
-            (screen, Some(tray(screen.screen, 104.))),
-            (screen, None),
+        for (point, edge) in [
+            ((600., -640.), (0., -136.)),
+            ((-1800., 1140.), (-1200., 636.)),
+            ((590., -650.), (-64., -200.)),
+            ((-1790., 1150.), (-1136., 700.)),
+            ((-600., 1150.), (-600., 700.)),
+            ((600., 250.), (0., 250.)),
+            ((-600., 250.), (0., 250.)),
         ] {
-            let old = snapshot(true, vec![target("moving", false)]);
-            let first = plan_mac_flights(old, &[], Some(active), icon);
-            let mut next = snapshot(true, vec![target("moving", true)]);
-            next.targets[0].point = Position::new(850., 400.);
-            assert!(!next.needs_active_screen(&first.plans));
-            let second = plan_mac_flights(next, &first.plans, None, None);
-            assert_eq!(first.plans[0].route, second.plans[0].route);
-            assert_eq!(world(&first, 0), world(&second, 0));
+            assert_eq!(
+                ray_to_edge(screen.frame, Position::new(point.0, point.1)),
+                Position::new(edge.0, edge.1)
+            );
         }
     }
 
     #[test]
-    fn window_retargets_even_after_a_space_change_without_querying_the_tray() {
-        let first = plan_mac_flights(
-            snapshot(true, vec![target("moving", true)]),
-            &[],
-            None,
-            None,
+    fn window_and_peek_burst_origins_stay_inside_the_work_area() {
+        let mut input = snapshot(
+            true,
+            vec![target("a", true), target("b", true), target("c", false)],
         );
-        let mut next = snapshot(false, vec![target("moving", false)]);
-        next.targets[0].point = Position::new(750., 350.);
-        next.mini_anchor = None;
-        assert!(!next.needs_active_screen(&first.plans));
-        let second = plan_mac_flights(next, &first.plans, None, None);
-        assert_eq!(second.plans[0].route.unwrap().landing, Landing::Window);
-        assert_eq!(second.plans[0].mini_anchor, None);
-        assert_eq!(world(&second, 0), Position::new(750., 350.));
+        input.owner_screen = display(1, 0., 0., 200.);
+        let batch = plan_mac_flights(input, &[], None);
+        assert_eq!(batch.plans[1].origin.x + batch.corner.x, 160.);
+        assert_eq!(batch.plans[2].origin.x + batch.corner.x, 40.);
     }
 
     #[test]
-    fn a_new_launch_displaces_an_old_display_even_when_retargeted_last() {
-        let screen = active(Some(DockEdge::Right));
+    fn other_space_exits_toward_owner_or_dissolves_at_center() {
+        for (direction, x, style) in [
+            (-1, 0., FlightStyle::FlyOut),
+            (1, 1600., FlightStyle::FlyOut),
+            (0, 800., FlightStyle::InPlace),
+        ] {
+            let batch = plan_mac_flights(
+                snapshot(false, vec![target("a", true)]),
+                &[],
+                Some(active(direction)),
+            );
+            assert_eq!(batch.plans[0].style, style);
+            assert_eq!(world(&batch, 0), Position::new(x, 450.));
+            assert!(batch.peeks.is_empty());
+            let retarget =
+                plan_mac_flights(snapshot(true, vec![target("a", true)]), &batch.plans, None);
+            assert_eq!(retarget.plans[0].route, batch.plans[0].route);
+        }
+        let unknown = plan_mac_flights(snapshot(false, vec![target("a", false)]), &[], None);
+        assert_eq!(unknown.plans[0].style, FlightStyle::InPlace);
+    }
+
+    #[test]
+    fn window_and_peek_follow_the_row_but_preserve_their_launch_decision() {
+        let first = plan_mac_flights(
+            snapshot(true, vec![target("a", true), target("b", false)]),
+            &[],
+            Some(active(0)),
+        );
+        let point = Position::new(700., 410.);
+        let row = Rect {
+            x: 680.,
+            y: 388.,
+            ..ROW
+        };
+        let targets = vec![
+            Measured {
+                point,
+                ..target("a", false)
+            },
+            Measured {
+                point,
+                world_row: Some(row),
+                clip_top: 8.,
+                ..target("b", true)
+            },
+        ];
+        let next = plan_mac_flights(snapshot(true, targets), &first.plans, None);
+        assert_eq!(next.plans[0].style, FlightStyle::Window);
+        assert_eq!(next.plans[1].style, FlightStyle::Peek);
+        assert_eq!(world(&next, 0), point);
+        assert_eq!(world(&next, 1), point);
+        assert_eq!(next.peeks, [("b".to_owned(), row, 8.)]);
+        let missing = Measured {
+            world_row: None,
+            ..target("b", false)
+        };
+        let last = plan_mac_flights(snapshot(true, vec![missing]), &next.plans, None);
+        assert_eq!(world(&last, 0), point);
+        assert_eq!(last.peeks, next.peeks);
+        assert_eq!(last.plans[0].slot, 1);
+        assert_eq!(last.skipped, ["a"]);
+    }
+
+    #[test]
+    fn a_new_launch_displaces_the_previous_display_in_either_order() {
         let first = plan_mac_flights(
             snapshot(true, vec![target("old", false)]),
             &[],
-            Some(screen),
-            None,
+            Some(active(0)),
         );
-        let next = snapshot(true, vec![target("new", true), target("old", false)]);
-        assert!(!next.needs_active_screen(&first.plans));
-        let second = plan_mac_flights(next, &first.plans, None, None);
-        assert_eq!(second.skipped, ["old"]);
-        assert_eq!(second.plans.len(), 1);
-        assert_eq!(second.plans[0].id, "new");
-        assert_eq!(second.plans[0].slot, 0);
-        assert_eq!(second.plans[0].route.unwrap().screen.display_id, 1);
-        assert!(second.corner.x >= 0.);
-    }
-
-    #[test]
-    fn a_batch_checks_visibility_per_icon_and_keeps_only_one_display() {
-        let input = || {
-            snapshot(
-                true,
-                vec![target("visible", true), target("covered", false)],
-            )
+        let other = ActiveScreen {
+            screen: display(2, 1600., 0., 1200.),
+            space_dir: 0,
         };
-        let mut screen = active(Some(DockEdge::Left));
-        let split = plan_mac_flights(input(), &[], Some(screen), None);
-        assert_eq!(split.skipped, ["visible"]);
-        assert_eq!(split.plans.len(), 1);
-        assert_eq!(world(&split, 0), Position::new(-1198., 250.));
-
-        screen.screen = input().owner_screen;
-        let shared = plan_mac_flights(input(), &[], Some(screen), None);
-        assert!(shared.skipped.is_empty());
-        assert_eq!(shared.plans[0].route.unwrap().landing, Landing::Window);
-        assert_eq!(shared.plans[1].route.unwrap().landing, Landing::FadeOut);
-        assert_eq!(world(&shared, 0), Position::new(70.5, 52.25));
-        assert_eq!(world(&shared, 1), Position::new(2., 450.));
-    }
-
-    #[test]
-    fn one_surface_rebases_a_locked_target_and_a_new_window_landing_together() {
-        let mut screen = active(Some(DockEdge::Right));
-        let input = snapshot(true, vec![target("edge", false)]);
-        screen.screen = input.owner_screen;
-        let first = plan_mac_flights(input, &[], Some(screen), None);
-        let next = snapshot(true, vec![target("edge", false), target("icon", true)]);
-        let second = plan_mac_flights(next, &first.plans, None, None);
-        assert_eq!(world(&first, 0), world(&second, 0));
-        assert_ne!(first.corner, second.corner);
-        assert_eq!(world(&second, 1), Position::new(70.5, 52.25));
-        assert_eq!(second.plans[1].slot, 1);
-        assert!(second.skipped.is_empty());
+        for ids in [["old", "new"], ["new", "old"]] {
+            let targets = ids.into_iter().map(|id| target(id, true)).collect();
+            let next = plan_mac_flights(snapshot(true, targets), &first.plans, Some(other));
+            assert_eq!(next.skipped, ["old"]);
+            assert!(next.peeks.is_empty());
+            assert_eq!(next.plans.len(), 1);
+            assert_eq!(next.plans[0].id, "new");
+            assert_eq!(next.plans[0].style, FlightStyle::FlyOut);
+            assert_eq!(next.plans[0].slot, 0);
+        }
     }
 }
 

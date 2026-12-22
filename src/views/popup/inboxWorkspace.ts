@@ -2,7 +2,7 @@ import { inject, ref, type InjectionKey, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { ExperimentalConfig, PopupInboxRequest } from "../../lib/types";
 import { clipPreview, previewLine } from "../../lib/previewLine";
-import { inboxBody, inboxKind, inboxTitle, isAwayReport } from "./inboxQueue";
+import { inboxBody, inboxKind, inboxSummary, inboxTitle, isAwayReport } from "./inboxQueue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import { markOf } from "../../lib/sessionMarkStore";
 import { pageCounts, type ProjectRows } from "./requestPageProjection";
@@ -43,9 +43,12 @@ export function workspaceTitleDrag(start: () => void) {
 
 function messageParts(request: PopupInboxRequest) {
   const { interaction, kind } = request;
+  const summary = inboxSummary(request);
   const req = interaction.type === "ask" ? interaction.request : null;
   const first = req && !req.async && !req.whatsNext && kind !== "stop" ? req.questions[0] : undefined;
   return {
+    summary: summary.text,
+    summaryClipped: summary.clipped,
     body: clipPreview(inboxBody(request)),
     question: previewLine(first?.message ?? ""),
     answers: first?.predefinedOptions.map(option => previewLine(option.text)).filter(Boolean) ?? [],
@@ -53,36 +56,50 @@ function messageParts(request: PopupInboxRequest) {
 }
 
 export function compactList(groups: readonly ProjectRows[], droppable: ReadonlySet<string>) {
-  const rows = groups.flatMap(group => group.rows.map(row => ({
-    id: row.representativeId,
-    members: row.memberIds,
-    title: inboxTitle(row.face),
-    ...messageParts(row.face),
-    sequence: row.latestSequence,
-    arrived: row.faceTime,
-    agent: row.face.source,
-    badge: resolveAgentBadgeId(row.face.agentKind),
-    // The mark of a session (docs/specs/session-marks.md), of another Mac's too; the small window has no store of its own.
-    mark: markOf(row.face.agentKind, row.face.agentSessionId, row.hostId),
-    kind: isAwayReport(row.face) ? "report" : inboxKind(row.face),
-    session: row.sessionTitle,
-    project: row.displayProject || row.project.split(/[\\/]/).filter(Boolean).pop(),
-    host: row.hostName,
-    draft: row.hasDraft,
-    unread: row.unread,
-    droppable: droppable.has(row.representativeId),
-  })));
+  const rows = groups.flatMap(group => {
+    const mixedHost = group.rows.some(row => row.hostName !== group.rows[0].hostName);
+    return group.rows.map(row => ({
+      id: row.representativeId,
+      members: row.memberIds,
+      title: inboxTitle(row.face),
+      ...messageParts(row.face),
+      noteCount: row.noteCount,
+      reportCount: row.reportCount,
+      sequence: row.latestSequence,
+      arrived: row.faceTime,
+      agent: row.face.source,
+      agentKind: row.face.agentKind,
+      badge: resolveAgentBadgeId(row.face.agentKind),
+      // The mark of a session (docs/specs/session-marks.md), of another Mac's too; the small window has no store of its own.
+      mark: markOf(row.face.agentKind, row.face.agentSessionId, row.hostId),
+      kind: isAwayReport(row.face) ? "report" : inboxKind(row.face),
+      session: row.sessionTitle,
+      project: row.displayProject || row.project.split(/[\\/]/).filter(Boolean).pop(),
+      host: row.hostName,
+      hostIcon: row.hostIcon,
+      showHost: mixedHost && Boolean(row.hostName),
+      draft: row.hasDraft,
+      unread: row.unread,
+      droppable: droppable.has(row.representativeId),
+    }));
+  });
   return { ...pageCounts(groups), rows, arrivals: [] as string[] };
 }
 
 export type CompactList = ReturnType<typeof compactList>;
+export type PeekRow = Pick<CompactList["rows"][number],
+  "id" | "badge" | "title" | "session" | "agent" | "agentKind" | "summary" | "summaryClipped" | "kind" | "mark" |
+  "arrived" | "draft" | "unread" | "host" | "hostIcon" | "showHost" | "noteCount" | "reportCount">;
 export type MiniSnapshot = CompactList & { style: ExperimentalConfig["inboxMiniStyle"] };
 export type Delivery = "normal" | "quiet" | "raise";
+export interface FlightRegion { x: number; y: number; width: number; height: number }
 export type WorkspaceAction =
   | { kind: "settingsClosed" | "read" | "present" | "reveal" | "close" | "foreground" | "hide" | "peek" }
   | { kind: "endPeek"; minimized: boolean }
   | { kind: "resume"; open: boolean; minimized: boolean; mini: boolean }
-  | { kind: "fly"; targets: { id: string; x: number; y: number }[] }
+  | { kind: "fly"; targets: { id: string; x: number; y: number; row?: FlightRegion; clipTop?: number }[]; sidebar?: FlightRegion }
+  | { kind: "peekReady"; slot: number }
+  | { kind: "peekShow" | "peekEnded"; id: string }
   | { kind: "flightReady" }
   | { kind: "flightEnded"; id: string; landed: boolean }
   | { kind: "select"; id: string }

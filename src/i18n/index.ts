@@ -24,7 +24,7 @@ const defaultLoaders: LocaleLoaders = {
 };
 
 export function isPopupRoute(view: string | null | undefined): boolean {
-  return !view || view === "popup" || view === "popup-inbox" || view === "popup-mini" || view === "popup-flight";
+  return !view || view === "popup" || view === "popup-inbox" || view === "popup-mini" || view === "popup-flight" || view === "popup-peek";
 }
 
 export function createLocaleController(

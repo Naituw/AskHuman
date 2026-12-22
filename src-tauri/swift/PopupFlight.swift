@@ -51,77 +51,69 @@ private func activeFlightScreen(_ screens: [NSScreen], top: CGFloat) -> NSScreen
     return screens.first { $0.frame.contains(mouse) } ?? screens[0]
 }
 
-// Zero means the Dock is visible. The other values identify the hidden edge for Rust.
-private enum FlightDock: Int32 {
-    case visible, bottom, left, right
-}
+private struct SpaceLookup {
+    typealias Connection = @convention(c) () -> Int32
+    typealias ManagedSpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    typealias WindowSpaces = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
 
-private func flightDock(_ screen: NSScreen, in screens: [NSScreen], primary: NSScreen,
-                        separateSpaces: Bool) -> FlightDock {
-    let frame = screen.frame
-    let dock = "com.apple.dock"
-    let edge: FlightDock
-    let probe: NSPoint
-    switch CFPreferencesCopyAppValue("orientation" as CFString, dock as CFString) as? String {
-    case "left":
-        // A left-mounted Dock lives only on an outer left display edge, never on an internal seam.
-        let hasLeftNeighbor = screens.contains {
-            $0 !== screen && abs($0.frame.maxX - frame.minX) <= 1 &&
-            $0.frame.maxY > frame.minY && $0.frame.minY < frame.maxY
-        }
-        if hasLeftNeighbor { return .visible }
-        edge = .left
-        probe = NSPoint(x: frame.minX + 12, y: frame.midY)
-    case "right":
-        let hasRightNeighbor = screens.contains {
-            $0 !== screen && abs($0.frame.minX - frame.maxX) <= 1 &&
-            $0.frame.maxY > frame.minY && $0.frame.minY < frame.maxY
-        }
-        if hasRightNeighbor { return .visible }
-        edge = .right
-        probe = NSPoint(x: frame.maxX - 12, y: frame.midY)
-    default:
-        // Without separate Spaces macOS hosts a bottom Dock only on the primary display.
-        if !separateSpaces && screen !== primary { return .visible }
-        let hasBottomNeighbor = screens.contains {
-            $0 !== screen && abs($0.frame.maxY - frame.minY) <= 1 &&
-            $0.frame.maxX > frame.minX && $0.frame.minX < frame.maxX
-        }
-        if hasBottomNeighbor { return .visible }
-        edge = .bottom
-        probe = NSPoint(x: frame.midX, y: frame.minY + 12)
+    static let shared = SpaceLookup()
+    let connection: Connection
+    let managedSpaces: ManagedSpaces
+    let windowSpaces: WindowSpaces
+
+    private init?() {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let main = dlsym(handle, "CGSMainConnectionID"),
+              let managed = dlsym(handle, "CGSCopyManagedDisplaySpaces"),
+              let windows = dlsym(handle, "CGSCopySpacesForWindows") else { return nil }
+        connection = unsafeBitCast(main, to: Connection.self)
+        managedSpaces = unsafeBitCast(managed, to: ManagedSpaces.self)
+        windowSpaces = unsafeBitCast(windows, to: WindowSpaces.self)
     }
-    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: dock).map(\.processIdentifier))
-    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    let dockIDs = Set(windows.compactMap { window -> Int? in
-        guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid) else { return nil }
-        return window[kCGWindowNumber as String] as? Int
-    })
-    let hit = NSWindow.windowNumber(at: probe, belowWindowWithWindowNumber: 0)
-    return dockIDs.contains(hit) ? .visible : edge
 }
 
-// Called once per batch only when a new target is covered or on another Space.
+private func spaceDirection(owner: NSWindow, activeDisplayID: CGDirectDisplayID) -> Int32 {
+    guard !owner.isOnActiveSpace, let lookup = SpaceLookup.shared else { return 0 }
+    let cid = lookup.connection()
+    let windows = [NSNumber(value: owner.windowNumber)] as CFArray
+    guard let spaces = lookup.windowSpaces(cid, 0x7, windows)?.takeRetainedValue() as? [NSNumber],
+          !spaces.isEmpty,
+          let managed = lookup.managedSpaces(cid)?.takeRetainedValue() as? [[String: Any]] else { return 0 }
+    let ownerSpaces = Set(spaces.map(\.uint64Value))
+    func spaceIDs(_ display: [String: Any]) -> [UInt64] {
+        (display["Spaces"] as? [[String: Any]] ?? []).compactMap { ($0["id64"] as? NSNumber)?.uint64Value }
+    }
+    let uuid = CGDisplayCreateUUIDFromDisplayID(activeDisplayID)?.takeRetainedValue()
+    let uuidStr = uuid.map { CFUUIDCreateString(nil, $0) as String }
+    let display = managed.first { display in
+        guard let id = display["Display Identifier"] as? String else { return false }
+        return (!NSScreen.screensHaveSeparateSpaces && id == "Main")
+            || uuidStr?.caseInsensitiveCompare(id) == .orderedSame
+    } ?? managed.first { spaceIDs($0).contains(where: ownerSpaces.contains) }
+    guard let display, let current = display["Current Space"] as? [String: Any],
+          let activeID = (current["id64"] as? NSNumber)?.uint64Value else { return 0 }
+    let ids = spaceIDs(display)
+    guard let activeIndex = ids.firstIndex(of: activeID),
+          let ownerIndex = ids.firstIndex(where: ownerSpaces.contains) else { return 0 }
+    return ownerIndex < activeIndex ? -1 : (ownerIndex > activeIndex ? 1 : 0)
+}
+
 @_cdecl("ah_popup_flight_active")
-func popupFlightActive(_ frame: UnsafeMutablePointer<CGRect>, _ work: UnsafeMutablePointer<CGRect>,
-                       _ dock: UnsafeMutablePointer<Int32>, _ separateSpaces: UnsafeMutablePointer<Bool>,
-                       _ rtl: UnsafeMutablePointer<Bool>, _ hasNotch: UnsafeMutablePointer<Bool>,
-                       _ left: UnsafeMutablePointer<CGRect>,
-                       _ right: UnsafeMutablePointer<CGRect>) -> UInt32 {
+func popupFlightActive(_ ownerNative: UnsafeRawPointer?,
+                       _ frame: UnsafeMutablePointer<CGRect>,
+                       _ work: UnsafeMutablePointer<CGRect>,
+                       _ spaceDir: UnsafeMutablePointer<Int32>) -> UInt32 {
+    spaceDir.pointee = 0
     let screens = NSScreen.screens
     guard let primary = screens.first else { return 0 }
     let top = primary.frame.maxY
     let screen = activeFlightScreen(screens, top: top)
-    let separate = NSScreen.screensHaveSeparateSpaces
-    separateSpaces.pointee = separate
-    rtl.pointee = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft
-    dock.pointee = flightDock(screen, in: screens, primary: primary, separateSpaces: separate).rawValue
-    if #available(macOS 12.0, *) {
-        let leftArea = screen.auxiliaryTopLeftArea ?? .zero
-        let rightArea = screen.auxiliaryTopRightArea ?? .zero
-        hasNotch.pointee = screen.safeAreaInsets.top > 0 && (leftArea.width > 0 || rightArea.width > 0)
-        left.pointee = leftArea.width > 0 ? flightRect(leftArea, top: top) : .zero
-        right.pointee = rightArea.width > 0 ? flightRect(rightArea, top: top) : .zero
+    let displayID = flightDisplay(screen, top: top, frame: frame, work: work)
+    if let ownerNative {
+        let owner = Unmanaged<NSWindow>.fromOpaque(ownerNative).takeUnretainedValue()
+        if (owner.screen ?? primary) == screen {
+            spaceDir.pointee = spaceDirection(owner: owner, activeDisplayID: displayID)
+        }
     }
-    return flightDisplay(screen, top: top, frame: frame, work: work)
+    return displayID
 }
