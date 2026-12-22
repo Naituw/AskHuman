@@ -688,6 +688,8 @@ pub(super) fn observe(state: &Arc<ServerState>, kind: AgentKind, sid: &str, even
         || !crate::development::session::native_binding_allowed(kind, sid)
         || kind == AgentKind::Codex && crate::agents::delegated::marker_silenced(sid).is_some()
         || crate::agents::external_host::marker_silenced(kind, sid).is_some()
+        || crate::agents::silent::marker_silenced(kind, sid).is_some()
+        || state.agents.is_silent(kind, sid)
     {
         return;
     }

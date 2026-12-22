@@ -551,6 +551,24 @@ describe("console collaboration rows", () => {
   const child = (sessionId: string, parent = "parent-session", patch: Partial<AgentRecord> = {}) =>
     record({ sessionId, title: sessionId, parentSessionId: parent, supervisorSessionId: parent, ...patch });
 
+  it("shows silent labels and icons with a solid rail only for nested sessions", () => {
+    const wrapper = render([
+      record({}), child("child", "parent-session", { silent: true, supervisorSessionId: null, spawnLabel: "tests" }),
+      record({ sessionId: "standalone", silent: true }),
+    ]);
+    const [, nested, standalone] = wrapper.findAll(".sess-item");
+    expect((nested.element as HTMLElement).style.marginLeft).toBe("14px");
+    expect(nested.find(".tree-guide.edge:not(.adopted)").exists()).toBe(true);
+    expect(nested.get(".tree-tag.silent").text()).toBe("tests");
+    expect((standalone.element as HTMLElement).style.marginLeft).toBe("");
+    expect(standalone.find(".tree-guide").exists()).toBe(false);
+    expect(standalone.get(".tree-tag.silent").text()).toBe("静默");
+    for (const row of [nested, standalone]) {
+      expect(row.find(".tree-tag.silent svg").exists()).toBe(true);
+      expect(row.find(".detached").exists()).toBe(false);
+    }
+  });
+
   it("marks detached roots and draws dashed adopted edges only under the supervisor", () => {
     const wrapper = render([
       record({}), child("adopted", "parent-session", { supervisorSessionId: "new" }),

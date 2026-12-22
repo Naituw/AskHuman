@@ -241,7 +241,44 @@ fn codex_session_id<'a>(
 ///
 /// `todo_list` does not call this: it only reads, and a delegated run listing todos changes nothing.
 pub(super) fn codex_thread_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
-    codex_thread_guard_with(meta, tool, &crate::agents::delegated::marker_silenced)
+    silent_session_guard(meta, tool)
+        .or_else(|| codex_thread_guard_with(meta, tool, &crate::agents::delegated::marker_silenced))
+}
+
+fn silent_error(
+    agent: Option<&str>,
+    sid: Option<&str>,
+    tool: &str,
+    reason: &str,
+) -> CallToolResult {
+    crate::agents::silent::log_suppressed("mcp_tool", agent, sid, Some(tool), reason);
+    CallToolResult::error(vec![ContentBlock::text(
+        crate::agents::silent::SILENT_MESSAGE,
+    )])
+}
+
+pub(super) fn silent_session_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
+    let metadata = codex_turn_metadata(meta);
+    let sid = codex_session_id(meta, metadata.as_ref());
+    let reason = crate::agents::silent::env_silent_reason().or_else(|| {
+        crate::agents::silent::marker_silenced(crate::agents::AgentKind::Codex, sid?)
+    })?;
+    Some(silent_error(sid.map(|_| "codex"), sid, tool, reason))
+}
+
+pub(super) fn silent_binding_guard(
+    binding: Option<&crate::context_binding::AgentBinding>,
+    tool: &str,
+) -> Option<CallToolResult> {
+    let binding = binding?;
+    let kind = crate::agents::AgentKind::parse(&binding.agent_kind)?;
+    let reason = crate::agents::silent::marker_silenced(kind, &binding.session_id)?;
+    Some(silent_error(
+        Some(kind.as_str()),
+        Some(&binding.session_id),
+        tool,
+        reason,
+    ))
 }
 
 fn codex_thread_guard_with(
@@ -283,6 +320,9 @@ pub(super) fn delegated_child_guard(
     binding: Option<&crate::context_binding::AgentBinding>,
     tool: &str,
 ) -> Option<CallToolResult> {
+    if let Some(blocked) = silent_binding_guard(binding, tool) {
+        return Some(blocked);
+    }
     let reason = crate::agents::external_host::env_delegated_reason().or_else(|| {
         let binding = binding?;
         let kind = crate::agents::AgentKind::parse(&binding.agent_kind)?;
@@ -552,6 +592,13 @@ fn delegated_run_hides_tools(
     !allowed && nearest.is_some_and(|invocation| invocation.is_delegated_codex_command())
 }
 
+fn this_process_is_silent_env() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    crate::agents::silent::env_is_silent()
+}
+
 fn this_process_is_delegated_exec() -> bool {
     // Unit tests run wherever the developer runs them (possibly inside `codex exec` itself), so the
     // real process tree must never decide whether the test server has tools.
@@ -705,7 +752,7 @@ fn rewrite_property_description(
 impl AskServer {
     pub fn new() -> Self {
         let mut server = Self::with_features(
-            this_process_is_delegated_exec(),
+            this_process_is_silent_env() || this_process_is_delegated_exec(),
             this_process_offers_notes(),
         );
         // Apply both switches to one snapshot. Tests choose their own catalog.

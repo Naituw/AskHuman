@@ -257,6 +257,7 @@ fn quiescence(state: &ServerState, r: &Value) -> Quiescence {
 fn status(state: &ServerState, r: &Value) -> Value {
     let q = quiescence(state, r);
     json!({"kind":r["kind"],"sessionId":r["sessionId"],"title":r["title"],"cwd":r["cwd"],
+        "silent":r["silent"].as_bool().unwrap_or(false),
         "parentSessionId":r["parentSessionId"],"parentKind":r["parentKind"],"spawnLabel":r["spawnLabel"],
         "spawnDepth":r["spawnDepth"].as_u64().unwrap_or(0),"supervisorSessionId":r["supervisorSessionId"],
         "supervisorKind":r["supervisorKind"],"placementLabel":r["placementLabel"],
@@ -2641,7 +2642,10 @@ pub(super) fn gui_adopt_session(
     if !state.config.lock().unwrap().agent_collaboration.enabled {
         return error("agentCollaborationDisabled");
     }
-    let child = (agent, id.into());
+    let child = (agent, id.to_owned());
+    if state.agents.is_silent(child.0, &child.1) {
+        return error("silentSession");
+    }
     let sup = (supervisor, sid.into());
     let audit = audit_entry(
         state,
@@ -2662,6 +2666,9 @@ async fn adopt(
     let Some(sup) = caller.session() else {
         return Ok(error("agentRequired"));
     };
+    if state.agents.is_silent(child.0, &child.1) {
+        return Ok(error("silentSession"));
+    }
     let mut audit = audit_entry(
         state,
         caller,
@@ -3466,6 +3473,33 @@ mod supervision_tests {
             state.agents.set_supervisor(CHILD, id, PARENT, SID).unwrap();
         }
         state
+    }
+
+    #[tokio::test]
+    async fn silent_sessions_are_visible_but_cannot_be_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let child = (CHILD, "silent".to_owned());
+        state.agents.upsert_working(CHILD, &child.1, None, None);
+        state.agents.set_silent(CHILD, &child.1, true);
+        let snapshot = state.agents.snapshot();
+        let row = snapshot
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["sessionId"] == "silent")
+            .unwrap();
+        assert_eq!(status(&state, row)["silent"], true);
+        assert_eq!(
+            gui_adopt_session(&state, CHILD, &child.1, PARENT, SID)["code"],
+            "silentSession"
+        );
+        let cfg = state.config.lock().unwrap().clone();
+        assert_eq!(
+            adopt(&state, &cfg, &caller(), child).await.unwrap()["code"],
+            "silentSession"
+        );
+        assert_eq!(state.agents.supervisor_of(CHILD, "silent"), None);
     }
 
     fn caller() -> VerifiedCaller {

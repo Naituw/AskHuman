@@ -14,7 +14,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::ask::{codex_thread_guard, delegated_child_guard, AskOption, AskServer};
+use super::ask::{
+    codex_thread_guard, delegated_child_guard, silent_binding_guard, silent_session_guard,
+    AskOption, AskServer,
+};
 use crate::todo_command::{
     self, AttachmentRef, Caller, TodoAction, TodoError, TodoOutcome, TodoRef, TodoRequest,
 };
@@ -257,10 +260,13 @@ impl AskServer {
     ) -> Result<CallToolResult, McpError> {
         // Reading the queue changes nothing, so a delegated run may do it; the guards are for writes.
         let writes = params.action.writes();
-        if writes {
-            if let Some(blocked) = codex_thread_guard(&context.meta, tool) {
-                return Ok(blocked);
-            }
+        let guard = if writes {
+            codex_thread_guard
+        } else {
+            silent_session_guard
+        };
+        if let Some(blocked) = guard(&context.meta, tool) {
+            return Ok(blocked);
         }
         let request = request_from(&params).map_err(|error| invalid(&error))?;
         let binding = self
@@ -271,10 +277,13 @@ impl AskServer {
                 &public_arguments,
             )
             .await;
-        if writes {
-            if let Some(blocked) = delegated_child_guard(binding.as_ref(), tool) {
-                return Ok(blocked);
-            }
+        let guard = if writes {
+            delegated_child_guard
+        } else {
+            silent_binding_guard
+        };
+        if let Some(blocked) = guard(binding.as_ref(), tool) {
+            return Ok(blocked);
         }
         // The family this server process runs under, for a call no hook bound to a session.
         let detected = crate::agents::detect::detect_invoking_agent();

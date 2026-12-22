@@ -44,6 +44,17 @@ pub(super) fn caller_agent_hint() -> Option<crate::agents::AgentKind> {
     }
 }
 
+fn guard_silent(component: &'static str, tool: &str) {
+    if let Some(reason) = crate::agents::silent::env_silent_reason() {
+        let agent = caller_agent_hint()
+            .or_else(crate::agents::detect::detect_invoking_agent)
+            .map(|k| k.as_str());
+        crate::agents::silent::log_suppressed(component, agent, None, Some(tool), reason);
+        eprintln!("{}", crate::agents::silent::SILENT_MESSAGE);
+        exit(2);
+    }
+}
+
 pub(super) fn is_caller_unidentified() -> bool {
     CALLER_AGENT_HINT.get() == Some(&CallerHint::Unidentified)
 }
@@ -274,6 +285,10 @@ pub fn dispatch() {
             exit(1);
         }
     };
+    if raw_argv.get(1).is_some_and(|arg| arg == "--capabilities") {
+        print_line(&capabilities().to_string());
+        exit(0);
+    }
     if raw_argv
         .get(1)
         .is_some_and(|arg| arg == "--recovery-capabilities")
@@ -464,6 +479,7 @@ pub fn dispatch() {
                     exit(1);
                 }
             };
+            guard_silent("cli_show_last", "show_last");
             if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
                 let agent = caller_agent_hint()
                     .or_else(crate::agents::detect::detect_invoking_agent)
@@ -861,6 +877,14 @@ pub fn dispatch() {
         }
         _ => match parse_ask_with_stdin(&argv[1..], lang) {
             Ok(parsed) => {
+                guard_silent(
+                    "cli_ask",
+                    if parsed.whats_next {
+                        "whats_next"
+                    } else {
+                        "ask"
+                    },
+                );
                 if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
                     let agent = caller_agent_hint()
                         .or_else(crate::agents::detect::detect_invoking_agent)
@@ -1350,6 +1374,20 @@ fn read_stdin_message(lang: Lang) -> String {
         }
     }
     buf
+}
+
+pub(crate) fn capabilities() -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "features": {
+            "silentSession": {
+                "env": crate::agents::silent::SILENT_ENV,
+                "parentSessionIdEnv": crate::agents::silent::PARENT_SESSION_ID_ENV,
+                "subLabelEnv": crate::agents::silent::SUB_LABEL_ENV,
+                "retainsLifecycle": true,
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2080,5 +2118,23 @@ mod antigravity_identity_tests {
         assert_eq!(context.agent_kind.as_deref(), Some("antigravity"));
         assert_eq!(context.agent_session_id, None);
         assert_eq!(context.agent_session_candidate, None);
+    }
+
+    #[test]
+    fn capabilities_declares_silent_session_contract_and_help_lists_it() {
+        let caps = capabilities();
+        assert_eq!(caps["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            caps["features"]["silentSession"],
+            serde_json::json!({
+                "env": "ASKHUMAN_SILENT",
+                "parentSessionIdEnv": "ASKHUMAN_PARENT_SESSION_ID",
+                "subLabelEnv": "ASKHUMAN_SUB_LABEL",
+                "retainsLifecycle": true,
+            })
+        );
+        for lang in [Lang::En, Lang::Zh] {
+            assert!(help::help_text(lang, false, false).contains("--capabilities"));
+        }
     }
 }

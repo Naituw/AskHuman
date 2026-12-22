@@ -26,6 +26,22 @@ describe("console session tree", () => {
     expect(rows[6].isLastSibling).toBe(true);
   });
 
+  it("counts silent children under their birth parent with a solid edge", () => {
+    const child = session("child", "parent", { silent: true, supervisorSessionId: null, state: "working" });
+    const parent = session("parent");
+    const rows = project([child, parent]);
+    expect(rows[0]).toMatchObject({ record: parent, descendantCount: 1, activeDescendantCount: 1 });
+    expect(rows[1]).toMatchObject({ record: child, depth: 1, isAdoptedEdge: false, isDetachedFromParent: false });
+  });
+
+  it("keeps silent children with missing or cyclic parents at the root without a detached tag", () => {
+    const silent = { silent: true, supervisorSessionId: null };
+    const items = [session("child", "outside", silent), session("a", "b", silent), session("b", "a", silent)];
+    const rows = project(items);
+    expect(rows.map(r => r.record)).toEqual(items);
+    for (const row of rows) expect(row).toMatchObject({ depth: 0, isDetachedFromParent: false });
+  });
+
   it("promotes detached children and moves adopted sessions away from their birth parent", () => {
     const rows = project([
       session("parent"), session("detached", "parent", { supervisorSessionId: null }),

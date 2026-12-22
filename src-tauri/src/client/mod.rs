@@ -1251,6 +1251,9 @@ pub fn agent_control_request(
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent: false,
+        parent_session_id: None,
+        sub_label: None,
     };
     rt.block_on(async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
@@ -1326,6 +1329,9 @@ pub fn set_session_title(
         title,
         session_candidate: caller.session_candidate.clone(),
         mcp_codex_result: caller.mcp_codex_result,
+        silent: false,
+        parent_session_id: None,
+        sub_label: None,
     };
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;

@@ -13,7 +13,7 @@ const eligible = computed(() => {
   const local = props.candidates.filter(a => !a.hostId || a.hostId === "local");
   const byId = new Map(local.map(a => [a.sessionId, a]));
   return local.filter(candidate => {
-    if (candidate.state === "ended") return false;
+    if (candidate.silent || candidate.state === "ended") return false;
     const seen = new Set([props.target.sessionId]);
     let current: AgentRecord | undefined = candidate;
     while (current) {

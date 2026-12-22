@@ -2581,6 +2581,9 @@ async fn control_loop_from(
                 clear_title,
                 session_candidate,
                 mcp_codex_result,
+                silent,
+                parent_session_id,
+                sub_label,
             } => {
                 let native_result = NativeTitleResult::from_event(&event);
                 if event == "set-title" || native_result.is_some() {
@@ -2790,6 +2793,19 @@ async fn control_loop_from(
                             break 'apply;
                         }
                         let mut changed = applied.changed;
+                        if silent {
+                            changed |= state.agents.set_silent(kind, &session_id, true);
+                            if let Some(parent_id) = parent_session_id.as_deref() {
+                                changed |= state.agents.attach_silent_parent(
+                                    kind,
+                                    &session_id,
+                                    parent_id,
+                                    sub_label.as_deref(),
+                                );
+                            }
+                        } else if ev == LifecycleEvent::SessionStart {
+                            changed |= state.agents.set_silent(kind, &session_id, false);
+                        }
                         if ev == LifecycleEvent::TurnStart {
                             state.agent_controls.cancel_unsubmitted(kind, &session_id);
                         }

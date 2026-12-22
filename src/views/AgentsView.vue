@@ -54,7 +54,7 @@ import type {
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
-import { withAncestors } from "./console/tree";
+import { treeParentId, withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -510,7 +510,7 @@ const collaboration = computed(() => {
   if (!current) return null;
   const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
   const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
-  const children = sessionId ? peers.filter(a => a.supervisorSessionId === sessionId && a.state !== "ended").length : 0;
+  const children = sessionId ? peers.filter(a => treeParentId(a) === sessionId && a.state !== "ended").length : 0;
   if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
   const links = [];
   for (const role of ["parent", "supervisor"] as const) {
@@ -524,7 +524,7 @@ const collaboration = computed(() => {
 
 const collaborationEnabled = ref(false);
 const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
-  !sel.value.supervisorSessionId && sel.value.state !== "ended");
+  !sel.value.silent && !sel.value.supervisorSessionId && sel.value.state !== "ended");
 const adopting = ref(false);
 const supervisionError = ref("");
 const supervisionBusy = ref(false);

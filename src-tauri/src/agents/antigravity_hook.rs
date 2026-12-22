@@ -217,7 +217,14 @@ pub(crate) enum Ask {
 }
 
 /// The wire message for a report.
-fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
+fn message(
+    report: Report,
+    input: &Value,
+    ask: Ask,
+    silent: bool,
+    env: &std::collections::HashMap<String, String>,
+) -> ClientMsg {
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, env);
     let mut observation =
         super::result::observation(AgentKind::Antigravity, report.event, Some(input));
     if report.waiting {
@@ -252,6 +259,9 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     }
 }
 
@@ -259,7 +269,7 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
 #[cfg(test)]
 pub(crate) fn wire(event: HookEvent, input: &Value, ask: Ask) -> ClientMsg {
     let report = report_for(event, input).expect("a payload that is reported");
-    message(report, input, ask)
+    message(report, input, ask, false, &Default::default())
 }
 
 /// Reports one hook payload to the daemon. Best effort; returns whether a message was sent.
@@ -267,8 +277,16 @@ pub fn report(event: HookEvent, input: &Value) -> bool {
     let Some(report) = report_for(event, input) else {
         return false;
     };
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
-    crate::client::report_agent_event(message(report, input, Ask::Nothing));
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
+    let kind = AgentKind::Antigravity;
+    let silent = if event == HookEvent::SessionStart {
+        super::silent::sync_session_start(kind, &report.session_id, false)
+    } else {
+        super::silent::classify_hook(kind, &report.session_id)
+    }
+    .is_some();
+    crate::client::report_agent_event(message(report, input, Ask::Nothing, silent, &env));
     true
 }
 
@@ -290,9 +308,10 @@ pub fn gate(input: &Value) -> Gate {
     let Some(report) = report_for(HookEvent::Stop, input) else {
         return Gate::Skip;
     };
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
     gate_from(
-        crate::client::report_stop_gate(message(report, input, Ask::StopGate)),
+        crate::client::report_stop_gate(message(report, input, Ask::StopGate, false, &env)),
         input,
     )
 }
@@ -328,8 +347,19 @@ pub fn injection_output(entries: &[crate::models::Interjection]) -> Value {
 /// nothing, so the agent is never held up.
 pub fn pre_invocation(input: &Value) -> Option<Value> {
     let report = report_for(HookEvent::PreInvocation, input)?;
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
-    match crate::client::report_agent_event_with_poll(message(report, input, Ask::Interjection)) {
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
+    if super::silent::classify_hook(AgentKind::Antigravity, &report.session_id).is_some() {
+        crate::client::report_agent_event(message(report, input, Ask::Nothing, true, &env));
+        return None;
+    }
+    match crate::client::report_agent_event_with_poll(message(
+        report,
+        input,
+        Ask::Interjection,
+        false,
+        &env,
+    )) {
         crate::client::InterjectPollOutcome::Message(entries) => Some(injection_output(&entries)),
         crate::client::InterjectPollOutcome::Allow => None,
     }
@@ -734,10 +764,39 @@ mod tests {
         assert_eq!(state_of(&registry, ROOT).as_deref(), Some("working"));
     }
 
+    #[test]
+    fn silent_invocation_reports_a_turn_without_polling() {
+        let input = json!({"conversationId":"child","invocationNum":0,"lastUserInput":"work"});
+        let report = report_for(HookEvent::PreInvocation, &input).unwrap();
+        let env = std::collections::HashMap::from([
+            (
+                super::super::silent::PARENT_SESSION_ID_ENV.into(),
+                "parent".into(),
+            ),
+            (super::super::silent::SUB_LABEL_ENV.into(), "review".into()),
+        ]);
+        let ClientMsg::AgentEvent {
+            event,
+            silent,
+            parent_session_id,
+            sub_label,
+            interject_poll,
+            stop_gate,
+            ..
+        } = message(report, &input, Ask::Nothing, true, &env)
+        else {
+            panic!()
+        };
+        assert_eq!(event, LifecycleEvent::TurnStart.as_str());
+        assert!(silent && !interject_poll && !stop_gate);
+        assert_eq!(parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(sub_label.as_deref(), Some("review"));
+    }
+
     /// The hook's message with only the parts the daemon branches on.
     fn sent(event: HookEvent, input: &Value, ask: Ask) -> (String, bool, bool, Option<bool>) {
         let report = report_for(event, input).unwrap();
-        match message(report, input, ask) {
+        match message(report, input, ask, false, &Default::default()) {
             ClientMsg::AgentEvent {
                 event,
                 interject_poll,

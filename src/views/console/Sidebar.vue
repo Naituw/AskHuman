@@ -478,7 +478,11 @@ function forkParentLabel(a: AgentRecord): string {
                   />
                 </span>
                 <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
-                <span v-if="row.isDetachedFromParent" class="tree-tag detached">
+                <span v-if="a.silent" class="tree-tag silent" :title="a.spawnLabel || t('console.tree.silent')">
+                  <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M9.5 4.5A6 6 0 0 1 18 10q0 3 1 5M6.5 6.5Q6 8 6 10q0 5-3 7h14M10 20a2.5 2.5 0 0 0 4 0" /></svg>
+                  <span>{{ a.spawnLabel || t("console.tree.silent") }}</span>
+                </span>
+                <span v-else-if="row.isDetachedFromParent" class="tree-tag detached">
                   <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 7.5V21m0-12c0 6 12 0 12 6.5" /></svg>
                   {{ t("console.tree.detached") }}
                 </span>
@@ -902,6 +906,11 @@ function forkParentLabel(a: AgentRecord): string {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+.tree-tag.silent span {
+  max-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tree-tag:is(.tally, .inbox) {
   padding: 1px 4px;

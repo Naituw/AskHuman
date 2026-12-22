@@ -1361,6 +1361,7 @@ export interface AgentRecord {
   parentSessionId?: string | null;
   parentKind?: AgentKind | null;
   spawnLabel?: string | null;
+  silent?: boolean;
   spawnDepth?: number | null;
   /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
   supervisorSessionId?: string | null;

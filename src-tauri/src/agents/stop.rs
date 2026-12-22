@@ -107,7 +107,16 @@ fn run_inner(args: &[String]) -> Option<Value> {
         return None;
     }
 
-    if let Some(answer) = drain_stop(
+    let silent_reason = super::silent::classify_hook(kind, &session_id);
+    if let Some(reason) = silent_reason {
+        super::silent::log_suppressed(
+            "stop_confirmation",
+            Some(kind.as_str()),
+            Some(&session_id),
+            None,
+            reason,
+        );
+    } else if let Some(answer) = drain_stop(
         kind,
         &session_id,
         &input,
@@ -115,7 +124,7 @@ fn run_inner(args: &[String]) -> Option<Value> {
     ) {
         return Some(answer);
     }
-    if !confirm {
+    if !confirm || silent_reason.is_some() {
         if kind == AgentKind::Cursor {
             let _ = crate::cursor_bg::clean_session(&session_id);
             crate::cursor_bg::mark_session_ended_with_transcript(
@@ -339,6 +348,9 @@ pub(super) fn drain_stop(
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent: false,
+        parent_session_id: None,
+        sub_label: None,
     });
     match outcome {
         crate::client::InterjectPollOutcome::Message(entries) => Some(continuation_output(

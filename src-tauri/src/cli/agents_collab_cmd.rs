@@ -309,6 +309,7 @@ pub(crate) fn valid_usage(sub: &str, args: &[String]) -> bool {
 }
 
 pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> {
+    super::guard_silent("cli_agents", sub);
     let mut cmd = parse(sub, args).map_err(|arg| {
         format!(
             "{} {arg}\n{}",

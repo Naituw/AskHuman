@@ -45,6 +45,7 @@ pub mod session_info;
 pub mod session_marks;
 pub mod session_paths;
 pub mod session_titles;
+pub mod silent;
 pub mod skill_catalog;
 pub mod stop;
 pub mod task_options;

@@ -124,6 +124,7 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             "Help:".to_string(),
             "  --agent-help            Concise usage tuned for AI agents (asking)".to_string(),
             "  --scripting-help        Usage for scripts/automation (choice-only, single, JSON output)".to_string(),
+            "  --capabilities          Print machine-readable JSON of supported CLI features".to_string(),
             "  --help, -h              Show this help".to_string(),
             "  --version, -v           Show version".to_string(),
         ]
@@ -187,6 +188,7 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             "帮助:".to_string(),
             "  --agent-help            面向 AI 的精简提问用法".to_string(),
             "  --scripting-help        面向脚本/自动化的用法（严格选择、单选、JSON 输出）".to_string(),
+            "  --capabilities          输出机器可读的 JSON 能力声明（供外部编排器探测特性）".to_string(),
             "  --help, -h              显示此帮助信息".to_string(),
             "  --version, -v           显示版本信息".to_string(),
         ]

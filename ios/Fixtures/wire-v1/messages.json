@@ -206,6 +206,15 @@
        "project": {"key": "/Users/me/billing", "name": "billing", "repo": "github.com/acme/billing"}, "state": "idle", "startedAt": 1792890000000, "lastActivityAt": 1792900000000,
        "activeElapsedSecs": 0, "turnSteps": 0, "canInterject": {"ok": true}, "followed": false}
     ]}},
+    {"type": "agents.snapshot", "name": "silent-child", "body": {"epoch": "0123456789abcdef", "rev": 6, "agents": [
+      {"key": "codex:parent", "kind": "codex", "kindLabel": "Codex", "sessionId": "parent", "title": "Update sample",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "working", "startedAt": 1792890000000, "lastActivityAt": 1792900000000,
+       "activeElapsedSecs": 60, "turnSteps": 3, "canInterject": {"ok": true}, "followed": false},
+      {"key": "codex:child", "kind": "codex", "kindLabel": "Codex", "sessionId": "child", "title": "Review changes",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "working", "startedAt": 1792899000000, "lastActivityAt": 1792900000000,
+       "activeElapsedSecs": 30, "turnSteps": 1, "canInterject": {"ok": true}, "followed": false,
+       "parentSessionId": "parent", "spawnLabel": "Review", "silent": true}
+    ]}},
     {"type": "agents.delta", "body": {"rev": 4, "upsert": [
       {"key": "codex:s2", "kind": "codex", "kindLabel": "Codex", "sessionId": "s2", "title": "Write tests",
        "project": {"key": "p2", "name": "Other"}, "state": "ended", "startedAt": 1792890000000, "lastActivityAt": 1792899500000,

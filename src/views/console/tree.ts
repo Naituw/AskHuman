@@ -16,14 +16,20 @@ export interface TreeRow {
   isLastSibling: boolean;
 }
 
-// The index belongs to one project on one host. Birth alone never establishes an edge.
+export function treeParentId(record: AgentRecord) {
+  return record.supervisorSessionId || (record.silent ? record.parentSessionId : undefined);
+}
+
+// The index belongs to one project on one host.
 export function treeParentOf(record: AgentRecord, byId: ReadonlyMap<string, AgentRecord>): AgentRecord | undefined {
-  const parent = record.supervisorSessionId && byId.get(record.supervisorSessionId);
+  const parentId = treeParentId(record);
+  const parent = parentId && byId.get(parentId);
   if (!parent) return;
   let cursor: AgentRecord | undefined = parent;
   for (let hop = 0; cursor; hop++) {
     if (hop >= 16 || cursor === record) return;
-    cursor = cursor.supervisorSessionId ? byId.get(cursor.supervisorSessionId) : undefined;
+    const nextId = treeParentId(cursor);
+    cursor = nextId ? byId.get(nextId) : undefined;
   }
   return parent;
 }
@@ -57,9 +63,9 @@ export function buildSessionTree(items: AgentRecord[], folded: ReadonlySet<strin
     const nested = children.get(record) ?? [];
     const row: TreeRow = {
       record, depth, visualDepth: Math.min(depth, 3), ancestorGuides, isLastSibling,
-      isAdoptedEdge: depth > 0 && record.supervisorSessionId !== record.parentSessionId,
+      isAdoptedEdge: depth > 0 && !!record.supervisorSessionId && record.supervisorSessionId !== record.parentSessionId,
       isCrossProjectSupervised: !!record.supervisorSessionId && !byId.has(record.supervisorSessionId),
-      isDetachedFromParent: !!record.parentSessionId && !record.supervisorSessionId,
+      isDetachedFromParent: !!record.parentSessionId && !record.supervisorSessionId && !record.silent,
       hasChildren: nested.length > 0,
       folded: nested.length > 0 && folded.has(recordSelectionKey(record)),
       descendantCount: 0,

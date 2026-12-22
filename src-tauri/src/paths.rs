@@ -279,6 +279,10 @@ pub fn agent_profiles_file() -> PathBuf {
     config_dir().join("agent-profiles.json")
 }
 
+pub fn silent_session_marker_dir() -> PathBuf {
+    state_dir().join("silent-sessions")
+}
+
 /// Cached external-host thread delegation lookups (`~/.askhuman/state/host-threads`).
 pub fn host_threads_cache_dir() -> PathBuf {
     state_dir().join("host-threads")

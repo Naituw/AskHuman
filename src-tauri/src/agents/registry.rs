@@ -98,7 +98,9 @@ pub struct AgentRecord {
     /// Direct parent session when this record was created by AskHuman's native Fork flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from_session_id: Option<String>,
-    /// Immutable birth parent session when created via `agents spawn` (D3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
+    /// Immutable birth parent from a spawn or a silent session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1050,6 +1052,7 @@ impl AgentRegistry {
                         cwd,
                         transcript_path: None,
                         forked_from_session_id: None,
+                        silent: false,
                         parent_session_id: None,
                         parent_kind: None,
                         spawn_label: None,
@@ -1513,6 +1516,7 @@ impl AgentRegistry {
                 cwd,
                 transcript_path: None,
                 forked_from_session_id: None,
+                silent: false,
                 parent_session_id: None,
                 parent_kind: None,
                 spawn_label: None,
@@ -1785,6 +1789,67 @@ impl AgentRegistry {
 
     /// Maximum graph traversal hops for lineage and supervision cycle checks (D7).
     pub const MAX_GRAPH_DEPTH: usize = 16;
+
+    pub fn set_silent(&self, kind: AgentKind, session_id: &str, silent: bool) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let Some(record) = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == kind && r.session_id == session_id)
+        else {
+            return false;
+        };
+        std::mem::replace(&mut record.silent, silent) != silent
+    }
+
+    pub fn is_silent(&self, kind: AgentKind, session_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .any(|r| r.kind == kind && r.session_id == session_id && r.silent)
+    }
+
+    pub fn attach_silent_parent(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        parent_session_id: &str,
+        sub_label: Option<&str>,
+    ) -> bool {
+        if session_id == parent_session_id || parent_session_id.trim().is_empty() {
+            return false;
+        }
+        let (parent_kind, parent_depth) = {
+            let inner = self.inner.lock().unwrap();
+            let mut records = inner.active.iter().chain(inner.ended.iter());
+            let Some(child) = records
+                .clone()
+                .find(|r| r.kind == kind && r.session_id == session_id)
+            else {
+                return false;
+            };
+            if child.parent_session_id.is_some() || child.supervisor_session_id.is_some() {
+                return false;
+            }
+            let Some(parent) = records.find(|r| r.session_id == parent_session_id) else {
+                return false;
+            };
+            (parent.kind, parent.spawn_depth.unwrap_or(0))
+        };
+        self.set_spawn_lineage(
+            kind,
+            session_id,
+            parent_kind,
+            parent_session_id,
+            sub_label,
+            parent_depth.saturating_add(1),
+            None,
+            None,
+        )
+    }
 
     /// Bind immutable spawn birth lineage and optional initial supervisor to a session (D3).
     /// Rejects self-parenting or cycles exceeding `MAX_GRAPH_DEPTH`.
@@ -3042,6 +3107,29 @@ mod tests {
             restored.last_turn_result.unwrap().outcome,
             TurnOutcome::Failed
         );
+    }
+
+    #[test]
+    fn silent_lineage_is_immutable_cycle_checked_and_unsupervised() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        for id in ["parent", "child", "leaf"] {
+            r.apply_event(kind, LifecycleEvent::SessionStart, id, None, None, 100);
+        }
+        assert!(r.set_silent(kind, "child", true));
+        assert!(!r.set_silent(kind, "child", true));
+        assert!(r.is_silent(kind, "child"));
+        assert!(!r.attach_silent_parent(kind, "child", "missing", None));
+        assert!(r.attach_silent_parent(kind, "child", "parent", Some("job")));
+        assert!(!r.attach_silent_parent(kind, "child", "leaf", None));
+        assert!(!r.attach_silent_parent(kind, "parent", "child", None));
+        assert_eq!(r.supervisor_of(kind, "child"), None);
+        r.apply_event(kind, LifecycleEvent::SessionEnd, "child", None, None, 110);
+        assert!(r.is_silent(kind, "child"));
+        assert!(r.attach_silent_parent(kind, "leaf", "child", None));
+        assert_eq!(r.spawn_depth_of("leaf"), 2);
+        assert!(r.set_silent(kind, "child", false));
+        assert!(!r.is_silent(kind, "child"));
     }
 
     #[test]
@@ -4346,6 +4434,7 @@ mod tests {
             cwd: None,
             transcript_path: None,
             forked_from_session_id: None,
+            silent: false,
             parent_session_id: None,
             parent_kind: None,
             spawn_label: None,

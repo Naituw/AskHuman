@@ -1564,6 +1564,7 @@ export default {
       recommended: "推荐",
     },
     tree: {
+      silent: "静默",
       detached: "来自父树",
       supervised: "托管",
       tally: "{total} 子 · {active} 活",

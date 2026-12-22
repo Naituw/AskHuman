@@ -847,6 +847,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         spawn_label: None,
         supervisor_session_id: None,
         waiting_supervisor: false,
+        silent: false,
         placement_label: None,
         pending_interject: 0,
         last_turn_failed: false,

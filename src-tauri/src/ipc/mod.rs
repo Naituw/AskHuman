@@ -913,6 +913,12 @@ pub enum ClientMsg {
         /// silently drop codexResult, so an absent flag selects the installed CLI.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mcp_codex_result: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_label: Option<String>,
     },
     /// Register one long-lived AskHuman MCP server process for the best-effort session binding of
     /// the agents that cannot rewrite MCP tool input (Grok, DeepSeek Harness).
@@ -2028,7 +2034,13 @@ mod tests {
         let json = r#"{"type":"agentEvent","agent":"claude","event":"activity","session_id":"s1"}"#;
         let msg: ClientMsg = serde_json::from_str(json).unwrap();
         match msg {
-            ClientMsg::AgentEvent { interject_poll, .. } => assert!(!interject_poll),
+            ClientMsg::AgentEvent {
+                interject_poll,
+                silent: false,
+                parent_session_id: None,
+                sub_label: None,
+                ..
+            } => assert!(!interject_poll),
             other => panic!("unexpected: {:?}", other),
         }
         let out = serde_json::to_string(&ClientMsg::AgentEvent {
@@ -2052,6 +2064,9 @@ mod tests {
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(!out.contains("interject_poll"));
@@ -2081,6 +2096,9 @@ mod tests {
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(out.contains(r#""interject_poll":true"#));
@@ -2121,6 +2139,9 @@ mod tests {
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(out.contains(r#""failed":true"#));
@@ -2163,12 +2184,18 @@ mod tests {
             clear_title: false,
             session_candidate: Some("cand-1".into()),
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         };
         let wire = serde_json::to_string(&msg).unwrap();
         assert!(wire.contains(r#""title":"Refactor IPC""#));
         assert!(wire.contains(r#""session_candidate":"cand-1""#));
         assert!(!wire.contains("clear_title"));
         assert!(!wire.contains("mcp_codex_result"));
+        assert!(!wire.contains("silent"));
+        assert!(!wire.contains("parent_session_id"));
+        assert!(!wire.contains("sub_label"));
     }
 
     /// 插话裁决帧序列化往返（action 小写；text 缺省为空串）。

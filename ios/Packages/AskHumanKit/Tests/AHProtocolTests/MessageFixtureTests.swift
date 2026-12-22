@@ -89,10 +89,14 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertNil(legacy.spawnLabel)
         XCTAssertNil(legacy.supervisorSessionId)
         XCTAssertFalse(legacy.waitingSupervisor)
+        XCTAssertFalse(legacy.silent)
         XCTAssertNil(legacy.placementLabel)
 
         json["parentSessionId"] = "parent"
         json["spawnLabel"] = "Review"
+        json["silent"] = true
+        XCTAssertTrue(try roundTrip(json).silent)
+        json.removeValue(forKey: "silent")
         json["supervisorSessionId"] = "supervisor"
         json["waitingSupervisor"] = true
         json["placementLabel"] = "Split"

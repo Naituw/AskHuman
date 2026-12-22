@@ -97,11 +97,11 @@ describe("SupervisorInboxCard", () => {
 });
 
 describe("AdoptModal", () => {
-  it("excludes self, descendants, ended and remote sessions but allows detached descendants", async () => {
+  it("excludes self, descendants, silent, ended and remote sessions but allows detached descendants", async () => {
     const detached = agent("detached", { parentSessionId: "lead" });
     w = mount(AdoptModal, { global: global(), props: { target: lead, candidates: [
       lead, child, agent("nested", { supervisorSessionId: "child" }), agent("old", { state: "ended" }),
-      agent("remote", { hostId: "other" }), detached,
+      agent("remote", { hostId: "other" }), agent("quiet", { silent: true }), detached,
     ] } });
     expect(w.findAll(".choices button")).toHaveLength(1);
     expect(w.text()).not.toMatch(symbols);
@@ -135,6 +135,19 @@ describe("AgentsView supervision", () => {
     await flushPromises();
     expect(invoke).toHaveBeenCalledWith("collab_detach_session", { agent: "claude", sessionId: "child" });
     expect(w.get('[role="alert"]').text()).toContain("Detach failed");
+  });
+
+  it("links a silent child to its parent without adoption or detach actions and counts active children", async () => {
+    const silent = agent("quiet", { silent: true, parentSessionId: "lead", supervisorSessionId: null, state: "working" });
+    await open(silent, lead, child, { ...silent, sessionId: "old", state: "ended" });
+    const buttons = w.findAll(".collab-strip button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].text()).toContain("Team lead");
+    await w.get('[data-testid="console-more"]').trigger("click");
+    expect(w.find(".adopt").exists()).toBe(false);
+    await buttons[0].trigger("click");
+    await flushPromises();
+    expect(w.get(".collab-strip").text()).toContain("2 children");
   });
 
   it("opens adoption through More without adding a strip to a standalone session", async () => {

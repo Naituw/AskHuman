@@ -1228,6 +1228,8 @@ pub struct AgentView {
     pub supervisor_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub waiting_supervisor: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_label: Option<String>,
 }
@@ -2868,6 +2870,23 @@ impl PairCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_silent_defaults_to_false_and_round_trips_when_true() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ios/Fixtures/wire-v1/messages.json"))
+                .unwrap();
+        let sample = fixtures["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|sample| sample["name"] == "silent-child")
+            .unwrap();
+        let snapshot: AgentsSnapshot = serde_json::from_value(sample["body"].clone()).unwrap();
+        assert!(!snapshot.agents[0].silent);
+        assert!(snapshot.agents[1].silent);
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), sample["body"]);
+    }
 
     #[test]
     fn topics_have_the_documented_layout() {

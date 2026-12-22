@@ -1579,6 +1579,7 @@ export default {
       recommended: "Recommended",
     },
     tree: {
+      silent: "Silent",
       detached: "From parent",
       supervised: "Supervised",
       tally: "{total} sub · {active} live",

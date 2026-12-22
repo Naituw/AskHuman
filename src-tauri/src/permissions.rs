@@ -103,6 +103,16 @@ pub fn run(agent: Option<&str>) -> Option<String> {
         );
         return None;
     }
+    if let Some(reason) = crate::agents::silent::classify_hook(host_kind, &perm_sid) {
+        crate::agents::silent::log_suppressed(
+            "permission_hook",
+            Some(agent.id()),
+            (!perm_sid.is_empty()).then_some(perm_sid.as_str()),
+            None,
+            reason,
+        );
+        return None;
+    }
     // A delegated Codex run has no human behind it: answer nothing so Codex applies its own
     // approval handling, exactly as if AskHuman were not integrated.
     if let Some(reason) = delegated_silence(agent, &input, &crate::agents::delegated::silenced) {

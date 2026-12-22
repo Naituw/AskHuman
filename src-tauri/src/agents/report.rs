@@ -68,12 +68,24 @@ pub fn run(args: &[String]) {
         return;
     }
     // 不在 hook 侧 walk 进程树（~280ms），改发 ppid 给 daemon 缓存解析。
+    let silent = if event == super::LifecycleEvent::SessionStart {
+        let is_compact = stdin.as_ref().is_some_and(|input| {
+            ["source", "session_start_source", "sessionStartSource"]
+                .into_iter()
+                .filter_map(|key| input.get(key).and_then(Value::as_str))
+                .any(|source| source.eq_ignore_ascii_case("compact"))
+        });
+        super::silent::sync_session_start(intended, &session_id, is_compact)
+    } else {
+        super::silent::classify_hook(intended, &session_id)
+    }
+    .is_some();
     let hint_pid = detect::parent_pid(std::process::id());
     let cwd = resolve_cwd(&env, stdin.as_ref());
     let transcript_path = resolve_transcript_path(&env, stdin.as_ref());
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
     // Grok registers Stop through the lifecycle marker, including on existing installations.
-    if intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
+    if !silent && intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
         if let Some(answer) = stdin.as_ref().and_then(|input| {
             super::stop::drain_stop(
                 intended,
@@ -106,8 +118,8 @@ pub fn run(args: &[String]) {
         .flatten()
         .map(|prompt| format!("{:x}", Sha256::digest(prompt.as_bytes())));
 
-    let cursor_pre_tool_protection =
-        cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
+    let cursor_pre_tool_protection = !silent
+        && cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
             crate::config::AppConfig::load_without_secrets()
                 .cursor_desktop
                 .suppress_background_completion_follow_up
@@ -148,11 +160,15 @@ pub fn run(args: &[String]) {
         None
     };
 
-    let poll_phase = polls_for_interjection(
-        intended,
-        event,
-        stdin.as_ref().filter(|_| cursor_guard_deny.is_none()),
-    );
+    let poll_phase = if silent {
+        None
+    } else {
+        polls_for_interjection(
+            intended,
+            event,
+            stdin.as_ref().filter(|_| cursor_guard_deny.is_none()),
+        )
+    };
 
     // Only a turn that ended in an error counts: Claude and Grok send `StopFailure`, Cursor a
     // `stop` with `status: error`, Pi a `stop_reason` of `error`.
@@ -178,7 +194,9 @@ pub fn run(args: &[String]) {
     let handback_context = cursor_pre_tool_protection.then(|| (session_id.clone(), cwd.clone()));
     // A title that waits for Claude Code leaves in the answer to its next prompt or its next start.
     let title_context = super::native_title::ClaudeHook::answering(intended, event)
+        .filter(|_| !silent)
         .map(|hook| (hook, session_id.clone(), transcript_path.clone()));
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     let msg = ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -204,6 +222,9 @@ pub fn run(args: &[String]) {
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     };
     // A denial (the guard's, then the human's interjection) always wins. Only a call nothing
     // denies may be taken over by the handback, and that is worked out last so that no job
@@ -336,8 +357,10 @@ pub(super) fn report_simple_event(
     }
     let hint_pid = detect::parent_pid(std::process::id());
     let env = detect::env_snapshot();
+    let silent = super::silent::classify_hook(intended, &session_id).is_some();
     let transcript_path = resolve_transcript_path(&env, Some(input));
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     crate::client::report_agent_event(ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -363,6 +386,9 @@ pub(super) fn report_simple_event(
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     });
 }
 

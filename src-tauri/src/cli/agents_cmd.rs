@@ -51,6 +51,9 @@ pub fn dispatch(args: &[String], lang: Lang) {
             | "detach"
             | "history"
     );
+    if is_collab_sub && !super::help::has_help_flag(rest) {
+        super::guard_silent("cli_agents", sub);
+    }
     if is_collab_sub && !collab_enabled {
         if rest.iter().any(|arg| arg == "--json") {
             print_line(r#"{"code":"agentCollaborationDisabled","ok":false}"#);
@@ -395,6 +398,12 @@ fn title_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             return super::title_history_cmd::history_cmd(json, lang);
         }
     };
+    if let Some(reason) = crate::agents::silent::env_silent_reason() {
+        if verbose {
+            print_line(&format!("skipped: silent run ({reason})"));
+        }
+        return Ok(());
+    }
     let cfg = match crate::config::AppConfig::try_load_without_secrets() {
         Ok(app) => app.session_title,
         Err(error) => return Err(crate::client::diagnostics::error_detail(&error, lang)),

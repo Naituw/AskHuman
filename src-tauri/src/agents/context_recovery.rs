@@ -39,6 +39,25 @@ pub fn run(args: &[String]) {
         );
         return;
     }
+    let silent_reason = match event {
+        "session-start" => super::silent::sync_session_start(
+            kind,
+            &session_id,
+            input.as_ref().is_some_and(is_compact_session_start),
+        ),
+        "pre-tool-use" => super::silent::classify_hook(kind, &session_id),
+        _ => None,
+    };
+    if let Some(reason) = silent_reason {
+        super::silent::log_suppressed(
+            "protocol_hook",
+            Some(kind.as_str()),
+            (!session_id.is_empty()).then_some(session_id.as_str()),
+            None,
+            reason,
+        );
+        return;
+    }
     if let Some(input) = &input {
         super::session_info::capture_hook(kind, input, &env);
     }

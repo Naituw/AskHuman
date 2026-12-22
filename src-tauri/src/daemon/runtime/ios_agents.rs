@@ -197,6 +197,7 @@ fn agent_view_with(
         spawn_label: optional_text("spawnLabel"),
         supervisor_session_id: optional_text("supervisorSessionId"),
         waiting_supervisor: rec["waitingSupervisor"].as_bool().unwrap_or_default(),
+        silent: rec["silent"].as_bool().unwrap_or_default(),
         placement_label: optional_text("placementLabel"),
     })
 }

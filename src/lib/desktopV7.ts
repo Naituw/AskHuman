@@ -39,6 +39,7 @@ export interface RemoteAgentView {
   parentSessionId?: string | null;
   parentKind?: string | null;
   spawnLabel?: string | null;
+  silent?: boolean;
   spawnDepth?: number | null;
   supervisorSessionId?: string | null;
   supervisorKind?: string | null;
@@ -235,6 +236,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     ...(view.parentSessionId !== undefined ? { parentSessionId: view.parentSessionId } : {}),
     ...(view.parentKind !== undefined ? { parentKind: view.parentKind as AgentKind | null } : {}),
     ...(view.spawnLabel !== undefined ? { spawnLabel: view.spawnLabel } : {}),
+    ...(view.silent !== undefined ? { silent: view.silent } : {}),
     ...(view.spawnDepth !== undefined ? { spawnDepth: view.spawnDepth } : {}),
     ...(view.supervisorSessionId !== undefined ? { supervisorSessionId: view.supervisorSessionId } : {}),
     ...(view.supervisorKind !== undefined ? { supervisorKind: view.supervisorKind as AgentKind | null } : {}),

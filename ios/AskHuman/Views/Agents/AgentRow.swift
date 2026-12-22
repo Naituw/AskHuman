@@ -86,6 +86,15 @@ struct AgentRow: View {
                         Chip(text: "Waiting for parent", systemImage: "bubble.left", tint: .indigo)
                     }
                     switch (item.view.parentSessionId, item.view.supervisorSessionId) {
+                    case (.some, nil) where item.view.silent:
+                        if let label = item.view.spawnLabel, !label.isEmpty {
+                            Chip(verbatim: label, systemImage: "arrow.turn.down.right")
+                            Chip(text: "Silent", systemImage: "bell.slash")
+                        } else {
+                            Chip(text: "Silent", systemImage: "arrow.turn.down.right")
+                        }
+                    case (nil, nil) where item.view.silent:
+                        Chip(text: "Silent", systemImage: "bell.slash")
                     case (nil, .some):
                         Chip(text: "Supervised", systemImage: "link", tint: .indigo)
                     case (.some, nil):

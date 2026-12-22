@@ -1,5 +1,8 @@
 //! One discovery entry for the daemon's collaboration actions.
-use super::ask::{codex_thread_guard, delegated_child_guard, todo_arguments_value, AskServer};
+use super::ask::{
+    codex_thread_guard, delegated_child_guard, silent_binding_guard, silent_session_guard,
+    todo_arguments_value, AskServer,
+};
 use crate::agents::collab::{CollabAction, CollabRequest, ReplyQuestionAnswer, SpawnPermission};
 use crate::agents::AgentKind;
 use crate::cli::{agents_collab_cmd, file_attachment};
@@ -280,11 +283,6 @@ impl AskServer {
         params: AgentsParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        if params.action == AgentsAction::Help {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(help(
-                params.topic.as_deref(),
-            )?)]));
-        }
         let writes = matches!(
             params.action,
             AgentsAction::Send
@@ -293,10 +291,13 @@ impl AskServer {
                 | AgentsAction::Adopt
                 | AgentsAction::Detach
         );
-        if writes {
-            if let Some(blocked) = codex_thread_guard(&context.meta, "agents") {
-                return Ok(blocked);
-            }
+        let guard = if writes {
+            codex_thread_guard
+        } else {
+            silent_session_guard
+        };
+        if let Some(blocked) = guard(&context.meta, "agents") {
+            return Ok(blocked);
         }
         let binding = self
             .resolve_binding(
@@ -306,10 +307,18 @@ impl AskServer {
                 &todo_arguments_value(&params),
             )
             .await;
-        if writes {
-            if let Some(blocked) = delegated_child_guard(binding.as_ref(), "agents") {
-                return Ok(blocked);
-            }
+        let guard = if writes {
+            delegated_child_guard
+        } else {
+            silent_binding_guard
+        };
+        if let Some(blocked) = guard(binding.as_ref(), "agents") {
+            return Ok(blocked);
+        }
+        if params.action == AgentsAction::Help {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(help(
+                params.topic.as_deref(),
+            )?)]));
         }
         let action = params
             .into_action()

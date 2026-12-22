@@ -44,8 +44,14 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
             add(&project, &args[1..], lang)
         }
         // 无子命令时默认 list（顺手查看）。
-        Some("list") | None => list(&project, args.get(1..).unwrap_or_default(), lang),
-        Some("show") => show(&project, &args[1..], lang),
+        Some("list") | None => {
+            super::guard_silent("cli_todo", "todo_list");
+            list(&project, args.get(1..).unwrap_or_default(), lang)
+        }
+        Some("show") => {
+            super::guard_silent("cli_todo", "todo_show");
+            show(&project, &args[1..], lang)
+        }
         Some("claim") => {
             guard_delegated_todo("todo_claim");
             claim(&project, &args[1..], lang)
@@ -98,6 +104,7 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
 }
 
 fn guard_delegated_todo(tool: &'static str) {
+    super::guard_silent("cli_todo", tool);
     if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
         let agent = super::caller_agent_hint()
             .or_else(crate::agents::detect::detect_invoking_agent)
