@@ -30,6 +30,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 }));
 
 import SessionHistoryThread from "./SessionHistoryThread.vue";
+import { createCascade } from "./cssCascade.testkit";
 import { usePopupSessionHistory, type PopupSessionHistory } from "./usePopupSessionHistory";
 
 function makeEntry(overrides: Partial<HistoryEntry> & { id: string; timestampMs: number }): HistoryEntry {
@@ -1280,5 +1281,179 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       expect.stringContaining("Commit changes"),
       expect.stringContaining("Run todo: Fix debugger"),
     ]);
+  });
+
+  it("distinguishes regular notes, away reports, and away auto-replies with distinct card classes", async () => {
+    const regularNote = makeEntry({
+      id: "h-note-regular",
+      timestampMs: 2_000_000,
+      async: true,
+      awayReport: false,
+      message: { text: "Progress update.", files: [] },
+      questions: [],
+      answers: [],
+    });
+    const awayReportTurn = makeEntry({
+      id: "h-note-away-report",
+      timestampMs: 2_060_000,
+      async: true,
+      awayReport: true,
+      message: { text: "Completed overnight verification.", files: [] },
+      questions: [],
+      answers: [],
+    });
+    const awayAutoReply = makeEntry({
+      id: "h-ask-away-auto",
+      timestampMs: 2_120_000,
+      async: false,
+      channel: "away",
+      message: { text: "Need confirmation to continue.", files: [] },
+      questions: [{ message: "Proceed?", predefinedOptions: [] }],
+      answers: [{ selectedOptions: [], userInput: "Auto-replied while away.", images: [], files: [] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [awayAutoReply, awayReportTurn, regularNote],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    const noteEl = wrapper.find("[data-sh-turn='h-note-regular']");
+    expect(noteEl.classes()).not.toContain("is-away");
+    expect(noteEl.find(".sh-agent-card").classes()).toContain("is-note-card");
+    expect(noteEl.find(".sh-agent-card").classes()).not.toContain("is-away-card");
+    expect(noteEl.find(".sh-turn-kind").classes()).not.toContain("is-away");
+
+    const reportEl = wrapper.find("[data-sh-turn='h-note-away-report']");
+    expect(reportEl.classes()).not.toContain("is-away");
+    expect(reportEl.find(".sh-agent-card").classes()).toContain("is-away-card");
+    expect(reportEl.find(".sh-agent-card").classes()).not.toContain("is-note-card");
+    expect(reportEl.find(".sh-turn-kind").classes()).toContain("is-away");
+
+    const autoEl = wrapper.find("[data-sh-turn='h-ask-away-auto']");
+    expect(autoEl.classes()).toContain("is-away");
+    expect(autoEl.find(".sh-agent-card").classes()).not.toContain("is-note-card");
+    expect(autoEl.find(".sh-agent-card").classes()).not.toContain("is-away-card");
+    expect(autoEl.find(".sh-turn-kind").classes()).toContain("is-away");
+    expect(autoEl.find(".sh-reply-text").classes()).toContain("is-away");
+  });
+
+  it("keeps note and away-report card tints, fold fade, and table overlays intact across light, dark, and system-dark themes", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const popupCss = readFileSync("src/views/popup/popup.css", "utf8");
+    const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+    // Strip `@media (prefers-color-scheme: dark)` blocks when simulating a light OS so forced
+    // `.theme-dark` and `system-light` are exercised independently of system-dark media rules.
+    const stripDarkMedia = (css: string): string => {
+      let out = "";
+      const re = /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/g;
+      let cursor = 0;
+      for (let match = re.exec(css); match; match = re.exec(css)) {
+        out += css.slice(cursor, match.index);
+        let depth = 1;
+        let i = re.lastIndex;
+        for (; i < css.length && depth > 0; i++) {
+          if (css[i] === "{") depth++;
+          else if (css[i] === "}") depth--;
+        }
+        cursor = i;
+        re.lastIndex = i;
+      }
+      return out + css.slice(cursor);
+    };
+    const orders = [
+      ["popup before workspace", `${popupCss}\n${workspaceCss}`],
+      ["workspace before popup", `${workspaceCss}\n${popupCss}`],
+    ] as const;
+    const themes = [
+      { label: "system-light", rootClass: "", osDark: false, expectDark: false },
+      { label: "explicit-light-on-dark-os", rootClass: "theme-light", osDark: true, expectDark: false },
+      { label: "explicit-dark-on-light-os", rootClass: "theme-dark", osDark: false, expectDark: true },
+      { label: "explicit-dark-on-dark-os", rootClass: "theme-dark", osDark: true, expectDark: true },
+      { label: "system-dark", rootClass: "", osDark: true, expectDark: true },
+    ] as const;
+
+    const prevRootClass = document.documentElement.className;
+    try {
+      for (const [orderLabel, sheet] of orders) {
+        const lightOsCascade = createCascade(stripDarkMedia(sheet));
+        const darkOsCascade = createCascade(sheet);
+        for (const theme of themes) {
+          const cascade = theme.osDark ? darkOsCascade : lightOsCascade;
+          document.documentElement.className = theme.rootClass;
+          document.body.innerHTML = `
+            <div class="inbox-root inbox-workspace">
+              <div class="content">
+                <div class="sh-list">
+                  <section class="sh-turn" data-kind="ask">
+                    <div class="sh-agent-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                    <div class="sh-qa-stack"><div class="table-block"></div></div>
+                  </section>
+                  <section class="sh-turn" data-kind="note">
+                    <div class="sh-agent-card is-note-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                  </section>
+                  <section class="sh-turn" data-kind="away-report">
+                    <div class="sh-agent-card is-away-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </div>`;
+
+          const ctx = `${orderLabel} / ${theme.label}`;
+          const askTurn = document.querySelector("[data-kind='ask']")!;
+          const askCard = askTurn.querySelector(".sh-agent-card")!;
+          const humanCard = askTurn.querySelector(".sh-qa-stack")!;
+          const noteCard = document.querySelector("[data-kind='note'] .sh-agent-card")!;
+          const awayCard = document.querySelector("[data-kind='away-report'] .sh-agent-card")!;
+
+          // Default Agent surface tokens switch cleanly on `.sh-turn` between light and dark themes.
+          const expectedAgentMix = theme.expectDark ? "#fff" : "var(--text-primary)";
+          expect(cascade(askTurn, "--sh-agent-bg"), ctx).toContain(expectedAgentMix);
+          expect(cascade(askTurn, "--sh-agent-border"), ctx).toContain(expectedAgentMix);
+          expect(cascade(askCard, "--sh-card-bg"), ctx).toBe("var(--sh-agent-bg)");
+          expect(cascade(askCard, "--sh-card-border"), ctx).toBe("var(--sh-agent-border)");
+          expect(cascade(askCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(askCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(askCard, "border-color"), ctx).toBeUndefined();
+
+          // Note and away-report modifiers keep their theme colors even under `:root:not(.theme-light)`.
+          expect(cascade(noteCard, "--sh-card-bg"), ctx).toContain("var(--note)");
+          expect(cascade(noteCard, "--sh-card-border"), ctx).toContain("var(--note)");
+          expect(cascade(noteCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(noteCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(noteCard, "border-color"), ctx).toBeUndefined();
+
+          expect(cascade(awayCard, "--sh-card-bg"), ctx).toContain("var(--away)");
+          expect(cascade(awayCard, "--sh-card-border"), ctx).toContain("var(--away)");
+          expect(cascade(awayCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(awayCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(awayCard, "border-color"), ctx).toBeUndefined();
+
+          // Fold fade gradient and sticky table overlays inherit `--sh-card-bg` on every card variant.
+          for (const card of [askCard, noteCard, awayCard]) {
+            const clipped = card.querySelector(".sh-msg-wrap.is-clipped")!;
+            expect(cascade(clipped, "background", "::after"), ctx).toContain("var(--sh-card-bg");
+            expect(cascade(card.querySelector(".table-block")!, "--surface-overlay"), ctx).toBe("var(--sh-card-bg)");
+          }
+          expect(cascade(humanCard.querySelector(".table-block")!, "--surface-overlay"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(humanCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(humanCard, "--sh-card-bg"), ctx).toContain(theme.expectDark ? "10%" : "6%");
+        }
+      }
+    } finally {
+      document.documentElement.className = prevRootClass;
+      document.body.innerHTML = "";
+    }
   });
 });
