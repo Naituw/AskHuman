@@ -55,17 +55,23 @@ async function start() {
   await wrapper!.get(".nt-btn-launch").trigger("click");
   await flushPromises();
 }
+async function openMarkMenu() {
+  if (!wrapper!.find("[data-testid=nt-mark]").exists()) {
+    await wrapper!.get("[data-testid=nt-mark-pill]").trigger("click");
+  }
+}
 async function typeInto(selector: string, value: string) {
   const input = wrapper!.get(selector);
   (input.element as HTMLInputElement).value = value;
   await input.trigger("input");
 }
-const row = () => wrapper!.find("[data-testid=nt-mark]");
+const pill = () => wrapper!.find("[data-testid=nt-mark-pill]");
+const popover = () => wrapper!.find("[data-testid=nt-mark]");
 
 it("puts the mark that was made into the launch of a terminal task", async () => {
   await form("claude");
-  expect(row().exists()).toBe(true);
-  await row().get(".nt-mark-toggle").trigger("click");
+  expect(pill().exists()).toBe(true);
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-gly input", "f");
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await wrapper!.get('[data-testid=nt-mark] .smf-color[aria-label="Blue"]').trigger("click");
@@ -82,37 +88,37 @@ it("launches without a mark key when none was made", async () => {
 
 it("is also offered for Codex when its tasks start in the terminal", async () => {
   await form("codex");
-  expect(row().exists()).toBe(true);
+  expect(pill().exists()).toBe(true);
 });
 
 it("is not offered where the task has no launch to follow: the Desktop App", async () => {
   api.codex.mockResolvedValue({ preference: "desktop", target: "desktop", desktopAvailable: true, terminalAvailable: false, integrated: true });
   await form("codex");
-  expect(row().exists()).toBe(false);
+  expect(pill().exists()).toBe(false);
   await start();
   expect(api.launch.mock.calls[0][0]).not.toHaveProperty("mark");
 });
 
 it("holds a launch back while the label cannot be a label", async () => {
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "far too long for a label");
-  expect(row().get('[role="alert"]').text()).toContain("8");
+  expect(popover().get('[role="alert"]').text()).toContain("8");
   expect(wrapper!.get(".nt-btn-launch").attributes("disabled")).toBeDefined();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "iOS发版");
-  expect(row().find('[role="alert"]').exists()).toBe(false);
+  expect(popover().find('[role="alert"]').exists()).toBe(false);
   expect(wrapper!.get(".nt-btn-launch").attributes("disabled")).toBeUndefined();
 });
 
 it("starts the next task without the mark of the last one", async () => {
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await start();
   expect(api.launch.mock.calls[0][0]).toMatchObject({ mark: { label: "前端" } });
-  // The form is ready for another task: the row is closed and empty again.
-  expect(row().find(".smf").exists()).toBe(false);
-  expect(row().get(".nt-mark-toggle").text()).toContain("Add a mark…");
+  // The form is ready for another task: the popover is closed and the mark is cleared.
+  expect(popover().exists()).toBe(false);
+  expect(pill().text()).toContain("Mark");
   await wrapper!.get("textarea").setValue("Another");
   await start();
   expect(api.launch.mock.calls[1][0]).not.toHaveProperty("mark");
@@ -121,7 +127,7 @@ it("starts the next task without the mark of the last one", async () => {
 it("keeps the mark while the launch has failed, so that it can be tried again", async () => {
   api.launch.mockRejectedValueOnce(new Error("boom"));
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await start();
   expect(wrapper!.text()).toContain("boom");

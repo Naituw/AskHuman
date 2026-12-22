@@ -1,10 +1,10 @@
-// The mark of a task that starts on another Mac (docs/specs/session-marks.md D16, §9.2): the row is there when that Mac says its Agent
+// The mark of a task that starts on another Mac (docs/specs/session-marks.md D16, §9.2): the control is offered when that Mac says its Agent
 // can carry one, the mark travels in the create request, and a request that asks for something else is another request.
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
 import { i18n } from "../../i18n";
-import { resetSessionMarksForTest } from "../../lib/sessionMarkStore";
+import { resetSessionMarksForTest, sessionMarks } from "../../lib/sessionMarkStore";
 
 const mac = vi.hoisted(() => ({
   handlers: new Set<(event: unknown) => void>(),
@@ -104,18 +104,23 @@ async function start() {
   await wrapper!.get(".nt-btn-launch").trigger("click");
   await flushPromises();
 }
+async function openMarkMenu() {
+  if (!wrapper!.find("[data-testid=nt-mark]").exists()) {
+    await wrapper!.get("[data-testid=nt-mark-pill]").trigger("click");
+  }
+}
 async function typeInto(selector: string, value: string) {
   const input = wrapper!.get(selector);
   (input.element as HTMLInputElement).value = value;
   await input.trigger("input");
 }
-const row = () => wrapper!.find("[data-testid=nt-mark]");
+const pill = () => wrapper!.find("[data-testid=nt-mark-pill]");
 const created = () => mac.asked.filter((operation) => operation.kind === "create");
 
 it("sends the mark that was made with the task the other Mac is asked to start", async () => {
   await form("claude");
-  expect(row().exists()).toBe(true);
-  await row().get(".nt-mark-toggle").trigger("click");
+  expect(pill().exists()).toBe(true);
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-gly input", "f");
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await wrapper!.get('[data-testid=nt-mark] .smf-color[aria-label="Blue"]').trigger("click");
@@ -133,7 +138,7 @@ it("asks for a task without a mark key when none was made", async () => {
 
 it("offers no mark for an Agent that the other Mac does not say can carry one", async () => {
   await form("codex");
-  expect(row().exists()).toBe(false);
+  expect(pill().exists()).toBe(false);
   await start();
   expect(created()[0].body).toMatchObject({ agentKind: "codex" });
   expect(created()[0].body).not.toHaveProperty("mark");
@@ -142,12 +147,12 @@ it("offers no mark for an Agent that the other Mac does not say can carry one", 
 it("offers no mark when the other Mac predates marks and says nothing of them", async () => {
   mac.agents = [agent("claude"), agent("codex")];
   await form("claude");
-  expect(row().exists()).toBe(false);
+  expect(pill().exists()).toBe(false);
 });
 
 it("holds the launch back while the label cannot be a label", async () => {
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "far too long for a label");
   expect(wrapper!.get(".nt-btn-launch").attributes("disabled")).toBeDefined();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "iOS发版");
@@ -157,7 +162,7 @@ it("holds the launch back while the label cannot be a label", async () => {
 it("says why when the other Mac refuses the mark", async () => {
   mac.create = { stage: "failed", reason: "markInvalid" };
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await start();
   expect(wrapper!.text()).toContain("does not accept the mark of this task");
@@ -166,7 +171,7 @@ it("says why when the other Mac refuses the mark", async () => {
 it("repeats a request that went unanswered under the same id, and asks anew once the mark has changed", async () => {
   mac.create = "unanswered";
   await form("claude");
-  await row().get(".nt-mark-toggle").trigger("click");
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await start();
   expect(wrapper!.find("[data-testid=nt-launch-unknown]").exists()).toBe(true);
@@ -175,9 +180,41 @@ it("repeats a request that went unanswered under the same id, and asks anew once
   const first = created()[0].body!.clientMsgId;
   expect(created()[1].body!.clientMsgId).toBe(first);
   // The other Mac may have started the first one, so another mark is another task and not the same one asked again.
+  await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "后端");
   await start();
   expect(created()).toHaveLength(3);
   expect(created()[2].body!.clientMsgId).not.toBe(first);
   expect(created()[2].body).toMatchObject({ mark: { label: "后端" } });
+});
+
+it("freezes the automatic mark color so concurrent session-mark syncs never alter an unanswered retry's clientMsgId", async () => {
+  mac.create = "unanswered";
+  await form("claude");
+  await openMarkMenu();
+  // User enters a label without explicitly clicking a colour swatch (automatic freeMarkColor = red).
+  await typeInto("[data-testid=nt-mark] .smf-lbl input", "发布");
+  await start();
+  const first = created()[0].body!;
+  expect(first.mark).toMatchObject({ color: "red", label: "发布" });
+
+  // Meanwhile another session claims "red" via store sync (simulating the timed-out launch syncing back).
+  sessionMarks.value = { "claude:s-other": { glyph: "", color: "red", label: "发布", updatedAtMs: 1 } };
+  await flushPromises();
+
+  // Retrying MUST keep the frozen color and the exact same clientMsgId (never duplicate the remote task!).
+  await start();
+  expect(created()).toHaveLength(2);
+  expect(created()[1].body!.clientMsgId).toBe(first.clientMsgId);
+  expect(created()[1].body!.mark).toEqual(first.mark);
+});
+
+it("clears the automatic mark cleanly when the user erases the label without choosing a colour", async () => {
+  await form("claude");
+  await openMarkMenu();
+  await typeInto("[data-testid=nt-mark] .smf-lbl input", "临时");
+  await typeInto("[data-testid=nt-mark] .smf-lbl input", "");
+  await start();
+  expect(created()).toHaveLength(1);
+  expect(created()[0].body).not.toHaveProperty("mark");
 });

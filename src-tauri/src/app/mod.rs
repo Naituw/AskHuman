@@ -1590,7 +1590,13 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                 }
                 View::Agents => {
                     let config = AppConfig::load_without_secrets();
-                    let _ = create_agents_window(app, &config, None, None, popup_pin(app, &config))?;
+                    let _ = create_agents_window(
+                        app,
+                        &config,
+                        AgentsOpenTarget::Session(None),
+                        None,
+                        popup_pin(app, &config),
+                    )?;
                     // 订阅不在此处启动：daemon 一连上就推一帧立即快照，若现在就连，emit 会早于
                     // 前端注册 `agents-updated` 监听（Tauri 事件不缓存）而丢首帧，窗口空等到下一次
                     // 周期推送（15s 内随机）。改由前端挂载、监听就绪后经 `agents_start_subscription`
@@ -2856,10 +2862,10 @@ mod file_watch_tests {
     fn shared_watch_stops_only_after_the_last_distinct_label_and_restarts() {
         let mut registry = FileWatchRegistry::default();
         let (_, first) = registry.subscribe(WatchedFile::Todos, "todos").unwrap();
-        for label in ["todos", "newtask", "popup", "agents"] {
+        for label in ["todos", "settings", "popup", "agents"] {
             assert!(registry.subscribe(WatchedFile::Todos, label).is_none());
         }
-        for label in ["todos", "todos", "popup", "newtask"] {
+        for label in ["todos", "todos", "popup", "settings"] {
             registry.unregister(label);
             assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
         }
@@ -2931,13 +2937,79 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// 创建（或聚焦已存在的）Agent 控制台窗口（spec D13 / gui-agent-console）。
-/// `session` 为可选目标会话（R4 可寻址打开）：已开窗经 `agents-goto` 事件选中，
-/// 新建经 URL 参数传递。`pin_above_popup` 与设置/历史窗口同义，保证从置顶弹窗打开时可见。
+/// Target for opening or focusing the Agents Console window.
+pub(crate) enum AgentsOpenTarget<'a> {
+    /// Open or locate an optional session (neutral when `None`).
+    Session(Option<&'a str>),
+    /// Open the embedded New Task pane with optional preselected project and todo.
+    NewTask {
+        project: Option<&'a str>,
+        todo: Option<&'a str>,
+    },
+}
+
+/// Buffers `agents-goto` payloads emitted while the newly created `"agents"` window is still
+/// booting and has not yet registered its frontend listener via `agents_start_subscription`.
+#[derive(Default)]
+struct AgentsGotoSlot {
+    ready: bool,
+    pending: Option<serde_json::Value>,
+}
+
+impl AgentsGotoSlot {
+    fn reset(&mut self) {
+        self.ready = false;
+        self.pending = None;
+    }
+
+    fn route_or_buffer(&mut self, payload: serde_json::Value) -> Option<serde_json::Value> {
+        if self.ready {
+            Some(payload)
+        } else {
+            self.pending = Some(payload);
+            None
+        }
+    }
+
+    fn mark_ready_and_take(&mut self) -> Option<serde_json::Value> {
+        self.ready = true;
+        self.pending.take()
+    }
+}
+
+fn agents_goto_slot() -> &'static std::sync::Mutex<AgentsGotoSlot> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<AgentsGotoSlot>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(AgentsGotoSlot::default()))
+}
+
+pub(crate) fn reset_agents_goto_state() {
+    if let Ok(mut slot) = agents_goto_slot().lock() {
+        slot.reset();
+    }
+}
+
+fn emit_or_buffer_agents_goto<R: tauri::Runtime>(
+    w: &tauri::WebviewWindow<R>,
+    payload: serde_json::Value,
+) {
+    let to_emit = agents_goto_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.route_or_buffer(payload));
+    if let Some(payload) = to_emit {
+        use tauri::Emitter;
+        let _ = w.emit("agents-goto", payload);
+    }
+}
+
+/// Create or focus the Agents Console window (spec D13 / gui-agent-console).
+/// `open_target` carries an optional session or embedded New Task target: an existing window is
+/// routed via `agents-goto` (buffered until frontend listener readiness), while a new window
+/// receives it via URL query parameters. `pin_above_popup` keeps it visible over a pinned popup.
 pub(crate) fn create_agents_window<R, M>(
     manager: &M,
     config: &AppConfig,
-    session: Option<&str>,
+    open_target: AgentsOpenTarget<'_>,
     target_host: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<bool>
@@ -2945,20 +3017,36 @@ where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    let session = session.filter(|s| !s.is_empty());
+    let target_host = target_host.filter(|h| !h.is_empty());
     if let Some(w) = manager.get_webview_window("agents") {
         watch_file(&w, WatchedFile::Todos);
         watch_file(&w, WatchedFile::History);
         focus_existing_auxiliary_window(&w, pin_above_popup);
-        if session.is_some() || target_host.is_some() {
-            use tauri::Emitter;
-            let _ = w.emit(
-                "agents-goto",
-                serde_json::json!({ "session": session,"targetHost":target_host }),
-            );
+        match open_target {
+            AgentsOpenTarget::Session(session) => {
+                let session = session.filter(|s| !s.is_empty());
+                if session.is_some() || target_host.is_some() {
+                    emit_or_buffer_agents_goto(
+                        &w,
+                        serde_json::json!({ "session": session, "targetHost": target_host }),
+                    );
+                }
+            }
+            AgentsOpenTarget::NewTask { project, todo } => {
+                emit_or_buffer_agents_goto(
+                    &w,
+                    serde_json::json!({
+                        "newTask": true,
+                        "targetHost": target_host,
+                        "project": project.filter(|p| !p.is_empty()),
+                        "todo": todo.filter(|t| !t.is_empty()),
+                    }),
+                );
+            }
         }
         return Ok(false);
     }
+    reset_agents_goto_state();
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
@@ -2969,9 +3057,24 @@ where
         url.push_str("&targetHost=");
         url.push_str(&urlencode(host));
     }
-    if let Some(sid) = session {
-        url.push_str("&session=");
-        url.push_str(&urlencode(sid));
+    match open_target {
+        AgentsOpenTarget::Session(session) => {
+            if let Some(sid) = session.filter(|s| !s.is_empty()) {
+                url.push_str("&session=");
+                url.push_str(&urlencode(sid));
+            }
+        }
+        AgentsOpenTarget::NewTask { project, todo } => {
+            url.push_str("&newTask=1");
+            if let Some(key) = project.filter(|p| !p.is_empty()) {
+                url.push_str("&project=");
+                url.push_str(&urlencode(key));
+            }
+            if let Some(id) = todo.filter(|t| !t.is_empty()) {
+                url.push_str("&todo=");
+                url.push_str(&urlencode(id));
+            }
+        }
     }
     append_window_effect_query(&mut url, effective_window_effect);
     let builder = WebviewWindowBuilder::new(manager, "agents", WebviewUrl::App(url.clone().into()))
@@ -3066,78 +3169,8 @@ where
     Ok(true)
 }
 
-/// Create or focus the single New Task window. Pass the project and todo via the URL on
-/// creation and via `newtask-goto` on reuse. The shared watcher keeps its todo list current.
-pub(crate) fn create_new_task_window<R, M>(
-    manager: &M,
-    config: &AppConfig,
-    project_override: Option<&str>,
-    todo_override: Option<&str>,
-    target_host: Option<&str>,
-    pin_above_popup: bool,
-) -> tauri::Result<bool>
-where
-    R: tauri::Runtime,
-    M: Manager<R>,
-{
-    if let Some(w) = manager.get_webview_window("newtask") {
-        watch_file(&w, WatchedFile::Todos);
-        focus_existing_auxiliary_window(&w, pin_above_popup);
-        // 已开窗时带新预选打开 → 通知前端整体重置到新预选（与待办窗口 goto-project 同模式）。
-        if project_override.is_some() || todo_override.is_some() || target_host.is_some() {
-            use tauri::Emitter;
-            let _ = w.emit(
-                "newtask-goto",
-                serde_json::json!({
-                    "project": project_override,
-                    "todo": todo_override,
-                    "targetHost":target_host,
-                }),
-            );
-        }
-        return Ok(false);
-    }
-    let theme = window_theme(config);
-    let lang = Lang::resolve(&config.general.language);
-    let window_bg = background_for(resolved_theme(config));
-    let mut url = format!("secondary.html?view=newtask&lang={}", lang.code());
-    if let Some(host) = target_host {
-        url.push_str("&targetHost=");
-        url.push_str(&urlencode(host));
-    }
-    if let Some(key) = project_override {
-        url.push_str("&project=");
-        url.push_str(&urlencode(key));
-    }
-    if let Some(id) = todo_override {
-        url.push_str("&todo=");
-        url.push_str(&urlencode(id));
-    }
-    let window_effect = config.general.window_effect;
-    let effective_window_effect = effective_window_effect(window_effect);
-    append_window_effect_query(&mut url, effective_window_effect);
-    let builder =
-        WebviewWindowBuilder::new(manager, "newtask", WebviewUrl::App(url.clone().into()))
-            .title(crate::development::window_title(i18n::tr(
-                lang,
-                "title.newTask",
-            )))
-            .inner_size(520.0, 640.0)
-            .min_inner_size(440.0, 520.0)
-            .center()
-            .always_on_top(pin_above_popup)
-            .theme(theme);
-    let builder = lock_window_navigation(builder, manager.config(), &url)?;
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
-    #[cfg(target_os = "macos")]
-    init_overlay_surface(&win, window_effect, window_bg);
-    watch_file(&win, WatchedFile::Todos);
-    Ok(true)
-}
-
-/// Create or retarget the global native-session Fork window. It is independent from `newtask`, so
-/// drafts in either workflow never overwrite the other.
+/// Create or retarget the global native-session Fork window. It is independent from the Agents
+/// window's New Task pane, so drafts in either workflow never overwrite the other.
 pub(crate) fn create_fork_task_window<R, M>(
     manager: &M,
     config: &AppConfig,
@@ -3241,6 +3274,16 @@ where
 ///   （释放 daemon 连接，不再把 daemon 续命）。详见 `gui_host::restart_agents_subscription`。
 /// - **独立 agents 进程 / 弹窗兜底**（随窗口退出的短命进程）：一次性启动即可（进程退出即停）。
 pub(crate) fn start_agents_subscription(app: tauri::AppHandle) {
+    if let Some(pending) = agents_goto_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.mark_ready_and_take())
+    {
+        if let Some(w) = app.get_webview_window("agents") {
+            use tauri::Emitter;
+            let _ = w.emit("agents-goto", pending);
+        }
+    }
     if app.try_state::<gui_host::HostState>().is_some() {
         gui_host::restart_agents_subscription(&app);
         return;
@@ -3562,5 +3605,33 @@ mod material_overlay_tests {
             WindowEffect::Solid,
         );
         assert!(!system.contains("&theme="));
+    }
+
+    #[test]
+    fn agents_goto_slot_buffers_until_listener_ready_and_flushes_latest() {
+        let mut slot = AgentsGotoSlot::default();
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true, "project": "/a" }))
+            .is_none());
+        // A newer target arriving before listener readiness supersedes the earlier buffered one.
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true, "project": "/b" }))
+            .is_none());
+
+        let flushed = slot.mark_ready_and_take();
+        assert_eq!(
+            flushed,
+            Some(serde_json::json!({ "newTask": true, "project": "/b" }))
+        );
+        assert!(slot.mark_ready_and_take().is_none());
+
+        // Once ready, subsequent payloads route immediately without buffering.
+        let immediate = slot.route_or_buffer(serde_json::json!({ "session": "s-1" }));
+        assert_eq!(immediate, Some(serde_json::json!({ "session": "s-1" })));
+
+        slot.reset();
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true }))
+            .is_none());
     }
 }

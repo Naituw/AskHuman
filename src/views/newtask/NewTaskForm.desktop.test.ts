@@ -47,7 +47,7 @@ it("hides launch-unsupported families without hiding supported ones", async () =
 it("allows an App-only installation without a runtime selection step", async () => {
   await form();
   expect(wrapper.get(".nt-agent").classes()).not.toContain("disabled");
-  expect(wrapper.get(".nt-agent").text()).toContain("New tasks will use Desktop App");
+  expect(wrapper.get(".nt-agent").attributes("title")).toContain("New tasks will use Desktop App");
   expect(wrapper.find("#nt-target").exists()).toBe(false);
   await wrapper.get(".nt-btn-launch").trigger("click"); await flushPromises();
   expect(api.launch).toHaveBeenCalledTimes(1);

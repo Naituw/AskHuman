@@ -141,10 +141,14 @@ export function useTaskSettings(kind: Ref<AgentKind | null>, remote?: RemoteTask
   }, { flush: "sync" });
 
   if (remote) {
-    watch([remote.isRemote, remote.hostId, remote.options], () => {
+    watch([remote.isRemote, remote.hostId], () => {
       options.value = null;
       resetTask();
       void reload();
+    }, { flush: "sync" });
+    // Same-host remote catalog refreshes keep valid model/effort/Fast/Max choices via reload() + prune().
+    watch(remote.options, () => {
+      if (remote.isRemote.value) void reload();
     }, { flush: "sync" });
   }
 

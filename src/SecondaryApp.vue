@@ -12,7 +12,6 @@ export function secondaryViewLoader(view: string): (() => Promise<{ default: Com
     case "history": return () => import("./views/HistoryView.vue");
     case "agents": return () => import("./views/AgentsView.vue");
     case "todos": return () => import("./views/TodosView.vue");
-    case "newtask": return () => import("./views/NewTaskView.vue");
     case "forktask": return () => import("./views/ForkTaskView.vue");
     case "interject": return () => import("./views/InterjectView.vue");
     case "setup": return () => import("./views/SetupView.vue");

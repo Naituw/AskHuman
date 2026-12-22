@@ -34,7 +34,7 @@ const QUICK_ASK_INTERJECT: &str = crate::daemon::away::QUICK_ASK_TEXT;
 pub fn is_hosted_label(label: &str) -> bool {
     matches!(
         label,
-        "settings" | "history" | "agents" | "todos" | "newtask" | "fork-task" | "setup"
+        "settings" | "history" | "agents" | "todos" | "fork-task" | "setup"
     ) || label.starts_with("interject-")
 }
 
@@ -2615,7 +2615,7 @@ pub(crate) fn open_window_as(
         WindowKind::Agents => crate::app::create_agents_window(
             app,
             &cfg,
-            target.as_ref().map(|t| t.session.as_str()),
+            crate::app::AgentsOpenTarget::Session(target.as_ref().map(|t| t.session.as_str())),
             None,
             pin_above_popup,
         ),
@@ -2631,12 +2631,14 @@ pub(crate) fn open_window_as(
             todo.as_deref(),
             pin_above_popup,
         ),
-        // `param` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
-        WindowKind::NewTask => crate::app::create_new_task_window(
+        // Route NewTask openings directly into the Agents window's embedded New Task pane.
+        WindowKind::NewTask => crate::app::create_agents_window(
             app,
             &cfg,
-            param.as_deref(),
-            todo.as_deref(),
+            crate::app::AgentsOpenTarget::NewTask {
+                project: param.as_deref(),
+                todo: todo.as_deref(),
+            },
             None,
             pin_above_popup,
         ),
@@ -2653,9 +2655,8 @@ pub(crate) fn open_window_as(
         let label = match kind {
             WindowKind::Settings => "settings".to_string(),
             WindowKind::History => "history".to_string(),
-            WindowKind::Agents => "agents".to_string(),
+            WindowKind::Agents | WindowKind::NewTask => "agents".to_string(),
             WindowKind::Todos => "todos".to_string(),
-            WindowKind::NewTask => "newtask".to_string(),
             WindowKind::ForkTask => "fork-task".to_string(),
             WindowKind::Setup => "setup".to_string(),
             WindowKind::Interject => target
@@ -2738,6 +2739,7 @@ pub fn restart_agents_subscription(app: &AppHandle) {
 
 /// 停掉 agent 状态订阅（agent 窗口关闭时调用）。
 pub fn stop_agents_subscription(app: &AppHandle) {
+    crate::app::reset_agents_goto_state();
     if let Some(state) = app.try_state::<HostState>() {
         if let Some(old) = state.agents_sub.lock().unwrap().take() {
             old.notify_one();
@@ -2949,22 +2951,26 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                                 crate::app::create_agents_window(
                                     &app2,
                                     &cfg,
-                                    target.session.as_deref(),
+                                    crate::app::AgentsOpenTarget::Session(
+                                        target.session.as_deref(),
+                                    ),
                                     host,
                                     pin_above_popup,
                                 ),
                                 "agents".to_string(),
                             ),
                             WindowKind::NewTask => (
-                                crate::app::create_new_task_window(
+                                crate::app::create_agents_window(
                                     &app2,
                                     &cfg,
-                                    target.project.as_deref(),
-                                    target.todo.as_deref(),
+                                    crate::app::AgentsOpenTarget::NewTask {
+                                        project: target.project.as_deref(),
+                                        todo: target.todo.as_deref(),
+                                    },
                                     host,
                                     pin_above_popup,
                                 ),
-                                "newtask".to_string(),
+                                "agents".to_string(),
                             ),
                             WindowKind::Interject => {
                                 let Some(session) = target.session else {
@@ -5118,7 +5124,6 @@ mod tests {
             "history",
             "agents",
             "todos",
-            "newtask",
             "fork-task",
             "setup",
             "interject-0123456789abcdef",

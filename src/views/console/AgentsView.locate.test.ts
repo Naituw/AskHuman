@@ -283,4 +283,141 @@ describe("Agents Console session location", () => {
     expect(groupLabels()).toEqual(["alpha", "zeta", "beta"]);
     expect(rowTitles()).toEqual(["Alpha early", "Alpha late", "Zeta one", "Beta idle"]);
   });
+
+  it("opens ProjectPalette on neutral agents-goto newTask without auto-selecting, preserves draft, and returns on Esc", async () => {
+    const w = await open();
+    mocks.emitTauri("agents-goto", { newTask: true });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+    expect(w.get('[data-testid="nt-project-name"]').text()).toBe("No project selected");
+
+    // Cancelling the initial palette without a selected project returns to detail instead of leaving a dead composer.
+    await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.get(".ws-head-title").text()).toBe("Local work");
+
+    // Re-open neutrally, pick a project, type a draft, then fire another neutral newTask goto: draft stays intact!
+    mocks.emitTauri("agents-goto", { newTask: true });
+    await flushPromises();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    await w.get("#nt-input").setValue("My unsent task");
+
+    mocks.emitTauri("agents-goto", { newTask: true });
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("My unsent task");
+
+    // Neutral external open even with a different targetHost must preserve the active draft.
+    mocks.emitTauri("agents-goto", { newTask: true, targetHost: "mac-a" });
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("My unsent task");
+
+    // ArrowDown on a focused button inside New Task must NOT switch back to detail sessions.
+    const changeBtn = w.get<HTMLButtonElement>('[data-testid="nt-change-project"]').element;
+    changeBtn.focus();
+    changeBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await flushPromises();
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("My unsent task");
+
+    // Opening Change project and cancelling preserves both project and draft.
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+    await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/work/app");
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("My unsent task");
+  });
+
+  it("cancels delayed launch auto-selection when opening a newer New Task and refreshes todo badges on todos-updated", async () => {
+    let todoBadgeCount = 1;
+    const baseInvoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "new_task_init") return { theme: "light", lang: "en", popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" };
+      if (cmd === "new_task_launch") return undefined;
+      if (cmd === "todos_projects") return [{ key: "/work/app", count: todoBadgeCount }];
+      return baseInvoke(cmd);
+    });
+    const w = await open();
+    // Launch first task -> sets pendingLaunch.
+    mocks.emitTauri("agents-goto", { newTask: true, project: "/work/app" });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    await w.get("#nt-input").setValue("First task");
+    await w.get(".nt-btn-launch").trigger("click");
+    await flushPromises();
+
+    // Immediately open a second New Task before the first launched session appears in agents-updated.
+    mocks.emitTauri("agents-goto", { newTask: true, project: "/work/app" });
+    await flushPromises();
+    await w.get("#nt-input").setValue("Second draft");
+
+    // Now the first launched session arrives in agents-updated: must NOT steal focus from the second draft!
+    const nowSecs = Math.floor(Date.now() / 1000);
+    mocks.emitTauri("agents-updated", [
+      { kind: "claude", sessionId: target.session, title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working" },
+      { kind: "claude", sessionId: "s-newly-launched", title: "First task", cwd: "/work/app", startedAt: nowSecs, lastActivity: nowSecs, state: "working" },
+    ]);
+    await flushPromises();
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Second draft");
+
+    // todos-updated refreshes todoCounts displayed in ProjectPalette.
+    todoBadgeCount = 5;
+    mocks.emitTauri("todos-updated", null);
+    await flushPromises();
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-project-path="/work/app"] .ntc-todo-count').text()).toBe("5");
+  });
+
+  it("opens directly into Compose without ProjectPalette when launched from a todo with project and todo", async () => {
+    const baseInvoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "todos_list") {
+        return [{ id: "todo-42", text: "Ship unified new task", createdAtMs: 1 }];
+      }
+      return baseInvoke(cmd);
+    });
+    const previous = window.location.href;
+    try {
+      history.replaceState(null, "", "?newTask=1&project=%2Fwork%2Fapp&todo=todo-42");
+      const w = await open();
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+      expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/work/app");
+      expect(w.get('[data-testid="nt-ctx-todo"]').text()).toContain("Ship unified new task");
+      expect(w.find('[data-testid="nt-change-project"]').exists()).toBe(true);
+    } finally {
+      history.replaceState(null, "", previous);
+    }
+  });
+
+  it("clears a pending session jump on neutral New Task open and preserves explicit paths with trailing space", async () => {
+    const w = await open();
+    mocks.emitTauri("agents-goto", { newTask: true, project: "/work/app " });
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(w.get('[data-testid="nt-project-path"]').attributes("title")).toBe("/work/app ");
+    expect(mocks.invoke).toHaveBeenCalledWith("project_key_of", { dir: "/work/app " });
+    await w.get("#nt-input").setValue("Keep through pending goto");
+
+    // A session-targeted goto arrives for a session not yet in snapshot, then a neutral New Task open arrives.
+    mocks.emitTauri("agents-goto", { targetHost: "local", session: "s-late" });
+    mocks.emitTauri("agents-goto", { newTask: true });
+    await flushPromises();
+
+    // When s-late finally arrives, the cleared pendingSelect must NOT destroy the preserved draft.
+    mocks.emitTauri("agents-updated", [
+      { kind: "claude", sessionId: target.session, title: "Local work", cwd: "/work/app", startedAt: 1, lastActivity: 2, state: "working" },
+      { kind: "claude", sessionId: "s-late", title: "Late session", cwd: "/work/app", startedAt: 3, lastActivity: 4, state: "working" },
+    ]);
+    await flushPromises();
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Keep through pending goto");
+  });
 });

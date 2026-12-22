@@ -99,11 +99,21 @@ async function start() {
   await launchButton().trigger("click");
   await flushPromises();
 }
-/** Picks one of the two permission options the form offers when the setting asks every time. */
+async function openPermMenu() {
+  if (!wrapper.find('[data-testid="nt-perm-pop"]').exists()) {
+    await wrapper.get('[data-testid="nt-perm-pill"]').trigger("click");
+  }
+}
+/** Picks one of the two permission options offered in the permission popover under ask mode. */
 async function choosePermission(label: "Agent default" | "YOLO") {
+  await openPermMenu();
   const choice = wrapper.findAll(".nt-choice").find((item) => item.text().includes(label));
   expect(choice, label).toBeDefined();
   await choice!.trigger("click");
+}
+async function pickModel(id: string) {
+  await wrapper.get('[data-testid="nt-model-pill"]').trigger("click");
+  await wrapper.get(`[data-testid="nt-model-list"] [data-model-id="${id}"]`).trigger("click");
 }
 
 it("lists DeepSeek Harness with the route it will use, selectable although dsh is not on the PATH", async () => {
@@ -111,7 +121,7 @@ it("lists DeepSeek Harness with the route it will use, selectable although dsh i
   const row = wrapper.get(".nt-agent");
   expect(row.classes()).not.toContain("disabled");
   expect(row.text()).toContain("DeepSeek Harness");
-  expect(row.text()).toContain("New tasks will use the connected DeepSeek Harness");
+  expect(row.attributes("title")).toContain("New tasks will use the connected DeepSeek Harness");
 });
 
 it("names dsh web as the route when no host is connected", async () => {
@@ -119,19 +129,14 @@ it("names dsh web as the route when no host is connected", async () => {
     route({ preference: "desktop", target: "terminal", desktopAvailable: false, terminalAvailable: true, desktopReason: "noHost", terminalReason: null }),
   );
   await form();
-  expect(wrapper.get(".nt-agent").text()).toContain("New tasks will use dsh web in a terminal");
-  expect(wrapper.get(".nt-footer").text()).toContain("opens a terminal that runs dsh web");
-});
-
-it("says under the form that the task is created in the running host", async () => {
-  await form();
-  expect(wrapper.get(".nt-footer").text()).toContain("creates the task in the running DeepSeek Harness");
+  expect(wrapper.get(".nt-agent").attributes("title")).toContain("New tasks will use dsh web in a terminal");
 });
 
 it("asks for the permission like the other Agents and says what the choices mean for it", async () => {
   await form();
-  expect(wrapper.text()).toContain("Agent default");
-  expect(wrapper.text()).toContain("YOLO");
+  await openPermMenu();
+  expect(wrapper.get('[data-testid="nt-perm-pop"]').text()).toContain("Agent default");
+  expect(wrapper.get('[data-testid="nt-perm-pop"]').text()).toContain("YOLO");
   expect(wrapper.get("[data-testid=nt-dsh-permission-hint]").text()).toContain("danger-full-access");
   // Nothing is preselected: the task waits for the user's choice.
   expect(launchButton().attributes("disabled")).toBeDefined();
@@ -141,7 +146,7 @@ it("asks for the permission like the other Agents and says what the choices mean
 
 it("starts the task with the model the host lists", async () => {
   await form();
-  await wrapper.get("#nt-task-model").setValue("deepseek/chat");
+  await pickModel("deepseek/chat");
   await choosePermission("Agent default");
   await start();
   expect(api.launch).toHaveBeenCalledTimes(1);
@@ -169,12 +174,12 @@ it("shows why it cannot start, instead of the CLI's conditions, and cannot be pi
   await mountForm();
   const row = wrapper.get(".nt-agent");
   expect(row.classes()).toContain("disabled");
-  expect(row.text()).toContain("no DeepSeek Harness is connected to AskHuman");
-  expect(row.text()).toContain("the dsh command was not detected");
-  expect(row.find(".nt-issue").exists()).toBe(false);
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).toContain("no DeepSeek Harness is connected to AskHuman");
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).toContain("the dsh command was not detected");
+  expect(wrapper.find(".nt-issue").exists()).toBe(false);
   await row.trigger("click");
   await flushPromises();
-  expect(wrapper.find("[data-testid=nt-task-settings]").exists()).toBe(false);
+  expect(wrapper.find('[data-testid="nt-model-pill"]').exists()).toBe(false);
 });
 
 it("keeps one operation ID for a retry, so a task that may exist is not created twice", async () => {

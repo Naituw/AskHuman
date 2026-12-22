@@ -63,10 +63,11 @@ describe("secondary windows", () => {
   });
 
   it("only routes secondary views", () => {
-    for (const view of ["history", "settings", "agents", "todos", "newtask", "forktask", "interject",
+    for (const view of ["history", "settings", "agents", "todos", "forktask", "interject",
       "setup", "popup-mini", "popup-flight", "popup-peek", "away-capsule"]) {
       expect(secondaryViewLoader(view)).toBeTypeOf("function");
     }
+    expect(secondaryViewLoader("newtask")).toBeUndefined();
     expect(secondaryViewLoader("popup")).toBeUndefined();
     expect(secondaryViewLoader("popup-inbox")).toBeUndefined();
   });

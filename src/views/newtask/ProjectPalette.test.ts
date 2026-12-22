@@ -1,0 +1,175 @@
+import { mount } from "@vue/test-utils";
+import { describe, expect, it } from "vitest";
+import { i18n } from "../../i18n";
+import type { ConsoleHost } from "../../lib/desktopV7";
+import type { NewTaskProject } from "../../lib/types";
+import ProjectPalette from "./ProjectPalette.vue";
+
+function makeProjects(count: number): NewTaskProject[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    path: `/work/proj-${idx + 1}`,
+    label: `Project ${idx + 1}`,
+    pinned: idx < 2,
+    source: "workspace",
+  }));
+}
+
+function makeHosts(): ConsoleHost[] {
+  return [
+    { hostId: "local", hostName: "This Mac", online: true, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
+    { hostId: "studio", hostName: "Mac Studio", online: true, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
+    { hostId: "air", hostName: "MacBook Air", online: false, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
+  ];
+}
+
+describe("ProjectPalette", () => {
+  it("renders Top-4 frequent cards, deduplicates duplicate paths, and sorts pinned first", async () => {
+    i18n.global.locale.value = "en";
+    const projects: NewTaskProject[] = [
+      { path: "/work/unpinned-1", label: "Unpinned 1", pinned: false, source: "workspace" },
+      { path: "/work/proj-1", label: "Project 1", pinned: true, source: "workspace" },
+      { path: "/work/proj-1", label: "Project 1 Duplicate", pinned: false, source: "todos" },
+      ...makeProjects(6).slice(1),
+    ];
+    const w = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "/work/proj-1",
+        projects,
+        todoCounts: { "/work/proj-1": 3, "/work/proj-6": 2 },
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const topPaths = w.findAll('[data-testid="nt-palette-top"] [data-project-path]').map((el) => el.attributes("data-project-path"));
+    const restPaths = w.findAll('[data-testid="nt-palette-rest"] [data-project-path]').map((el) => el.attributes("data-project-path"));
+    expect(topPaths).toEqual(["/work/proj-1", "/work/proj-2", "/work/unpinned-1", "/work/proj-3"]);
+    expect(restPaths).toEqual(["/work/proj-4", "/work/proj-5", "/work/proj-6"]);
+    // Zero overlap between Top-4 cards and the rest list, and duplicate path removed.
+    expect(topPaths.filter((p) => restPaths.includes(p))).toEqual([]);
+    expect(w.findAll('[data-project-path="/work/proj-1"]')).toHaveLength(1);
+    expect(w.get('[data-project-path="/work/proj-1"] .ntc-todo-count').text()).toBe("3");
+    expect(w.get('[data-project-path="/work/proj-6"] .ntc-todo-count').text()).toBe("2");
+
+    // Searching merges everything into a single filtered list under the stationary search input.
+    await w.get('[data-testid="nt-project-search"]').setValue("proj-2");
+    expect(w.find('[data-testid="nt-palette-top"]').exists()).toBe(false);
+    expect(w.findAll('[data-testid="nt-palette-rest"] [data-project-path]').map((el) => el.attributes("data-project-path"))).toEqual([
+      "/work/proj-2",
+    ]);
+
+    w.unmount();
+  });
+
+  it("displays and searches remote displayPath while emitting wire ID and inherits Git-root todo counts locally", async () => {
+    i18n.global.locale.value = "en";
+    const remoteW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "studio",
+        selectedHost: "studio",
+        selectedProject: "",
+        projects: [{ path: "ws-opaque-1", displayPath: "/Users/me/studio-app", label: "studio-app", pinned: false, source: "workspace" }],
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(remoteW.get('[data-project-path="ws-opaque-1"]').text()).toContain("/Users/me/studio-app");
+    expect(remoteW.get('[data-project-path="ws-opaque-1"]').text()).not.toContain("ws-opaque-1");
+    await remoteW.get('[data-testid="nt-project-search"]').setValue("Users/me/studio");
+    await remoteW.get('[data-testid="nt-project-search"]').trigger("keydown", { key: "Enter" });
+    expect(remoteW.emitted("selectProject")).toEqual([["ws-opaque-1"]]);
+    remoteW.unmount();
+
+    const localSubdirW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: [],
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects: [{ path: "/work/repo/packages/web", label: "web", pinned: false, source: "workspace" }],
+        todoCounts: { "/work/repo": 4 },
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(localSubdirW.get('[data-project-path="/work/repo/packages/web"] .ntc-todo-count').text()).toBe("4");
+    localSubdirW.unmount();
+  });
+
+  it("supports keyboard navigation, Enter selection, Escape cancel, IME guard, and Device tab switching", async () => {
+    i18n.global.locale.value = "en";
+    const w = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects: makeProjects(6),
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const input = w.get('[data-testid="nt-project-search"]');
+    // Legacy IME Enter (keyCode 229) must not pick a project.
+    await input.trigger("keydown", { key: "Enter", keyCode: 229 });
+    expect(w.emitted("selectProject")).toBeUndefined();
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    expect(w.emitted("selectProject")).toEqual([["/work/proj-3"]]);
+
+    // Tabbing directly to card 3 (without pre-aligning kbdIndex via arrows) synchronizes kbdIndex on focus,
+    // so ArrowDown advances directly to card 4 instead of restarting from card 2.
+    await input.setValue("");
+    const card3 = w.get<HTMLButtonElement>('[data-project-path="/work/proj-3"]');
+    await card3.trigger("focus");
+    await card3.trigger("keydown", { key: "ArrowDown" });
+    expect(w.get('[data-project-path="/work/proj-4"]').classes()).toContain("kbd-active");
+
+    await input.trigger("keydown", { key: "Escape" });
+    expect(w.emitted("cancel")).toHaveLength(1);
+
+    // Offline Mac tab is disabled; online remote Mac emits selectHost.
+    expect(w.get('[data-host-id="air"]').attributes("disabled")).toBeDefined();
+    await w.get('[data-host-id="studio"]').trigger("click");
+    expect(w.emitted("selectHost")).toEqual([["studio"]]);
+
+    w.unmount();
+  });
+
+  it("blocks Enter from selecting hidden cached projects during loading, offline, or error states", async () => {
+    i18n.global.locale.value = "en";
+    const cached = makeProjects(4);
+
+    const loadingW = mount(ProjectPalette, {
+      props: { open: true, hosts: [], browseHost: "local", selectedHost: "local", selectedProject: "", projects: cached, loading: true },
+      global: { plugins: [i18n] },
+    });
+    expect(loadingW.find(".nt-spinner").exists()).toBe(true);
+    await loadingW.get('[data-testid="nt-project-search"]').trigger("keydown", { key: "Enter" });
+    expect(loadingW.emitted("selectProject")).toBeUndefined();
+    loadingW.unmount();
+
+    const offlineW = mount(ProjectPalette, {
+      props: { open: true, hosts: makeHosts(), browseHost: "air", selectedHost: "local", selectedProject: "", projects: cached, offlineHostName: "MacBook Air" },
+      global: { plugins: [i18n] },
+    });
+    expect(offlineW.get(".nt-error").text()).toContain("MacBook Air");
+    await offlineW.get('[data-testid="nt-project-search"]').trigger("keydown", { key: "Enter" });
+    expect(offlineW.emitted("selectProject")).toBeUndefined();
+    offlineW.unmount();
+
+    const emptyW = mount(ProjectPalette, {
+      props: { open: true, hosts: [], browseHost: "local", selectedHost: "local", selectedProject: "", projects: [] },
+      global: { plugins: [i18n] },
+    });
+    expect(emptyW.find(".nt-empty-title").exists()).toBe(true);
+    emptyW.unmount();
+  });
+});

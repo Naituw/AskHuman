@@ -188,6 +188,8 @@ export interface ConfirmChoice {
 export interface ConfirmInput {
   id: string;
   visibleWhenActionId: string;
+  visibleWhenActionIds?: string[];
+  alwaysVisible?: boolean;
   label: string;
   placeholder: string;
   maxChars: number;
@@ -607,13 +609,15 @@ export interface TaskModelOption extends TaskModelDefault {
 
 /** 新建任务窗口的项目下拉候选。 */
 export interface NewTaskProject {
-  /** workspace 路径（canonical cwd）或待办项目 git 根。 */
+  /** Workspace path (canonical cwd) locally, or wire workspace ID on a remote Mac. */
   path: string;
-  /** 显示名（basename）。 */
+  /** Optional human-readable path when `path` holds an opaque remote workspace ID. */
+  displayPath?: string;
+  /** Display label (basename or workspace label). */
   label: string;
-  /** 置顶 workspace（列表已按置顶排序；展示加 ★）。 */
+  /** Pinned workspace (sorted first in the picker). */
   pinned: boolean;
-  /** `workspace`（最近 workspace 索引）或 `todos`（仅存在于待办存储）。 */
+  /** `workspace` (recent workspace index) or `todos` (only present in todo storage). */
   source: "workspace" | "todos" | string;
 }
 

@@ -218,7 +218,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "title.agents" => pick(lang, "AskHuman Agents", "AskHuman Agent 状态"),
         "title.interject" => pick(lang, "Message to Agent", "给 Agent 发消息"),
         "title.todos" => pick(lang, "AskHuman Todos", "AskHuman 待办"),
-        "title.newTask" => pick(lang, "New Agent Task", "新建 Agent 任务"),
         "title.forkTask" => pick(lang, "Fork Agent Session", "Fork Agent 会话"),
         "title.setup" => pick(lang, "AskHuman Setup", "AskHuman 设置向导"),
 

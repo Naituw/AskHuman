@@ -467,8 +467,9 @@ const recent = computed(() => {
   }).slice(0, 8);
 });
 
-// 项目待办数徽标。
+// Project todo count badges.
 const todoCounts = ref<Record<string, number>>({});
+let todoCountsSeq = 0;
 
 async function loadRecentProjects(): Promise<void> {
   try {
@@ -482,14 +483,17 @@ async function loadRecentProjects(): Promise<void> {
 }
 
 async function loadTodoCounts(): Promise<void> {
+  const seq = ++todoCountsSeq;
   try {
     const infos = await todosProjects();
+    if (seq !== todoCountsSeq) return;
     const counts: Record<string, number> = {};
     for (const info of infos) {
       if (info.count > 0) counts[displayProjectPath(info.key)] = info.count;
     }
     todoCounts.value = counts;
   } catch {
+    if (seq !== todoCountsSeq) return;
     todoCounts.value = {};
   }
 }
@@ -783,7 +787,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (adopting.value) return;
+  if (adopting.value || paneMode.value === "newtask") return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -1180,41 +1184,106 @@ async function onRevoke(): Promise<void> {
 /** The column shows a session, or the page of a new task. */
 const paneMode = ref<"detail" | "newtask">("detail");
 const ntProject = ref("");
+const ntTodo = ref<string | null>(null);
 const ntHost = ref<string>("local");
 /** The page of a new task is for `ntProject` alone (a project's plus); otherwise the project is chosen on it. */
 const ntLocked = ref(false);
-/** 启动成功后 best-effort 自动选中新会话：按 host + (agentKey | cwd + 启动时间) 匹配。 */
+/** Neutral entries open the floating ProjectPalette without silently picking the first workspace. */
+const ntRequireProjectPick = ref(false);
+/** Overrides the locked header project label & tooltip when a remote locked path falls back to another workspace. */
+const ntHeaderProject = ref<{ label: string; path: string } | null>(null);
+/** Bumped on explicit New Task openings so retargeting the same project/todo resets the form cleanly. */
+const ntOpenNonce = ref(0);
+/** Best-effort auto-selection of the launched session by host + (agentKey | cwd + start time). */
 let pendingLaunch: { hostId: string; path: string; agentKey?: string | null; opId?: string | null; sinceSecs: number } | null = null;
 
+function clearPendingNavigation(): void {
+  pendingLaunch = null;
+  pendingSelect = null;
+  pendingLocate = false;
+}
+
 function onPlus(projectPath: string, hostId?: string): void {
+  clearPendingNavigation();
   ntProject.value = projectPath;
+  ntHeaderProject.value = null;
+  ntTodo.value = null;
   ntHost.value = hostId || "local";
   ntLocked.value = true;
+  ntRequireProjectPick.value = false;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
 /** The plus of a Mac's head: a new task on that Mac, with the project to be chosen. */
 function onPlusHost(hostId: string): void {
+  clearPendingNavigation();
   ntProject.value = "";
+  ntHeaderProject.value = null;
+  ntTodo.value = null;
   ntHost.value = hostId;
   ntLocked.value = false;
+  ntRequireProjectPick.value = true;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
 function onNewTask(): void {
-  const current = sel.value;
-  // The project of the selected session comes along; that of a Mac which is off cannot take a task.
-  const usable = !current || !current.hostId || current.hostId === "local" || !!hostById.value.get(current.hostId)?.online;
-  ntProject.value = current && usable ? current.cwd || "" : "";
-  ntHost.value = current && usable ? current.hostId || "local" : "local";
+  clearPendingNavigation();
+  if (paneMode.value === "newtask") return;
+  ntProject.value = "";
+  ntHeaderProject.value = null;
+  ntTodo.value = null;
+  ntHost.value = "local";
   ntLocked.value = false;
+  ntRequireProjectPick.value = true;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
-function onLaunched(targetHost?: string, agentKey?: string | null, launchOpId?: string | null): void {
+function openExternalNewTask(
+  project?: string | null,
+  todo?: string | null,
+  targetHost?: string | null,
+): void {
+  clearPendingNavigation();
+  // Preserve exact project path (including any trailing spaces); trim only to reject blank values.
+  const cleanProject = project && project.trim() ? project : "";
+  const cleanTodo = todo?.trim() || null;
+  const cleanHost = targetHost?.trim() || "";
+  const hasExplicitTarget = Boolean(cleanProject || cleanTodo);
+  if (!hasExplicitTarget) {
+    // Neutral external opens (popup popover / tray) always preserve an in-progress New Task draft.
+    if (paneMode.value === "newtask") return;
+    ntProject.value = "";
+    ntHeaderProject.value = null;
+    ntTodo.value = null;
+    ntHost.value = cleanHost || "local";
+    ntLocked.value = false;
+    ntRequireProjectPick.value = true;
+    ntOpenNonce.value += 1;
+    paneMode.value = "newtask";
+    return;
+  }
+  ntProject.value = cleanProject;
+  ntHeaderProject.value = null;
+  ntTodo.value = cleanTodo;
+  ntHost.value = cleanHost || "local";
+  ntLocked.value = false;
+  ntRequireProjectPick.value = false;
+  ntOpenNonce.value += 1;
+  paneMode.value = "newtask";
+}
+
+function onLaunched(
+  targetHost?: string,
+  agentKey?: string | null,
+  launchOpId?: string | null,
+  launchedProject?: string,
+): void {
   pendingLaunch = {
     hostId: targetHost || ntHost.value || "local",
-    path: displayProjectPath(ntProject.value),
+    path: displayProjectPath(launchedProject || ntProject.value),
     agentKey: agentKey ?? null,
     opId: launchOpId ?? null,
     sinceSecs: Math.floor(Date.now() / 1000),
@@ -1223,10 +1292,10 @@ function onLaunched(targetHost?: string, agentKey?: string | null, launchOpId?: 
   trySelectLaunched();
 }
 
-/** 快照更新时消费 pendingLaunch：命中即选中新会话并清除。 */
+/** Consume pendingLaunch when a matching session appears; never interrupt an active New Task draft. */
 function trySelectLaunched(): void {
   const p = pendingLaunch;
-  if (!p) return;
+  if (!p || paneMode.value === "newtask") return;
   const now = Math.floor(Date.now() / 1000);
   if (now - p.sinceSecs > 180) {
     pendingLaunch = null;
@@ -1248,13 +1317,12 @@ function trySelectLaunched(): void {
   if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
     return;
   }
-  const candidates = allAgents.value.filter(
-    (a) =>
-      (a.hostId ?? "local") === p.hostId &&
-      a.startedAt >= p.sinceSecs - 5 &&
-      !!a.cwd &&
-      isInProject(displayProjectPath(a.cwd), p.path)
-  );
+  const candidates = allAgents.value.filter((a) => {
+    if ((a.hostId ?? "local") !== p.hostId || a.startedAt < p.sinceSecs - 5 || !a.cwd) return false;
+    const cwd = displayProjectPath(a.cwd);
+    // Remote agent summaries expose the Git root as cwd even when launched inside a subdirectory workspace.
+    return isInProject(cwd, p.path) || (p.hostId !== "local" && isInProject(p.path, cwd));
+  });
   if (candidates.length === 0) return;
   candidates.sort((x, y) => y.startedAt - x.startedAt);
   pendingLaunch = null;
@@ -1475,13 +1543,18 @@ function scheduleV7Reconnect(): void {
 
 onMounted(() => {
   const params = new URLSearchParams(window.location.search);
-  gotoAgents(params.get("targetHost"), params.get("session"));
+  if (params.get("newTask") === "1") {
+    openExternalNewTask(params.get("project"), params.get("todo"), params.get("targetHost"));
+  } else {
+    gotoAgents(params.get("targetHost"), params.get("session"));
+  }
   window.addEventListener("keydown", onKeydown);
   ticker = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 1000);
 
-  // The daemon pushes its first frame immediately. Only its own listeners gate the subscription.
+  // Register core snapshot and goto listeners before starting the daemon subscription so buffered
+  // agents-goto targets and the initial snapshot frame are never lost during startup.
   void Promise.all([
     subscribe<AgentRecord[]>("agents-updated", ({ payload }) => {
       agents.value = reconcileAgents(agents.value, payload);
@@ -1493,16 +1566,29 @@ onMounted(() => {
       away.value = payload ?? emptyAway();
     }),
     subscribe<AgentDetailFrame>("agent-detail", ({ payload }) => onDetail(payload)),
+    subscribe<{
+      newTask?: boolean;
+      project?: string | null;
+      todo?: string | null;
+      session?: string | null;
+      targetHost?: string | null;
+    }>("agents-goto", ({ payload }) => {
+      if (payload?.newTask) {
+        openExternalNewTask(payload.project, payload.todo, payload.targetHost);
+      } else {
+        gotoAgents(payload?.targetHost, payload?.session);
+      }
+    }),
   ]).then(() => {
     if (!unmounted) return agentsStartSubscription();
   }).catch(err => console.warn("agents subscription failed", err));
 
   const init = agentsInit();
   void Promise.all([
-    subscribe<{ session?: string | null; targetHost?: string | null }>("agents-goto", ({ payload }) => {
-      gotoAgents(payload?.targetHost, payload?.session);
-    }),
     followAppearance(init),
+    subscribe("todos-updated", () => {
+      void loadTodoCounts();
+    }),
     subscribe("history-updated", reloadTitles),
     subscribe("history-titles-updated", reloadTitles),
     subscribe<{ enabled?: boolean }>("agent-collaboration-updated", ({ payload }) => {
@@ -1674,7 +1760,7 @@ onBeforeUnmount(() => {
         <header class="ws-head" data-tauri-drag-region="deep">
           <h1 class="ws-head-title">{{ t("newTask.title") }}</h1>
           <span v-if="ntLocked" class="ws-head-meta">
-            <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntProject)">{{ basename(ntProject) }}</span>
+            <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntHeaderProject?.path || ntProject)">{{ ntHeaderProject?.label || basename(ntProject) }}</span>
             <span v-if="ntHost !== 'local'" class="ws-meta-mac ntp-host">{{ hostById.get(ntHost)?.hostName || ntHost }}</span>
           </span>
           <div class="ws-head-actions">
@@ -1685,11 +1771,17 @@ onBeforeUnmount(() => {
         </header>
         <NewTaskPane
           :key="paneAttempt"
+          :open-nonce="ntOpenNonce"
           :project="ntProject"
+          :todo="ntTodo"
           :locked="ntLocked"
+          :require-project-pick="ntRequireProjectPick"
           :host-id="ntHost"
           :hosts="allHosts"
+          :todo-counts="todoCounts"
           @launched="onLaunched"
+          @target-meta="(meta) => { ntHeaderProject = meta; }"
+          @cancel="paneMode = 'detail'"
         />
       </template>
 

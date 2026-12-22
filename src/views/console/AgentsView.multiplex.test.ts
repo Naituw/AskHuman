@@ -266,7 +266,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.get(".nt-locked-project").element.firstChild?.textContent?.trim()).toBe(name);
     expect(w.get(".nt-locked-path").text()).toBe(displayPath);
     await w.get(".nt-agent").trigger("click");
-    await w.get(".nt-choice").trigger("click");
+    await w.get('[data-testid="nt-perm-pill"]').trigger("click");
+    await w.get('[data-permission="agent-default"]').trigger("click");
     await w.get("#nt-input").setValue("Check the project");
     await flushPromises();
     await w.get(".nt-btn-launch").trigger("click");
@@ -1191,14 +1192,17 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     const textarea = w.get("textarea");
     await textarea.setValue("Investigate memory spike");
 
-    // Switch target Mac to Studio Mac (mac-a).
-    const hostSelect = w.get('[data-testid="nt-target-host"]');
-    await hostSelect.setValue("mac-a");
+    // Switch target Mac to Studio Mac (mac-a) via ProjectPalette.
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
     await flushPromises();
 
-    // Respond to Studio Mac's task.options, task.todos, and task.skills.
+    // Respond to Studio Mac's task.options (browsing another Mac MUST NOT send a skills RPC with local path!).
     const optsOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "options")!;
     expect(optsOp).toBeDefined();
+    expect(
+      mocks.v7Sent.filter((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills"),
+    ).toHaveLength(0);
     mocks.emitV7({
       event: "targetTaskResult",
       hostId: "mac-a",
@@ -1207,14 +1211,17 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       body: {
         enabled: true,
         permissionMode: "agentDefault",
-        workspaces: [{ id: "ws-studio", label: "studio-repo", pinned: false }],
+        workspaces: [{ id: "ws-studio", label: "studio-repo", path: "/Users/me/studio-repo", pinned: false }],
         agents: [{ kind: "claude", label: "Claude Code", ready: true }],
       },
     });
     await flushPromises();
+    await w.get('[data-project-path="ws-studio"]').trigger("click");
+    await flushPromises();
 
     // Typed task text MUST be preserved across target Mac switch!
     expect((w.get("textarea").element as HTMLTextAreaElement).value).toBe("Investigate memory spike");
+    expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/Users/me/studio-repo");
 
     const todosOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "todos");
     if (todosOp) {
@@ -1226,8 +1233,10 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
         body: { workspaceId: "ws-studio", todos: [], overflow: 0 },
       });
     }
-    const skillsOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills");
-    expect(skillsOp).toBeDefined();
+    const skillsOps = mocks.v7Sent.filter((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills");
+    expect(skillsOps).toHaveLength(1);
+    expect((skillsOps[0].operation as { body: { workspaceId: string } }).body.workspaceId).toBe("ws-studio");
+    const skillsOp = skillsOps[0];
     mocks.emitV7({
       event: "targetTaskResult",
       hostId: "mac-a",
@@ -1268,14 +1277,16 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       body: { clientMsgId: msgId2, stage: "launched", agentKey: "claude:new-sess" },
     });
     await flushPromises();
-    expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", msgId2]]);
+    expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", msgId2, "/Users/me/studio-repo"]]);
 
-    // Switching from remote YOLO Mac back to local Mac resets permissionPrompt back to local "ask"
-    // so remote YOLO NEVER leaks into a local launch!
-    await hostSelect.setValue("local");
-    await hostSelect.trigger("change");
+    // Switching from remote Mac back to local Mac resets permissionPrompt back to local "ask"
+    // so remote permission settings NEVER leak into a local launch!
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
     await flushPromises();
-    expect(w.find(".lp-group").exists() || w.text()).toBeTruthy();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-testid="nt-perm-pill"]').classes()).toContain("needs-choice");
   });
 
   describe("a create on another Mac whose answer does not come", () => {
@@ -1313,7 +1324,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       wrappers.push(w);
       await flushPromises();
       await w.get("textarea").setValue(text);
-      await w.get('[data-testid="nt-target-host"]').setValue("mac-a");
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
       await flushPromises();
       answer("options", {
         enabled: true,
@@ -1321,6 +1333,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
         workspaces: [{ id: "ws-studio", label: "studio-repo", pinned: false }],
         agents: [{ kind: "claude", label: "Claude Code", ready: true }],
       });
+      await flushPromises();
+      await w.get('[data-project-path="ws-studio"]').trigger("click");
       await flushPromises();
       answer("todos", { workspaceId: "ws-studio", todos: [], overflow: 0 });
       answer("skills", { reqId: "r", workspaceId: "ws-studio", agentKind: "claude", status: "ok", deliveryMode: "nativeMulti", skills: [] });
@@ -1430,7 +1444,194 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await flushPromises();
 
       expect(unknownNotice(w).exists()).toBe(false);
-      expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", retry.clientMsgId]]);
+      expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", retry.clientMsgId, "ws-studio"]]);
+    });
+
+    it("preserves unanswered remote retry identity and draft when browsing another Mac and cancelling", async () => {
+      const w = await remoteForm("Keep retry intact");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+      expect(unknownNotice(w).exists()).toBe(true);
+
+      // Browse local Mac in ProjectPalette and cancel: committed remote state & retry receipt stay untouched.
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
+      await flushPromises();
+      await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+      await flushPromises();
+
+      expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Keep retry intact");
+      expect(unknownNotice(w).exists()).toBe(true);
+      await launch(w);
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1].clientMsgId).toBe(creates()[0].clientMsgId);
+    });
+
+    it("requires explicit workspace pick on the locked Mac when a locked remote path is missing", async () => {
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a", lockProject: "/work/missing-repo" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      answer("options", {
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [
+          { id: "ws-other-1", label: "other-1", path: "/Users/me/other-1", pinned: false },
+          { id: "ws-other-2", label: "other-2", path: "/Users/me/other-2", pinned: false },
+        ],
+        agents: [{ kind: "claude", label: "Claude Code", ready: true }],
+      });
+      await flushPromises();
+
+      // Palette opens automatically, stays locked to mac-a (no host bar), and does NOT auto-select ws-other-1.
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+      expect(w.find('[data-testid="nt-target-host"]').exists()).toBe(false);
+      expect(w.get('[data-testid="nt-project-name"]').text()).toBe("No project selected");
+      expect(w.get("button.nt-btn-launch").attributes("disabled")).toBeDefined();
+
+      // Picking an explicit valid workspace unlocks launch for that workspace.
+      await w.get('[data-project-path="ws-other-2"]').trigger("click");
+      await flushPromises();
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+      expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/Users/me/other-2");
+      expect(w.emitted("targetMeta")).toEqual([[{ label: "other-2", path: "/Users/me/other-2" }]]);
+    });
+
+    it("refreshes expired remote catalogs in place, coalesces concurrent options fetches, and surfaces remote blocked reasons", async () => {
+      // 1. Coalesce rapid A -> Local -> A palette browsing into a single in-flight options RPC.
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts() },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
+      await flushPromises();
+      const optsOps = () => mocks.v7Sent.filter((o) => o.op === "targetTask" && o.targetHost === "mac-a" && (o.operation as { kind: string }).kind === "options");
+      expect(optsOps()).toHaveLength(1);
+
+      // 2. Remote enabled:false blocked reason surfaces clearly instead of local "No workspace is available".
+      answer("options", {
+        enabled: false,
+        blocked: "noAgent",
+        permissionMode: "ask",
+        workspaces: [],
+        agents: [],
+      });
+      await flushPromises();
+      expect(w.get(".ntc-palette-state .nt-error").text()).toContain("No launchable Agent is ready on Studio Mac");
+      w.unmount();
+
+      // 3. workspaceExpired on launch refreshes remote options in place while preserving draft & resolving new workspace ID.
+      const w2 = await remoteForm("Recover expired workspace");
+      const beforeOpts = optsOps().length;
+      await launch(w2);
+      answer("create", { clientMsgId: creates()[0].clientMsgId, stage: "failed", reason: "workspaceExpired" });
+      await flushPromises();
+      expect(optsOps()).toHaveLength(beforeOpts + 1);
+      answer("options", {
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: "ws-studio-fresh", label: "studio-repo", path: "ws-studio", pinned: false }],
+        agents: [{ kind: "claude", label: "Claude Code", ready: true }],
+      });
+      await flushPromises();
+      expect(w2.get<HTMLTextAreaElement>("textarea").element.value).toBe("Recover expired workspace");
+      await launch(w2);
+      const latestCreate = mocks.v7Sent
+        .filter((o) => o.op === "targetTask" && (o.operation as { kind: string }).kind === "create")
+        .pop()!;
+      expect((latestCreate.operation as { body: { workspaceId: string } }).body.workspaceId).toBe("ws-studio-fresh");
+    });
+
+    it("preserves model selection and unanswered retry identity across same-host remote refreshes and surfaces blocked errors on explicit opens", async () => {
+      // 1. Explicit remote open with enabled:false shows remote blocked message instead of local workspace hint.
+      const blockedW = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a", initialProject: "/Users/me/studio-repo" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(blockedW);
+      await flushPromises();
+      answer("options", {
+        enabled: false,
+        blocked: "noAgent",
+        permissionMode: "ask",
+        workspaces: [],
+        agents: [],
+      });
+      await flushPromises();
+      expect(blockedW.get('[data-testid="nt-remote-error-empty"] .nt-error').text()).toContain("No launchable Agent is ready on Studio Mac");
+      expect(blockedW.find(".nt-empty-hint").exists()).toBe(false);
+      blockedW.unmount();
+
+      // 2. Refresh preserves chosen model and timed-out create's clientMsgId; cancelling workspace recovery keeps draft.
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      const optsWithModels = (wsId: string) => ({
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: wsId, label: "studio-repo", path: "/Users/me/studio-repo", pinned: false }],
+        agents: [{
+          kind: "claude",
+          label: "Claude Code",
+          ready: true,
+          models: [
+            { id: "m-fast", label: "Model Fast", efforts: [] },
+            { id: "m-pro", label: "Model Pro", efforts: [] },
+          ],
+          defaultModel: { label: "Model Fast", efforts: [] },
+        }],
+      });
+      answer("options", optsWithModels("ws-1"));
+      await flushPromises();
+      answer("todos", { workspaceId: "ws-1", todos: [], overflow: 0 });
+      answer("skills", { reqId: "r", workspaceId: "ws-1", agentKind: "claude", status: "ok", deliveryMode: "nativeMulti", skills: [] });
+      await flushPromises();
+      await w.get("textarea").setValue("Keep model and retry");
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get('[data-testid="nt-model-list"] [data-model-id="m-pro"]').trigger("click");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+
+      // Refresh options on the same host with identical workspace ID: model & retry ID must stay intact!
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get(".nt-refresh-options").trigger("click");
+      await flushPromises();
+      answer("options", optsWithModels("ws-1"));
+      await flushPromises();
+      expect(w.get('[data-testid="nt-model-list"] .selected').attributes("data-model-id")).toBe("m-pro");
+      await launch(w);
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1].clientMsgId).toBe(creates()[0].clientMsgId);
+      expect((mocks.v7Sent.filter((o) => o.op === "targetTask" && (o.operation as { kind: string }).kind === "create")[1].operation as { body: { model: string } }).body.model).toBe("m-pro");
+      timeout(creates()[1].opId);
+      await flushPromises();
+
+      // Refresh where workspace vanishes opens recovery palette; cancelling MUST NOT emit cancel or discard draft.
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get(".nt-refresh-options").trigger("click");
+      await flushPromises();
+      answer("options", {
+        ...optsWithModels("ws-different"),
+        workspaces: [{ id: "ws-different", label: "other", path: "/Users/me/other", pinned: false }],
+      });
+      await flushPromises();
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+      await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+      await flushPromises();
+      expect(w.emitted("cancel")).toBeUndefined();
+      expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Keep model and retry");
     });
   });
 });

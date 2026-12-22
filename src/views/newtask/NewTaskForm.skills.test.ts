@@ -119,11 +119,13 @@ async function submit() {
   await flushPromises();
 }
 
-it("puts Agent, settings and permission between Project and Task", async () => {
+it("places target summary and Agent strip above the bottom composer with inline pills", async () => {
   await form();
-  expect(wrapper.findAll(".nt-body .nt-label").map((label) => label.text())).toEqual([
-    "Project", "Agent", "Model", "Permission mode", "Task",
-  ]);
+  expect(wrapper.find('[data-testid="nt-target-summary"]').exists()).toBe(true);
+  expect(wrapper.find(".ntc-agent-strip").exists()).toBe(true);
+  expect(wrapper.find('[data-testid="nt-model-pill"]').exists()).toBe(true);
+  expect(wrapper.find('[data-testid="nt-perm-pill"]').exists()).toBe(true);
+  expect(wrapper.find(".nt-add-skill").exists()).toBe(true);
 });
 
 it("remembers the submitted Agent, restores it on mount and keeps a ready manual choice on refresh", async () => {
@@ -287,7 +289,8 @@ it("preserves chips on project and Agent switches, blocks authoritative misses a
   expect(launch().element.disabled).toBe(false);
 
   api.skills.mockRejectedValueOnce(new Error("Discovery failed"));
-  await wrapper.get("#nt-project").setValue("/other");
+  await wrapper.get('[data-testid="nt-change-project"]').trigger("click");
+  await wrapper.get('[data-project-path="/other"]').trigger("click");
   await flushPromises();
   expect(chipNames()).toEqual(["/review"]);
   expect(wrapper.get(".nt-skill-chip").classes()).toContain("checking");
@@ -343,7 +346,7 @@ it("launches a skill-only task and surfaces the localized backend refusal", asyn
   await flushPromises();
   await submit();
   expect(api.launch.mock.calls[0][0]).toMatchObject({ task: "", skills: ["review"] });
-  expect(wrapper.get(".nt-footer .nt-error").text()).toContain("A selected skill is no longer available");
+  expect(wrapper.get(".ntc-composer-dock .nt-error").text()).toContain("A selected skill is no longer available");
 });
 
 it("uses the Unicode body budget independently of the skill list", async () => {

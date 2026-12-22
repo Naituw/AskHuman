@@ -1,6 +1,6 @@
 // The New Task form with an Antigravity task: it runs in the App with the folder's allowed actions
-// only, so there is no permission to choose, and its create receipt keeps a retry from starting
-// the task twice (docs/specs/antigravity-deep-integration.md §12).
+// only, asks for permission with an App-specific explanation, and keeps one create receipt for retries
+// (docs/specs/antigravity-deep-integration.md §12).
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
@@ -97,26 +97,36 @@ async function start() {
   await launchButton().trigger("click");
   await flushPromises();
 }
+async function openPermMenu() {
+  if (!wrapper.find('[data-testid="nt-perm-pop"]').exists()) {
+    await wrapper.get('[data-testid="nt-perm-pill"]').trigger("click");
+  }
+}
+/** Picks one of the two permission options offered in the permission popover under ask mode. */
+async function choosePermission(label: "Agent default" | "YOLO") {
+  await openPermMenu();
+  const choice = wrapper.findAll(".nt-choice").find((item) => item.text().includes(label));
+  expect(choice, label).toBeDefined();
+  await choice!.trigger("click");
+}
+async function pickModel(id: string) {
+  await wrapper.get('[data-testid="nt-model-pill"]').trigger("click");
+  await wrapper.get(`[data-testid="nt-model-list"] [data-model-id="${id}"]`).trigger("click");
+}
 
 it("lists Antigravity with the route it will use, selectable although it has no agy", async () => {
   await mountForm();
   const row = wrapper.get(".nt-agent");
   expect(row.classes()).not.toContain("disabled");
   expect(row.text()).toContain("Antigravity");
-  expect(row.text()).toContain("New tasks will use the Antigravity App");
+  expect(row.attributes("title")).toContain("New tasks will use the Antigravity App");
 });
-
-/** Picks one of the two permission options the form offers when the setting asks every time. */
-async function choosePermission(label: "Agent default" | "YOLO") {
-  const choice = wrapper.findAll(".nt-choice").find((item) => item.text().includes(label));
-  expect(choice, label).toBeDefined();
-  await choice!.trigger("click");
-}
 
 it("asks for the permission like the other Agents and says what Agent default means in the App", async () => {
   await form();
-  expect(wrapper.text()).toContain("Agent default");
-  expect(wrapper.text()).toContain("YOLO");
+  await openPermMenu();
+  expect(wrapper.get('[data-testid="nt-perm-pop"]').text()).toContain("Agent default");
+  expect(wrapper.get('[data-testid="nt-perm-pop"]').text()).toContain("YOLO");
   expect(wrapper.get("[data-testid=nt-antigravity-permission-hint]").text()).toContain("lets the task do only what the folder allows");
   // Nothing is preselected: the task waits for the user's choice.
   expect(launchButton().attributes("disabled")).toBeDefined();
@@ -127,14 +137,16 @@ it("asks for the permission like the other Agents and says what Agent default me
 it("does not explain the App's whitelist when the task will run in agy", async () => {
   api.route.mockResolvedValue(route({ preference: "terminal", target: "terminal", desktopAvailable: false, terminalAvailable: true, desktopReason: "sidecarsNotAllowed", terminalReason: null }));
   await form();
+  await openPermMenu();
   expect(wrapper.find("[data-testid=nt-antigravity-permission-hint]").exists()).toBe(false);
-  expect(wrapper.text()).toContain("YOLO");
+  expect(wrapper.get('[data-testid="nt-perm-pop"]').text()).toContain("YOLO");
 });
 
 it("starts the task with the Agent default permission and the model picked from the flat list", async () => {
   await form();
-  expect(wrapper.find("#nt-task-effort").exists()).toBe(false);
-  await wrapper.get("#nt-task-model").setValue("gemini-flash-low");
+  await wrapper.get('[data-testid="nt-model-pill"]').trigger("click");
+  expect(wrapper.find('[data-testid="nt-effort-group"]').exists()).toBe(false);
+  await wrapper.get('[data-testid="nt-model-list"] [data-model-id="gemini-flash-low"]').trigger("click");
   await choosePermission("Agent default");
   await start();
   expect(api.launch).toHaveBeenCalledTimes(1);
@@ -156,11 +168,6 @@ it("starts a YOLO task with the YOLO permission", async () => {
   expect(api.launch.mock.calls[0][0]).toMatchObject({ kind: "antigravity", permission: "yolo" });
 });
 
-it("says under the form that the task is created in the App", async () => {
-  await form();
-  expect(wrapper.get(".nt-footer").text()).toContain("creates a conversation in the Antigravity App");
-});
-
 it("shows why it cannot start, instead of the CLI's conditions, and cannot be picked", async () => {
   api.route.mockResolvedValue(
     route({ target: null, desktopAvailable: false, desktopReason: "sidecarsNotAllowed" }),
@@ -168,11 +175,11 @@ it("shows why it cannot start, instead of the CLI's conditions, and cannot be pi
   await mountForm();
   const row = wrapper.get(".nt-agent");
   expect(row.classes()).toContain("disabled");
-  expect(row.text()).toContain("not allowed to manage Antigravity sidecars");
-  expect(row.find(".nt-issue").exists()).toBe(false);
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).toContain("not allowed to manage Antigravity sidecars");
+  expect(wrapper.find(".nt-issue").exists()).toBe(false);
   await row.trigger("click");
   await flushPromises();
-  expect(wrapper.find("[data-testid=nt-task-settings]").exists()).toBe(false);
+  expect(wrapper.find('[data-testid="nt-model-pill"]').exists()).toBe(false);
 });
 
 it("keeps one operation ID for a retry, so a task that may exist is not created twice", async () => {
@@ -198,6 +205,7 @@ it("keeps one operation ID for a retry, so a task that may exist is not created 
 it("does not reuse the ID once the task changed", async () => {
   api.launch.mockRejectedValue(new Error("No task was submitted"));
   await form();
+  await pickModel("gemini-flash-high");
   await choosePermission("Agent default");
   await start();
   const first = api.launch.mock.calls[0][0].operationId;

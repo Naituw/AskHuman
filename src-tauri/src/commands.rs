@@ -3754,7 +3754,9 @@ fn route_open_window_as(
                 WindowKind::Agents => crate::app::create_agents_window(
                     &fallback,
                     &cfg,
-                    target.as_ref().map(|t| t.session.as_str()),
+                    crate::app::AgentsOpenTarget::Session(
+                        target.as_ref().map(|t| t.session.as_str()),
+                    ),
                     None,
                     pin,
                 ),
@@ -3770,12 +3772,14 @@ fn route_open_window_as(
                     todo.as_deref(),
                     pin,
                 ),
-                // `project` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
-                WindowKind::NewTask => crate::app::create_new_task_window(
+                // Route NewTask openings directly into the Agents window's embedded New Task pane.
+                WindowKind::NewTask => crate::app::create_agents_window(
                     &fallback,
                     &cfg,
-                    project.as_deref(),
-                    todo.as_deref(),
+                    crate::app::AgentsOpenTarget::NewTask {
+                        project: project.as_deref(),
+                        todo: todo.as_deref(),
+                    },
                     None,
                     pin,
                 ),
@@ -3950,7 +3954,7 @@ pub async fn open_console_target(
             let result = crate::app::create_agents_window(
                 &app2,
                 &cfg,
-                session.as_deref(),
+                crate::app::AgentsOpenTarget::Session(session.as_deref()),
                 host.as_deref(),
                 pin_above_popup,
             );

@@ -101,6 +101,17 @@ async function form() {
   await wrapper.get("textarea").setValue("Task");
 }
 
+async function openModelMenu() {
+  if (!wrapper.find('[data-testid="nt-task-settings"]').exists()) {
+    await wrapper.get('[data-testid="nt-model-pill"]').trigger("click");
+  }
+}
+
+async function pickModel(id: string) {
+  await openModelMenu();
+  await wrapper.get(`[data-testid="nt-model-list"] [data-model-id="${id}"]`).trigger("click");
+}
+
 const section = () => wrapper.find("[data-testid=nt-cursor-max]");
 const launchButton = () => wrapper.get(".nt-btn-launch");
 const allowSwitch = () => wrapper.get(".nt-allow-max");
@@ -108,10 +119,11 @@ const allowSwitch = () => wrapper.get(".nt-allow-max");
 it("keeps model choice while Max is not controlled and passes no Max permission", async () => {
   api.options.mockResolvedValue(options({ maxControl: false }));
   await form();
+  await openModelMenu();
   expect(section().exists()).toBe(false);
-  expect(wrapper.get("#nt-task-model").findAll("option")).toHaveLength(4);
+  expect(wrapper.findAll('[data-testid="nt-model-list"] .ntc-pop-item')).toHaveLength(4);
   expect(launchButton().attributes("disabled")).toBeUndefined();
-  await wrapper.get("#nt-task-model").setValue("small");
+  await pickModel("small");
   await launchButton().trigger("click");
   await flushPromises();
   expect(api.launch).toHaveBeenCalledTimes(1);
@@ -123,10 +135,13 @@ it("keeps model choice while Max is not controlled and passes no Max permission"
 
 it("blocks a default that needs Max until the task allows it", async () => {
   await form();
-  expect(section().exists()).toBe(true);
-  expect(wrapper.get(".nt-will-use").text()).toBe("Will use: Big Max · Needs Max");
+  // Blocked alert is immediately visible above the composer before opening any popover.
   expect(wrapper.get("[data-testid=nt-max-blocked]").text()).toContain("needs Max");
   expect(launchButton().attributes("disabled")).toBeDefined();
+
+  await openModelMenu();
+  expect(section().exists()).toBe(true);
+  expect(wrapper.get(".nt-will-use").text()).toBe("Will use: Big Max · Needs Max");
   // Off by default and never pre-armed.
   expect(allowSwitch().attributes("aria-checked")).toBe("false");
 
@@ -141,7 +156,7 @@ it("blocks a default that needs Max until the task allows it", async () => {
 
 it("launches a model that does not need Max with Max left off", async () => {
   await form();
-  await wrapper.get("#nt-task-model").setValue("small");
+  await pickModel("small");
   expect(wrapper.get(".nt-will-use").text()).toBe("Will use: Small · No Max needed");
   expect(wrapper.find("[data-testid=nt-max-blocked]").exists()).toBe(false);
   await launchButton().trigger("click");
@@ -151,18 +166,23 @@ it("launches a model that does not need Max with Max left off", async () => {
 
 it("marks every listed model and leaves the unknown one unmarked", async () => {
   await form();
-  const labels = wrapper.findAll("#nt-task-model option").map((o) => o.text());
-  expect(labels).toEqual([
-    "Default",
-    "Small · No Max needed",
-    "Big Max · Needs Max",
-    "Fresh",
-  ]);
+  await openModelMenu();
+  const rows = wrapper.findAll('[data-testid="nt-model-list"] .ntc-pop-item').map((el) => ({
+    id: el.attributes("data-model-id"),
+    text: el.text(),
+  }));
+  expect(rows[0].id).toBe("");
+  expect(rows[1].text).toContain("Small");
+  expect(rows[1].text).toContain("No Max needed");
+  expect(rows[2].text).toContain("Big Max");
+  expect(rows[2].text).toContain("Needs Max");
+  expect(rows[3].text).toContain("Fresh");
+  expect(rows[3].text).not.toContain("Max");
 });
 
 it("lets an unknown verdict through with a note", async () => {
   await form();
-  await wrapper.get("#nt-task-model").setValue("fresh");
+  await pickModel("fresh");
   expect(wrapper.get(".nt-will-use").text()).toBe("Will use: Fresh · unknown");
   expect(wrapper.get("[data-testid=nt-max-unknown]").text()).toContain("could not be determined");
   expect(launchButton().attributes("disabled")).toBeUndefined();
@@ -173,8 +193,9 @@ it("falls back to Cursor's default when its model list cannot be read", async ()
     options({ listed: false, models: [], default: { efforts: [], maxRequired: false } }),
   );
   await form();
-  expect(wrapper.get("#nt-task-model").attributes("disabled")).toBeDefined();
-  expect(wrapper.text()).toContain("model list could not be read");
+  await openModelMenu();
+  expect(wrapper.get('[data-testid="nt-model-list"] [data-model-id=""]').attributes("disabled")).toBeDefined();
+  expect(wrapper.get('[data-testid="nt-task-settings"]').text()).toContain("model list could not be read");
   // The default has no known name, so the line says what it stands for.
   expect(wrapper.get(".nt-will-use").text()).toBe(
     "Will use: Cursor's current default model · No Max needed",
@@ -184,26 +205,29 @@ it("falls back to Cursor's default when its model list cannot be read", async ()
 
 it("remembers the submitted model but resets Max for the next task", async () => {
   await form();
-  await wrapper.get("#nt-task-model").setValue("small");
+  await pickModel("small");
   await allowSwitch().trigger("click");
   await launchButton().trigger("click");
   await flushPromises();
   expect(api.launch).toHaveBeenCalledTimes(1);
-  expect((wrapper.get("#nt-task-model").element as HTMLSelectElement).value).toBe("small");
+  await openModelMenu();
+  expect(wrapper.get('[data-testid="nt-model-list"] .selected').attributes("data-model-id")).toBe("small");
   expect(allowSwitch().attributes("aria-checked")).toBe("false");
 });
 
 it("drops a model that the refreshed list no longer offers", async () => {
   await form();
-  await wrapper.get("#nt-task-model").setValue("small");
+  await pickModel("small");
   api.options.mockResolvedValue(options({ models: [{ id: "other", label: "Other", efforts: [], maxRequired: false }] }));
   window.dispatchEvent(new Event("focus"));
   await flushPromises();
-  expect((wrapper.get("#nt-task-model").element as HTMLSelectElement).value).toBe("");
+  await openModelMenu();
+  expect(wrapper.get('[data-testid="nt-model-list"] .selected').attributes("data-model-id")).toBe("");
 });
 
 it("hides the section again when Max stops being controlled", async () => {
   await form();
+  await openModelMenu();
   expect(section().exists()).toBe(true);
   api.options.mockResolvedValue(options({ maxControl: false }));
   window.dispatchEvent(new Event("focus"));
@@ -220,16 +244,14 @@ const freeDefault = () => options({ default: { label: "Small", efforts: [], maxR
 it("keeps the terminal route silent: nothing about the Agents window is said", async () => {
   api.route.mockResolvedValue(route("terminal"));
   await form();
-  expect(wrapper.get(".nt-agent").text()).not.toContain("Agents window");
-  expect(wrapper.get(".nt-agent").text()).toContain("/bin/cursor-agent");
-  expect(wrapper.get(".nt-footer .nt-note").text()).toBe("Submitting starts the Agent in a new Terminal window.");
+  expect(wrapper.get(".nt-agent").attributes("title")).not.toContain("Agents window");
+  expect(wrapper.get(".nt-agent").attributes("title")).toContain("/bin/cursor-agent");
 });
 
 it("says the task goes to the Agents window when that is the route", async () => {
   api.route.mockResolvedValue(route("desktop"));
   await form();
-  expect(wrapper.get(".nt-agent").text()).toContain("New tasks will use Cursor's Agents window");
-  expect(wrapper.get(".nt-footer .nt-note").text()).toContain("Agents window");
+  expect(wrapper.get(".nt-agent").attributes("title")).toContain("New tasks will use Cursor's Agents window");
 });
 
 it("can start through the Agents window although the CLI is not ready", async () => {
@@ -250,19 +272,19 @@ it("treats a Cursor with no route at all as not startable", async () => {
   wrapper = mount(NewTaskForm, { props: { lockProject: "/project" }, global: { plugins: [i18n] } });
   await flushPromises();
   expect(wrapper.get(".nt-agent").classes()).toContain("disabled");
-  expect(wrapper.get(".nt-agent").text()).toContain("Unable to start: Cursor is not running; Cursor CLI was not detected");
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).toContain("Unable to start: Cursor is not running; Cursor CLI was not detected");
 });
 
-it("leaves the card as it always was when the terminal was the choice and cannot be used", async () => {
+it("leaves readiness chips as usual when the terminal was the choice and cannot be used", async () => {
   api.readiness.mockResolvedValue(cursorReadiness(false));
   api.route.mockResolvedValue({ ...route("terminal", null), desktopReason: "appNotRunning", terminalReason: "cliNotDetected" });
   wrapper = mount(NewTaskForm, { props: { lockProject: "/project" }, global: { plugins: [i18n] } });
   await flushPromises();
   expect(wrapper.get(".nt-agent").classes()).toContain("disabled");
   // The readiness chips, with nothing about an Agents window nobody asked for.
-  expect(wrapper.get(".nt-agent").text()).toContain("CLI");
-  expect(wrapper.get(".nt-agent").text()).not.toContain("Cursor is not running");
-  expect(wrapper.get(".nt-agent").text()).not.toContain("Agents window");
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).toContain("CLI");
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).not.toContain("Cursor is not running");
+  expect(wrapper.get('[data-testid="nt-unready-alert"]').text()).not.toContain("Agents window");
 });
 
 it("retries a failed launch under the same operation id, and a changed model is a new operation", async () => {
@@ -277,7 +299,7 @@ it("retries a failed launch under the same operation id, and a changed model is 
   await launchButton().trigger("click");
   await flushPromises();
   expect(api.launch.mock.calls[1][0].operationId).toBe(first);
-  await wrapper.get("#nt-task-model").setValue("small");
+  await pickModel("small");
   await launchButton().trigger("click");
   await flushPromises();
   expect(api.launch.mock.calls[2][0].operationId).not.toBe(first);
