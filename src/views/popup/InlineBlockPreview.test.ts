@@ -2,7 +2,7 @@ import { defineComponent, h, nextTick, ref, shallowRef } from "vue";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import { markdownReady } from "../../lib/markdown";
+import { ensureCodeHighlightReady, markdownReady } from "../../lib/markdown";
 import { isMac } from "../../lib/platform";
 import type { HistoryEntry, PopupInit } from "../../lib/types";
 import HistoryDetail from "../../components/HistoryDetail.vue";
@@ -421,4 +421,30 @@ it("applies fitting table column widths in the expanded preview panel when the w
   } finally {
     rectSpy.mockRestore();
   }
+});
+
+it("highlights expanded labeled code blocks while preserving multi-token find marks across wrap toggles", async () => {
+  await ensureCodeHighlightReady();
+  const { wrapper } = await popup();
+  const codeBlock = wrapper.get(".code-block:not(.mermaid-block)");
+  await codeBlock.get(".blk-expand").trigger("click");
+  await flushPromises();
+  const expanded = wrapper.get(".inline-block-code");
+  expect(expanded.findAll(".ah-hl").length).toBeGreaterThan(0);
+  await wrapper.get(".attachment-preview-find").trigger("click");
+  await flushPromises();
+  // Single-token matches (2 occurrences of "needle").
+  await wrapper.get(".attachment-preview input[type=search]").setValue("needle");
+  await flushPromises();
+  expect(expanded.findAll("mark[data-popup-find]")).toHaveLength(2);
+  // Multi-token match spanning syntax spans ("needle <tag>").
+  await wrapper.get(".attachment-preview input[type=search]").setValue("needle <tag>");
+  await flushPromises();
+  expect(expanded.findAll("mark[data-popup-find]")).toHaveLength(1);
+  expect(expanded.findAll("mark.popup-find-hit-current").map(m => m.element.textContent).join("")).toBe("needle <tag>");
+  // Toggling Wrap keeps the multi-token match and its current highlight intact.
+  await wrapper.get(".block-mode").trigger("click");
+  await flushPromises();
+  expect(expanded.findAll("mark[data-popup-find]")).toHaveLength(1);
+  expect(expanded.findAll("mark.popup-find-hit-current").map(m => m.element.textContent).join("")).toBe("needle <tag>");
 });

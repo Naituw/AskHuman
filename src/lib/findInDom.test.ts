@@ -228,4 +228,66 @@ describe("applyFindMarks / clearFindMarks", () => {
     expect(diagram.querySelector("svg")!.outerHTML).toBe(before);
     expect(diagram.classList.contains("popup-find-atomic-hit")).toBe(false);
   });
+
+  it("matches queries spanning syntax-highlighted token spans inside code blocks as one hit", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<pre><code><span class="ah-hl">const</span> <span class="ah-hl">x</span> <span class="ah-hl">=</span> <span class="ah-hl">42</span>; ' +
+      '<span class="ah-hl">console</span>.<span class="ah-hl">log</span>(x); ' +
+      '<span class="ah-hl">const</span> <span class="ah-hl">x</span>;</code></pre>';
+
+    for (const [query, expected] of [
+      ["const x", 2],
+      ["x = 42", 1],
+      ["console.log", 1],
+      ["42;", 1],
+      ["const", 2],
+    ] as const) {
+      expect(findHighlightableRanges(root, query, false), query).toHaveLength(expected);
+      const marks = applyFindMarks(root, query, false);
+      expect(marks, `${query} lead marks`).toHaveLength(expected);
+      expect(root.querySelectorAll("[data-popup-find]"), `${query} data-popup-find`).toHaveLength(expected);
+      clearFindMarks(root);
+      expect(root.querySelectorAll("mark")).toHaveLength(0);
+    }
+
+    // Setting current hit lights up every fragment of a multi-token match and clears cleanly.
+    const marks = applyFindMarks(root, "const x", false);
+    expect(marks).toHaveLength(2);
+    setCurrentFindMark(marks, 1);
+    const active = Array.from(root.querySelectorAll("mark.popup-find-hit-current"));
+    expect(active.map((el) => el.textContent).join("")).toBe("const x");
+    expect(active.length).toBeGreaterThan(1);
+    expect(marks[0]!.classList.contains("popup-find-hit-current")).toBe(false);
+
+    clearFindMarks(root);
+    expect(root.querySelectorAll("mark")).toHaveLength(0);
+    expect(root.textContent).toBe("const x = 42; console.log(x); const x;");
+  });
+
+  it("does not match across separate paragraph elements or explicit <br> breaks inside code", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p>needle one</p><p>two needle</p><code>foo<br>bar</code>";
+    expect(findHighlightableRanges(root, "onetwo", false)).toHaveLength(0);
+    expect(applyFindMarks(root, "onetwo", false)).toHaveLength(0);
+    expect(findHighlightableRanges(root, "foobar", false)).toHaveLength(0);
+    expect(applyFindMarks(root, "foobar", false)).toHaveLength(0);
+  });
+
+  it("preserves exact UTF-16 offsets after dotted capital I in case-insensitive multi-token Find", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<pre><code><span class="ah-hl">const</span> <mark class="an-mark">\u0130</mark> = 1; ' +
+      '<span class="ah-hl">console</span>.<span class="ah-hl">log</span>(x);</code></pre>';
+    const ranges = findHighlightableRanges(root, "console.log", false);
+    expect(ranges).toHaveLength(1);
+    expect(ranges[0]).toEqual({ start: 13, end: 24 });
+    const marks = applyFindMarks(root, "console.log", false);
+    expect(marks).toHaveLength(1);
+    setCurrentFindMark(marks, 0);
+    const active = Array.from(root.querySelectorAll("mark.popup-find-hit-current"));
+    expect(active.map((el) => el.textContent).join("")).toBe("console.log");
+    clearFindMarks(root);
+    expect(root.textContent).toBe("const \u0130 = 1; console.log(x);");
+  });
 });

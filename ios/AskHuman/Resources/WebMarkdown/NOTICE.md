@@ -8,6 +8,11 @@ named in `VERSIONS.txt`, the same ones the Mac app uses. They are copied here by
 - **Mermaid** (MIT): see `LICENSE-mermaid.txt`. https://github.com/mermaid-js/mermaid
   The minified file also contains the code of Mermaid's own dependencies (the `dependencies` of the
   package at the version in `VERSIONS.txt`); each of them keeps its own license.
+- **@pierre/highlights** (Apache-2.0): core WASM lexer and `github-dark-default` /
+  `github-light-default` themes are bundled into `codeHighlight.js` from `src/lib/codeHighlight.ts`
+  by `ios/Tools/web-markdown/build-code-highlight.mjs` (see `LICENSE-pierre.txt`). The GitHub
+  Default theme palettes derive from MIT-licensed upstream themes: Copyright (c) 2020 Primer;
+  Zed port Copyright (c) 2025 Pyae Sone Aung (MIT terms as in `LICENSE-markdown-it.txt`).
 
 `annotations.js` is AskHuman's own annotation engine, built from `src/lib/annotations.ts` (the file the Mac popup
 imports) by `ios/Tools/web-markdown/build-annotations.sh`; its first line names the source it was built from.

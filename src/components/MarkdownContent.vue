@@ -11,7 +11,7 @@ import {
 } from "vue";
 import { useI18n } from "vue-i18n";
 import { handleMarkdownLinkClick } from "../lib/markdownLinks";
-import { handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
+import { attachCodeHighlightUpgrade, handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
 import {
   copyBlockButton,
   enhanceWideBlocks,
@@ -798,6 +798,7 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
     });
     hydrateHtmlPreviews(element);
     applyActiveBlock();
+    embedCleanups.push(attachCodeHighlightUpgrade(element));
   }
   if (!isRemote.value) imageCleanup = hydrateImages(element, {
     t, panel: !!panel, changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),

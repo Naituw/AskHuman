@@ -450,10 +450,23 @@ button.markdown-image-error { cursor: pointer; }
   overflow-x: auto;
   margin: 10px 0;
 }
-.markdown-body pre code {
+.markdown-body pre code,
+.inline-block-code > code {
   padding: 0;
   background: none;
   font: inherit;
+}
+/* Dual-theme syntax highlight tokens emitted by @pierre/highlights (GitHub Default light + dark). */
+.ah-hl {
+  color: var(--hl-l, inherit);
+}
+.theme-dark .ah-hl {
+  color: var(--hl-d, inherit);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .ah-hl {
+    color: var(--hl-d, inherit);
+  }
 }
 /* Fenced/indented code block wrapper hosting a hover copy button (top-right).
    Generic (not scoped to .markdown-body) so it also applies to other markdown

@@ -4,7 +4,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import { enhanceWideBlocks } from "../lib/inlineWideBlocks";
-import { codeCopyButtonHtml, decorateAttachmentInlines, handleCodeCopyClick, markdownReady } from "../lib/markdown";
+import { attachCodeHighlightUpgrade, codeCopyButtonHtml, decorateAttachmentInlines, handleCodeCopyClick, markdownReady } from "../lib/markdown";
 import { hydrateImages, type DocumentImages } from "../lib/markdownImages";
 import { wrapTable } from "../lib/markdownHtml";
 import { shouldDefaultWrap } from "../lib/wideBlocks";
@@ -54,6 +54,7 @@ async function hydrate(forceReset = false) {
   lastHydratedHtml = props.html;
   decorateAttachmentInlines(root.value, props.localLinkPath);
   wrapAttachmentBlocks(root.value);
+  const disposeCodeHighlight = attachCodeHighlightUpgrade(root.value);
   const disposeWideBlocks = enhanceWideBlocks(root.value, { t });
   function announceUpdate(heightDelta = 0) {
     root.value?.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true, detail: { heightDelta } }));
@@ -61,7 +62,7 @@ async function hydrate(forceReset = false) {
   const disposeImages = props.documentImages && hydrateImages(root.value, { file: props.documentImages, t, panel: true, changed: announceUpdate });
   const disposeDiagrams = enhanceInlineMermaid(root.value, { t, announceUpdate });
   domMutated = true;
-  dispose = () => { disposeImages?.(); disposeWideBlocks(); disposeDiagrams(); };
+  dispose = () => { disposeCodeHighlight(); disposeImages?.(); disposeWideBlocks(); disposeDiagrams(); };
   announceUpdate();
 }
 onMounted(() => { mounted = true; void hydrate(false); });

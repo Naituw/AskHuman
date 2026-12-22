@@ -1,3 +1,4 @@
 markdown-it 14.3.0 (MIT)  node_modules/markdown-it/dist/markdown-it.min.js
 mermaid 11.16.1 (MIT)  node_modules/mermaid/dist/mermaid.min.js
+@pierre/highlights 0.7.0 (apache-2.0)  ios/Tools/web-markdown/build-code-highlight.mjs
 Written by ios/Tools/web-markdown/sync.sh; do not edit by hand.

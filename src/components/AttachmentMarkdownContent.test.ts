@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
 import { applyTheme } from "../lib/theme";
 import MarkdownIt from "markdown-it";
-import { markdownReady } from "../lib/markdown";
+import { ensureCodeHighlightReady, markdownReady } from "../lib/markdown";
 import inlineSpacing from "../../ios/Fixtures/wire-v1/inline_spacing.json";
 import notes from "../../ios/Fixtures/wire-v1/markdown-notes.json";
 import AttachmentMarkdownContent from "./AttachmentMarkdownContent.vue";
@@ -105,5 +105,22 @@ describe("attachment Markdown content", () => {
       expect(wrapper.find("[data-local-file]").exists()).toBe(false);
       expect(wrapper.get("a").attributes("href")).toBe("");
     }
+  });
+
+  it("syntax-highlights pre-rendered attachment code blocks while leaving unlabeled blocks plain", async () => {
+    await markdownReady;
+    const html =
+      '<pre><code class="language-rust">pub fn add(a: i32, b: i32) -&gt; i32 { a + b }\n</code></pre>' +
+      '<pre><code>plain output\n</code></pre>';
+    const wrapper = mount(AttachmentMarkdownContent, { props: { html }, global: { plugins: [i18n] } });
+    await flushPromises();
+    await ensureCodeHighlightReady();
+    await flushPromises();
+    const blocks = wrapper.findAll(".code-block");
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].findAll(".ah-hl").length).toBeGreaterThan(0);
+    expect(blocks[0].get("code").element.textContent).toBe("pub fn add(a: i32, b: i32) -> i32 { a + b }\n");
+    expect(blocks[1].findAll(".ah-hl")).toHaveLength(0);
+    expect(blocks[1].get("code").element.textContent).toBe("plain output\n");
   });
 });

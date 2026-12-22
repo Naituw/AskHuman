@@ -36,21 +36,83 @@ function markFileLinkCodeLabel(
   }
 }
 
-// R4 bundle 瘦身：markdown-it（连带 entities/linkify-it 等依赖约 170KB）不进主 chunk，
-// 模块加载时立刻发起动态 import（与主 chunk 剩余执行并行）。渲染器就绪前 renderMarkdown
-// 退回「转义 + 保留换行」的纯文本；就绪时 mdRef 变化会让所有依赖它的 computed 自动重算，
-// 调用方无需感知（预热路径下窗口显示前早已就绪，冷路径闪替也在毫秒级）。
+// Keep markdown-it (~170 KB with entities/linkify-it) out of the startup chunk by starting a
+// dynamic import on module load. Before it settles, renderMarkdown returns escaped plain text
+// with line breaks preserved; mdRef updates reactively once ready. The @pierre/highlights WASM
+// chunk is demand-loaded independently on the first eligible fenced code block so documents
+// without highlighted code pay zero fetch or WASM compilation cost at startup.
+type CodeHighlightModule = typeof import("./codeHighlight");
 const mdRef = shallowRef<MarkdownIt | null>(null);
+let codeHighlightMod: CodeHighlightModule | null = null;
+let codeHighlightSettled = false;
+let codeHighlightPromise: Promise<CodeHighlightModule | null> | null = null;
+const codeHighlightWaiters = new Set<(mod: CodeHighlightModule | null) => void>();
+const DOCUMENT_HIGHLIGHT_SPAN_BUDGET = 30_000;
+let activeHighlightBudget: { remaining: number } | null = null;
 
-/** Resolves when the real renderer is ready (tests await this; app code relies on reactivity). */
+const PLAIN_FENCE_LANGUAGES = new Set([
+  "",
+  "plain",
+  "plaintext",
+  "text",
+  "txt",
+  "ansi",
+  "mermaid",
+  "mmd",
+]);
+
+export function isEligibleHighlightLanguage(language: string | null | undefined): boolean {
+  if (!language) return false;
+  const raw = language.trim().split(/\s+/, 1)[0].toLowerCase();
+  return !PLAIN_FENCE_LANGUAGES.has(raw);
+}
+
+function requestCodeHighlight(): Promise<CodeHighlightModule | null> {
+  if (codeHighlightSettled) return Promise.resolve(codeHighlightMod);
+  if (codeHighlightPromise) return codeHighlightPromise;
+  codeHighlightPromise = import("./codeHighlight")
+    .then(async (mod) => ((await mod.ensureCodeHighlightLoaded()) ? mod : null))
+    .catch(() => null)
+    .then((mod) => {
+      codeHighlightMod = mod;
+      codeHighlightSettled = true;
+      const waiters = Array.from(codeHighlightWaiters);
+      codeHighlightWaiters.clear();
+      for (const waiter of waiters) {
+        try {
+          waiter(mod);
+        } catch {
+          /* Ignore listener errors so remaining listeners still run. */
+        }
+      }
+      return mod;
+    });
+  return codeHighlightPromise;
+}
+
+/** Ensure the lazily loaded @pierre/highlights WASM chunk is compiled and ready. */
+export async function ensureCodeHighlightReady(): Promise<boolean> {
+  return (await requestCodeHighlight()) !== null;
+}
+
+/** Resolves when the Markdown renderer itself is ready (independent of syntax highlighting). */
 export const markdownReady: Promise<void> = Promise.all([
-  import("markdown-it"), import("markdown-it-footnote"),
+  import("markdown-it"),
+  import("markdown-it-footnote"),
 ]).then(
   ([{ default: MarkdownItCtor }, { default: footnote }]) => {
     const md = new MarkdownItCtor({
       html: false,
       linkify: true,
       breaks: true,
+      highlight: (str, lang) => {
+        if (!isEligibleHighlightLanguage(lang)) return "";
+        if (!codeHighlightMod) {
+          if (!codeHighlightSettled) void requestCodeHighlight();
+          return "";
+        }
+        return codeHighlightMod.highlightCodeHtml(str, lang, activeHighlightBudget ?? undefined) ?? "";
+      },
     });
     md.use(footnote);
     installNotes(md);
@@ -173,14 +235,15 @@ export const markdownReady: Promise<void> = Promise.all([
         ? defaultFence(tokens, idx, options, env, self)
         : self.renderToken(tokens, idx, options);
       const token = tokens[idx];
-      const language = token.info.trim().split(/\s+/, 1)[0].toLowerCase();
+      const info = md.utils.unescapeAll(token.info).trim();
+      const language = info.split(/\s+/, 1)[0].toLowerCase();
       return wrapCodeBlock(
         md,
         rendered,
         env,
         token.content,
         language,
-        parseHtmlFenceMode(token.info),
+        parseHtmlFenceMode(info),
       );
     };
 
@@ -224,6 +287,165 @@ export const markdownReady: Promise<void> = Promise.all([
 
 export function decorateAttachmentInlines(root: HTMLElement, localLinkPath?: (link: Element) => string | null) {
   decorateFileInlines(root, mdRef.value!, localLinkPath);
+}
+
+/** Synchronously highlight a code string via the lazily loaded @pierre/highlights chunk. */
+export function highlightCodeHtml(code: string, language?: string | null): string | null {
+  if (!isEligibleHighlightLanguage(language)) return null;
+  if (!codeHighlightMod) {
+    if (!codeHighlightSettled) void requestCodeHighlight();
+    return null;
+  }
+  return codeHighlightMod.highlightCodeHtml(code, language);
+}
+
+/** Upgrade an already-rendered `<code>` element in-place once the lazy highlighter chunk is ready. */
+export function highlightCodeElement(codeEl: HTMLElement, language?: string | null): boolean {
+  if (!isEligibleHighlightLanguage(language)) return false;
+  if (!codeHighlightMod) {
+    if (!codeHighlightSettled) void requestCodeHighlight();
+    return false;
+  }
+  return codeHighlightMod.highlightCodeElement(codeEl, language);
+}
+
+export interface HighlightCodeTarget {
+  code: HTMLElement;
+  language: string;
+}
+
+function defaultCodeTargets(root: HTMLElement): HighlightCodeTarget[] {
+  const targets: HighlightCodeTarget[] = [];
+  for (const block of root.querySelectorAll<HTMLElement>(".code-block[data-lang]:not(.mermaid-block)")) {
+    const language = block.dataset.lang;
+    if (!language || !isEligibleHighlightLanguage(language)) continue;
+    const code = block.querySelector<HTMLElement>("pre > code");
+    if (code && code.dataset.ahHighlighted !== "1" && !code.querySelector(".ah-hl")) {
+      targets.push({ code, language });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Upgrade unhighlighted eligible `<code>` elements inside `root` in-place once the lazy
+ * `@pierre/highlights` chunk is ready, honoring a shared per-document span budget. Never mutates
+ * blocks with active annotations, Find marks, or an intersecting non-collapsed selection; retries
+ * only blocks actually deferred by selection or transient Find/draft marks. Returns a cleanup fn.
+ */
+export function attachCodeHighlightUpgrade(
+  root: HTMLElement,
+  collectTargets: (el: HTMLElement) => HighlightCodeTarget[] = defaultCodeTargets,
+): () => void {
+  const initialTargets = collectTargets(root);
+  if (initialTargets.length === 0) return () => {};
+  if (codeHighlightSettled && !codeHighlightMod) return () => {};
+
+  let disposed = false;
+  let listeningSelection = false;
+  let markObserver: MutationObserver | null = null;
+  let selectionDeferred: HighlightCodeTarget[] = [];
+  let markDeferred: HighlightCodeTarget[] = [];
+  const doc = root.ownerDocument;
+  const budget = {
+    remaining: Math.max(0, DOCUMENT_HIGHLIGHT_SPAN_BUDGET - root.querySelectorAll(".ah-hl").length),
+  };
+
+  const stopSelectionWatch = (): void => {
+    if (!listeningSelection) return;
+    listeningSelection = false;
+    doc.removeEventListener("selectionchange", onSelectionChange);
+  };
+
+  const stopMarkWatch = (): void => {
+    if (!markObserver) return;
+    markObserver.disconnect();
+    markObserver = null;
+  };
+
+  const processTargets = (mod: CodeHighlightModule | null, targets: HighlightCodeTarget[]): void => {
+    if (disposed || !mod || budget.remaining <= 0) {
+      selectionDeferred = [];
+      markDeferred = [];
+      stopSelectionWatch();
+      stopMarkWatch();
+      return;
+    }
+    const nextSelectionDeferred: HighlightCodeTarget[] = [];
+    const nextMarkDeferred: HighlightCodeTarget[] = [];
+    for (const target of targets) {
+      const { code, language } = target;
+      if (!root.contains(code)) continue;
+      if (code.dataset.ahHighlighted === "1" || code.querySelector(".ah-hl")) {
+        code.dataset.ahHighlighted = "1";
+        continue;
+      }
+      if (code.querySelector("mark.an-mark")) continue;
+      if (code.querySelector("mark.popup-find-hit, .an-draft")) {
+        nextMarkDeferred.push(target);
+        continue;
+      }
+      if (mod.selectionIntersectsNode(code)) {
+        nextSelectionDeferred.push(target);
+        continue;
+      }
+      mod.highlightCodeElement(code, language, budget);
+    }
+
+    selectionDeferred = nextSelectionDeferred;
+    markDeferred = nextMarkDeferred;
+
+    if (selectionDeferred.length > 0) {
+      if (!listeningSelection) {
+        listeningSelection = true;
+        doc.addEventListener("selectionchange", onSelectionChange);
+      }
+    } else {
+      stopSelectionWatch();
+    }
+
+    stopMarkWatch();
+    if (markDeferred.length > 0 && typeof MutationObserver !== "undefined") {
+      markObserver = new MutationObserver(() => {
+        if (disposed || !codeHighlightMod) return;
+        const pending = markDeferred;
+        markDeferred = [];
+        processTargets(codeHighlightMod, [...selectionDeferred, ...pending]);
+      });
+      for (const { code } of markDeferred) {
+        markObserver.observe(code, { childList: true, subtree: true });
+      }
+    }
+  };
+
+  const onSelectionChange = (): void => {
+    if (disposed || !codeHighlightMod) return;
+    const pending = selectionDeferred;
+    selectionDeferred = [];
+    processTargets(codeHighlightMod, [...pending, ...markDeferred]);
+  };
+
+  if (codeHighlightSettled) {
+    processTargets(codeHighlightMod, initialTargets);
+    return () => {
+      disposed = true;
+      stopSelectionWatch();
+      stopMarkWatch();
+    };
+  }
+
+  const onReady = (mod: CodeHighlightModule | null): void => {
+    processTargets(mod, collectTargets(root));
+  };
+  codeHighlightWaiters.add(onReady);
+  void requestCodeHighlight();
+
+  return () => {
+    disposed = true;
+    codeHighlightWaiters.delete(onReady);
+    stopSelectionWatch();
+    stopMarkWatch();
+  };
 }
 
 /** Labels for the per-code-block copy button (localized by the caller). */
@@ -294,7 +516,13 @@ export function renderMarkdown(source: string, opts?: MarkdownOptions): string {
     // (matches breaks:true), upgraded reactively the moment the chunk lands.
     return `<p>${escapeHtml(source).replace(/\n/g, "<br>\n")}</p>`;
   }
-  return md.render(source, { ...opts });
+  const prevBudget = activeHighlightBudget;
+  activeHighlightBudget = { remaining: DOCUMENT_HIGHLIGHT_SPAN_BUDGET };
+  try {
+    return md.render(source, { ...opts });
+  } finally {
+    activeHighlightBudget = prevBudget;
+  }
 }
 
 // Delegated click handler for code-block copy buttons. Returns true when the

@@ -5,3 +5,8 @@ declare module "*.vue" {
   const component: DefineComponent<{}, {}, any>;
   export default component;
 }
+
+declare module "*.wasm?inline" {
+  const dataUrl: string;
+  export default dataUrl;
+}

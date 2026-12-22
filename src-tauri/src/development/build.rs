@@ -18,6 +18,8 @@ const DIRECTORIES: &[&str] = &[
 ];
 const FILES: &[&str] = &[
     "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
+    "ios/AskHuman/Resources/WebMarkdown/LICENSE-pierre.txt",
+    "ios/AskHuman/Resources/WebMarkdown/LICENSE-t3.txt",
     "package.json",
     "pnpm-lock.yaml",
     "vite.config.ts",

@@ -10,6 +10,8 @@ export const sourceDirectories = [
 ];
 export const sourceFiles = [
   "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
+  "ios/AskHuman/Resources/WebMarkdown/LICENSE-pierre.txt",
+  "ios/AskHuman/Resources/WebMarkdown/LICENSE-t3.txt",
   "package.json", "pnpm-lock.yaml", "vite.config.ts", "vite.attachment.config.ts",
   "tsconfig.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
   "src-tauri/tauri.conf.json", "src-tauri/build.rs", "src-tauri/Info.plist",

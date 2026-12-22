@@ -1,6 +1,7 @@
 // Run with node --test ios/Tools/web-markdown/wide-blocks.test.cjs after installing the repo's JS dependencies.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
@@ -577,4 +578,99 @@ test('a spanned HTML table never switches to cards or consumes the following Mar
   second.querySelector('[aria-label="Expand"]').click();
   assert.equal(messages.at(-1).body.text, md);
   assert.match(messages.at(-1).body.html, /1<br>2/);
+});
+
+test('the phone ships the current desktop codeHighlight bundle', () => {
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const srcHash = crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(repoRoot, 'src/lib/codeHighlight.ts')))
+    .digest('hex');
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'node_modules/@pierre/highlights/package.json'), 'utf8'));
+  const bundle = fs.readFileSync(path.join(repoRoot, 'ios/AskHuman/Resources/WebMarkdown/codeHighlight.js'), 'utf8');
+  const firstLine = bundle.split('\n', 1)[0];
+  assert.ok(firstLine.includes(srcHash), 'Run node ios/Tools/web-markdown/build-code-highlight.mjs');
+  assert.ok(firstLine.includes(`@pierre/highlights ${pkg.version}`), 'Run ios/Tools/web-markdown/sync.sh');
+});
+
+test('WebMarkdown highlights explicit fenced code with dual themes and preserves annotation offsets and copy text', async t => {
+  const dir = path.resolve(__dirname, '../../AskHuman/Resources/WebMarkdown');
+  const dom = new JSDOM('<div id="content"></div>', { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  // jsdom omits Web Streams and TextEncoder/TextDecoder globals that iOS 17+ WKWebView provides natively.
+  for (const key of ['TransformStream', 'TextEncoder', 'TextDecoder', 'WebAssembly']) {
+    if (window[key] === undefined && globalThis[key] !== undefined) window[key] = globalThis[key];
+  }
+  const messages = [];
+  window.webkit = { messageHandlers: new Proxy({}, {
+    get: (handlers, name) => handlers[name] ?? ({ postMessage: body => messages.push({ name, body }) })
+  }) };
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+  for (const file of ['markdown-it.min.js', 'markdownHtml.js', 'codeHighlight.js', 'render.js', 'annotations.js', 'notes.js']) {
+    window.eval(fs.readFileSync(path.join(dir, file), 'utf8'));
+  }
+
+  // Late-ready upgrade: render before WASM settles while a non-collapsed selection sits inside
+  // the code block; verify the selection survives WASM readiness and the block upgrades once the
+  // selection clears.
+  const swiftCode = 'struct Item: Sendable {\n  let count = 42 // 中文\n}';
+  const plainCode = 'const staysPlain = true;';
+  const cppCode = 'int main() { return 0; }';
+  const source = 'Intro\n\n```swift\n' + swiftCode + '\n```\n\n```c\\+\\+\n' + cppCode + '\n```\n\n```\n' + plainCode + '\n```';
+  window.AH.render(source, {});
+
+  const root = window.document.getElementById('content');
+  const swiftCodeEl = root.querySelector('.code-block[data-lang="swift"] code');
+  const cppBlock = root.querySelector('.code-block[data-lang="c++"]');
+  assert.ok(cppBlock, 'escaped c\\+\\+ fence unescapes to data-lang="c++"');
+
+  const sel = window.getSelection();
+  const range = window.document.createRange();
+  range.setStart(swiftCodeEl.firstChild, 0);
+  range.setEnd(swiftCodeEl.firstChild, 11);
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  const loaded = await window.AHCodeHighlight.ensureCodeHighlightLoaded();
+  assert.equal(loaded, true);
+
+  // Escaped c++ upgraded immediately, while selected swift block kept the user's selection intact.
+  assert.ok(cppBlock.querySelectorAll('.ah-hl').length > 0);
+  assert.equal(sel.toString(), 'struct Item');
+  assert.equal(swiftCodeEl.querySelectorAll('.ah-hl').length, 0);
+
+  // Clearing the selection triggers the deferred in-place upgrade.
+  sel.removeAllRanges();
+  window.document.dispatchEvent(new window.Event('selectionchange'));
+  assert.ok(swiftCodeEl.querySelectorAll('.ah-hl').length > 0);
+
+  const swiftBlock = root.querySelector('.code-block[data-lang="swift"]');
+  const plainBlock = root.querySelector('.code-block[data-lang=""]');
+  assert.ok(swiftBlock.querySelectorAll('.ah-hl').length > 0);
+  assert.equal(swiftBlock.querySelector('code').textContent, swiftCode + '\n');
+  assert.equal(plainBlock.querySelectorAll('.ah-hl').length, 0);
+
+  // Annotation coordinates stay byte-exact with syntax spans present.
+  const fullText = window.AHAnnotations.textOf(root);
+  assert.ok(fullText.includes(swiftCode));
+  assert.ok(fullText.includes(plainCode));
+
+  // Synchronous render path once WASM is warm.
+  window.AH.render('```ts\nexport const ok = true;\n```', {});
+  const tsCode = root.querySelector('.code-block[data-lang="ts"] code');
+  assert.ok(tsCode.querySelectorAll('.ah-hl').length > 0);
+  assert.equal(tsCode.textContent, 'export const ok = true;\n');
+  const style = tsCode.querySelector('.ah-hl').getAttribute('style') || '';
+  assert.ok(style.includes('--hl-l:') && style.includes('--hl-d:'));
+
+  // Copy button still posts the exact plain code text.
+  root.querySelector('.code-block[data-lang="ts"] .code-copy').click();
+  assert.equal(messages.at(-1).name, 'copy');
+  assert.equal(messages.at(-1).body, 'export const ok = true;\n');
+
+  // Aggregate document span budget caps dense repeated fences on iOS as well.
+  const denseFence = '```json\n[' + Array.from({ length: 1800 }, (_, i) => i % 10).join(',') + ']\n```';
+  window.AH.render(Array.from({ length: 20 }, () => denseFence).join('\n\n'), {});
+  const totalSpans = root.querySelectorAll('.ah-hl').length;
+  assert.ok(totalSpans > 0 && totalSpans <= 30000, `expected bounded spans, got ${totalSpans}`);
 });

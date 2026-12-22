@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeInlineHref } from "./inlineRef";
-import { handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
+import { attachCodeHighlightUpgrade, ensureCodeHighlightReady, handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
 import { todoLink } from "./todoRefs";
 import inlineSpacing from "../../ios/Fixtures/wire-v1/inline_spacing.json";
 import notes from "../../ios/Fixtures/wire-v1/markdown-notes.json";
@@ -173,15 +173,46 @@ describe("renderMarkdown", () => {
     expect(html).not.toContain('data-copy=""><script>');
   });
 
-  it("marks Mermaid fences without changing ordinary fences", () => {
+  it("marks Mermaid fences without changing ordinary fences", async () => {
+    await ensureCodeHighlightReady();
     const mermaid = renderMarkdown("``` Mermaid extra\ngraph TD; A-->B\n```");
     const ordinary = renderMarkdown("```typescript\nconst x = 1\n```");
+    const escapedCpp = renderMarkdown("```c\\+\\+\nint main() { return 0; }\n```");
 
     expect(mermaid).toContain('class="code-block mermaid-block"');
     expect(mermaid).toContain("data-mermaid-pending");
     expect(mermaid).toContain("graph TD; A--&gt;B");
+    expect(mermaid).not.toContain('class="ah-hl"');
     expect(ordinary).toContain('<div class="code-block" data-default-wrap="false" data-lang="typescript">');
     expect(ordinary).not.toContain("data-mermaid-pending");
+    expect(ordinary).toContain('class="ah-hl"');
+    expect(escapedCpp).toContain('data-lang="c++"');
+    expect(escapedCpp).toContain('class="ah-hl"');
+  });
+
+  it("highlights explicit language fences with dual-theme tokens while leaving unlabeled and plain fences plain", async () => {
+    await ensureCodeHighlightReady();
+    const host = document.createElement("div");
+    host.innerHTML = renderMarkdown([
+      "```rust",
+      'pub fn greet(name: &str) -> String { format!("hi {name}") }',
+      "```",
+      "",
+      "```",
+      "const unlabeled = true;",
+      "```",
+      "",
+      "```text",
+      "const explicitText = true;",
+      "```",
+    ].join("\n"));
+
+    const blocks = host.querySelectorAll(".code-block");
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0].querySelectorAll(".ah-hl").length).toBeGreaterThan(0);
+    expect(blocks[0].querySelector("code")!.textContent).toBe('pub fn greet(name: &str) -> String { format!("hi {name}") }\n');
+    expect(blocks[1].querySelectorAll(".ah-hl")).toHaveLength(0);
+    expect(blocks[2].querySelectorAll(".ah-hl")).toHaveLength(0);
   });
 
   it("only treats the first normalized info token as Mermaid", () => {
@@ -191,6 +222,64 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("```mermaidish\nx\n```")).not.toContain(
       "data-mermaid-pending",
     );
+  });
+  it("defers in-place code upgrade while a non-collapsed selection intersects the code block", async () => {
+    await ensureCodeHighlightReady();
+    const host = document.createElement("div");
+    host.innerHTML = '<div class="code-block" data-lang="ts"><pre><code>const x = 42;\n</code></pre></div>';
+    document.body.appendChild(host);
+    const code = host.querySelector<HTMLElement>("code")!;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(code.firstChild!, 0);
+    range.setEnd(code.firstChild!, 7);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    const dispose = attachCodeHighlightUpgrade(host);
+    try {
+      expect(sel.toString()).toBe("const x");
+      expect(code.querySelector(".ah-hl")).toBeNull();
+      sel.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+      expect(code.querySelector(".ah-hl")).not.toBeNull();
+      expect(code.textContent).toBe("const x = 42;\n");
+    } finally {
+      dispose();
+      sel.removeAllRanges();
+      host.remove();
+    }
+  });
+
+  it("retries in-place code upgrade once temporary find marks are cleared", async () => {
+    await ensureCodeHighlightReady();
+    const host = document.createElement("div");
+    host.innerHTML =
+      '<div class="code-block" data-lang="ts"><pre><code><mark class="popup-find-hit">const</mark> x = 42;\n</code></pre></div>';
+    document.body.appendChild(host);
+    const code = host.querySelector<HTMLElement>("code")!;
+    const dispose = attachCodeHighlightUpgrade(host);
+    try {
+      expect(code.querySelector(".ah-hl")).toBeNull();
+      code.textContent = "const x = 42;\n";
+      await Promise.resolve();
+      expect(code.querySelector(".ah-hl")).not.toBeNull();
+      expect(code.textContent).toBe("const x = 42;\n");
+    } finally {
+      dispose();
+      host.remove();
+    }
+  });
+
+  it("caps total syntax spans across many dense fences in a single rendered document", async () => {
+    await ensureCodeHighlightReady();
+    const denseBlock = "```json\n[" + Array.from({ length: 1800 }, (_, i) => i % 10).join(",") + "]\n```";
+    const doc = Array.from({ length: 20 }, () => denseBlock).join("\n\n");
+    const host = document.createElement("div");
+    host.innerHTML = renderMarkdown(doc);
+    const totalSpans = host.querySelectorAll(".ah-hl").length;
+    expect(totalSpans).toBeGreaterThan(0);
+    expect(totalSpans).toBeLessThanOrEqual(30_000);
   });
 });
 

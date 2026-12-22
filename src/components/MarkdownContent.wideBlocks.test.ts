@@ -6,7 +6,7 @@ import { i18n } from "../i18n";
 import { anchorFromRange, highlight, textOf } from "../lib/annotations";
 import { collectFindableText, findHighlightableRanges } from "../lib/findInDom";
 import { isWebKitEngine } from "../lib/inlineWideBlocks";
-import { markdownReady, renderMarkdown } from "../lib/markdown";
+import { ensureCodeHighlightReady, markdownReady, renderMarkdown } from "../lib/markdown";
 import type { InlineBlockPayload } from "../lib/wideBlocks";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "../views/popup/attachmentPanelContext";
 import MarkdownContent from "./MarkdownContent.vue";
@@ -644,5 +644,15 @@ describe("wheel latch guard", () => {
     expect(blockPainted).toBe(5);
     expect(blockPainted).toBeLessThan(popupBodyWidth - 2 * popupBodyBorder);
     expect(blockPainted).toBeLessThanOrEqual(consoleBodyWidth - 2 * consoleBodyBorder);
+  });
+
+  it("upgrades unhighlighted cold-start fenced code inside RenderedMarkdown", async () => {
+    const html = '<div class="code-block" data-default-wrap="false" data-lang="bash"><pre><code>echo "hello" | grep hello\n</code></pre></div>';
+    const wrapper = mount(RenderedMarkdown, { props: { html }, global: { plugins: [i18n] } });
+    await flushPromises();
+    await ensureCodeHighlightReady();
+    await flushPromises();
+    expect(wrapper.findAll(".ah-hl").length).toBeGreaterThan(0);
+    expect(wrapper.get("code").element.textContent).toBe('echo "hello" | grep hello\n');
   });
 });

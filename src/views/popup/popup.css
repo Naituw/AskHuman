@@ -1146,6 +1146,13 @@ mark.popup-find-hit-current,
   outline: 1px solid color-mix(in srgb, #ff9f0a 70%, #000);
   scroll-margin: 64px 12px;
 }
+/* Override syntax-highlight foreground tokens inside code blocks so Find hits always keep high contrast. */
+pre code mark.popup-find-hit {
+  color: #111114;
+}
+pre code mark.popup-find-hit-current {
+  color: #111114;
+}
 .theme-dark mark.popup-find-hit,
 .theme-dark .popup-find-hit {
   background: color-mix(in srgb, #ffd60a 42%, transparent);
@@ -1154,6 +1161,14 @@ mark.popup-find-hit-current,
 .theme-dark .popup-find-hit-current {
   background: color-mix(in srgb, #ff9f0a 55%, transparent);
   outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
+}
+.theme-dark pre code mark.popup-find-hit {
+  background: color-mix(in srgb, #ffd60a 78%, transparent);
+  color: #111114;
+}
+.theme-dark pre code mark.popup-find-hit-current {
+  background: color-mix(in srgb, #ff9f0a 92%, transparent);
+  color: #111114;
 }
 @media (prefers-color-scheme: dark) {
   :root:not(.theme-light) mark.popup-find-hit,
@@ -1164,6 +1179,14 @@ mark.popup-find-hit-current,
   :root:not(.theme-light) .popup-find-hit-current {
     background: color-mix(in srgb, #ff9f0a 55%, transparent);
     outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
+  }
+  :root:not(.theme-light) pre code mark.popup-find-hit {
+    background: color-mix(in srgb, #ffd60a 78%, transparent);
+    color: #111114;
+  }
+  :root:not(.theme-light) pre code mark.popup-find-hit-current {
+    background: color-mix(in srgb, #ff9f0a 92%, transparent);
+    color: #111114;
   }
 }
 .popup-find-atomic-proxy {

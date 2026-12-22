@@ -5,6 +5,7 @@ import { useWorkspace } from "./inboxWorkspace";
 import { desktopPlatform, primaryModifierPressed } from "../../lib/platform";
 import { openPath } from "../../lib/ipc";
 import { directoryOf, handleMarkdownLinkClick, localFileTarget, resolveMarkdownLink } from "../../lib/markdownLinks";
+import { attachCodeHighlightUpgrade, highlightCodeHtml, isEligibleHighlightLanguage } from "../../lib/markdown";
 import * as annotationsEngine from "../../lib/annotations";
 import {
   computeRawLineRange,
@@ -71,6 +72,41 @@ const blockModeLabel = computed(() => {
     case "mermaid": return t(blockMode.value ? "common.mermaid.showDiagram" : "common.mermaid.showSource");
     case "html": return t(blockMode.value ? "common.htmlPreview.showPreview" : "common.htmlPreview.showSource");
   }
+});
+// Keep wrap toggling (`blockMode` on `kind === "code"`) out of this computed so toggling wrap
+// does not replace `v-html` and clear active in-panel Find marks.
+const expandedCodeLanguage = computed(() => {
+  const block = activeBlock.value;
+  if (!block) return null;
+  if (block.kind === "code") return block.language && isEligibleHighlightLanguage(block.language) ? block.language : null;
+  if (block.kind === "html" && blockMode.value) return "html";
+  return null;
+});
+const expandedCodeHtml = computed(() => {
+  const block = activeBlock.value;
+  const language = expandedCodeLanguage.value;
+  if (!block || !language) return null;
+  return highlightCodeHtml(block.text, language);
+});
+let disposeExpandedHighlight: (() => void) | null = null;
+watch(
+  [body, activeBlock, expandedCodeLanguage, expandedCodeHtml],
+  ([container, _block, language, html]) => {
+    disposeExpandedHighlight?.();
+    disposeExpandedHighlight = null;
+    if (!container || !language || html !== null) return;
+    disposeExpandedHighlight = attachCodeHighlightUpgrade(container, (el) => {
+      const code = el.querySelector<HTMLElement>(".inline-block-code > code");
+      return code && code.dataset.ahHighlighted !== "1" && !code.querySelector(".ah-hl")
+        ? [{ code, language }]
+        : [];
+    });
+  },
+  { flush: "post", immediate: true },
+);
+onBeforeUnmount(() => {
+  disposeExpandedHighlight?.();
+  disposeExpandedHighlight = null;
 });
 const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && !isRemoteAttachment.value);
 // With more than one attachment the file name in the header is where another one is picked: a drawer's scrim hides the answer's own
@@ -918,7 +954,7 @@ function markdownContextMenu(event: MouseEvent) {
       <div v-if="(activeBlock.kind !== 'mermaid' && activeBlock.kind !== 'html') || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
         <InlineBlockTable v-if="activeBlock.kind === 'table'" :html="activeBlock.html" :card="blockMode"
           @click="markdownClick" @contextmenu="markdownContextMenu" />
-        <pre v-else class="attachment-preview-text inline-block-code" :class="{ 'is-wrapped': activeBlock.kind === 'code' && blockMode }">{{ activeBlock.text }}</pre>
+        <pre v-else class="attachment-preview-text inline-block-code" :class="{ 'is-wrapped': activeBlock.kind === 'code' && blockMode }"><code v-if="expandedCodeHtml !== null" v-html="expandedCodeHtml" /><code v-else>{{ activeBlock.text }}</code></pre>
       </div>
     </template>
     <div v-else-if="previewLoading" class="attachment-preview-status" role="status" data-tauri-drag-region>{{ t('common.loading') }}</div>
