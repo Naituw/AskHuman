@@ -28,6 +28,8 @@ vi.mock("../../lib/ipc", () => ({
       launchSupported: true,
     },
   ]),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: vi.fn(async () => null),
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: api.route,

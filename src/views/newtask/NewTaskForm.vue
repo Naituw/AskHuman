@@ -7,6 +7,8 @@ import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "../console/useWindowListeners";
 import {
   agentTaskReadiness,
+  agentTaskWorkspaceAdd,
+  agentTaskWorkspacePin,
   antigravityLaunchStatus,
   type AntigravityLaunchStatus,
   codexLaunchStatus,
@@ -135,6 +137,7 @@ const remoteLockedUnmatched = ref(false);
 let localPermissionPrompt = "ask";
 let hostGeneration = 0;
 let paletteBrowseGen = 0;
+let localCatalogVersion = 0;
 let rpcWireGeneration = 0;
 let preselectionGeneration = 0;
 let defaults: Promise<void>;
@@ -273,6 +276,7 @@ const paletteBrowseProjects = ref<NewTaskProject[]>([]);
 const paletteBrowseLoading = ref(false);
 const paletteBrowseError = ref("");
 const paletteBrowseOptions = ref<{ hostId: string; options: RemoteTaskOptions } | null>(null);
+const pinningPaths = ref<string[]>([]);
 
 const lockedPath = computed(() => displayProjectPath(props.lockProject ?? ""));
 const selectedProjectEntry = computed(() =>
@@ -394,17 +398,22 @@ async function browseHostCatalog(hostId: string): Promise<void> {
   paletteBrowseLoading.value = true;
   try {
     if (hostId === "local") {
+      const cachedVer = ++localCatalogVersion;
       const cached = await newTaskProjects();
       if (gen !== paletteBrowseGen) return;
-      paletteBrowseProjects.value = cached;
+      if (cachedVer === localCatalogVersion) paletteBrowseProjects.value = cached;
       if (!cached.length) {
+        const scanVer = ++localCatalogVersion;
         const refreshed = await newTaskProjectsRefreshed();
         if (gen !== paletteBrowseGen) return;
-        paletteBrowseProjects.value = refreshed;
+        if (scanVer === localCatalogVersion) paletteBrowseProjects.value = refreshed;
       } else {
+        const scanVer = ++localCatalogVersion;
         void newTaskProjectsRefreshed()
           .then((list) => {
-            if (gen === paletteBrowseGen) paletteBrowseProjects.value = list;
+            if (gen === paletteBrowseGen && scanVer === localCatalogVersion) {
+              paletteBrowseProjects.value = list;
+            }
           })
           .catch(() => {});
       }
@@ -430,6 +439,53 @@ async function browseHostCatalog(hostId: string): Promise<void> {
 function onPaletteSelectHost(hostId: string): void {
   if (hostId === paletteBrowseHost.value) return;
   void browseHostCatalog(hostId);
+}
+
+async function onPaletteTogglePin(project: NewTaskProject): Promise<void> {
+  if (paletteBrowseHost.value !== "local" || !project.path) return;
+  if (pinningPaths.value.includes(project.path)) return;
+  pinningPaths.value = [...pinningPaths.value, project.path];
+  try {
+    const nextPinned = !project.pinned;
+    let canonicalPath = project.path;
+    if (nextPinned) {
+      if (project.source !== "workspace") {
+        // Todo-only or synthetic entries may be unindexed, hidden, or symlink aliases:
+        // add/unhide first and pin the returned canonical path.
+        const added = await agentTaskWorkspaceAdd(project.path);
+        if (added?.path) canonicalPath = added.path;
+        await agentTaskWorkspacePin(canonicalPath, true);
+      } else {
+        try {
+          await agentTaskWorkspacePin(project.path, true);
+        } catch (err) {
+          if (!String(err).includes("workspace not found")) throw err;
+          const added = await agentTaskWorkspaceAdd(project.path);
+          if (added?.path) canonicalPath = added.path;
+          await agentTaskWorkspacePin(canonicalPath, true);
+        }
+      }
+    } else {
+      await agentTaskWorkspacePin(project.path, false);
+    }
+    if (!isRemoteHost.value && selectedProject.value === project.path && canonicalPath !== project.path) {
+      selectedProject.value = canonicalPath;
+    }
+    // Bump the shared local-catalog revision after the mutation so stale refreshes and
+    // out-of-order reloads from concurrent pins can never overwrite newer disk state.
+    const reloadVer = ++localCatalogVersion;
+    const updated = await newTaskProjects();
+    if (disposed || reloadVer !== localCatalogVersion) return;
+    if (targetHost.value === "local") {
+      applyProjects(updated);
+    } else if (paletteOpen.value && paletteBrowseHost.value === "local") {
+      paletteBrowseProjects.value = updated;
+    }
+  } catch (err) {
+    console.warn("new-task workspace pin toggle failed", err);
+  } finally {
+    pinningPaths.value = pinningPaths.value.filter((path) => path !== project.path);
+  }
 }
 
 function onPaletteSelectProject(projectPath: string): void {
@@ -936,14 +992,16 @@ async function loadLocal(): Promise<void> {
   localProjectsLoading.value = true;
   try {
     if (!locked.value) {
+      const cachedVer = ++localCatalogVersion;
       const cached = await newTaskProjects();
       if (gen !== hostGeneration) return;
-      applyProjects(cached);
+      if (cachedVer === localCatalogVersion) applyProjects(cached);
       // A cold workspace index can be empty until the scan finishes. Keep a usable selection
       // visible during a background scan, and wait for it only when there is nothing to show.
       if (!loaded.value || !projects.value.length) {
+        const scanVer = ++localCatalogVersion;
         const scan = newTaskProjectsRefreshed().then((list) => {
-          if (gen === hostGeneration) applyProjects(list);
+          if (gen === hostGeneration && scanVer === localCatalogVersion) applyProjects(list);
         }).catch((err) => console.warn("new-task projects refresh failed", err));
         if (!projects.value.length) await scan;
       }
@@ -2035,7 +2093,7 @@ onBeforeUnmount(() => {
             <div ref="composerBar" class="ntc-bar">
               <div class="ntc-bar-left">
                 <!-- 1. Model / Effort / Fast / Max Pill -->
-                <div v-if="selectedKind" class="ntc-pill-trigger">
+                <div v-if="selectedKind" class="ntc-pill-trigger ntc-pill-trigger--model">
                   <button
                     ref="modelPillBtn"
                     type="button"
@@ -2045,6 +2103,7 @@ onBeforeUnmount(() => {
                       active: Boolean(modelId || effortId || fast || (maxControl && allowMax)),
                       danger: maxBlocked,
                     }"
+                    :title="modelPillSummary"
                     data-testid="nt-model-pill"
                     :aria-expanded="openMenu === 'model'"
                     :disabled="launching"
@@ -2198,7 +2257,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <!-- 2. Permission Pill -->
-                <div v-if="selectedKind" class="ntc-pill-trigger">
+                <div v-if="selectedKind" class="ntc-pill-trigger ntc-pill-trigger--perm">
                   <button
                     ref="permPillBtn"
                     type="button"
@@ -2208,6 +2267,7 @@ onBeforeUnmount(() => {
                       danger: effectivePermission === 'yolo',
                       'needs-choice': needsPermissionChoice,
                     }"
+                    :title="permissionPillLabel"
                     data-testid="nt-perm-pill"
                     :aria-expanded="openMenu === 'perm'"
                     :disabled="launching"
@@ -2287,14 +2347,12 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <span v-if="selectedKind" class="ntc-pill-sep" aria-hidden="true" />
-
                 <!-- 3. Skill Button -->
                 <button
                   v-if="selectedKind"
                   ref="skillButton"
                   type="button"
-                  class="ntc-pill-btn nt-add-skill"
+                  class="ntc-pill-btn ntc-pill-btn--compact nt-add-skill"
                   :class="{ open: browseSkills, active: selectedSkills.length > 0 }"
                   aria-haspopup="listbox"
                   :aria-expanded="browseSkills"
@@ -2307,12 +2365,13 @@ onBeforeUnmount(() => {
                 </button>
 
                 <!-- 4. Session Mark Pill -->
-                <div v-if="markAllowed" class="ntc-pill-trigger">
+                <div v-if="markAllowed" class="ntc-pill-trigger ntc-pill-trigger--mark">
                   <button
                     ref="markPillBtn"
                     type="button"
                     class="ntc-pill-btn"
                     :class="{ open: openMenu === 'mark', active: !!activeMark, danger: !!markError }"
+                    :title="activeMark ? (activeMark.label || t(`sessionMarks.color.${activeMark.color}`)) : t('newTask.markButton')"
                     data-testid="nt-mark-pill"
                     :aria-expanded="openMenu === 'mark'"
                     :disabled="launching"
@@ -2389,11 +2448,13 @@ onBeforeUnmount(() => {
       :selected-project="selectedProject"
       :projects="paletteDisplayedProjects"
       :todo-counts="todoCounts"
+      :pinning-paths="pinningPaths"
       :loading="paletteLoading"
       :error="paletteError"
       :offline-host-name="paletteOfflineHostName"
       @select-host="onPaletteSelectHost"
       @select-project="onPaletteSelectProject"
+      @toggle-pin="onPaletteTogglePin"
       @cancel="onPaletteCancel"
     />
   </div>

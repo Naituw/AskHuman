@@ -10,6 +10,8 @@ vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () =>
     ["codex", "claude"].map((kind) => ({ kind, label: kind, ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true })),
   ),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: api.codex,
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),

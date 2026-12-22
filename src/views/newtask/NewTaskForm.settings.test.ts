@@ -2,7 +2,13 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import NewTaskForm from "./NewTaskForm.vue";
 import { connectDesktopV7, type DesktopV7Client } from "../../lib/desktopV7";
-import { newTaskInit, newTaskProjects, newTaskProjectsRefreshed } from "../../lib/ipc";
+import {
+  agentTaskWorkspaceAdd,
+  agentTaskWorkspacePin,
+  newTaskInit,
+  newTaskProjects,
+  newTaskProjectsRefreshed,
+} from "../../lib/ipc";
 import { i18n } from "../../i18n";
 import type { NewTaskOptions, NewTaskProject } from "../../lib/types";
 
@@ -11,6 +17,8 @@ vi.mock("../../lib/desktopV7", () => ({ connectDesktopV7: vi.fn(async () => null
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () => ["codex", "claude", "pi"].map((kind) => ({ kind, label: kind, ready: true, binaryReady: true, integrationReady: true, lifecycleReady: true, integrationMode: "mcp", launchSupported: true }))),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: vi.fn(async () => ({ preference: "desktop", target: "desktop", desktopAvailable: true, terminalAvailable: false, integrated: true })),
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),
@@ -256,4 +264,63 @@ it("remembers permission choice per Agent under ask mode and leaves never-chosen
   await form();
   await start();
   expect(localStorage.getItem("askhuman.task.permission.codex")).toBe("yolo");
+});
+
+it("toggles local workspace pins in ProjectPalette, reconciling canonical todo paths and ignoring stale refreshes", async () => {
+  const initial: NewTaskProject[] = [
+    { path: "/work/pinned", label: "Pinned", pinned: true, source: "workspace" },
+    { path: "/link/todo-only", label: "TodoOnly", pinned: false, source: "todos" },
+  ];
+  const afterUnpin: NewTaskProject[] = [
+    { path: "/work/pinned", label: "Pinned", pinned: false, source: "workspace" },
+    { path: "/link/todo-only", label: "TodoOnly", pinned: false, source: "todos" },
+  ];
+  const afterPinTodo: NewTaskProject[] = [
+    { path: "/real/todo-only", label: "TodoOnly", pinned: true, source: "workspace" },
+    { path: "/work/pinned", label: "Pinned", pinned: false, source: "workspace" },
+  ];
+  vi.mocked(agentTaskWorkspaceAdd).mockReset().mockResolvedValue({
+    path: "/real/todo-only",
+    label: "TodoOnly",
+    lastUsedAt: 1,
+    agents: [],
+    pinned: false,
+    hidden: false,
+  });
+  vi.mocked(agentTaskWorkspacePin).mockReset().mockResolvedValue(undefined);
+  let resolveSlowRefresh!: (list: NewTaskProject[]) => void;
+  vi.mocked(newTaskProjects)
+    .mockReset()
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(afterUnpin)
+    .mockResolvedValueOnce(afterPinTodo);
+  vi.mocked(newTaskProjectsRefreshed)
+    .mockReset()
+    .mockReturnValueOnce(new Promise((resolve) => { resolveSlowRefresh = resolve; }));
+
+  wrapper = mount(NewTaskForm, {
+    props: { requireProjectPick: true },
+    global: { plugins: [i18n] },
+  });
+  await flushPromises();
+
+  // Unpin an indexed workspace while a background refresh is still in flight.
+  await wrapper.get('[data-pin-path="/work/pinned"]').trigger("click");
+  await flushPromises();
+  expect(agentTaskWorkspacePin).toHaveBeenNthCalledWith(1, "/work/pinned", false);
+  expect(wrapper.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+  expect(wrapper.get('[data-pin-path="/work/pinned"]').attributes("aria-pressed")).toBe("false");
+
+  // Stale background refresh resolving later must NOT overwrite the newer unpinned state.
+  resolveSlowRefresh(initial);
+  await flushPromises();
+  expect(wrapper.get('[data-pin-path="/work/pinned"]').attributes("aria-pressed")).toBe("false");
+
+  // Pinning a todo-only symlink entry adds/unhides it first and pins the returned canonical path.
+  await wrapper.get('[data-pin-path="/link/todo-only"]').trigger("click");
+  await flushPromises();
+  expect(agentTaskWorkspaceAdd).toHaveBeenCalledWith("/link/todo-only");
+  expect(agentTaskWorkspacePin).toHaveBeenNthCalledWith(2, "/real/todo-only", true);
+  expect(wrapper.get('[data-pin-path="/real/todo-only"]').attributes("aria-pressed")).toBe("true");
+  expect(wrapper.find('[data-project-path="/link/todo-only"]').exists()).toBe(false);
 });

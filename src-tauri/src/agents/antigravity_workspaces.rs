@@ -10,7 +10,7 @@
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Rows read from one database, newest first.
@@ -18,32 +18,39 @@ const MAX_ROWS: usize = 300;
 /// A summary row's folder list is a short JSON array; anything bigger is not one.
 const MAX_FOLDERS_BYTES: usize = 16 * 1024;
 
-/// The folders of the recent conversations of both products (plus enabled extra Antigravity
-/// profiles such as an external host's ACP homes, spec P8), with the time each was last used (Unix seconds).
-pub(crate) fn recent_workspaces() -> Vec<(PathBuf, u64)> {
-    let mut latest = HashMap::<PathBuf, u64>::new();
-    for (folder, used) in recent_workspaces_in(&crate::paths::integration_home()) {
-        let slot = latest.entry(folder).or_insert(0);
-        *slot = (*slot).max(used);
-    }
+/// Every recent conversation's folder observation across both products (plus enabled extra
+/// Antigravity profiles such as an external host's ACP homes, spec P8), keeping per-conversation
+/// timestamps so workspace frecency can count how often a project is actually used.
+pub(crate) fn recent_workspace_events() -> Vec<(PathBuf, u64)> {
+    let mut dbs = Vec::new();
+    dbs.extend(crate::paths::antigravity_summary_dbs_in(
+        &crate::paths::integration_home(),
+    ));
     for root in crate::integrations::agent_profiles::enabled_roots(super::AgentKind::Antigravity) {
-        for database in crate::paths::antigravity_summary_dbs_in_root(&root) {
-            for (folder, used) in read(&database) {
-                let slot = latest.entry(folder).or_insert(0);
-                *slot = (*slot).max(used);
-            }
-        }
+        dbs.extend(crate::paths::antigravity_summary_dbs_in_root(&root));
     }
-    latest.into_iter().collect()
+    read_events_from_dbs(dbs)
 }
 
-fn recent_workspaces_in(home: &Path) -> Vec<(PathBuf, u64)> {
-    let mut latest = HashMap::<PathBuf, u64>::new();
-    for database in crate::paths::antigravity_summary_dbs_in(home) {
-        for (folder, used) in read(&database) {
-            let slot = latest.entry(folder).or_insert(0);
-            *slot = (*slot).max(used);
+fn read_events_from_dbs(databases: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, u64)> {
+    let mut seen_dbs = HashSet::<PathBuf>::new();
+    let mut events = Vec::new();
+    for database in databases {
+        let key = std::fs::canonicalize(&database).unwrap_or_else(|_| database.clone());
+        if !seen_dbs.insert(key) {
+            continue;
         }
+        events.extend(read(&database));
+    }
+    events
+}
+
+#[cfg(test)]
+fn recent_workspaces_in(home: &Path) -> Vec<(PathBuf, u64)> {
+    let mut latest = std::collections::HashMap::<PathBuf, u64>::new();
+    for (folder, used) in read_events_from_dbs(crate::paths::antigravity_summary_dbs_in(home)) {
+        let slot = latest.entry(folder).or_insert(0);
+        *slot = (*slot).max(used);
     }
     latest.into_iter().collect()
 }
@@ -77,7 +84,16 @@ fn read(database: &Path) -> Vec<(PathBuf, u64)> {
         let Some(used) = parse_time(&modified) else {
             continue;
         };
-        folders.extend(parse_folders(&uris).into_iter().map(|path| (path, used)));
+        // Deduplicate canonical workspace identities within a single conversation row so symlink
+        // aliases listed together do not inflate frecency.
+        let mut row_seen = HashSet::<String>::new();
+        for path in parse_folders(&uris) {
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let key = crate::path_identity::key(&canonical.to_string_lossy());
+            if row_seen.insert(key) {
+                folders.push((path, used));
+            }
+        }
     }
     folders
 }
@@ -377,5 +393,30 @@ mod tests {
             &[(SAMPLE_URI_A, "2026-11-16 03:00:00+00:00")],
         );
         assert_eq!(read(&path).len(), 1);
+    }
+
+    #[test]
+    fn recent_events_preserves_multiple_conversations_and_dedups_databases() {
+        let home = tempfile::tempdir().unwrap();
+        let db = database(
+            home.path(),
+            "conversation_summaries.db",
+            &[
+                (SAMPLE_URI_A, "2026-11-17 03:00:00+00:00"),
+                (SAMPLE_URI_A, "2026-11-16 03:00:00+00:00"),
+                (SAMPLE_URI_B, "2026-11-15 03:00:00+00:00"),
+            ],
+        );
+        // Passing the same database twice must not double-count its conversations.
+        let mut events = read_events_from_dbs([db.clone(), db]);
+        events.sort();
+        assert_eq!(
+            events,
+            vec![
+                (PathBuf::from(SAMPLE_PATH_A), 1_794_798_000),
+                (PathBuf::from(SAMPLE_PATH_A), 1_794_884_400),
+                (PathBuf::from(SAMPLE_PATH_B), 1_794_711_600),
+            ]
+        );
     }
 }

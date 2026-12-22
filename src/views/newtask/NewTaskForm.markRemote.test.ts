@@ -19,6 +19,8 @@ const mac = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: vi.fn(async () => []),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: vi.fn(async () => null),
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),

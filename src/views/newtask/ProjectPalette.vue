@@ -17,6 +17,7 @@ const props = defineProps<{
   selectedProject: string;
   projects: readonly NewTaskProject[];
   todoCounts?: Readonly<Record<string, number>>;
+  pinningPaths?: readonly string[];
   loading?: boolean;
   error?: string;
   offlineHostName?: string;
@@ -25,6 +26,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectHost: [hostId: string];
   selectProject: [projectPath: string];
+  togglePin: [project: NewTaskProject];
   cancel: [];
 }>();
 
@@ -33,7 +35,10 @@ const dialogCard = ref<HTMLElement | null>(null);
 const searchInput = ref<HTMLInputElement | null>(null);
 const scrollBody = ref<HTMLElement | null>(null);
 const query = ref("");
-const kbdIndex = ref(0);
+// Track active item by project path so pin-induced reordering keeps the same project active
+// and allows restoring focus when a button moves between Top-4 cards and Other projects.
+const kbdPath = ref("");
+const pendingPinFocusPath = ref<string | null>(null);
 
 function shownPathOf(project: NewTaskProject): string {
   return displayProjectPath(project.displayPath || project.path);
@@ -76,10 +81,24 @@ const restProjects = computed<NewTaskProject[]>(() =>
 const navigableProjects = computed<NewTaskProject[]>(() =>
   showTopCards.value ? [...topProjects.value, ...restProjects.value] : filteredProjects.value,
 );
+const kbdIndex = computed<number>(() => {
+  const items = navigableProjects.value;
+  if (!items.length) return -1;
+  if (kbdPath.value) {
+    const idx = items.findIndex((p) => p.path === kbdPath.value);
+    if (idx >= 0) return idx;
+  }
+  return 0;
+});
 
 const listVisible = computed(
   () => !props.offlineHostName && !props.loading && !props.error && navigableProjects.value.length > 0,
 );
+const canPin = computed(() => props.browseHost === "local");
+
+function isPinning(path: string): boolean {
+  return Boolean(props.pinningPaths?.includes(path));
+}
 
 function todoCountOf(project: NewTaskProject): number {
   if (props.browseHost !== "local" || !props.todoCounts) return 0;
@@ -100,15 +119,36 @@ function pick(project: NewTaskProject): void {
   emit("selectProject", project.path);
 }
 
+function pinActionLabel(project: NewTaskProject): string {
+  const action = t(project.pinned ? "settings.agentTasks.unpin" : "settings.agentTasks.pin");
+  return `${action}: ${project.label}`;
+}
+
+function togglePin(project: NewTaskProject): void {
+  kbdPath.value = project.path;
+  pendingPinFocusPath.value = project.path;
+  emit("togglePin", project);
+}
+
 function clearSearch(): void {
   query.value = "";
-  kbdIndex.value = 0;
+  kbdPath.value = navigableProjects.value[0]?.path ?? "";
   searchInput.value?.focus();
+}
+
+function findButtonByDataset(attr: "pinPath" | "projectPath", path: string): HTMLButtonElement | null {
+  const selector = attr === "pinPath" ? "button[data-pin-path]" : "button[data-project-path]";
+  const buttons = scrollBody.value?.querySelectorAll<HTMLButtonElement>(selector);
+  if (!buttons) return null;
+  for (const btn of buttons) {
+    if (btn.dataset[attr] === path) return btn;
+  }
+  return null;
 }
 
 function scrollActiveIntoView(moveFocus = false): void {
   void nextTick(() => {
-    const active = scrollBody.value?.querySelector<HTMLElement>(".kbd-active");
+    const active = scrollBody.value?.querySelector<HTMLElement>('button[data-project-path].kbd-active');
     active?.scrollIntoView?.({ block: "nearest" });
     if (moveFocus) active?.focus({ preventScroll: true });
   });
@@ -147,12 +187,14 @@ function onDialogKeydown(event: KeyboardEvent): void {
   if (event.key === "ArrowDown") {
     event.preventDefault();
     event.stopPropagation();
-    kbdIndex.value = (kbdIndex.value + 1) % items.length;
+    const nextIdx = (kbdIndex.value + 1) % items.length;
+    kbdPath.value = items[nextIdx]?.path ?? "";
     scrollActiveIntoView(!inSearch);
   } else if (event.key === "ArrowUp") {
     event.preventDefault();
     event.stopPropagation();
-    kbdIndex.value = (kbdIndex.value - 1 + items.length) % items.length;
+    const nextIdx = (kbdIndex.value - 1 + items.length) % items.length;
+    kbdPath.value = items[nextIdx]?.path ?? "";
     scrollActiveIntoView(!inSearch);
   } else if (event.key === "Enter" && inSearch) {
     event.preventDefault();
@@ -165,21 +207,56 @@ function onDialogKeydown(event: KeyboardEvent): void {
 watch(
   () => props.open,
   (open) => {
-    if (!open) return;
+    if (!open) {
+      pendingPinFocusPath.value = null;
+      return;
+    }
     query.value = "";
-    kbdIndex.value = 0;
+    kbdPath.value = navigableProjects.value[0]?.path ?? "";
+    pendingPinFocusPath.value = null;
     void nextTick(() => searchInput.value?.focus({ preventScroll: true }));
   },
   { immediate: true },
 );
 
 watch([() => props.browseHost, needle], () => {
-  kbdIndex.value = 0;
+  kbdPath.value = navigableProjects.value[0]?.path ?? "";
+  pendingPinFocusPath.value = null;
 });
 
-watch(navigableProjects, (items) => {
-  if (kbdIndex.value >= items.length) kbdIndex.value = Math.max(0, items.length - 1);
-});
+watch(
+  navigableProjects,
+  (items) => {
+    const focusPath = pendingPinFocusPath.value;
+    if (focusPath && props.open && props.browseHost === "local") {
+      pendingPinFocusPath.value = null;
+      if (items.some((p) => p.path === focusPath)) {
+        kbdPath.value = focusPath;
+        const activeInsideDialog =
+          document.activeElement instanceof HTMLElement &&
+          dialogCard.value?.contains(document.activeElement);
+        if (!activeInsideDialog || document.activeElement?.getAttribute("data-pin-path") !== focusPath) {
+          const btn =
+            findButtonByDataset("pinPath", focusPath) ??
+            findButtonByDataset("projectPath", focusPath);
+          btn?.scrollIntoView?.({ block: "nearest" });
+          btn?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      const activeInsideDialog =
+        document.activeElement instanceof HTMLElement &&
+        dialogCard.value?.contains(document.activeElement);
+      if (!activeInsideDialog) searchInput.value?.focus({ preventScroll: true });
+    }
+    if (!items.length) {
+      kbdPath.value = "";
+    } else if (!kbdPath.value || !items.some((p) => p.path === kbdPath.value)) {
+      kbdPath.value = items[0].path;
+    }
+  },
+  { flush: "post" },
+);
 
 function onDocumentKeydown(event: KeyboardEvent): void {
   if (!props.open || event.isComposing || event.keyCode === 229) return;
@@ -295,29 +372,51 @@ onBeforeUnmount(() => {
               <span>{{ topProjects.length }}</span>
             </div>
             <div class="ntc-top-grid">
-              <button
+              <div
                 v-for="(project, idx) in topProjects"
                 :key="project.path"
-                type="button"
                 class="ntc-top-card"
-                :class="{ current: isCurrent(project), 'kbd-active': kbdIndex === idx }"
-                :data-project-path="project.path"
-                @focus="kbdIndex = idx"
-                @click="pick(project)"
+                :class="{ current: isCurrent(project), 'kbd-active': kbdIndex === idx, pinned: project.pinned }"
               >
-                <span class="ntc-top-card-copy">
-                  <span class="ntc-top-card-name">
-                    <svg v-if="project.pinned" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
-                    </svg>
-                    <span>{{ project.label }}</span>
+                <button
+                  type="button"
+                  class="ntc-top-card-main"
+                  :class="{ 'kbd-active': kbdIndex === idx, 'no-pin': !canPin }"
+                  :data-project-path="project.path"
+                  @focus="kbdPath = project.path"
+                  @click="pick(project)"
+                >
+                  <span class="ntc-top-card-copy">
+                    <span class="ntc-top-card-name">
+                      <svg v-if="project.pinned && !canPin" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                      </svg>
+                      <span>{{ project.label }}</span>
+                    </span>
+                    <span class="ntc-top-card-path" :title="shownPathOf(project)">
+                      {{ shownPathOf(project) }}
+                    </span>
                   </span>
-                  <span class="ntc-top-card-path" :title="shownPathOf(project)">
-                    {{ shownPathOf(project) }}
-                  </span>
-                </span>
-                <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
-              </button>
+                  <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
+                </button>
+                <button
+                  v-if="canPin"
+                  type="button"
+                  class="ntc-pin-btn"
+                  :class="{ pinned: project.pinned }"
+                  :disabled="isPinning(project.path)"
+                  :aria-label="pinActionLabel(project)"
+                  :aria-pressed="project.pinned"
+                  :title="pinActionLabel(project)"
+                  :data-pin-path="project.path"
+                  @focus="kbdPath = project.path"
+                  @click.stop="togglePin(project)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -327,36 +426,62 @@ onBeforeUnmount(() => {
               <span>{{ restProjects.length }}</span>
             </div>
             <div class="ntc-proj-list">
-              <button
+              <div
                 v-for="(project, idx) in restProjects"
                 :key="project.path"
-                type="button"
                 class="ntc-proj-row"
                 :class="{
                   current: isCurrent(project),
                   'kbd-active': kbdIndex === (showTopCards ? topProjects.length + idx : idx),
+                  pinned: project.pinned,
                 }"
-                :data-project-path="project.path"
-                @focus="kbdIndex = showTopCards ? topProjects.length + idx : idx"
-                @click="pick(project)"
               >
-                <svg class="ntc-folder-icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                </svg>
-                <span class="ntc-proj-row-name">
-                  <svg v-if="project.pinned" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
+                <button
+                  type="button"
+                  class="ntc-proj-row-main"
+                  :class="{
+                    'kbd-active': kbdIndex === (showTopCards ? topProjects.length + idx : idx),
+                    'no-pin': !canPin,
+                  }"
+                  :data-project-path="project.path"
+                  @focus="kbdPath = project.path"
+                  @click="pick(project)"
+                >
+                  <svg class="ntc-folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+                  </svg>
+                  <span class="ntc-proj-row-name">
+                    <svg v-if="project.pinned && !canPin" class="ntc-star" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
+                    </svg>
+                    <span>{{ project.label }}</span>
+                  </span>
+                  <span class="ntc-proj-row-path" :title="shownPathOf(project)">
+                    {{ shownPathOf(project) }}
+                  </span>
+                  <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
+                  <svg v-if="isCurrent(project)" class="ntc-check-icon" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M2.5 8.5 6 12 13.5 4.5" />
+                  </svg>
+                </button>
+                <button
+                  v-if="canPin"
+                  type="button"
+                  class="ntc-pin-btn"
+                  :class="{ pinned: project.pinned }"
+                  :disabled="isPinning(project.path)"
+                  :aria-label="pinActionLabel(project)"
+                  :aria-pressed="project.pinned"
+                  :title="pinActionLabel(project)"
+                  :data-pin-path="project.path"
+                  @focus="kbdPath = project.path"
+                  @click.stop="togglePin(project)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z" />
                   </svg>
-                  <span>{{ project.label }}</span>
-                </span>
-                <span class="ntc-proj-row-path" :title="shownPathOf(project)">
-                  {{ shownPathOf(project) }}
-                </span>
-                <span v-if="todoCountOf(project) > 0" class="ntc-todo-count">{{ todoCountOf(project) }}</span>
-                <svg v-if="isCurrent(project)" class="ntc-check-icon" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2.5 8.5 6 12 13.5 4.5" />
-                </svg>
-              </button>
+                </button>
+              </div>
             </div>
           </div>
         </template>

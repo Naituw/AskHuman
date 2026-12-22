@@ -11,6 +11,8 @@ vi.mock("../../lib/ipc", () => ({
     {kind:"codex",label:"Codex",ready:false,binaryReady:false,integrationReady:true,lifecycleReady:false,integrationMode:"mcp",launchSupported:true},
     {kind:"grok",label:"Grok",ready:false,binaryReady:false,integrationReady:true,lifecycleReady:false,integrationMode:"cli",launchSupported:false},
   ]),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: api.status,
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),

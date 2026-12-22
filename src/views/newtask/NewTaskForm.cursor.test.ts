@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
 vi.mock("../../lib/ipc", () => ({
   agentTaskReadiness: api.readiness,
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: vi.fn(async () => null),
   cursorLaunchStatus: api.route,
   antigravityLaunchStatus: vi.fn(async () => null),

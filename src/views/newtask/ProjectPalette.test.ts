@@ -172,4 +172,77 @@ describe("ProjectPalette", () => {
     expect(emptyW.find(".nt-empty-title").exists()).toBe(true);
     emptyW.unmount();
   });
+
+  it("offers one-click pin toggles on local projects without selecting the project and hides them on remote hosts", async () => {
+    i18n.global.locale.value = "en";
+    const projects = makeProjects(6);
+    const localW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects,
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const pinnedBtn = localW.get('[data-pin-path="/work/proj-1"]');
+    expect(pinnedBtn.attributes("aria-pressed")).toBe("true");
+    expect(pinnedBtn.attributes("aria-label")).toBe("Unpin: Project 1");
+    await pinnedBtn.trigger("click");
+    expect(localW.emitted("togglePin")).toEqual([[projects[0]]]);
+    expect(localW.emitted("selectProject")).toBeUndefined();
+
+    const rowPinBtn = localW.get('[data-pin-path="/work/proj-6"]');
+    expect(rowPinBtn.attributes("aria-pressed")).toBe("false");
+    expect(rowPinBtn.attributes("aria-label")).toBe("Pin: Project 6");
+    await rowPinBtn.trigger("click");
+    expect(localW.emitted("togglePin")).toHaveLength(2);
+    expect(localW.emitted("selectProject")).toBeUndefined();
+
+    // Promoting project 6 into the Top-4 cards keeps project 6 keyboard-active and restores focus
+    // inside the modal dialog so keyboard navigation does not fall out to document.body.
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const focusW = mount(ProjectPalette, {
+      attachTo: host,
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects,
+      },
+      global: { plugins: [i18n] },
+    });
+    await focusW.vm.$nextTick();
+    const proj6Pin = focusW.get<HTMLButtonElement>('[data-pin-path="/work/proj-6"]');
+    proj6Pin.element.focus();
+    await proj6Pin.trigger("click");
+    const promoted = projects.map((p) => (p.path === "/work/proj-6" ? { ...p, pinned: true } : p));
+    await focusW.setProps({ projects: promoted });
+    expect(focusW.get('[data-project-path="/work/proj-6"]').classes()).toContain("kbd-active");
+    expect(document.activeElement).toBe(focusW.get('[data-pin-path="/work/proj-6"]').element);
+    focusW.unmount();
+    host.remove();
+    localW.unmount();
+
+    const remoteW = mount(ProjectPalette, {
+      props: {
+        open: true,
+        hosts: makeHosts(),
+        browseHost: "studio",
+        selectedHost: "studio",
+        selectedProject: "",
+        projects: [{ path: "ws-1", displayPath: "/work/remote", label: "remote", pinned: true, source: "workspace" }],
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(remoteW.find('[data-pin-path]').exists()).toBe(false);
+    expect(remoteW.find(".ntc-star").exists()).toBe(true);
+    remoteW.unmount();
+  });
 });
