@@ -39,8 +39,11 @@ rustPlatform.buildRustPackage {
       (sourcePath + "/vite.attachment.config.ts")
       (sourcePath + "/src")
       (sourcePath + "/scripts/vite-mermaid.ts")
+      (sourcePath + "/scripts/vite-inline-wasm.mjs")
       # Production frontend CSS and setup badge art import these shared assets from ios/.
       (sourcePath + "/ios/AskHuman/Resources/WebMarkdown/link-icons.css")
+      (sourcePath + "/ios/AskHuman/Resources/WebMarkdown/LICENSE-pierre.txt")
+      (sourcePath + "/ios/AskHuman/Resources/WebMarkdown/LICENSE-t3.txt")
       (sourcePath + "/ios/Tools/agent-logos/antigravity.svg")
       (sourcePath + "/ios/Tools/agent-logos/claude.svg")
       (sourcePath + "/ios/Tools/agent-logos/codex.svg")
@@ -76,7 +79,7 @@ rustPlatform.buildRustPackage {
       ];
     };
     fetcherVersion = 3;
-    hash = "sha256-lqknJXKfaOfe+sdnX5+nzhO/IGjd11GZtA3bbJjk67c=";
+    hash = "sha256-SEHVC60XJ7uwIlwSaZNPn4RdURx4xVHLH14kNgglstU=";
   };
 
   cargoRoot = "src-tauri";
