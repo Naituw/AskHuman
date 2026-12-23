@@ -164,6 +164,7 @@ export interface RemoteTaskStatus {
   stage: "accepted" | "launching" | "launched" | "watching" | "unmatched" | "failed" | string;
   reason?: string | null;
   agentKey?: string | null;
+  launchTarget?: "terminal" | "desktop" | null;
 }
 
 export type DesktopV7Event =

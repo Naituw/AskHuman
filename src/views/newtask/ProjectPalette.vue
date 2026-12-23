@@ -21,6 +21,8 @@ const props = defineProps<{
   loading?: boolean;
   error?: string;
   offlineHostName?: string;
+  /** Render flat inside the centered New Task sheet without its own scrim, card chrome, or header row. */
+  embedded?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -283,22 +285,22 @@ onBeforeUnmount(() => {
 <template>
   <div
     v-if="open"
-    class="ntc-palette-scrim"
+    :class="embedded ? 'ntc-palette-embedded-wrap' : 'ntc-palette-scrim'"
     data-testid="nt-project-palette"
-    @click="emit('cancel')"
+    @click="!embedded && emit('cancel')"
   >
     <div
       ref="dialogCard"
-      class="ntc-palette-card"
-      role="dialog"
-      aria-modal="true"
+      :class="embedded ? 'ntc-palette-embedded' : 'ntc-palette-card'"
+      :role="embedded ? undefined : 'dialog'"
+      :aria-modal="embedded ? undefined : 'true'"
       tabindex="-1"
       :aria-label="t('newTask.chooseProject')"
       @click.stop
       @keydown="onDialogKeydown"
     >
       <div class="ntc-palette-top">
-        <div class="ntc-palette-row">
+        <div v-if="!embedded" class="ntc-palette-row">
           <span class="ntc-palette-heading" data-testid="nt-palette-heading">{{ t("newTask.chooseProject") }}</span>
           <button
             type="button"

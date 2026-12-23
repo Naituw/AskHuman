@@ -2,6 +2,7 @@
 // Embedded New Task page inside the Agents Console window (spec gui-agent-console C4).
 // Forwards preselected project/todo/host and ProjectPalette state to `NewTaskForm`.
 import type { ConsoleHost } from "../../lib/desktopV7";
+import type { AgentKind } from "../../lib/types";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
 defineProps<{
@@ -21,12 +22,30 @@ defineProps<{
   todoCounts?: Readonly<Record<string, number>>;
   /** Incremented by the host when an explicit retarget should reset the embedded form. */
   openNonce?: number;
+  /** Render inside the centered full-window Sheet modal. */
+  sheetMode?: boolean;
+  /** Host watches agents-updated/consoleState and supplies `launchMatchedKey` for Step 3 progress. */
+  trackSessionMatch?: boolean;
+  /** Matched session selection key reported by AgentsView. */
+  launchMatchedKey?: string | null;
 }>();
 
 const emit = defineEmits<{
   launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null, projectPath?: string];
+  launchStart: [preserveBaseline?: boolean];
+  launchTracking: [
+    info: {
+      hostId: string;
+      projectPath: string;
+      agentKind: AgentKind;
+      agentKey: string | null;
+      opId: string | null;
+      sinceSecs: number;
+    },
+  ];
   targetMeta: [meta: { label: string; path: string }];
   initialPaletteChange: [active: boolean];
+  draftGuardChange: [guarded: boolean];
   cancel: [];
 }>();
 </script>
@@ -41,9 +60,15 @@ const emit = defineEmits<{
     :initial-host="hostId"
     :hosts="hosts"
     :todo-counts="todoCounts"
+    :sheet-mode="sheetMode"
+    :track-session-match="trackSessionMatch"
+    :launch-matched-key="launchMatchedKey"
     @launched="(targetHost, agentKey, launchOpId, projectPath) => emit('launched', targetHost, agentKey, launchOpId, projectPath)"
+    @launch-start="(preserveBaseline) => emit('launchStart', preserveBaseline)"
+    @launch-tracking="(info) => emit('launchTracking', info)"
     @target-meta="(meta) => emit('targetMeta', meta)"
     @initial-palette-change="(active) => emit('initialPaletteChange', active)"
+    @draft-guard-change="(guarded) => emit('draftGuardChange', guarded)"
     @cancel="emit('cancel')"
   />
 </template>

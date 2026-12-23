@@ -147,3 +147,124 @@
 .ws-menu .irm-item:is(:hover, :focus-visible):not(:disabled) svg:not(.device-icon) { stroke: currentColor; }
 
 @media (prefers-reduced-motion: reduce) { .ws-spinner { animation: none; } }
+
+/* ===== Full-Window Focused New Task Sheet (Scheme C · 540ms Slide-Up) ===== */
+.ntc-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(22, 24, 32, 0.32);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 24px 20px;
+}
+.theme-dark .ntc-sheet-scrim {
+  background: rgba(8, 9, 13, 0.56);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .ntc-sheet-scrim {
+    background: rgba(8, 9, 13, 0.56);
+  }
+}
+
+.ntc-sheet {
+  width: min(636px, 100%);
+  height: min(512px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 15px;
+  background: var(--ws-paper);
+  border: var(--hairline) solid rgba(36, 38, 44, 0.18);
+  box-shadow:
+    0 24px 58px rgba(15, 18, 34, 0.22),
+    0 4px 12px rgba(15, 18, 34, 0.10),
+    0 0 0 var(--hairline) rgba(36, 38, 44, 0.16);
+  outline: none;
+  will-change: transform, opacity;
+}
+.theme-dark .ntc-sheet {
+  border-color: rgba(235, 235, 245, 0.18);
+  box-shadow:
+    0 28px 66px rgba(0, 0, 0, 0.68),
+    0 4px 16px rgba(0, 0, 0, 0.40),
+    0 0 0 var(--hairline) rgba(255, 255, 255, 0.14);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .ntc-sheet {
+    border-color: rgba(235, 235, 245, 0.18);
+    box-shadow:
+      0 28px 66px rgba(0, 0, 0, 0.68),
+      0 4px 16px rgba(0, 0, 0, 0.40),
+      0 0 0 var(--hairline) rgba(255, 255, 255, 0.14);
+  }
+}
+
+.ntc-sheet-modal-enter-active {
+  animation: ntcScrimIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ntc-sheet-modal-leave-active {
+  pointer-events: none;
+  animation: ntcScrimOut 0.26s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.ntc-sheet-modal-enter-active .ntc-sheet {
+  animation: ntcSheetSlideUpIn 0.54s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.ntc-sheet-modal-leave-active .ntc-sheet {
+  animation: ntcSheetSlideUpOut 0.26s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+@keyframes ntcScrimIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ntcScrimOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ntcSheetSlideUpIn {
+  0% {
+    opacity: 0;
+    transform: translateY(185px);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes ntcSheetSlideUpOut {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(120px);
+  }
+}
+
+.ntc-sheet.nudge-guard {
+  animation: ntcNudgeGuard 0.24s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+@keyframes ntcNudgeGuard {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.012); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ntc-sheet-modal-enter-active,
+  .ntc-sheet-modal-leave-active,
+  .ntc-sheet-modal-enter-active .ntc-sheet,
+  .ntc-sheet-modal-leave-active .ntc-sheet {
+    animation-duration: 0.01ms !important;
+  }
+  .ntc-sheet.nudge-guard {
+    animation: none;
+  }
+}

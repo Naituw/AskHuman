@@ -144,6 +144,8 @@ describe("Agents Console session location", () => {
     await w.get('[data-testid="new-task-button"]').trigger("click");
     await vi.dynamicImportSettled();
     await flushPromises();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
+    await flushPromises();
     await w.get("#nt-input").setValue("Keep this draft");
     return w;
   }
@@ -284,26 +286,29 @@ describe("Agents Console session location", () => {
     expect(rowTitles()).toEqual(["Alpha early", "Alpha late", "Zeta one", "Beta idle"]);
   });
 
-  it("opens ProjectPalette on neutral agents-goto newTask without auto-selecting, preserves draft, and returns on Esc", async () => {
+  it("opens ProjectPalette inside the full-window Sheet on neutral agents-goto newTask without a blurred composer behind, preserves draft, and returns on Esc", async () => {
     const w = await open();
     mocks.emitTauri("agents-goto", { newTask: true });
     await vi.dynamicImportSettled();
     await flushPromises();
+    expect(w.find('[data-testid="nt-sheet"]').exists()).toBe(true);
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
-    expect(w.get('[data-testid="nt-project-name"]').text()).toBe("No project selected");
+    // Step 1 renders directly in the Sheet without a blurred empty composer underneath.
+    expect(w.find("#nt-input").exists()).toBe(false);
+    // Live Agent detail remains mounted behind the full-window Sheet scrim.
+    expect(w.get(".ws-head-title").text()).toBe("Local work");
 
-    // Initial neutral palette hides the outer topbar X so only the palette's Cancel button is shown.
-    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(false);
-    expect(w.find('[data-testid="nt-palette-cancel"]').exists()).toBe(true);
-    await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+    // Unified Sheet header exposes a single close button (no duplicate Cancel button inside Step 1).
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
+    expect(w.find('[data-testid="nt-palette-cancel"]').exists()).toBe(false);
+    await w.get('[data-testid="new-task-close"]').trigger("click");
     await flushPromises();
-    expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+    expect(w.find('[data-testid="nt-sheet"]').exists()).toBe(false);
     expect(w.get(".ws-head-title").text()).toBe("Local work");
 
     // Re-open neutrally, pick a project, type a draft, then fire another neutral newTask goto: draft stays intact!
     mocks.emitTauri("agents-goto", { newTask: true });
     await flushPromises();
-    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(false);
     await w.get('[data-project-path="/work/app"]').trigger("click");
     await flushPromises();
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
@@ -328,10 +333,10 @@ describe("Agents Console session location", () => {
     await flushPromises();
     expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("My unsent task");
 
-    // Opening Change project and cancelling preserves both project and draft.
+    // Opening Change project (Step 1) and pressing Esc returns to Step 2 preserving project and draft.
     await w.get('[data-testid="nt-change-project"]').trigger("click");
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
-    await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await flushPromises();
     expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
     expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/work/app");

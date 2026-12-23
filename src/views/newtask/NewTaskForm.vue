@@ -61,6 +61,10 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import ProjectPalette from "./ProjectPalette.vue";
 import SkillPickerPopover from "./SkillPickerPopover.vue";
+import TaskLaunchProgress, {
+  type LaunchProgressOutcome,
+  type LaunchProgressStep,
+} from "./TaskLaunchProgress.vue";
 import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
 import {
   draftOf,
@@ -97,12 +101,30 @@ const props = defineProps<{
   requireProjectPick?: boolean;
   /** Pending todo counts per local project path, shown as badges in ProjectPalette. */
   todoCounts?: Readonly<Record<string, number>>;
+  /** Render inside the centered full-window Sheet (unified sheet header, flat embedded picker, zero dimmed backdrop). */
+  sheetMode?: boolean;
+  /** Host console watches `agents-updated` / `consoleState` and supplies `launchMatchedKey` for Step 3 progress. */
+  trackSessionMatch?: boolean;
+  /** Selection key reported by AgentsView once the newly launched session appears. */
+  launchMatchedKey?: string | null;
 }>();
 
 const emit = defineEmits<{
   launched: [targetHost?: string, agentKey?: string | null, launchOpId?: string | null, projectPath?: string];
+  launchStart: [preserveBaseline?: boolean];
+  launchTracking: [
+    info: {
+      hostId: string;
+      projectPath: string;
+      agentKind: AgentKind;
+      agentKey: string | null;
+      opId: string | null;
+      sinceSecs: number;
+    },
+  ];
   targetMeta: [meta: { label: string; path: string }];
   initialPaletteChange: [active: boolean];
+  draftGuardChange: [guarded: boolean];
   cancel: [];
 }>();
 
@@ -152,9 +174,29 @@ let v7Off: (() => void) | null = null;
 interface TaskWaiter {
   wireGen: number;
   isCurrent: () => boolean;
+  onStage?: (body: Record<string, unknown>) => void;
+  waitForSessionMatch?: boolean;
+  extendTimeout?: (ms: number) => void;
+  cancel: () => void;
   settle: (res: { ok: boolean; body?: Record<string, unknown>; error?: string }) => void;
 }
 const taskWaiters = new Map<string, TaskWaiter>();
+let activeCreateWaiterOpId: string | null = null;
+
+function cancelAllTaskWaiters(): void {
+  for (const waiter of [...taskWaiters.values()]) {
+    waiter.cancel();
+  }
+  taskWaiters.clear();
+  activeCreateWaiterOpId = null;
+}
+
+function cancelTaskWaiter(opId: string | null): void {
+  if (!opId) return;
+  const waiter = taskWaiters.get(opId);
+  if (waiter) waiter.cancel();
+  if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
+}
 /** Coalesces concurrent remote `options` requests per host so rapid Mac tab toggles cannot race waiters. */
 const inflightRemoteOptions = new Map<string, Promise<RemoteTaskOptions>>();
 let pendingComposerFocus = false;
@@ -170,22 +212,58 @@ function sendRemoteTaskOpForHost(
   operation: Record<string, unknown>,
   isCurrent: () => boolean,
   timeoutMs = 20_000,
+  options?: {
+    onStage?: (body: Record<string, unknown>) => void;
+    waitForSessionMatch?: boolean;
+    onOpId?: (opId: string) => void;
+  },
 ): Promise<Record<string, unknown>> {
   if (!v7Client || host === "local") {
     return Promise.reject(new Error("Remote host connection unavailable"));
   }
   const opId = crypto.randomUUID();
+  options?.onOpId?.(opId);
   const wireGen = ++rpcWireGeneration;
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
+    let settled = false;
+    let timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
       taskWaiters.delete(opId);
+      if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
       reject(new RemoteOutcomeUnknown("Remote task request timed out"));
     }, timeoutMs);
+    const extendTimeout = (nextMs: number) => {
+      if (settled) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        taskWaiters.delete(opId);
+        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
+        reject(new RemoteOutcomeUnknown("Remote task request timed out"));
+      }, nextMs);
+    };
+    const cancel = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      taskWaiters.delete(opId);
+      if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
+      resolve({ stage: "cancelled" });
+    };
     taskWaiters.set(opId, {
       wireGen,
       isCurrent,
+      onStage: options?.onStage,
+      waitForSessionMatch: options?.waitForSessionMatch,
+      extendTimeout,
+      cancel,
       settle: (res) => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(timer);
+        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
         if (res.ok && res.body) resolve(res.body);
         else if (res.error === "timeout") reject(new RemoteOutcomeUnknown(res.error));
         else reject(new Error(res.error || "Remote task operation failed"));
@@ -194,8 +272,11 @@ function sendRemoteTaskOpForHost(
     v7Client!
       .send({ op: "targetTask", targetHost: host, opId, generation: wireGen, operation })
       .catch((err) => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(timer);
         taskWaiters.delete(opId);
+        if (activeCreateWaiterOpId === opId) activeCreateWaiterOpId = null;
         reject(err);
       });
   });
@@ -205,8 +286,19 @@ function sendRemoteTaskOp(
   operation: Record<string, unknown>,
   gen: number,
   timeoutMs = 20_000,
+  options?: {
+    onStage?: (body: Record<string, unknown>) => void;
+    waitForSessionMatch?: boolean;
+    onOpId?: (opId: string) => void;
+  },
 ): Promise<Record<string, unknown>> {
-  return sendRemoteTaskOpForHost(targetHost.value, operation, () => gen === hostGeneration, timeoutMs);
+  return sendRemoteTaskOpForHost(
+    targetHost.value,
+    operation,
+    () => gen === hostGeneration,
+    timeoutMs,
+    options,
+  );
 }
 
 type RemoteOptionsRequest = { forceReload?: boolean; agentKind?: AgentKind };
@@ -386,6 +478,7 @@ function openPalette(): void {
   if (!canChangeProject.value || launching.value) return;
   openMenu.value = null;
   dismissSkillPicker();
+  stepDir.value = "back";
   paletteBrowseGen += 1;
   paletteBrowseHost.value = targetHost.value;
   paletteBrowseProjects.value = [];
@@ -510,6 +603,7 @@ function onPaletteSelectProject(projectPath: string): void {
   const nextHost = paletteBrowseHost.value;
   const cachedRemoteOpts =
     paletteBrowseOptions.value?.hostId === nextHost ? paletteBrowseOptions.value.options : null;
+  stepDir.value = "fwd";
   paletteBrowseGen += 1;
   paletteOpen.value = false;
   paletteIsInitialNeutral.value = false;
@@ -551,6 +645,7 @@ function onPaletteCancel(): void {
     emit("cancel");
     return;
   }
+  stepDir.value = "fwd";
   focusComposerWhenReady();
 }
 
@@ -1008,6 +1103,7 @@ function resetTarget(clearSelectedProject = false): void {
   dismissSkillPicker();
   operationId.value = crypto.randomUUID();
   unansweredCreate = null;
+  unansweredCreateSinceSecs = null;
 }
 
 function commitTargetHostSwitch(
@@ -1310,6 +1406,12 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     const trigger =
       closing === "model" ? modelPillBtn.value : closing === "perm" ? permPillBtn.value : markPillBtn.value;
     void nextTick(() => trigger?.focus({ preventScroll: true }));
+    return;
+  }
+  if (props.sheetMode && sheetStep.value !== "pick" && !browseSkills.value && !slashQuery.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("cancel");
   }
 }
 
@@ -1501,6 +1603,184 @@ const canLaunch = computed(() => {
   );
 });
 
+// ===== Sheet step & multi-stage launch progress =====
+interface LaunchProgressModel {
+  agentKind: AgentKind;
+  agentLabel: string;
+  projectName: string;
+  hostLabel: string;
+  modelSummary: string;
+  prompt: string;
+  steps: LaunchProgressStep[];
+  outcome: LaunchProgressOutcome;
+  errorMessage: string;
+  canRetry: boolean;
+  canEdit: boolean;
+  handoff: {
+    hostId: string;
+    agentKey: string | null;
+    opId: string | null;
+    projectPath: string;
+  };
+}
+
+const LAUNCH_HANDOFF_BEAT_MS = 500;
+const LOCAL_MATCH_TIMEOUT_MS = 60_000;
+
+const stepDir = ref<"fwd" | "back" | "">("");
+const progressState = ref<LaunchProgressModel | null>(null);
+const sheetStep = computed<"pick" | "compose" | "progress">(() =>
+  progressState.value ? "progress" : paletteOpen.value ? "pick" : "compose",
+);
+
+const hasUnsavedDraft = computed(() =>
+  Boolean(inputText.value.trim() || selectedTodo.value || selectedSkills.value.length || activeMark.value),
+);
+const draftGuarded = computed(
+  () =>
+    (sheetStep.value === "compose" && hasUnsavedDraft.value) ||
+    (sheetStep.value === "progress" &&
+      (progressState.value?.outcome === "err" || progressState.value?.outcome === "unknown") &&
+      hasUnsavedDraft.value),
+);
+watch(draftGuarded, (guarded) => emit("draftGuardChange", guarded), { immediate: true });
+
+let launchAttemptGen = 0;
+let stepStartedAtMs = 0;
+let handoffTimer: number | null = null;
+let localUnmatchedTimer: number | null = null;
+
+function clearProgressTimers(): void {
+  if (handoffTimer !== null) {
+    window.clearTimeout(handoffTimer);
+    handoffTimer = null;
+  }
+  if (localUnmatchedTimer !== null) {
+    window.clearTimeout(localUnmatchedTimer);
+    localUnmatchedTimer = null;
+  }
+}
+
+function formatElapsed(ms: number): string {
+  const secs = Math.max(0.1, ms / 1000);
+  return `${secs.toFixed(1)}s`;
+}
+
+function resolveLaunchRouteTitle(kind: AgentKind, launchTarget?: string | null): string {
+  if (launchTarget === "terminal") return t("newTask.progress.routeTerminal");
+  if (launchTarget === "desktop") {
+    if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
+    if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
+    if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
+    if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
+  }
+  if (!isRemoteHost.value) {
+    if (desktopRoute.value) {
+      if (kind === "codex") return t("newTask.progress.routeCodexDesktop");
+      if (kind === "cursor") return t("newTask.progress.routeCursorAgents");
+      if (kind === "antigravity") return t("newTask.progress.routeAntigravityApp");
+      if (kind === "dsh") return t("newTask.progress.routeConnectedHarness");
+    }
+    return t("newTask.progress.routeTerminal");
+  }
+  return t("newTask.progress.routeGeneric");
+}
+
+function markStepDone(stepId: string, recordElapsed = true): void {
+  const model = progressState.value;
+  if (!model) return;
+  const step = model.steps.find((item) => item.id === stepId);
+  if (!step || step.state === "done") return;
+  step.state = "done";
+  if (recordElapsed) {
+    step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
+  }
+  stepStartedAtMs = Date.now();
+}
+
+function setStepRunning(stepId: string, label?: string): void {
+  const model = progressState.value;
+  if (!model) return;
+  const step = model.steps.find((item) => item.id === stepId);
+  if (!step) return;
+  if (label) step.label = label;
+  if (step.state !== "done" && step.state !== "failed") {
+    if (step.state !== "running") stepStartedAtMs = Date.now();
+    step.state = "running";
+  }
+}
+
+function failActiveProgressStep(
+  message: string,
+  canRetry = true,
+  canEdit = true,
+  outcome: "err" | "unknown" = "err",
+): void {
+  const model = progressState.value;
+  if (!model) return;
+  const runningStep =
+    model.steps.find((item) => item.state === "running") ??
+    model.steps.find((item) => item.state === "waiting") ??
+    model.steps[model.steps.length - 1];
+  if (runningStep) runningStep.state = "failed";
+  model.outcome = outcome;
+  model.errorMessage = message;
+  model.canRetry = canRetry;
+  model.canEdit = canEdit;
+}
+
+function completeProgressAndHandoff(
+  gen: number,
+  override?: Partial<LaunchProgressModel["handoff"]>,
+): void {
+  if (disposed || gen !== launchAttemptGen) return;
+  const model = progressState.value;
+  if (!model || model.outcome !== "running") return;
+  clearProgressTimers();
+  for (const step of model.steps) {
+    if (step.state !== "done") {
+      step.state = "done";
+      step.elapsedText = formatElapsed(Date.now() - stepStartedAtMs);
+    }
+  }
+  if (override?.agentKey !== undefined) model.handoff.agentKey = override.agentKey;
+  if (override?.opId !== undefined) model.handoff.opId = override.opId;
+  model.outcome = "ok";
+  const payload = { ...model.handoff };
+  handoffTimer = window.setTimeout(() => {
+    handoffTimer = null;
+    if (disposed || gen !== launchAttemptGen) return;
+    emit("launched", payload.hostId, payload.agentKey, payload.opId, payload.projectPath);
+  }, LAUNCH_HANDOFF_BEAT_MS);
+}
+
+watch(
+  () => props.launchMatchedKey,
+  (matchedKey) => {
+    if (!matchedKey || !progressState.value || progressState.value.outcome !== "running") return;
+    const waitStep = progressState.value.steps.find((item) => item.id === "wait");
+    if (waitStep && waitStep.state === "running") {
+      // Cancel only the active create waiter cleanly so its 65s timer is cleared without touching unrelated RPCs.
+      cancelTaskWaiter(activeCreateWaiterOpId);
+      completeProgressAndHandoff(launchAttemptGen);
+    }
+  },
+);
+
+function backToEditFromProgress(): void {
+  clearProgressTimers();
+  launchAttemptGen += 1;
+  stepDir.value = "back";
+  progressState.value = null;
+  focusComposerWhenReady();
+}
+
+function retryFromProgress(): void {
+  clearProgressTimers();
+  progressState.value = null;
+  void launch();
+}
+
 // ===== Launch =====
 const launching = ref(false);
 const launchError = ref("");
@@ -1515,6 +1795,8 @@ const launchUnknown = ref(false);
  * asking for something else is another task and takes a new id.
  */
 let unansweredCreate: string | null = null;
+/** Preserves the original submission timestamp across idempotent retries of an unanswered remote create. */
+let unansweredCreateSinceSecs: number | null = null;
 
 async function launch(): Promise<void> {
   if (!canLaunch.value || !selectedKind.value || !effectivePermission.value) {
@@ -1524,24 +1806,94 @@ async function launch(): Promise<void> {
   if (markAllowed.value && activeMark.value && !markDraft.value.colorTouched && !frozenAutoMarkColor.value) {
     frozenAutoMarkColor.value = effectiveMarkDraft.value.color;
   }
+  const kind = selectedKind.value;
+  const permission = effectivePermission.value;
+  const launchedHost = targetHost.value;
+  const launchedProject = selectedProjectEntry.value?.displayPath || selectedProject.value;
+  const useProgressView = Boolean(props.sheetMode && props.trackSessionMatch);
+  if (useProgressView) dismissSkillPicker();
+  const attemptGen = ++launchAttemptGen;
+  clearProgressTimers();
+  if (!isRemoteHost.value) {
+    emit("launchStart", false);
+  }
+
   launching.value = true;
   launchError.value = "";
   launchUnknown.value = false;
+
+  if (useProgressView) {
+    const agentLabel =
+      launchableReadiness.value?.find((item) => item.kind === kind)?.label ?? kind;
+    const summaryPrompt =
+      selectedTodo.value?.text || inputText.value.trim() || selectedSkills.value.map((s) => `/${s}`).join(" ");
+    stepStartedAtMs = Date.now();
+    stepDir.value = "fwd";
+    progressState.value = {
+      agentKind: kind,
+      agentLabel,
+      projectName: displayProjectLabel.value,
+      hostLabel: currentHostLabel.value,
+      modelSummary: offersModels.value ? modelPillSummary.value : "",
+      prompt: summaryPrompt,
+      steps: isRemoteHost.value
+        ? [
+            {
+              id: "send",
+              label: t("newTask.progress.sendingTo", { mac: currentHostLabel.value }),
+              state: "running",
+            },
+            {
+              id: "create",
+              label: resolveLaunchRouteTitle(kind, null),
+              state: "waiting",
+            },
+            {
+              id: "wait",
+              label: t("newTask.progress.waitingSession"),
+              state: "waiting",
+            },
+          ]
+        : [
+            {
+              id: "create",
+              label: resolveLaunchRouteTitle(kind, null),
+              state: "running",
+            },
+            {
+              id: "wait",
+              label: t("newTask.progress.waitingSession"),
+              state: "waiting",
+            },
+          ],
+      outcome: "running",
+      errorMessage: "",
+      canRetry: true,
+      canEdit: true,
+      handoff: {
+        hostId: launchedHost,
+        agentKey: null,
+        opId: null,
+        projectPath: launchedProject,
+      },
+    };
+  }
+
   let launchedAgentKey: string | null = null;
   let launchedOpId: string | null = null;
-  const launchedHost = targetHost.value;
-  const launchedProject = selectedProjectEntry.value?.displayPath || selectedProject.value;
+  let remoteAlreadyLaunched = false;
+
   try {
     if (isRemoteHost.value) {
       rememberChoices();
-      rememberPermission(selectedKind.value, permissionChoice.value);
-      try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* optional */ }
+      rememberPermission(kind, permissionChoice.value);
+      try { localStorage.setItem(lastAgentStorageKey(), kind); } catch { /* optional */ }
       const gen = hostGeneration;
       const remoteMark = markAllowed.value ? markOfDraft(effectiveMarkDraft.value) : null;
       const created = {
         workspaceId: selectedProject.value,
-        agentKind: selectedKind.value,
-        permission: effectivePermission.value === "yolo" ? "yolo" : "default",
+        agentKind: kind,
+        permission: permission === "yolo" ? "yolo" : "default",
         ...(selectedTodo.value ? { todoId: selectedTodo.value.id } : {}),
         text: selectedTodo.value ? inputText.value.trim() : finalTask.value,
         ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
@@ -1552,42 +1904,127 @@ async function launch(): Promise<void> {
         ...(remoteMark ? { mark: remoteMark } : {}),
       };
       const asked = JSON.stringify(created);
-      if (unansweredCreate !== null && unansweredCreate !== asked) operationId.value = crypto.randomUUID();
+      const retryingSameCreate = unansweredCreate !== null && unansweredCreate === asked;
+      if (unansweredCreate !== null && !retryingSameCreate) {
+        operationId.value = crypto.randomUUID();
+        unansweredCreateSinceSecs = null;
+      }
+      emit("launchStart", retryingSameCreate);
       unansweredCreate = asked;
+      if (unansweredCreateSinceSecs === null) {
+        unansweredCreateSinceSecs = Math.floor(Date.now() / 1000);
+      }
       const submittedOpId = operationId.value;
+      const launchSinceSecs = unansweredCreateSinceSecs;
+      if (progressState.value) progressState.value.handoff.opId = submittedOpId;
+
       const status = (await sendRemoteTaskOp(
         { kind: "create", body: { clientMsgId: submittedOpId, ...created } },
         gen,
-        30_000,
+        20_000,
+        {
+          waitForSessionMatch: useProgressView,
+          onOpId: (opId) => {
+            activeCreateWaiterOpId = opId;
+          },
+          onStage: useProgressView
+            ? (raw) => {
+                if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
+                const s = raw as unknown as RemoteTaskStatus;
+                const routeLabel = s.launchTarget
+                  ? resolveLaunchRouteTitle(kind, s.launchTarget)
+                  : undefined;
+                if (s.stage === "accepted") {
+                  markStepDone("send");
+                  setStepRunning("create", routeLabel);
+                } else if (s.stage === "launching") {
+                  markStepDone("send");
+                  setStepRunning("create", routeLabel);
+                } else if (s.stage === "launched") {
+                  markStepDone("send", false);
+                  if (routeLabel) {
+                    const createStep = progressState.value.steps.find((item) => item.id === "create");
+                    if (createStep) createStep.label = routeLabel;
+                  }
+                  markStepDone("create");
+                  setStepRunning("wait");
+                  if (!remoteAlreadyLaunched) {
+                    remoteAlreadyLaunched = true;
+                    unansweredCreate = null;
+                    unansweredCreateSinceSecs = null;
+                    operationId.value = crypto.randomUUID();
+                    resetTaskChoices();
+                    resetMark();
+                    emit("launchTracking", {
+                      hostId: launchedHost,
+                      projectPath: launchedProject,
+                      agentKind: kind,
+                      agentKey: s.agentKey ?? null,
+                      opId: submittedOpId,
+                      sinceSecs: launchSinceSecs,
+                    });
+                  }
+                }
+              }
+            : undefined,
+        },
       )) as unknown as RemoteTaskStatus;
+      if (status.stage === "cancelled") {
+        return;
+      }
       unansweredCreate = null;
+      unansweredCreateSinceSecs = null;
       if (status.stage === "failed") {
         operationId.value = crypto.randomUUID();
         throw new Error(status.reason || status.stage);
       }
+      if (useProgressView && status.stage === "unmatched") {
+        if (attemptGen === launchAttemptGen && progressState.value) {
+          markStepDone("send", false);
+          markStepDone("create", false);
+          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
+          if (waitStep) waitStep.state = "failed";
+          progressState.value.outcome = "unmatched";
+          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+        }
+        return;
+      }
       launchedAgentKey = status.agentKey ?? null;
       launchedOpId = submittedOpId;
-      operationId.value = crypto.randomUUID();
-      resetTaskChoices();
-      resetMark();
+      if (!remoteAlreadyLaunched) {
+        operationId.value = crypto.randomUUID();
+        resetTaskChoices();
+        resetMark();
+      }
+      if (useProgressView) {
+        markStepDone("send", false);
+        markStepDone("create", false);
+        completeProgressAndHandoff(attemptGen, {
+          agentKey: launchedAgentKey,
+          opId: launchedOpId,
+        });
+        return;
+      }
     } else {
       rememberChoices();
-      rememberPermission(selectedKind.value, permissionChoice.value);
-      try { localStorage.setItem(lastAgentStorageKey(), selectedKind.value); } catch { /* Preferences are optional. */ }
+      rememberPermission(kind, permissionChoice.value);
+      try { localStorage.setItem(lastAgentStorageKey(), kind); } catch { /* Preferences are optional. */ }
       const pending = readPendingCreate();
       if (pending) {
         operationId.value = pending.id ?? crypto.randomUUID();
         localStorage.setItem(pending.storageKey, JSON.stringify({ key: pending.key, id: operationId.value }));
         pendingVersion.value++;
       }
+      const submittedOpId = operationId.value;
+      const launchSinceSecs = Math.floor(Date.now() / 1000);
       // Only snapshot launches need attachment delivery and consume the source todo.
       const snapshot = linkTodo.value ? null : selectedTodo.value;
       const mark = markAllowed.value ? markOfDraft(effectiveMarkDraft.value) : null;
       await newTaskLaunch({
-        operationId: operationId.value,
+        operationId: submittedOpId,
         workspace: selectedProject.value,
-        kind: selectedKind.value,
-        permission: effectivePermission.value,
+        kind,
+        permission,
         task: finalTask.value,
         ...(selectedSkills.value.length ? { skills: selectedSkills.value } : {}),
         todoProject: snapshot?.project ?? null,
@@ -1611,15 +2048,67 @@ async function launch(): Promise<void> {
       operationId.value = crypto.randomUUID();
       resetTaskChoices();
       resetMark();
+
+      if (useProgressView) {
+        if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
+        markStepDone("create");
+        setStepRunning("wait");
+        progressState.value.handoff.opId = submittedOpId;
+        emit("launchTracking", {
+          hostId: "local",
+          projectPath: launchedProject,
+          agentKind: kind,
+          agentKey: null,
+          opId: submittedOpId,
+          sinceSecs: launchSinceSecs,
+        });
+        if (props.launchMatchedKey) {
+          completeProgressAndHandoff(attemptGen);
+          return;
+        }
+        localUnmatchedTimer = window.setTimeout(() => {
+          localUnmatchedTimer = null;
+          if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
+          if (progressState.value.outcome !== "running") return;
+          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
+          if (waitStep) waitStep.state = "failed";
+          progressState.value.outcome = "unmatched";
+          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+        }, LOCAL_MATCH_TIMEOUT_MS);
+        return;
+      }
     }
   } catch (err) {
     if (err instanceof RemoteOutcomeUnknown) {
+      if (useProgressView && remoteAlreadyLaunched && attemptGen === launchAttemptGen && progressState.value) {
+        // The remote Mac already confirmed `launched`; timing out on `watching` means the session has not reported in.
+        const waitStep = progressState.value.steps.find((item) => item.id === "wait");
+        if (waitStep) waitStep.state = "failed";
+        progressState.value.outcome = "unmatched";
+        progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+        return;
+      }
       launchUnknown.value = true;
+      if (useProgressView && attemptGen === launchAttemptGen) {
+        failActiveProgressStep(
+          t("newTask.progress.remoteConnectionLost", { mac: currentHostLabel.value }),
+          !remoteAlreadyLaunched,
+          !remoteAlreadyLaunched,
+          "unknown",
+        );
+      }
       return;
     }
     const reason = String(err).replace(/^Error: /, "");
     const key = `newTask.optionErrors.${reason}`;
-    launchError.value = t("newTask.launchFailed", { e: te(key) ? t(key) : String(err) });
+    const cleanDetail = te(key) ? t(key) : reason;
+    launchError.value = t("newTask.launchFailed", { e: cleanDetail });
+    if (useProgressView && attemptGen === launchAttemptGen) {
+      // `workspaceExpired` triggers an in-place catalog refresh that may change the selected Agent or permission;
+      // require returning to Step 2 so the user sees the refreshed state before submitting again.
+      const allowDirectRetry = !(isRemoteHost.value && reason === "workspaceExpired");
+      failActiveProgressStep(cleanDetail, allowDirectRetry, true);
+    }
     if (isRemoteHost.value && reason === "workspaceExpired") {
       // Gateway workspace IDs expire after 30m: refresh the remote catalog in place while preserving the draft.
       void refreshRemoteCatalogPreservingDraft();
@@ -1667,6 +2156,10 @@ async function applyPreselect(
       applyProjects(projects.value);
     }
   }
+  clearProgressTimers();
+  launchAttemptGen += 1;
+  progressState.value = null;
+  stepDir.value = "";
   selectManual();
   todoToPreselect = todoId;
   projectKey.value = "";
@@ -1715,10 +2208,19 @@ async function connectV7(): Promise<void> {
       } else if (ev.event === "targetTaskResult") {
         const waiter = taskWaiters.get(ev.opId);
         if (!waiter || ev.generation !== waiter.wireGen || !waiter.isCurrent()) return;
-        // Wait for terminal task.status stage (or brief match window after launched without agentKey).
         const stage = typeof ev.body.stage === "string" ? ev.body.stage : null;
-        if (stage === "accepted" || stage === "launching") return;
+        if (stage && waiter.onStage) {
+          waiter.onStage(ev.body);
+        }
+        if (stage === "accepted" || stage === "launching") {
+          waiter.extendTimeout?.(45_000);
+          return;
+        }
         if (stage === "launched" && !ev.body.agentKey) {
+          if (waiter.waitForSessionMatch) {
+            waiter.extendTimeout?.(65_000);
+            return;
+          }
           // Launched on Origin; wait briefly for matching watching/unmatched event carrying agentKey.
           window.setTimeout(() => {
             const still = taskWaiters.get(ev.opId);
@@ -1773,6 +2275,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  clearProgressTimers();
+  cancelAllTaskWaiters();
+  launchAttemptGen += 1;
   hostGeneration++;
   paletteBrowseGen++;
   preselectionGeneration++;
@@ -1787,18 +2292,109 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="nt-form ntc-root">
+  <div class="nt-form ntc-root" :class="{ 'ntc-root--sheet': sheetMode }">
+    <!-- Unified Sheet Header (zero explanatory copy or redundant step pills) -->
+    <header v-if="sheetMode" class="ntc-sheet-head">
+      <div class="ntc-sheet-head-left">
+        <button
+          v-if="sheetStep === 'compose' && canChangeProject"
+          type="button"
+          class="ntc-sheet-back"
+          data-testid="nt-change-project"
+          :disabled="launching"
+          @click="openPalette"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+          <span>{{ t("newTask.chooseProject") }}</span>
+        </button>
+        <span v-else class="ntc-sheet-title" data-testid="nt-sheet-title">
+          {{
+            sheetStep === "pick"
+              ? t("newTask.chooseProject")
+              : sheetStep === "progress"
+                ? t("newTask.progress.title")
+                : t("newTask.sheetTitle")
+          }}
+        </span>
+      </div>
+      <button
+        type="button"
+        class="ws-icon-btn ntc-sheet-close"
+        :title="t('agents.confirmCancel')"
+        :aria-label="t('agents.confirmCancel')"
+        data-testid="new-task-close"
+        @click="emit('cancel')"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+      </button>
+    </header>
+
+    <!-- Step 3: Real Multi-Stage Launch Progress -->
+    <div
+      v-if="sheetStep === 'progress' && progressState"
+      key="progress"
+      class="ntc-step-body"
+      :class="stepDir ? `ntc-step-${stepDir}` : ''"
+    >
+      <TaskLaunchProgress
+        :agent-kind="progressState.agentKind"
+        :agent-label="progressState.agentLabel"
+        :project-name="progressState.projectName"
+        :host-label="progressState.hostLabel"
+        :model-summary="progressState.modelSummary"
+        :prompt="progressState.prompt"
+        :steps="progressState.steps"
+        :outcome="progressState.outcome"
+        :error-message="progressState.errorMessage"
+        :can-retry="progressState.canRetry"
+        :can-edit="progressState.canEdit"
+        @retry="retryFromProgress"
+        @edit="backToEditFromProgress"
+      />
+    </div>
+
+    <!-- Step 1 (Sheet Mode): Embedded Project Picker directly inside Sheet, zero dimmed composer behind -->
+    <div
+      v-else-if="sheetMode && sheetStep === 'pick'"
+      key="pick"
+      class="ntc-step-body"
+      :class="stepDir ? `ntc-step-${stepDir}` : ''"
+    >
+      <ProjectPalette
+        :open="true"
+        :embedded="true"
+        :hosts="paletteHosts"
+        :browse-host="paletteBrowseHost"
+        :selected-host="targetHost"
+        :selected-project="selectedProject"
+        :projects="paletteDisplayedProjects"
+        :todo-counts="todoCounts"
+        :pinning-paths="pinningPaths"
+        :loading="paletteLoading"
+        :error="paletteError"
+        :offline-host-name="paletteOfflineHostName"
+        @select-host="onPaletteSelectHost"
+        @select-project="onPaletteSelectProject"
+        @toggle-pin="onPaletteTogglePin"
+        @cancel="onPaletteCancel"
+      />
+    </div>
+
     <!-- Cold-start loading state when not floating the project palette -->
-    <div v-if="!paletteOpen && (!loaded || localProjectsLoading)" class="nt-empty">
+    <div v-else-if="!paletteOpen && (!loaded || localProjectsLoading)" class="nt-empty">
       <span class="nt-spinner" />
     </div>
 
-    <!-- Base Compose Layer (always rendered underneath the floating ProjectPalette) -->
+    <!-- Step 2: Compose Layer -->
     <div
       v-else
+      key="compose"
       class="ntc-compose-layer"
-      :class="{ dimmed: paletteOpen }"
-      :inert="paletteOpen"
+      :class="[
+        { dimmed: !sheetMode && paletteOpen },
+        sheetMode && stepDir ? `ntc-step-${stepDir}` : '',
+      ]"
+      :inert="!sheetMode && paletteOpen"
     >
       <div class="ntc-stage">
         <div
@@ -1808,7 +2404,7 @@ onBeforeUnmount(() => {
         >
           <p class="nt-error" role="alert">{{ remoteOptionsError }}</p>
           <button
-            v-if="availableHosts.length > 1 && !locked"
+            v-if="availableHosts.length > 1 && !locked && !sheetMode"
             type="button"
             class="ntc-target-change"
             data-testid="nt-change-project"
@@ -1824,7 +2420,7 @@ onBeforeUnmount(() => {
           <p class="nt-empty-title">{{ t("newTask.noProjects") }}</p>
           <p class="nt-empty-hint">{{ t("newTask.noProjectsHint") }}</p>
           <button
-            v-if="availableHosts.length > 1"
+            v-if="availableHosts.length > 1 && !sheetMode"
             type="button"
             class="ntc-target-change"
             data-testid="nt-change-project"
@@ -1874,7 +2470,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <button
-                v-if="canChangeProject"
+                v-if="canChangeProject && !sheetMode"
                 type="button"
                 class="ntc-target-change"
                 data-testid="nt-change-project"
@@ -2534,8 +3130,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Floating Command-Palette Overlay (Scheme C) -->
+    <!-- Standalone Floating Command-Palette Overlay (non-sheet tests) -->
     <ProjectPalette
+      v-if="!sheetMode"
       :open="paletteOpen"
       :hosts="paletteHosts"
       :browse-host="paletteBrowseHost"

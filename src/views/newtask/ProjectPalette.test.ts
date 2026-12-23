@@ -313,4 +313,25 @@ describe("ProjectPalette", () => {
     const rowNameRule = css.match(/\.ntc-proj-row-name\s*\{[^}]*\}/)?.[0] ?? "";
     expect(rowNameRule).toContain("flex: none;");
   });
+
+  it("renders flat without scrim or duplicate header when embedded inside the centered Sheet", async () => {
+    const w = mount(ProjectPalette, {
+      props: {
+        open: true,
+        embedded: true,
+        hosts: makeHosts(),
+        browseHost: "local",
+        selectedHost: "local",
+        selectedProject: "",
+        projects: makeProjects(5),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(w.find(".ntc-palette-scrim").exists()).toBe(false);
+    expect(w.find('[data-testid="nt-palette-cancel"]').exists()).toBe(false);
+    expect(w.find(".ntc-palette-embedded").exists()).toBe(true);
+    await w.get('[data-project-path="/work/proj-1"]').trigger("click");
+    expect(w.emitted("selectProject")).toEqual([["/work/proj-1"]]);
+    w.unmount();
+  });
 });

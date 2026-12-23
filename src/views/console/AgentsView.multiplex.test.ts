@@ -256,13 +256,13 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     const group = w.get(".group");
     expect(group.get(".proj-name").text()).toBe(name);
+    const detailHeader = w.get(".ws-head").element;
     await group.get(".plus-btn").trigger("click");
-    const header = w.get(".ws-head").element;
-    expect(w.get(".ntp-proj").text()).toBe(name);
-    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
     await vi.dynamicImportSettled();
     await flushPromises();
-    expect(w.get(".ws-head").element).toBe(header);
+    // Full-window Sheet keeps the underlying detail header intact while showing the locked target in the Sheet.
+    expect(w.get(".ws-head").element).toBe(detailHeader);
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
     expect(w.get(".nt-locked-project").element.firstChild?.textContent?.trim()).toBe(name);
     expect(w.get(".nt-locked-path").text()).toBe(displayPath);
     await w.get(".nt-agent").trigger("click");
@@ -674,6 +674,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     await w.get('[data-testid="new-task-button"]').trigger("click");
     await vi.dynamicImportSettled();
+    await flushPromises();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
     await flushPromises();
     await w.get("#nt-input").setValue("Keep this draft");
     await w.get('[data-testid="sidebar-toggle"]').trigger("click");

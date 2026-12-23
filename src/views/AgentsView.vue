@@ -3,7 +3,7 @@
 // task, Mac and state filters, sessions by project, the other windows) beside a paper column (the selected session, or the
 // page of a new task). Data: the daemon snapshot subscription (agents-updated) plus the detail frame of the focused session
 // (agent-detail, pushed when its signature changes).
-import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "./console/useWindowListeners";
 import "../styles/workspace-shared.css";
@@ -1188,32 +1188,104 @@ const ntTodo = ref<string | null>(null);
 const ntHost = ref<string>("local");
 /** The page of a new task is for `ntProject` alone (a project's plus); otherwise the project is chosen on it. */
 const ntLocked = ref(false);
-/** Neutral entries open the floating ProjectPalette without silently picking the first workspace. */
+/** Neutral entries open the embedded Step-1 project picker without silently picking the first workspace. */
 const ntRequireProjectPick = ref(false);
-/** True while the initial neutral ProjectPalette is up (its own Cancel button serves as the single exit). */
-const ntInitialPaletteOpen = ref(false);
-/** Overrides the locked header project label & tooltip when a remote locked path falls back to another workspace. */
-const ntHeaderProject = ref<{ label: string; path: string } | null>(null);
+/** True while Step 2 (or Step 3 error) holds an unsaved draft so clicking the backdrop scrim refuses to discard it. */
+const ntScrimGuarded = ref(false);
+/** Triggers the subtle macOS guard nudge when the user clicks the scrim while a draft is guarded. */
+const ntScrimNudge = ref(false);
+let ntScrimNudgeTimer: number | null = null;
+/** Selection key of the session matched by `pendingLaunch` while Step 3 progress is on screen. */
+const ntLaunchMatchedKey = ref<string | null>(null);
+/** Dialog element reference so focus leaves any background composer the moment the Sheet opens. */
+const ntSheetEl = ref<HTMLElement | null>(null);
+/** Sessions already present when launch started, excluded from heuristic fallback matching. */
+let ntLaunchBaselineKeys: Set<string> | null = null;
 /** Bumped on explicit New Task openings so retargeting the same project/todo resets the form cleanly. */
 const ntOpenNonce = ref(0);
-/** Best-effort auto-selection of the launched session by host + (agentKey | cwd + start time). */
-let pendingLaunch: { hostId: string; path: string; agentKey?: string | null; opId?: string | null; sinceSecs: number } | null = null;
+/** Best-effort auto-selection of the launched session by host + (agentKey | kind + cwd + start time). */
+let pendingLaunch: {
+  hostId: string;
+  path: string;
+  agentKind?: AgentKind | null;
+  agentKey?: string | null;
+  opId?: string | null;
+  sinceSecs: number;
+  existingKeys?: ReadonlySet<string>;
+  fromActiveSheet?: boolean;
+} | null = null;
 
-function clearPendingNavigation(): void {
-  pendingLaunch = null;
+watch(paneMode, (mode) => {
+  if (mode !== "newtask") return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && (!ntSheetEl.value || !ntSheetEl.value.contains(active))) {
+    active.blur();
+  }
+  void nextTick(() => {
+    const inside = document.activeElement && ntSheetEl.value?.contains(document.activeElement);
+    if (!inside) ntSheetEl.value?.focus({ preventScroll: true });
+  });
+});
+
+function clearPendingSessionJump(): void {
   pendingSelect = null;
   pendingLocate = false;
 }
 
+function clearPendingNavigation(): void {
+  pendingLaunch = null;
+  ntLaunchBaselineKeys = null;
+  ntLaunchMatchedKey.value = null;
+  clearPendingSessionJump();
+}
+
+function resetNewTaskSheetTransient(): void {
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
+  ntLaunchBaselineKeys = null;
+  ntLaunchMatchedKey.value = null;
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
+  }
+}
+
+function closeNewTaskSheet(): void {
+  paneMode.value = "detail";
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
+  if (pendingLaunch?.fromActiveSheet) {
+    // Keep background auto-selection alive if the user closed Step 3 while waiting for the Agent to appear.
+    pendingLaunch.fromActiveSheet = false;
+    ntLaunchMatchedKey.value = null;
+    trySelectLaunched();
+  }
+}
+
+function onSheetScrimClick(): void {
+  if (ntScrimGuarded.value) {
+    ntScrimNudge.value = false;
+    if (ntScrimNudgeTimer !== null) window.clearTimeout(ntScrimNudgeTimer);
+    window.requestAnimationFrame(() => {
+      ntScrimNudge.value = true;
+      ntScrimNudgeTimer = window.setTimeout(() => {
+        ntScrimNudge.value = false;
+        ntScrimNudgeTimer = null;
+      }, 260);
+    });
+    return;
+  }
+  closeNewTaskSheet();
+}
+
 function onPlus(projectPath: string, hostId?: string): void {
   clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = projectPath;
-  ntHeaderProject.value = null;
   ntTodo.value = null;
   ntHost.value = hostId || "local";
   ntLocked.value = true;
   ntRequireProjectPick.value = false;
-  ntInitialPaletteOpen.value = false;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1221,27 +1293,26 @@ function onPlus(projectPath: string, hostId?: string): void {
 /** The plus of a Mac's head: a new task on that Mac, with the project to be chosen. */
 function onPlusHost(hostId: string): void {
   clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = "";
-  ntHeaderProject.value = null;
   ntTodo.value = null;
   ntHost.value = hostId;
   ntLocked.value = false;
   ntRequireProjectPick.value = true;
-  ntInitialPaletteOpen.value = true;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
 function onNewTask(): void {
-  clearPendingNavigation();
+  clearPendingSessionJump();
   if (paneMode.value === "newtask") return;
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = "";
-  ntHeaderProject.value = null;
   ntTodo.value = null;
   ntHost.value = "local";
   ntLocked.value = false;
   ntRequireProjectPick.value = true;
-  ntInitialPaletteOpen.value = true;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
@@ -1251,35 +1322,64 @@ function openExternalNewTask(
   todo?: string | null,
   targetHost?: string | null,
 ): void {
-  clearPendingNavigation();
   // Preserve exact project path (including any trailing spaces); trim only to reject blank values.
   const cleanProject = project && project.trim() ? project : "";
   const cleanTodo = todo?.trim() || null;
   const cleanHost = targetHost?.trim() || "";
   const hasExplicitTarget = Boolean(cleanProject || cleanTodo);
   if (!hasExplicitTarget) {
-    // Neutral external opens (popup popover / tray) always preserve an in-progress New Task draft.
+    clearPendingSessionJump();
+    // Neutral external opens (popup popover / tray) always preserve an active New Task draft or Step-3 progress.
     if (paneMode.value === "newtask") return;
+    clearPendingNavigation();
+    resetNewTaskSheetTransient();
     ntProject.value = "";
-    ntHeaderProject.value = null;
     ntTodo.value = null;
     ntHost.value = cleanHost || "local";
     ntLocked.value = false;
     ntRequireProjectPick.value = true;
-    ntInitialPaletteOpen.value = true;
     ntOpenNonce.value += 1;
     paneMode.value = "newtask";
     return;
   }
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = cleanProject;
-  ntHeaderProject.value = null;
   ntTodo.value = cleanTodo;
   ntHost.value = cleanHost || "local";
   ntLocked.value = false;
   ntRequireProjectPick.value = false;
-  ntInitialPaletteOpen.value = false;
   ntOpenNonce.value += 1;
   paneMode.value = "newtask";
+}
+
+function onLaunchStart(preserveBaseline = false): void {
+  // Snapshot existing sessions before the launch RPC runs so heuristic matching never picks an older session,
+  // while keeping the original baseline when retrying an unanswered remote create under the same clientMsgId.
+  if (preserveBaseline && ntLaunchBaselineKeys) return;
+  ntLaunchBaselineKeys = new Set(allAgents.value.map((a) => recordSelectionKey(a)));
+}
+
+function onLaunchTracking(info: {
+  hostId: string;
+  projectPath: string;
+  agentKind: AgentKind;
+  agentKey: string | null;
+  opId: string | null;
+  sinceSecs: number;
+}): void {
+  pendingLaunch = {
+    hostId: info.hostId || ntHost.value || "local",
+    path: displayProjectPath(info.projectPath || ntProject.value),
+    agentKind: info.agentKind,
+    agentKey: info.agentKey,
+    opId: info.opId,
+    sinceSecs: info.sinceSecs,
+    existingKeys: ntLaunchBaselineKeys ?? undefined,
+    fromActiveSheet: true,
+  };
+  ntLaunchMatchedKey.value = null;
+  trySelectLaunched();
 }
 
 function onLaunched(
@@ -1288,52 +1388,106 @@ function onLaunched(
   launchOpId?: string | null,
   launchedProject?: string,
 ): void {
-  pendingLaunch = {
-    hostId: targetHost || ntHost.value || "local",
-    path: displayProjectPath(launchedProject || ntProject.value),
-    agentKey: agentKey ?? null,
-    opId: launchOpId ?? null,
-    sinceSecs: Math.floor(Date.now() / 1000),
-  };
+  const hostId = targetHost || ntHost.value || "local";
+  const effectiveAgentKey = agentKey || pendingLaunch?.agentKey || null;
+  const matchedKey = ntLaunchMatchedKey.value;
+  ntLaunchMatchedKey.value = null;
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
   paneMode.value = "detail";
+  // Prefer an authoritative agentKey from remote `watching` over any earlier heuristic match.
+  if (effectiveAgentKey) {
+    const exact = allAgents.value.find(
+      (a) =>
+        (a.hostId ?? "local") === hostId &&
+        (a.agentKey === effectiveAgentKey || `${a.kind}:${a.sessionId}` === effectiveAgentKey),
+    );
+    if (exact) {
+      pendingLaunch = null;
+      ntLaunchBaselineKeys = null;
+      selectSession(recordSelectionKey(exact));
+      return;
+    }
+    pendingLaunch = {
+      hostId,
+      path: displayProjectPath(launchedProject || ntProject.value),
+      agentKind: pendingLaunch?.agentKind ?? null,
+      agentKey: effectiveAgentKey,
+      opId: launchOpId ?? null,
+      sinceSecs: pendingLaunch?.sinceSecs ?? Math.floor(Date.now() / 1000),
+      existingKeys: ntLaunchBaselineKeys ?? undefined,
+      fromActiveSheet: false,
+    };
+    trySelectLaunched();
+    return;
+  }
+  if (matchedKey) {
+    pendingLaunch = null;
+    ntLaunchBaselineKeys = null;
+    selectSession(matchedKey);
+    return;
+  }
+  pendingLaunch = {
+    hostId,
+    path: displayProjectPath(launchedProject || ntProject.value),
+    agentKind: pendingLaunch?.agentKind ?? null,
+    agentKey: null,
+    opId: launchOpId ?? null,
+    sinceSecs: pendingLaunch?.sinceSecs ?? Math.floor(Date.now() / 1000),
+    existingKeys: ntLaunchBaselineKeys ?? undefined,
+    fromActiveSheet: false,
+  };
   trySelectLaunched();
+}
+
+function findLaunchedMatch(p: NonNullable<typeof pendingLaunch>, now: number): AgentRecord | null {
+  if (p.agentKey) {
+    return (
+      allAgents.value.find(
+        (a) =>
+          (a.hostId ?? "local") === p.hostId &&
+          (a.agentKey === p.agentKey || `${a.kind}:${a.sessionId}` === p.agentKey),
+      ) ?? null
+    );
+  }
+  if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
+    return null;
+  }
+  const candidates = allAgents.value.filter((a) => {
+    if ((a.hostId ?? "local") !== p.hostId || a.startedAt < p.sinceSecs - 5 || !a.cwd) return false;
+    if (p.agentKind && a.kind !== p.agentKind) return false;
+    if (p.existingKeys?.has(recordSelectionKey(a))) return false;
+    const cwd = displayProjectPath(a.cwd);
+    // Remote agent summaries expose the Git root as cwd even when launched inside a subdirectory workspace.
+    return isInProject(cwd, p.path) || (p.hostId !== "local" && isInProject(p.path, cwd));
+  });
+  if (candidates.length === 0) return null;
+  candidates.sort((x, y) => y.startedAt - x.startedAt);
+  return candidates[0];
 }
 
 /** Consume pendingLaunch when a matching session appears; never interrupt an active New Task draft. */
 function trySelectLaunched(): void {
   const p = pendingLaunch;
-  if (!p || paneMode.value === "newtask") return;
+  if (!p) return;
   const now = Math.floor(Date.now() / 1000);
   if (now - p.sinceSecs > 180) {
     pendingLaunch = null;
+    ntLaunchMatchedKey.value = null;
     return;
   }
-  if (p.agentKey) {
-    const exact = allAgents.value.find(
-      (a) =>
-        (a.hostId ?? "local") === p.hostId &&
-        (a.agentKey === p.agentKey || `${a.kind}:${a.sessionId}` === p.agentKey),
-    );
-    if (exact) {
-      pendingLaunch = null;
-      selectSession(recordSelectionKey(exact));
+  if (paneMode.value === "newtask") {
+    if (!p.fromActiveSheet || ntLaunchMatchedKey.value) return;
+    const matched = findLaunchedMatch(p, now);
+    if (matched) {
+      ntLaunchMatchedKey.value = recordSelectionKey(matched);
     }
-    // Wait for the exact agentKey rather than selecting an unrelated session in the same project.
     return;
   }
-  if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
-    return;
-  }
-  const candidates = allAgents.value.filter((a) => {
-    if ((a.hostId ?? "local") !== p.hostId || a.startedAt < p.sinceSecs - 5 || !a.cwd) return false;
-    const cwd = displayProjectPath(a.cwd);
-    // Remote agent summaries expose the Git root as cwd even when launched inside a subdirectory workspace.
-    return isInProject(cwd, p.path) || (p.hostId !== "local" && isInProject(p.path, cwd));
-  });
-  if (candidates.length === 0) return;
-  candidates.sort((x, y) => y.startedAt - x.startedAt);
+  const matched = findLaunchedMatch(p, now);
+  if (!matched) return;
   pendingLaunch = null;
-  selectSession(recordSelectionKey(candidates[0]));
+  selectSession(recordSelectionKey(matched));
 }
 
 // ===== 生命周期 =====
@@ -1506,6 +1660,10 @@ async function connectV7(): Promise<void> {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
   }
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
+  }
   const client = await connectDesktopV7().catch(() => null);
   if (unmounted) {
     client?.close();
@@ -1629,6 +1787,10 @@ onBeforeUnmount(() => {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
   }
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
+  }
   v7Off?.();
   v7Client?.close();
   v7Client = null;
@@ -1644,7 +1806,11 @@ onBeforeUnmount(() => {
     :class="{ 'side-hidden': !sidebarOpen, 'side-resizing': sidebarDragging }"
     :style="{ '--ws-side': `${sidebarWidth}px` }"
   >
-    <aside class="ws-sidebar" :aria-hidden="!sidebarOpen ? 'true' : undefined">
+    <aside
+      class="ws-sidebar"
+      :aria-hidden="!sidebarOpen || paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <SidebarHead
         v-model:filter="filter"
         v-model:host-filter="hostFilter"
@@ -1680,7 +1846,7 @@ onBeforeUnmount(() => {
           :groups="groups"
           :locate-request="locateRequest"
           :recent="recent"
-          :selected-id="paneMode === 'newtask' ? null : selectedId"
+          :selected-id="selectedId"
           :new-task-supported="newTaskSupported"
           :todo-counts="todoCounts"
           :now-ms="nowMs"
@@ -1702,6 +1868,8 @@ onBeforeUnmount(() => {
     <div
       v-if="sidebarOpen"
       class="ws-resizer"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
       role="separator"
       aria-orientation="vertical"
       tabindex="0"
@@ -1714,7 +1882,12 @@ onBeforeUnmount(() => {
       @keydown="onSidebarKeydown"
       @dblclick="resetSidebarWidth"
     ></div>
-    <div v-if="!sidebarOpen" class="ws-reveal">
+    <div
+      v-if="!sidebarOpen"
+      class="ws-reveal"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <button
         class="ws-icon-btn"
         type="button"
@@ -1743,7 +1916,11 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <main class="ws-main">
+    <main
+      class="ws-main"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <template v-if="!isLoading && !isEmpty">
         <AwayBanner
           v-if="away.global || awayMacList.length > 0"
@@ -1763,37 +1940,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <template v-if="paneMode === 'newtask'">
-        <header class="ws-head" data-tauri-drag-region="deep">
-          <h1 class="ws-head-title">{{ t("newTask.title") }}</h1>
-          <span v-if="ntLocked" class="ws-head-meta">
-            <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntHeaderProject?.path || ntProject)">{{ ntHeaderProject?.label || basename(ntProject) }}</span>
-            <span v-if="ntHost !== 'local'" class="ws-meta-mac ntp-host">{{ hostById.get(ntHost)?.hostName || ntHost }}</span>
-          </span>
-          <div v-if="!ntInitialPaletteOpen" class="ws-head-actions">
-            <button class="ws-icon-btn" type="button" :title="t('agents.confirmCancel')" :aria-label="t('agents.confirmCancel')" data-testid="new-task-close" @click="paneMode = 'detail'">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-            </button>
-          </div>
-        </header>
-        <NewTaskPane
-          :key="paneAttempt"
-          :open-nonce="ntOpenNonce"
-          :project="ntProject"
-          :todo="ntTodo"
-          :locked="ntLocked"
-          :require-project-pick="ntRequireProjectPick"
-          :host-id="ntHost"
-          :hosts="allHosts"
-          :todo-counts="todoCounts"
-          @launched="onLaunched"
-          @target-meta="(meta) => { ntHeaderProject = meta; }"
-          @initial-palette-change="(active) => { ntInitialPaletteOpen = active; }"
-          @cancel="paneMode = 'detail'"
-        />
-      </template>
-
-      <div v-else-if="isLoading" class="ws-place">
+      <div v-if="isLoading" class="ws-place">
         <span class="ws-spinner" />
         <p>{{ t("agents.loading") }}</p>
       </div>
@@ -2048,6 +2195,46 @@ onBeforeUnmount(() => {
         <p v-else>{{ t("console.selectHint") }}</p>
       </div>
     </main>
+    <Transition name="ntc-sheet-modal" :duration="{ enter: 540, leave: 260 }">
+      <div
+        v-if="paneMode === 'newtask'"
+        class="ntc-sheet-scrim"
+        data-testid="nt-sheet-scrim"
+        @click="onSheetScrimClick"
+      >
+        <div
+          ref="ntSheetEl"
+          class="ntc-sheet"
+          :class="{ 'nudge-guard': ntScrimNudge }"
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          :aria-label="t('newTask.sheetTitle')"
+          data-testid="nt-sheet"
+          @click.stop
+        >
+          <NewTaskPane
+            :key="paneAttempt"
+            :open-nonce="ntOpenNonce"
+            :project="ntProject"
+            :todo="ntTodo"
+            :locked="ntLocked"
+            :require-project-pick="ntRequireProjectPick"
+            :host-id="ntHost"
+            :hosts="allHosts"
+            :todo-counts="todoCounts"
+            :sheet-mode="true"
+            :track-session-match="true"
+            :launch-matched-key="ntLaunchMatchedKey"
+            @launch-start="onLaunchStart"
+            @launch-tracking="onLaunchTracking"
+            @launched="onLaunched"
+            @draft-guard-change="(guarded) => { ntScrimGuarded = guarded; }"
+            @cancel="closeNewTaskSheet"
+          />
+        </div>
+      </div>
+    </Transition>
     <SessionMarkEditor
       v-if="editingMark"
       :key="`${editorAttempt}:${editingMark.agentKind}:${recordSelectionKey(editingMark)}`"
