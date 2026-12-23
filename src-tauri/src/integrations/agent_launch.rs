@@ -1813,16 +1813,32 @@ fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
+    use crate::integrations::rex::RexLaunchFocus;
+    if record.launch_mode == LaunchMode::Test {
+        RexLaunchFocus::ActivateApp
+    } else if record.source.channel == "gui" {
+        RexLaunchFocus::SelectInPlace
+    } else {
+        RexLaunchFocus::Background
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
     let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
-    // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
-    // focus the new tab and leave it selected.
-    let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
     if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
-        crate::integrations::rex::open_task_terminal(record, agent_tasks.rex_session_mode, focus)?;
+        crate::integrations::rex::open_task_terminal(
+            record,
+            agent_tasks.rex_session_mode,
+            rex_launch_focus(record),
+        )?;
         return Ok("Rex");
     }
+    // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
+    // select the new tab inside Terminal.app without activating it over AskHuman.
+    let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
     let command = terminal_helper_command(&record.askhuman_executable, &record.id);
     let script = terminal_launch_script(terminal_supports_new_tab(), focus);
     let title = if record.launch_mode == LaunchMode::Test {
@@ -5931,5 +5947,58 @@ mod custom_launch_tests {
                 assert!(!script.contains(forbidden), "{forbidden} in script");
             }
         }
+    }
+
+    #[test]
+    fn rex_launch_focus_keeps_gui_new_and_fork_in_place_without_activating_app() {
+        use crate::integrations::rex::RexLaunchFocus;
+        let make = |channel: &str, mode: LaunchMode| {
+            LaunchRecord::new(
+                LaunchSource {
+                    channel: channel.into(),
+                    target: String::new(),
+                },
+                Path::new("/Users/me/SampleApp"),
+                AgentKind::Codex,
+                LaunchPermission::AgentDefault,
+                "check focus",
+                mode,
+                "/usr/local/bin/codex".into(),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            rex_launch_focus(&make("gui", LaunchMode::New)),
+            RexLaunchFocus::SelectInPlace
+        );
+        assert_eq!(
+            rex_launch_focus(&make(
+                "gui",
+                LaunchMode::Fork {
+                    source_session_id: "sess-1".into(),
+                }
+            )),
+            RexLaunchFocus::SelectInPlace
+        );
+        assert_eq!(
+            rex_launch_focus(&make("gui", LaunchMode::Test)),
+            RexLaunchFocus::ActivateApp
+        );
+        assert_eq!(
+            rex_launch_focus(&make("ios", LaunchMode::New)),
+            RexLaunchFocus::Background
+        );
+        assert_eq!(
+            rex_launch_focus(&make("feishu", LaunchMode::New)),
+            RexLaunchFocus::Background
+        );
+        assert_eq!(
+            rex_launch_focus(&make(
+                crate::development::session::SOURCE_CHANNEL,
+                LaunchMode::New
+            )),
+            RexLaunchFocus::Background
+        );
     }
 }
