@@ -432,12 +432,37 @@ pub fn count() -> usize {
     count_at(&paths::history_file())
 }
 
+/// Reply attachment bucket within a recorded history entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyAttachmentScope {
+    Answer,
+    Draft,
+}
+
+/// Reply attachment list kind within one history answer or draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyAttachmentKind {
+    Image,
+    File,
+}
+
 /// Message attachments recorded for one entry. `None` means the entry does not exist; an entry
 /// without attachments yields an empty list. The history window's preview commands use this to
 /// decide which files a window may read, so it sits on the command hot path: the parsed index is
 /// reused until the file's fingerprint changes and a repeat call costs one `stat`.
 pub fn attachment_files(id: &str) -> Option<Vec<FileAttachment>> {
     attachment_files_at(&paths::history_file(), id)
+}
+
+/// Reply or draft attachments recorded for one question of an entry. `None` means the entry does
+/// not exist; a missing draft or out-of-range question yields an empty list.
+pub fn reply_attachment_files(
+    id: &str,
+    scope: ReplyAttachmentScope,
+    kind: ReplyAttachmentKind,
+    question_index: usize,
+) -> Option<Vec<FileAttachment>> {
+    reply_attachment_files_at(&paths::history_file(), id, scope, kind, question_index)
 }
 
 /// Trim to the most recent `limit` entries (`limit == 0` clears all). Returns the remaining entry
@@ -565,6 +590,55 @@ fn count_at(path: &Path) -> usize {
 
 fn attachment_files_at(path: &Path, id: &str) -> Option<Vec<FileAttachment>> {
     snapshot_for_window(path).attachments.get(id).cloned()
+}
+
+fn reply_attachment_files_at(
+    path: &Path,
+    id: &str,
+    scope: ReplyAttachmentScope,
+    kind: ReplyAttachmentKind,
+    question_index: usize,
+) -> Option<Vec<FileAttachment>> {
+    let snapshot = snapshot_for_window(path);
+    let entry = snapshot.entry(id)?;
+    if entry.remote.is_some() {
+        return Some(Vec::new());
+    }
+    let answers = match scope {
+        ReplyAttachmentScope::Answer => entry.answers.as_slice(),
+        ReplyAttachmentScope::Draft => entry
+            .draft
+            .as_ref()
+            .map(|draft| draft.answers.as_slice())
+            .unwrap_or(&[]),
+    };
+    let paths = answers
+        .get(question_index)
+        .map(|answer| match kind {
+            ReplyAttachmentKind::Image => answer.images.as_slice(),
+            ReplyAttachmentKind::File => answer.files.as_slice(),
+        })
+        .unwrap_or(&[]);
+    Some(
+        paths
+            .iter()
+            .map(|raw_path| {
+                let name = raw_path
+                    .rsplit(['/', '\\'])
+                    .find(|segment| !segment.is_empty())
+                    .unwrap_or(raw_path.as_str())
+                    .to_string();
+                let is_image = matches!(kind, ReplyAttachmentKind::Image)
+                    || crate::cli::file_attachment::is_image_ext(raw_path);
+                FileAttachment {
+                    path: raw_path.clone(),
+                    name,
+                    size: 0,
+                    is_image,
+                }
+            })
+            .collect(),
+    )
 }
 
 fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
@@ -2304,5 +2378,131 @@ mod tests {
         let ids2: Vec<&str> = page2.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids2, vec!["e2", "e1"]);
         assert!(!page2.more);
+    }
+
+    #[test]
+    fn reply_attachment_files_resolve_answers_and_drafts_by_coordinates() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut answered = entry("answered", "/work/app", 10);
+        answered.answers = vec![HistoryAnswer {
+            selected_options: vec![],
+            user_input: Some("see files".into()),
+            images: vec!["/tmp/shot.png".into()],
+            files: vec!["/tmp/notes.md".into(), "/tmp/docs/".into()],
+        }];
+        record_at(&path, answered, 200);
+
+        let mut cancelled = entry("cancelled", "/work/app", 20);
+        cancelled.action = ChannelAction::Cancel;
+        cancelled.draft = Some(HistoryDraft {
+            key: None,
+            answers: vec![HistoryAnswer {
+                selected_options: vec![],
+                user_input: None,
+                images: vec!["/tmp/draft.webp".into()],
+                files: vec!["/tmp/plan.txt".into()],
+            }],
+            annotations: vec![],
+            attachment_annotations: vec![],
+            claimed_by: None,
+        });
+        record_at(&path, cancelled, 200);
+
+        let mut remote = entry("mac:studio:r1", "/work/app", 30);
+        remote.remote = Some(RemoteRecord {
+            host_id: "studio".into(),
+            host_name: "Studio".into(),
+            host_icon: None,
+            outcome: RemoteOutcome::Answered,
+            by: None,
+        });
+        remote.answers = vec![HistoryAnswer {
+            selected_options: vec![],
+            user_input: None,
+            images: vec!["/tmp/should-not-expose.png".into()],
+            files: vec![],
+        }];
+        record_at(&path, remote, 200);
+
+        let imgs = reply_attachment_files_at(
+            &path,
+            "answered",
+            ReplyAttachmentScope::Answer,
+            ReplyAttachmentKind::Image,
+            0,
+        )
+        .unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].path, "/tmp/shot.png");
+        assert_eq!(imgs[0].name, "shot.png");
+        assert!(imgs[0].is_image);
+
+        let files = reply_attachment_files_at(
+            &path,
+            "answered",
+            ReplyAttachmentScope::Answer,
+            ReplyAttachmentKind::File,
+            0,
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "notes.md");
+        assert!(!files[0].is_image);
+        assert_eq!(files[1].path, "/tmp/docs/");
+        assert_eq!(files[1].name, "docs");
+
+        let draft_imgs = reply_attachment_files_at(
+            &path,
+            "cancelled",
+            ReplyAttachmentScope::Draft,
+            ReplyAttachmentKind::Image,
+            0,
+        )
+        .unwrap();
+        assert_eq!(draft_imgs.len(), 1);
+        assert_eq!(draft_imgs[0].path, "/tmp/draft.webp");
+
+        let draft_files = reply_attachment_files_at(
+            &path,
+            "cancelled",
+            ReplyAttachmentScope::Draft,
+            ReplyAttachmentKind::File,
+            0,
+        )
+        .unwrap();
+        assert_eq!(draft_files.len(), 1);
+        assert_eq!(draft_files[0].path, "/tmp/plan.txt");
+
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "answered",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                9,
+            ),
+            Some(vec![])
+        );
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "missing",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                0,
+            ),
+            None
+        );
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "mac:studio:r1",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                0,
+            ),
+            Some(vec![])
+        );
     }
 }

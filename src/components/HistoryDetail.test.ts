@@ -590,4 +590,75 @@ describe("HistoryDetail", () => {
     expect(mcpWrapper.get(".meta-session").element.tagName).toBe("SPAN");
     mcpWrapper.unmount();
   });
+
+  it("supports drag-out, right-click menus, and missing-file refusal for reply images and reply files", async () => {
+    const entry = baseEntry({
+      id: "reply-ops",
+      message: { text: "msg", files: [{ path: "/tmp/msg.png", name: "msg.png", size: 10, isImage: true }] },
+      questions: [{ message: "Pick", predefinedOptions: [] }],
+      answers: [{
+        selectedOptions: [],
+        userInput: "attached",
+        images: ["/tmp/ok-reply.png", "/tmp/gone-reply.png"],
+        files: ["/tmp/notes.md", "/tmp/gone.txt"],
+      }],
+    });
+    vi.mocked(attachmentsExist).mockImplementation(async (paths) =>
+      paths.map((p) => !p.includes("gone")),
+    );
+    const { wrapper } = mountDetail(entry);
+    await flushPromises();
+
+    // Agent attachment thumbnails stay non-draggable images so WKWebView drags the pill cleanly.
+    expect(wrapper.get(".att-icon img").attributes("draggable")).toBe("false");
+
+    const thumbs = wrapper.findAll(".thumbs .thumb");
+    expect(thumbs[0].attributes("draggable")).toBe("true");
+    expect(thumbs[0].classes()).not.toContain("missing");
+    expect(thumbs[1].classes()).toContain("missing");
+
+    const replyFiles = wrapper.findAll(".reply-files .reply-file");
+    expect(replyFiles[0].attributes("draggable")).toBe("true");
+    expect(replyFiles[0].classes()).not.toContain("missing");
+    expect(replyFiles[1].classes()).toContain("missing");
+
+    // Pre-warming icon + dragging an existing reply image and reply file calls startDrag.
+    const icon = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(fileIconDataUrl).mockResolvedValueOnce(icon);
+    thumbs[0].element.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    await flushPromises();
+    expect(fileIconDataUrl).toHaveBeenCalledWith("/tmp/ok-reply.png");
+
+    await thumbs[0].trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[0][0]).toEqual({
+      item: ["/tmp/ok-reply.png"],
+      icon,
+    });
+
+    await replyFiles[0].trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[1][0].item).toEqual(["/tmp/notes.md"]);
+
+    // Right-clicking reply image and reply file opens owner-scoped native menus.
+    await thumbs[0].trigger("contextmenu");
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:answer:image:0::reply-ops",
+      index: 0,
+    });
+    await replyFiles[0].trigger("contextmenu");
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:answer:file:0::reply-ops",
+      index: 0,
+    });
+
+    // Dragging a missing reply file is refused with a visible alert instead of calling startDrag.
+    vi.mocked(startDrag).mockClear();
+    await replyFiles[1].trigger("dragstart");
+    await flushPromises();
+    expect(startDrag).not.toHaveBeenCalled();
+    expect(wrapper.get(".attachment-browser-error").text()).toContain("gone.txt");
+
+    wrapper.unmount();
+  });
 });

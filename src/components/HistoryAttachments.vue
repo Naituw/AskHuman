@@ -67,7 +67,7 @@ function formatBytes(n: number): string {
         @contextmenu="onAttachmentContextMenu(file, offset + i, $event)"
       >
         <span :ref="el => images.observe(el, file.path)" class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
-          <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" loading="lazy" decoding="async" @error="images.fail(file.path, $event)" />
+          <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(file.path, $event)" />
           <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 3v4a1 1 0 0 0 1 1h4" />
             <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />

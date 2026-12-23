@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () =>
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
 vi.mock("../../lib/ipc", () => ({
   fileIconDataUrl: vi.fn(async () => ""),
+  attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   openPath: vi.fn(async () => {}),
   readImageDataUrl: vi.fn(async () => ""),
   showAttachmentMenu: vi.fn(async () => {}),
@@ -34,7 +35,7 @@ vi.mock("../../lib/ipc", () => ({
   localImageReleaseAsset: vi.fn(async () => {}),
   localImageReleaseScope: vi.fn(async () => {}),
 }));
-import { localImagePrepare, localImageReleaseScope } from "../../lib/ipc";
+import { localImagePrepare, localImageReleaseScope, openPath } from "../../lib/ipc";
 import { desktopPlatform } from "../../lib/platform";
 import { useHistoryPreview, type HistoryPreview } from "./useHistoryPreview";
 
@@ -506,6 +507,89 @@ describe("history attachment preview controller", () => {
       blocked.value = false; forwarded("f"); await settle();
       expect(preview.find.findActive.value).toBe(true);
       expect(preview.find.findQuery.value).toBe("chosen");
+    });
+  });
+
+  it("routes reply-attachment context menu callbacks and exposes preview panel actions for historical reply images", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const entry = entryOf("entry-r", ["/tmp/agent.md"], [["/tmp/reply-shot.png", "/tmp/reply-shot-2.png"]]);
+    entry.answers[0].files = ["/tmp/reply-notes.md"];
+    const { preview } = host(ref(entry));
+    await settle();
+
+    // Quick Look on a reply image opens reply preview (preserving reply-image mode) and enables panel file actions.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+    expect(preview.attach.isReplyPreview.value).toBe(true);
+    expect(preview.attach.previewName.value).toBe("reply-shot.png");
+    expect(preview.panel.replyPreviewFileActions?.available.value).toBe(true);
+
+    preview.panel.replyPreviewFileActions?.open();
+    expect(openPath).toHaveBeenCalledWith("/tmp/reply-shot.png");
+    preview.panel.replyPreviewFileActions?.showMenu();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:answer:image:0::entry-r",
+      index: 0,
+    });
+    await preview.panel.replyPreviewFileActions?.reveal();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_reveal", {
+      requestId: "history:reply:answer:image:0::entry-r",
+      index: 0,
+    });
+
+    // Quick Look on a reply file opens it in the right preview panel via popupPreviewLink,
+    // and repeating Quick Look keeps it open instead of toggling closed.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(mocks.link).toHaveBeenCalledWith("history:entry-r", "/tmp/reply-notes.md");
+    expect(preview.attach.previewOpen.value).toBe(true);
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+
+    // Windows/Linux action failures for the displayed reply image set previewActionError,
+    // and navigating to another reply image clears that error.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewActionError.value).toBe(false);
+    mocks.listeners.get("popup-preview-action-failed")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    expect(preview.attach.previewActionError.value).toBe(true);
+    preview.attach.openReplyImage(0, 1);
+    await settle();
+    expect(preview.attach.previewActionError.value).toBe(false);
+
+    // Copy Path copies the recorded reply file path directly.
+    mocks.listeners.get("popup-preview-copy-path")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    expect(writeText).toHaveBeenCalledWith("/tmp/reply-notes.md");
+
+    // Open in Browser invokes popup_preview_open_browser and reports failure via replyBrowserError.
+    mocks.invoke.mockImplementationOnce(async () => { throw "readFailed"; });
+    mocks.listeners.get("popup-preview-open-browser")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_open_browser", {
+      requestId: "history:reply:answer:file:0::entry-r",
+      index: 0,
+    });
+    expect(preview.replyBrowserError.value).toEqual({
+      path: "/tmp/reply-notes.md",
+      name: "reply-notes.md",
+      reason: "readFailed",
     });
   });
 });

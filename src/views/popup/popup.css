@@ -1457,6 +1457,14 @@ pre code mark.popup-find-hit-current {
 .attachment.missing .att-size {
   color: color-mix(in srgb, #d97706 85%, var(--text-primary));
 }
+.reply-file.missing .rf-icon {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.reply-file.missing .rf-name {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
 /* 问题头部：问号图标 + 「Question i/n」，与 Message 同样式区隔靠分割线 */
 .q-header {
   display: flex;

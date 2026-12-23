@@ -101,6 +101,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       agentKind?: string | null;
       agentLabel?: string;
       sourceName?: string;
+      onDraggingOutChange?: (dragging: boolean) => void;
     } = {},
   ) {
     const requestId = ref(options.requestId ?? "req-current");
@@ -146,6 +147,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
           refreshFind: vi.fn(),
           currentPreviewOpen,
           onActivatePreview,
+          onDraggingOutChange: options.onDraggingOutChange,
         });
         return () =>
           h(SessionHistoryThread, {
@@ -1599,5 +1601,322 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       document.documentElement.className = prevRootClass;
       document.body.innerHTML = "";
     }
+  });
+
+  it("supports drag-out, right-click menus, missing-file refusal, and off-preview callbacks for all 4 local history attachment kinds", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const ipc = await import("../../lib/ipc");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+    vi.mocked(ipc.attachmentsExist).mockImplementation(async (paths: string[]) =>
+      paths.map((p) => !p.includes("missing")),
+    );
+    vi.mocked(ipc.fileIconDataUrl).mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+
+    const askTurn = makeEntry({
+      id: "e-ask",
+      timestampMs: 2_000_000,
+      message: {
+        text: "Review [spec](/tmp/linked-spec.md) and attachments.",
+        files: [
+          { path: "/tmp/design.md", name: "design.md", size: 512, isImage: false },
+          { path: "/tmp/missing-agent.txt", name: "missing-agent.txt", size: 64, isImage: false },
+        ],
+      },
+      answers: [{
+        selectedOptions: ["Option A"],
+        userInput: "Attached reply.",
+        images: ["/tmp/reply-shot.png"],
+        files: ["/tmp/reply-notes.md"],
+      }],
+    });
+    const noteTurn = makeEntry({
+      id: "e-note",
+      timestampMs: 1_000_000,
+      async: true,
+      message: {
+        text: "Background note.",
+        files: [{ path: "/tmp/note-msg.txt", name: "note-msg.txt", size: 120, isImage: false }],
+      },
+      questions: [],
+      answers: [],
+      noteReply: {
+        delivery: "wake",
+        text: "Please check this.",
+        attachments: [{ path: "/tmp/note-reply.log", name: "note-reply.log", size: 240, isImage: false }],
+        annotations: [],
+      },
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [askTurn, noteTurn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const draggingStates: boolean[] = [];
+    const { wrapper, history } = mountThread({
+      requestId: "req-local",
+      onDraggingOutChange: (dragging) => draggingStates.push(dragging),
+    });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    const noteEl = wrapper.get("[data-sh-turn='e-note']");
+    const askEl = wrapper.get("[data-sh-turn='e-ask']");
+
+    // 1. Agent attachment & note reply attachment are draggable divs (not <button>), with missing state.
+    const askAgentAtts = askEl.findAll(".sh-agent-card .attachment");
+    expect(askAgentAtts).toHaveLength(2);
+    expect(askAgentAtts[0].element.tagName).toBe("DIV");
+    expect(askAgentAtts[0].attributes("draggable")).toBe("true");
+    expect(askAgentAtts[1].classes()).toContain("missing");
+
+    const noteReplyAtt = noteEl.get(".sh-human-card .attachment");
+    expect(noteReplyAtt.element.tagName).toBe("DIV");
+    expect(noteReplyAtt.attributes("draggable")).toBe("true");
+
+    // 2. Reply image & reply file are draggable with right-click menus.
+    const replyThumb = askEl.get(".sh-reply-thumbs .thumb");
+    const replyFile = askEl.get(".sh-reply-files .reply-file");
+    expect(replyThumb.attributes("draggable")).toBe("true");
+    expect(replyFile.element.tagName).toBe("DIV");
+    expect(replyFile.attributes("draggable")).toBe("true");
+
+    // Right-click menus address the exact owner & index without switching previewSource.
+    await askAgentAtts[0].trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-ask",
+      index: 0,
+    });
+    await noteReplyAtt.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-note",
+      index: 1,
+    });
+    await replyThumb.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::reply:answer:image:0::e-ask",
+      index: 0,
+    });
+    await replyFile.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::reply:answer:file:0::e-ask",
+      index: 0,
+    });
+    expect(history.previewOpen.value).toBe(false);
+
+    // Dragging existing attachments starts native drag; dragging a missing attachment refuses with alert.
+    vi.mocked(startDrag).mockClear();
+    await askAgentAtts[0].trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[0][0].item).toEqual(["/tmp/design.md"]);
+
+    await noteReplyAtt.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[1][0].item).toEqual(["/tmp/note-reply.log"]);
+
+    await replyThumb.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[2][0].item).toEqual(["/tmp/reply-shot.png"]);
+
+    await replyFile.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[3][0].item).toEqual(["/tmp/reply-notes.md"]);
+
+    vi.mocked(startDrag).mockClear();
+    await askAgentAtts[1].trigger("dragstart");
+    await flushPromises();
+    expect(startDrag).not.toHaveBeenCalled();
+    expect(askEl.get(".attachment-browser-error").text()).toContain("missing-agent.txt");
+
+    // Off-preview menu callbacks work BEFORE preview is opened and keep preview open on repeat Quick Look.
+    const showHandler = eventListeners.get("popup-preview-show")!;
+    const copyHandler = eventListeners.get("popup-preview-copy-path")!;
+    const browserHandler = eventListeners.get("popup-preview-open-browser")!;
+
+    copyHandler({ payload: { requestId: "popup-history:req-local::e-note", index: 1 } });
+    expect(writeText).toHaveBeenCalledWith("/tmp/note-reply.log");
+
+    copyHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    expect(writeText).toHaveBeenCalledWith("/tmp/reply-notes.md");
+
+    showHandler({ payload: { requestId: "popup-history:req-local::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-local::e-ask");
+    // Repeat Quick Look keeps the preview open instead of toggling it closed.
+    showHandler({ payload: { requestId: "popup-history:req-local::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Quick Look on a local reply image opens reply preview with preview panel file actions enabled.
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(true);
+    expect(history.previewPanelContext.replyPreviewFileActions?.available.value).toBe(true);
+
+    // Cross-turn Quick Look from turn A's reply image to another turn's reply file preserves the new owner
+    // while popup_preview_link resolves, and repeating Quick Look keeps it open instead of collapsing.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 4, file: { path: "/tmp/reply-notes.md", name: "reply-notes.md", size: 88, isImage: false } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-local::e-ask");
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Action failures on the displayed local reply image surface previewActionError.
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewPanelContext.previewActionError.value).toBe(false);
+    eventListeners.get("popup-preview-action-failed")?.({
+      payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 },
+    });
+    expect(history.previewPanelContext.previewActionError.value).toBe(true);
+
+    // Open in Browser on an inactive turn's reply Markdown file calls popup_preview_open_browser and reports failure.
+    vi.mocked(invoke).mockImplementationOnce(async () => { throw "unsupported"; });
+    browserHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("popup_preview_open_browser", {
+      requestId: "popup-history:req-local::reply:answer:file:0::e-ask",
+      index: 0,
+    });
+    expect(askEl.findAll(".attachment-browser-error").map((el) => el.text()).join("\n")).toContain("reply-notes.md");
+
+    // Local Markdown link right-click menu on an inactive turn registers under popup-history:<req>::<entryId>.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 5, file: { path: "/tmp/linked-spec.md", name: "linked-spec.md", size: 99, isImage: false } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+    history.stopPreview();
+    await flushPromises();
+    await history.showLocalLinkedFileMenu(askTurn, "/tmp/linked-spec.md");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_link", {
+      requestId: "popup-history:req-local::e-ask",
+      path: "/tmp/linked-spec.md",
+    });
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-ask",
+      index: 5,
+    });
+    expect(draggingStates).toContain(true);
+  });
+
+  it("preserves cross-turn reply-file Quick Look across owner switches and cancels drag if owner disappears mid-probe", async () => {
+    const ipc = await import("../../lib/ipc");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+
+    const turnA = makeEntry({
+      id: "e-a",
+      timestampMs: 1_000_000,
+      message: { text: "A", files: [{ path: "/tmp/a.md", name: "a.md", size: 12, isImage: false }] },
+      answers: [{ selectedOptions: [], userInput: "A", images: ["/tmp/a.png"], files: [] }],
+    });
+    const turnB = makeEntry({
+      id: "e-b",
+      timestampMs: 2_000_000,
+      message: { text: "B", files: [] },
+      answers: [{ selectedOptions: [], userInput: "B", images: [], files: ["/tmp/b.md"] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [turnB, turnA],
+      more: false,
+      historyEnabled: true,
+    });
+    vi.mocked(ipc.attachmentsExist).mockImplementation(async (paths: string[]) => paths.map(() => true));
+    const readCalls: Array<{ requestId?: string; index?: number }> = [];
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 0, file: { path: "/tmp/b.md", name: "b.md", size: 42, isImage: false } };
+      }
+      if (cmd === "popup_preview_read") {
+        readCalls.push((args ?? {}) as { requestId?: string; index?: number });
+        return { requestId: (args as { requestId: string }).requestId, index: 0, generation: 1, content: { kind: "text", text: "loaded" } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+
+    const { wrapper, history, layoutDelegate } = mountThread({ requestId: "req-cross" });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    // 1. Open turn A's attachment 0 (numeric index), then Quick Look turn B's reply file (which also gets index 0):
+    //    must clear turn A's stale numeric selection before registering B's linked file and load B cleanly.
+    const showHandler = eventListeners.get("popup-preview-show")!;
+    showHandler({ payload: { requestId: "popup-history:req-cross::e-a", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+    readCalls.length = 0;
+
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:file:0::e-b", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-b");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewPanelContext.previewFile.value?.path).toBe("/tmp/b.md");
+    expect(readCalls).toEqual([{ requestId: "popup-history:req-cross::e-b", index: 0, generation: expect.any(Number) }]);
+
+    // 2. Closing inline history preview via panel stopPreview releases window layout (`delegate(false)`).
+    layoutDelegate.mockClear();
+    history.previewPanelContext.stopPreview();
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(false);
+    expect(layoutDelegate).toHaveBeenCalledWith(false);
+    expect(history.previewOwnerId.value).toBe("");
+
+    // 3. Cross-turn Quick Look from turn A's reply image to turn B's reply file also works cleanly,
+    //    and Cmd/Ctrl-clicking a link opens externally without closing the active preview.
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:image:0::e-a", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(true);
+
+    const { isMac } = await import("../../lib/platform");
+    history.openLocalLinkedFile(turnB, "/tmp/b.md", {
+      detail: 1,
+      metaKey: isMac,
+      ctrlKey: !isMac,
+    });
+    await flushPromises();
+    expect(ipc.openPath).toHaveBeenCalledWith("/tmp/b.md");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:file:0::e-b", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-b");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(false);
+
+    // 4. If the popup unmounts while the drag-start existence check is in flight, startDrag must never fire.
+    let resolveProbe!: (value: boolean[]) => void;
+    vi.mocked(ipc.attachmentsExist).mockImplementationOnce(
+      () => new Promise<boolean[]>((resolve) => { resolveProbe = resolve; }),
+    );
+    vi.mocked(startDrag).mockClear();
+    const dragPromise = history.onLocalAttachmentDragStart(
+      "e-b",
+      { path: "/tmp/b.md", name: "b.md" },
+      new Event("dragstart", { cancelable: true }) as DragEvent,
+    );
+    history.dispose();
+    resolveProbe([true]);
+    await dragPromise;
+    expect(startDrag).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 });

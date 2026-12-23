@@ -711,4 +711,60 @@ describe("AttachmentPreviewPanel remote download & drag actions", () => {
       globalThis.ResizeObserver = prevRO;
     }
   });
+
+  it("keeps live reply images action-free, while historical reply images with replyPreviewFileActions support open, menu, and drag", async () => {
+    const prevRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      // Live unsent base64 reply image: no file actions and non-draggable.
+      const live = setup({
+        isReplyPreview: ref(true),
+        previewFile: ref(null),
+        previewName: ref("unsent.png"),
+        panelContent: shallowRef({ kind: "image", url: "data:image/png;base64,AA==", width: 100, height: 100 }),
+      });
+      await flushPromises();
+      expect(live.wrapper.find(".attachment-preview-open").exists()).toBe(false);
+      expect(live.wrapper.find(`button[aria-label="${i18n.global.t("popup.preview.more")}"]`).exists()).toBe(false);
+      expect(live.wrapper.get("img").attributes("draggable")).toBe("false");
+      live.wrapper.unmount();
+
+      // Recorded historical reply image: exposes open, ⋯ menu, and drag-out via replyPreviewFileActions.
+      const open = vi.fn();
+      const showMenu = vi.fn();
+      const reveal = vi.fn();
+      const onDragStart = vi.fn();
+      const historical = setup({
+        isReplyPreview: ref(true),
+        previewFile: ref(null),
+        previewName: ref("recorded.png"),
+        panelContent: shallowRef({ kind: "image", url: "askhuman-image://localhost/recorded", width: 100, height: 100 }),
+        replyPreviewFileActions: {
+          available: ref(true),
+          open,
+          showMenu,
+          reveal,
+          onDragStart,
+        },
+      });
+      await flushPromises();
+      await historical.wrapper.get(".attachment-preview-open").trigger("click");
+      expect(open).toHaveBeenCalledTimes(1);
+      await historical.wrapper.get(`button[aria-label="${i18n.global.t("popup.preview.more")}"]`).trigger("click");
+      expect(showMenu).toHaveBeenCalledTimes(1);
+      const img = historical.wrapper.get("img");
+      expect(img.attributes("draggable")).toBe("true");
+      await img.trigger("dragstart");
+      expect(onDragStart).toHaveBeenCalledTimes(1);
+      await img.trigger("contextmenu");
+      expect(showMenu).toHaveBeenCalledTimes(2);
+      historical.wrapper.unmount();
+    } finally {
+      globalThis.ResizeObserver = prevRO;
+    }
+  });
 });

@@ -33,11 +33,11 @@ const FALLBACK_ICON = fallbackDragIcon;
 // Drag images never participate in chip rendering. Share a bounded cache across visits in this window.
 const dragIcons = new Map<string, string>();
 const loadingIcons = new Set<string>();
-export async function prepareDragIcon(path: string) {
+export async function prepareDragIcon(path: string, requestId?: string) {
   if (!isMac || dragIcons.has(path) || loadingIcons.has(path)) return;
   loadingIcons.add(path);
   try {
-    const icon = await fileIconDataUrl(path);
+    const icon = requestId ? await fileIconDataUrl(path, requestId) : await fileIconDataUrl(path);
     if (dragIcons.size >= 64) dragIcons.delete(dragIcons.keys().next().value!);
     dragIcons.set(path, icon);
   } catch {
@@ -94,6 +94,11 @@ export function useAttachments(deps: {
   onRemoteHistoryQuickLook?: (parentRequestId: string, assetId: string) => void;
   onRemoteHistorySaved?: (parentRequestId: string, assetId: string, info: RemoteSavedInfo, exportPath: string) => void;
   onRemoteHistoryActionFailed?: (parentRequestId: string, assetId: string, reason: string) => void;
+  /** Optional fallback listeners for other owner ids sharing this window (e.g. history reply items or inactive local turns). */
+  onOwnerQuickLook?: (ownerId: string, index: number) => void;
+  onOwnerCopyPath?: (ownerId: string, index: number) => void;
+  onOwnerOpenBrowser?: (ownerId: string, index: number) => void;
+  onOwnerActionFailed?: (ownerId: string, index: number) => void;
   active?: Readonly<Ref<boolean>>;
   layout?: PreviewDelegate;
   mayCancelRead?: () => boolean;
@@ -416,16 +421,19 @@ export function useAttachments(deps: {
     }
   }
 
-  const stopErrorWatch = watch([deps.requestId, selectedFile], ([nextId, nextIdx], [prevId]) => {
-    previewActionError.value = false; browserActionError.value = null; browserErrorIndex.value = null;
-    if (nextId !== prevId) {
-      remoteSavedBannerIndex.value = null;
-      remoteErrorBannerIndex.value = null;
-    } else if (nextIdx !== null && remoteSavedBannerIndex.value !== null && remoteSavedBannerIndex.value !== nextIdx) {
-      // Switching to another file in preview clears a previously viewed preview saved banner.
-      remoteSavedBannerIndex.value = null;
-    }
-  });
+  const stopErrorWatch = watch(
+    [deps.requestId, selectedFile, reply.questionIndex, reply.index],
+    ([nextId, nextIdx], [prevId]) => {
+      previewActionError.value = false; browserActionError.value = null; browserErrorIndex.value = null;
+      if (nextId !== prevId) {
+        remoteSavedBannerIndex.value = null;
+        remoteErrorBannerIndex.value = null;
+      } else if (nextIdx !== null && remoteSavedBannerIndex.value !== null && remoteSavedBannerIndex.value !== nextIdx) {
+        // Switching to another file in preview clears a previously viewed preview saved banner.
+        remoteSavedBannerIndex.value = null;
+      }
+    },
+  );
   const stopBrowserWatch = watch(deps.requestId, () => { browserToken++; browserOpening.value = false; }, { flush: "sync" });
   const thumbs = ref<Record<string, string>>({});
   const attRefs = ref<HTMLElement[]>([]);
@@ -510,7 +518,7 @@ export function useAttachments(deps: {
     }
   }
   function openLinkedFile(path: string) {
-    linked.activate(path, { detail: 1, metaKey: false, ctrlKey: false }, false);
+    linked.activate(path, { detail: 1, metaKey: false, ctrlKey: false }, false, false);
   }
   function openReplyImage(qIndex: number, index: number) {
     if (reply.select(qIndex, index)) showDirect("reply");
@@ -674,13 +682,21 @@ export function useAttachments(deps: {
         }
         if (deps.onRemoteHistoryQuickLook) {
           const parsed = parseRemoteHistoryOwner(e.payload.requestId);
-          if (parsed) deps.onRemoteHistoryQuickLook(parsed.parentRequestId, parsed.assetId);
+          if (parsed) {
+            deps.onRemoteHistoryQuickLook(parsed.parentRequestId, parsed.assetId);
+            return;
+          }
         }
+        deps.onOwnerQuickLook?.(e.payload.requestId, e.payload.index);
       }),
       listen<{ requestId: string; index: number }>("popup-preview-copy-path", e => {
-        const file = fileAt(e.payload.index);
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && file)
-          void navigator.clipboard.writeText(file.path).catch(() => {});
+        if (disposed) return;
+        if ((deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) {
+          const file = fileAt(e.payload.index);
+          if (file) void navigator.clipboard.writeText(file.path).catch(() => {});
+          return;
+        }
+        deps.onOwnerCopyPath?.(e.payload.requestId, e.payload.index);
       }),
       listen<{ requestId: string; index: number; reason?: string }>("popup-preview-action-failed", e => {
         if (disposed) return;
@@ -694,7 +710,10 @@ export function useAttachments(deps: {
             );
           }
         }
-        if (e.payload.requestId !== deps.requestId.value) return;
+        if (e.payload.requestId !== deps.requestId.value) {
+          deps.onOwnerActionFailed?.(e.payload.requestId, e.payload.index);
+          return;
+        }
         if (deps.remote?.value) {
           setRemoteError(e.payload.index, classifyRemoteError(e.payload.reason));
         } else if ((deps.active?.value ?? true) && e.payload.index === selectedFile.value) {
@@ -702,7 +721,12 @@ export function useAttachments(deps: {
         }
       }),
       listen<{ requestId: string; index: number }>("popup-preview-open-browser", e => {
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) void openBrowser(e.payload.index);
+        if (disposed) return;
+        if ((deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) {
+          void openBrowser(e.payload.index);
+          return;
+        }
+        deps.onOwnerOpenBrowser?.(e.payload.requestId, e.payload.index);
       }),
       listen<{
         requestId: string;

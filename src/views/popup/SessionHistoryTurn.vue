@@ -16,7 +16,7 @@ import {
   noteReplyOf,
   replyIsElsewhere,
 } from "../../lib/history";
-import { openPath } from "../../lib/ipc";
+import { fileNameOfPath } from "../../lib/historyAttachmentOwner";
 import { useLocalImageUrls } from "../../lib/localImageUrls";
 import type {
   AttachmentAnnotationGroup,
@@ -273,7 +273,7 @@ const turnRemoteTodoRefs = computed<ReadonlyMap<string, TodoRefState>>(() => {
 });
 const isThisTurnPreviewed = computed(() => {
   const src = props.history.previewSource.value;
-  if (!src) return false;
+  if (!src || !props.history.previewOpen.value) return false;
   if (localEntry.value) return src.kind === "local" && src.entry.id === localEntry.value.id;
   if (remoteExchange.value) {
     return (src.kind === "remoteAsset" || src.kind === "remoteBlock") && src.exchange.id === remoteExchange.value.id;
@@ -300,6 +300,7 @@ const turnPanel: AttachmentPanelContext = {
   },
   showLinkMenu: (path) => {
     if (remoteExchange.value) void props.history.showRemoteLinkedFileMenu(remoteExchange.value, path);
+    else if (localEntry.value) void props.history.showLocalLinkedFileMenu(localEntry.value, path);
     else basePanel.showLinkMenu(path);
   },
   activateBlock: (block, opener) => {
@@ -534,11 +535,11 @@ function formatBytes(bytes: number): string {
 }
 
 function fileNameOf(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
+  return fileNameOfPath(path);
 }
 
-function openExternalFile(path: string) {
-  openPath(path).catch(() => {});
+function openExternalFile(path: string, event?: MouseEvent) {
+  props.history.openLocalExternalFile(path, event);
 }
 
 // ===== Copy whole turn as plain text =====
@@ -689,18 +690,29 @@ function onOpenAnnotationsClick(event: MouseEvent) {
       <!-- Local message attachments (exact live popup .attachments / .attachment look) -->
       <div v-if="localAttachments.length" class="attachments sh-attachments" data-find-skip>
         <div class="att-list">
-          <button
+          <div
             v-for="(file, idx) in localAttachments"
             :key="`${file.path}-${idx}`"
             :ref="file.isImage ? (el) => localImages.observe(el, file.path) : undefined"
-            type="button"
+            role="button"
+            tabindex="0"
             class="attachment"
             :class="[
               file.isImage ? 'sh-att-thumb' : 'sh-att-chip',
-              { selected: isAttachmentActive(idx), active: isAttachmentActive(idx) },
+              {
+                selected: isAttachmentActive(idx),
+                active: isAttachmentActive(idx),
+                missing: history.isLocalPathMissing(file.path),
+              },
             ]"
+            draggable="true"
             :title="file.path"
+            @pointerdown.left="history.onLocalAttachmentPointerDown(file.path)"
             @click="localEntry && history.openLocalAttachment(localEntry, idx, $event)"
+            @keydown.enter.self.prevent.stop="openExternalFile(file.path)"
+            @keydown.space.self.prevent.stop="localEntry && history.openLocalAttachment(localEntry, idx)"
+            @dragstart="localEntry && history.onLocalAttachmentDragStart(localEntry.id, file, $event)"
+            @contextmenu="localEntry && history.showLocalAttachmentMenu(localEntry, idx, $event)"
           >
             <span class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
               <img
@@ -719,10 +731,11 @@ function onOpenAnnotationsClick(event: MouseEvent) {
             </span>
             <span class="att-meta">
               <span class="att-name">{{ file.name }}</span>
-              <span v-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
+              <span v-if="history.isLocalPathMissing(file.path)" class="att-size">{{ t("popup.preview.missing") }}</span>
+              <span v-else-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
             </span>
             <span v-if="attachmentAnnotCount(idx, file.path) > 0" class="att-an-badge">{{ attachmentAnnotCount(idx, file.path) }}</span>
-          </button>
+          </div>
         </div>
       </div>
 
@@ -858,26 +871,51 @@ function onOpenAnnotationsClick(event: MouseEvent) {
           <pre v-if="localNoteReply.text.trim()" class="sh-reply-text">{{ localNoteReply.text }}</pre>
           <div v-if="localNoteAttachments.length" class="attachments sh-attachments" data-find-skip>
             <div class="att-list">
-              <button
+              <div
                 v-for="(file, idx) in localNoteAttachments"
                 :key="`${file.path}-${idx}`"
-                type="button"
-                class="attachment sh-att-chip"
-                :class="{ selected: isAttachmentActive(localAttachments.length + idx), active: isAttachmentActive(localAttachments.length + idx) }"
+                :ref="file.isImage ? (el) => localImages.observe(el, file.path) : undefined"
+                role="button"
+                tabindex="0"
+                class="attachment"
+                :class="[
+                  file.isImage ? 'sh-att-thumb' : 'sh-att-chip',
+                  {
+                    selected: isAttachmentActive(localAttachments.length + idx),
+                    active: isAttachmentActive(localAttachments.length + idx),
+                    missing: history.isLocalPathMissing(file.path),
+                  },
+                ]"
+                draggable="true"
                 :title="file.path"
+                @pointerdown.left="history.onLocalAttachmentPointerDown(file.path)"
                 @click="history.openLocalAttachment(localEntry, localAttachments.length + idx, $event)"
+                @keydown.enter.self.prevent.stop="openExternalFile(file.path)"
+                @keydown.space.self.prevent.stop="history.openLocalAttachment(localEntry, localAttachments.length + idx)"
+                @dragstart="history.onLocalAttachmentDragStart(localEntry.id, file, $event)"
+                @contextmenu="history.showLocalAttachmentMenu(localEntry, localAttachments.length + idx, $event)"
               >
-                <span class="att-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <span class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
+                  <img
+                    v-if="file.isImage && thumbs[file.path]"
+                    :src="thumbs[file.path]"
+                    :alt="file.name"
+                    loading="lazy"
+                    decoding="async"
+                    draggable="false"
+                    @error="localImages.fail(file.path, $event)"
+                  />
+                  <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M14 3v4a1 1 0 0 0 1 1h4" />
                     <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
                   </svg>
                 </span>
                 <span class="att-meta">
                   <span class="att-name">{{ file.name }}</span>
-                  <span v-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
+                  <span v-if="history.isLocalPathMissing(file.path)" class="att-size">{{ t("popup.preview.missing") }}</span>
+                  <span v-else-if="file.size" class="att-size">{{ formatBytes(file.size) }}</span>
                 </span>
-              </button>
+              </div>
             </div>
           </div>
         </template>
@@ -969,8 +1007,16 @@ function onOpenAnnotationsClick(event: MouseEvent) {
                   :key="`${img}-${ii}`"
                   :ref="(el) => localImages.observe(el, img)"
                   class="thumb previewable sh-att-thumb"
-                  :class="{ selected: isReplyImageActive(qi, ii), active: isReplyImageActive(qi, ii) }"
-                  :title="fileNameOf(img)"
+                  :class="{
+                    selected: isReplyImageActive(qi, ii),
+                    active: isReplyImageActive(qi, ii),
+                    missing: history.isLocalPathMissing(img),
+                  }"
+                  draggable="true"
+                  :title="img"
+                  @pointerdown.left="history.onLocalAttachmentPointerDown(img)"
+                  @dragstart="history.onLocalAttachmentDragStart(localEntry.id, { path: img, name: fileNameOf(img) }, $event)"
+                  @contextmenu="history.showLocalReplyMenu(localEntry, 'answer', 'image', qi, ii, $event)"
                 >
                   <button
                     type="button"
@@ -987,17 +1033,25 @@ function onOpenAnnotationsClick(event: MouseEvent) {
               </div>
 
               <div v-if="(localAnswerOf(qi)?.files ?? []).length" class="reply-files sh-reply-files" data-find-skip>
-                <button
+                <div
                   v-for="(file, fi) in localAnswerOf(qi)?.files ?? []"
                   :key="`${file}-${fi}`"
-                  type="button"
+                  role="button"
+                  tabindex="0"
                   class="reply-file sh-att-chip"
+                  :class="{ missing: history.isLocalPathMissing(file) }"
+                  draggable="true"
                   :title="file"
-                  @click="openExternalFile(file)"
+                  @pointerdown.left="history.onLocalAttachmentPointerDown(file)"
+                  @click="openExternalFile(file, $event)"
+                  @keydown.enter.self.prevent.stop="openExternalFile(file)"
+                  @keydown.space.self.prevent.stop="openExternalFile(file)"
+                  @dragstart="history.onLocalAttachmentDragStart(localEntry.id, { path: file, name: fileNameOf(file) }, $event)"
+                  @contextmenu="history.showLocalReplyMenu(localEntry, 'answer', 'file', qi, fi, $event)"
                 >
                   <span class="rf-icon" aria-hidden="true">📄</span>
                   <span class="rf-name">{{ fileNameOf(file) }}</span>
-                </button>
+                </div>
               </div>
             </template>
 
@@ -1139,6 +1193,22 @@ function onOpenAnnotationsClick(event: MouseEvent) {
           </div>
         </div>
       </template>
+    </div>
+    <div
+      v-if="localEntry && history.localRefusedDrag?.value && history.localRefusedDrag.value.entryId === localEntry.id"
+      class="attachment-browser-error"
+      role="alert"
+    >
+      <span>{{ history.localRefusedDrag.value.name }} — {{ t("popup.preview.missing") }}</span>
+    </div>
+    <div
+      v-if="localEntry && history.localBrowserError?.value && history.localBrowserError.value.entryId === localEntry.id"
+      class="attachment-browser-error"
+      role="alert"
+    >
+      <span>{{ history.localBrowserError.value.name }} — {{ t(`popup.preview.${history.localBrowserError.value.reason}`) }}</span>
+      <button type="button" @click="openExternalFile(history.localBrowserError.value.path)">{{ t("popup.preview.openOriginal") }}</button>
+      <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="history.dismissLocalBrowserError()">×</button>
     </div>
     <div
       v-if="remoteExchange && history.remoteSavedNotice?.value && history.remoteSavedNotice.value.exchangeId === remoteExchange.id"

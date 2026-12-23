@@ -118,7 +118,12 @@ impl Target {
                 }
             }
             TAG_OPEN => {
-                let _: bool = msg_send![ws, openURL: &*url];
+                // Honor the same reveal-only safeguard as `commands::open_path` for executables/bundles.
+                if crate::commands::is_executable_or_bundle_path(&path) {
+                    let _ = reveal_file(&path);
+                } else {
+                    let _: bool = msg_send![ws, openURL: &*url];
+                }
             }
             TAG_REVEAL => {
                 let _ = reveal_file(&path);

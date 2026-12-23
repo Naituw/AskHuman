@@ -3690,7 +3690,7 @@ fn has_uri_scheme(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
-fn is_executable_or_bundle_path(path: &str) -> bool {
+pub(crate) fn is_executable_or_bundle_path(path: &str) -> bool {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let ext = std::path::Path::new(trimmed)
         .extension()

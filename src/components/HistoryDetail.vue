@@ -9,6 +9,7 @@ import { resolveAgentBadgeId } from "../views/setup/brandBadges";
 import { useLocalImageUrls } from "../lib/localImageUrls";
 import { copyToClipboard } from "../lib/clipboard";
 import { openPath } from "../lib/ipc";
+import { fileNameOfPath } from "../lib/historyAttachmentOwner";
 import {
   formatAttachmentGroupsPlainText,
   formatTextLocation,
@@ -383,18 +384,34 @@ function isAnswerEmpty(a: HistoryAnswer | null): boolean {
 }
 
 function fileName(path: string): string {
-  return path.split(/[\\/]/).pop() || path;
+  return fileNameOfPath(path);
 }
 
-function open(path: string) {
-  openPath(path).catch(() => {});
+function open(path: string, event?: MouseEvent) {
+  openReplyFile(path, event);
 }
 
 // —— 附件交互与弹窗完全一致：单击 / 空格在窗口内展开与收起预览，方向键切换，右键菜单，拖出 ——
 // 状态与行为来自历史窗口唯一的预览控制器（useHistoryPreview）；预览面板在 HistoryView 的右栏。
-const { attach: preview } = useHistoryPreviewContext();
+const {
+  attach: preview,
+  refusedReplyDrag,
+  replyBrowserError,
+  isReplyPathMissing,
+  dismissReplyBrowserError,
+  onReplyPointerDown,
+  onReplyDragStart,
+  onReplyContextMenu,
+  openReplyFile,
+  openReplyImageClick,
+} = useHistoryPreviewContext();
 const attachments = computed(() => props.entry.message.files);
-const { selectReplyImage, replyPreviewQuestion, selectedReplyImage } = preview;
+const { replyPreviewQuestion, selectedReplyImage } = preview;
+
+function answerOwnsPath(answer: HistoryAnswer | null, path: string): boolean {
+  if (!answer) return false;
+  return answer.images.includes(path) || answer.files.includes(path);
+}
 
 function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
   if (target.kind === "attachment") {
@@ -635,8 +652,15 @@ const thumbs = images.urls;
             :key="ii"
             :ref="el => images.observe(el, img)"
             class="thumb previewable"
-            :class="{ selected: replyPreviewQuestion === i && selectedReplyImage === ii }"
+            :class="{
+              selected: replyPreviewQuestion === i && selectedReplyImage === ii,
+              missing: isReplyPathMissing(img),
+            }"
+            :draggable="!remote"
             :title="img"
+            @pointerdown.left="!remote && onReplyPointerDown(img)"
+            @dragstart="!remote && onReplyDragStart(img, $event)"
+            @contextmenu="!remote && onReplyContextMenu('answer', 'image', i, ii, $event)"
           >
             <button
               class="thumb-preview"
@@ -645,7 +669,7 @@ const thumbs = images.urls;
               :data-image-index="ii"
               :aria-label="`${t('popup.preview.title')}: ${fileName(img)}`"
               :aria-pressed="replyPreviewQuestion === i && selectedReplyImage === ii"
-              @click="selectReplyImage(i, ii, $event)"
+              @click="openReplyImageClick(i, ii, $event)"
             >
               <img v-if="thumbs[img]" :src="thumbs[img]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(img, $event)" />
               <div v-else class="thumb-missing" data-find-skip>{{ t("history.imageUnavailable") }}</div>
@@ -658,13 +682,30 @@ const thumbs = images.urls;
           <div
             v-for="(f, fi) in answerOf(i)?.files ?? []"
             :key="fi"
+            role="button"
+            tabindex="0"
             class="reply-file"
+            :class="{ missing: isReplyPathMissing(f) }"
+            :draggable="!remote"
             :title="f"
-            @click="open(f)"
+            @pointerdown.left="!remote && onReplyPointerDown(f)"
+            @click="open(f, $event)"
+            @keydown.enter.self.prevent="open(f)"
+            @keydown.space.self.prevent="open(f)"
+            @dragstart="!remote && onReplyDragStart(f, $event)"
+            @contextmenu="!remote && onReplyContextMenu('answer', 'file', i, fi, $event)"
           >
             <span class="rf-icon" data-find-skip>📄</span>
             <span class="rf-name">{{ fileName(f) }}</span>
           </div>
+        </div>
+        <div v-if="refusedReplyDrag && answerOwnsPath(answerOf(i), refusedReplyDrag.path)" class="attachment-browser-error" role="alert" data-find-skip>
+          <span>{{ refusedReplyDrag.name }} — {{ t("popup.preview.missing") }}</span>
+        </div>
+        <div v-if="replyBrowserError && answerOwnsPath(answerOf(i), replyBrowserError.path)" class="attachment-browser-error" role="alert" data-find-skip>
+          <span>{{ replyBrowserError.name }} — {{ t(`popup.preview.${replyBrowserError.reason}`) }}</span>
+          <button type="button" @click="open(replyBrowserError.path)">{{ t("popup.preview.openOriginal") }}</button>
+          <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="dismissReplyBrowserError()">×</button>
         </div>
       </template>
 
@@ -683,8 +724,15 @@ const thumbs = images.urls;
             :key="ii"
             :ref="el => images.observe(el, img)"
             class="thumb previewable"
-            :class="{ selected: replyPreviewQuestion === i && selectedReplyImage === ii }"
+            :class="{
+              selected: replyPreviewQuestion === i && selectedReplyImage === ii,
+              missing: isReplyPathMissing(img),
+            }"
+            :draggable="!remote"
             :title="img"
+            @pointerdown.left="!remote && onReplyPointerDown(img)"
+            @dragstart="!remote && onReplyDragStart(img, $event)"
+            @contextmenu="!remote && onReplyContextMenu('draft', 'image', i, ii, $event)"
           >
             <button
               class="thumb-preview"
@@ -693,7 +741,7 @@ const thumbs = images.urls;
               :data-image-index="ii"
               :aria-label="`${t('popup.preview.title')}: ${fileName(img)}`"
               :aria-pressed="replyPreviewQuestion === i && selectedReplyImage === ii"
-              @click="selectReplyImage(i, ii, $event)"
+              @click="openReplyImageClick(i, ii, $event)"
             >
               <img v-if="thumbs[img]" :src="thumbs[img]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(img, $event)" />
               <div v-else class="thumb-missing" data-find-skip>{{ t("history.imageUnavailable") }}</div>
@@ -704,13 +752,30 @@ const thumbs = images.urls;
           <div
             v-for="(f, fi) in draftAnswerOf(i)!.files"
             :key="fi"
+            role="button"
+            tabindex="0"
             class="reply-file"
+            :class="{ missing: isReplyPathMissing(f) }"
+            :draggable="!remote"
             :title="f"
-            @click="open(f)"
+            @pointerdown.left="!remote && onReplyPointerDown(f)"
+            @click="open(f, $event)"
+            @keydown.enter.self.prevent="open(f)"
+            @keydown.space.self.prevent="open(f)"
+            @dragstart="!remote && onReplyDragStart(f, $event)"
+            @contextmenu="!remote && onReplyContextMenu('draft', 'file', i, fi, $event)"
           >
             <span class="rf-icon" data-find-skip>📄</span>
             <span class="rf-name">{{ fileName(f) }}</span>
           </div>
+        </div>
+        <div v-if="refusedReplyDrag && answerOwnsPath(draftAnswerOf(i), refusedReplyDrag.path)" class="attachment-browser-error" role="alert" data-find-skip>
+          <span>{{ refusedReplyDrag.name }} — {{ t("popup.preview.missing") }}</span>
+        </div>
+        <div v-if="replyBrowserError && answerOwnsPath(draftAnswerOf(i), replyBrowserError.path)" class="attachment-browser-error" role="alert" data-find-skip>
+          <span>{{ replyBrowserError.name }} — {{ t(`popup.preview.${replyBrowserError.reason}`) }}</span>
+          <button type="button" @click="open(replyBrowserError.path)">{{ t("popup.preview.openOriginal") }}</button>
+          <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="dismissReplyBrowserError()">×</button>
         </div>
       </div>
     </div>
@@ -1266,7 +1331,12 @@ const thumbs = images.urls;
   flex-wrap: wrap;
   gap: 6px;
 }
+.thumb.missing {
+  opacity: 0.55;
+}
 .reply-file {
+  -webkit-user-select: none;
+  user-select: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1283,5 +1353,13 @@ const thumbs = images.urls;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
+}
+.reply-file.missing .rf-icon {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.reply-file.missing .rf-name {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
 }
 </style>

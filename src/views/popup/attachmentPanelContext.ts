@@ -77,6 +77,14 @@ export type AttachmentPanelContext = Pick<Attachments,
   registerAttachmentFind: (adapter: AttachmentFindAdapter) => void | (() => void);
   /** Optional attachment & image annotations controller (editable in Popup, read-only in History). */
   attachmentAnnotations?: AttachmentAnnotationsController;
+  /** File-level actions when previewing a recorded historical reply image on disk (never set for live base64 drafts). */
+  replyPreviewFileActions?: {
+    available: Readonly<Ref<boolean>>;
+    open: () => void;
+    showMenu: () => void;
+    reveal: () => Promise<void> | void;
+    onDragStart: (event: DragEvent) => void;
+  };
 };
 
 export const AttachmentPanelKey: InjectionKey<AttachmentPanelContext> = Symbol("attachment-panel-ctx");
