@@ -56,7 +56,7 @@ describe("persistent Agent button", () => {
   it("honors hover intent across the bridge and keeps direct clicks contextual", async () => {
     vi.useFakeTimers();
     const button = sidebar();
-    expect(button.get(".ws-agent-badge").text()).toBe("2");
+    expect(button.get(".ws-agent-badge").text()).toBe("3");
     await button.trigger("pointerenter", { pointerType: "touch" });
     await vi.advanceTimersByTimeAsync(150);
     expect(panel()).toBeNull();
@@ -362,8 +362,14 @@ describe("persistent Agent button", () => {
     }
   });
 
+  it("counts waiting-for-human Agents in the badge even when none are running in the background", () => {
+    const button = sidebar(summarizePopupAgents([remote]));
+    expect(button.get(".ws-agent-badge").text()).toBe("1");
+    expect(button.attributes("aria-label")).toContain("1");
+  });
+
   it("caps the visible count and dismisses on blur, outside press and blocking", async () => {
-    const button = sidebar({ ...summary, runningCount: 100 });
+    const button = sidebar({ ...summary, totalActive: 100 });
     expect(button.get(".ws-agent-badge").text()).toBe("99+");
     expect(button.attributes("aria-label")).toContain("100");
     for (const dismiss of [

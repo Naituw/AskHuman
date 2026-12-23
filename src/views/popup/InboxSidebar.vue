@@ -182,7 +182,7 @@ function toggleActions(event: MouseEvent) {
   actions.value = actions.value ? null : { anchor, x: right, y: bottom + 4 };
 }
 const tools = ["agents", "todos", "history", "settings"] as const;
-const runningAgentCount = computed(() => props.agentStatus?.runningCount ?? 0);
+const activeAgentCount = computed(() => props.agentStatus?.totalActive ?? 0);
 const agentAnchor = ref<HTMLElement | null>(null);
 const agentPopoverOpen = ref(false);
 const agentMenuOpen = ref(false);
@@ -501,12 +501,12 @@ function onNavigationMouseDown(event: MouseEvent) {
           <button v-for="tool in tools" :key="tool" type="button" @click="clickTool(tool)"
             :aria-haspopup="tool === 'agents' ? 'dialog' : undefined"
             :aria-expanded="tool === 'agents' ? agentPopoverOpen : undefined"
-            :aria-label="tool === 'agents' && runningAgentCount ? t('popup.workspace.agentStatus.ariaButtonCount', { n: runningAgentCount }) : undefined"
+            :aria-label="tool === 'agents' && activeAgentCount ? t('popup.workspace.agentStatus.ariaButtonCount', { n: activeAgentCount }) : undefined"
             @pointerenter="tool === 'agents' && enterAgent($event)" @pointerleave="tool === 'agents' && leaveAgent($event)"
             @keydown.up.down="tool === 'agents' && enterAgent($event)">
             <span class="ws-tool-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons[tool]" /></svg>
-              <span v-if="tool === 'agents' && runningAgentCount > 0" class="ws-agent-badge" aria-hidden="true">{{ runningAgentCount > 99 ? '99+' : runningAgentCount }}</span>
+              <span v-if="tool === 'agents' && activeAgentCount > 0" class="ws-agent-badge" aria-hidden="true">{{ activeAgentCount > 99 ? '99+' : activeAgentCount }}</span>
             </span>
             {{ t("popup.workspace." + tool) }}
           </button>

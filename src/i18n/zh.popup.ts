@@ -255,7 +255,7 @@ export default {
       new: "有未读消息",
       agentStatus: {
         title: "活跃 Agent",
-        ariaButtonCount: "Agent，{n} 个正在运行",
+        ariaButtonCount: "Agent，{n} 个活跃",
         running: "运行中",
         waiting: "等待回答",
         emptyTitle: "当前没有活跃 Agent",

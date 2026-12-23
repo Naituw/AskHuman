@@ -254,7 +254,7 @@ export default {
       new: "Unread messages",
       agentStatus: {
         title: "Active Agents",
-        ariaButtonCount: "Agents, {n} running",
+        ariaButtonCount: "Agents, {n} active",
         running: "Running",
         waiting: "Waiting",
         emptyTitle: "No active Agents",
