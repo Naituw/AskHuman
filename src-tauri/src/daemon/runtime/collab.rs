@@ -3454,6 +3454,7 @@ mod tests {
 mod supervision_tests {
     use super::*;
     use crate::agents::interject::PollOutcome;
+    #[cfg(unix)]
     use crate::ipc::{self, ServerMsg};
     const PARENT: AgentKind = AgentKind::Claude;
     const CHILD: AgentKind = AgentKind::Pi;
@@ -4374,7 +4375,10 @@ mod supervision_tests {
             "approval body should show short id rather than raw 36-char UUID"
         );
         assert!(
-            spec.detail.body_md.contains(long_task.trim()),
+            spec.detail
+                .body_md
+                .contains(&markdown_blockquote(&long_task, Lang::Zh))
+                && !spec.detail.body_md.contains("已省略"),
             "full task should not be truncated at 240 chars"
         );
         assert_eq!(spec.choices.len(), 5);
