@@ -360,4 +360,23 @@ describe("Popup Host explicit lossless reload", () => {
     expect(mock.invoke).toHaveBeenCalledWith("popup_workspace", { action: { kind: "reveal" } });
     expect(wrapper.get('.workspace-bottom [data-kind="reloaded"] .hn-sr').text()).toBe(en.popup.inbox.reloaded);
   });
+
+  it("keeps the workspace outdated reload notice across empty rounds and subsequent requests", async () => {
+    await mountWith({ persistent: true, recovered: false, focusedRequestId: "a", requests: [request("a")] });
+    emit("popup-host-outdated", true);
+    await flushPromises();
+    expect(wrapper.find('.workspace-bottom [data-kind="outdated"]').exists()).toBe(true);
+
+    emit("popup-inbox-terminal", { requestId: "a", reason: "cancelled", winner: null });
+    await flushPromises();
+    expect(wrapper.find('.workspace-bottom [data-kind="outdated"]').exists()).toBe(true);
+
+    emit("popup-inbox-show", request("b"));
+    await flushPromises();
+    expect(wrapper.find('.workspace-bottom [data-kind="outdated"]').exists()).toBe(true);
+
+    await wrapper.get('.workspace-bottom .hn-go').trigger("click");
+    await flushPromises();
+    expect(mock.invoke).toHaveBeenCalledWith("popup_inbox_reload");
+  });
 });

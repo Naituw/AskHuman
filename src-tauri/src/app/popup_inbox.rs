@@ -1149,6 +1149,11 @@ impl Inbox {
             app.exit(0);
         });
     }
+    fn mark_outdated(&self, window_visible: bool) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        state.outdated = true;
+        state.requests.is_empty() && !state.settings_open && !state.presented && !window_visible
+    }
     pub fn receive(&self, app: &AppHandle, message: ServerMsg) {
         match message {
             ServerMsg::Recovery {
@@ -1166,8 +1171,14 @@ impl Inbox {
                         let _ = app.emit("popup-connection", false);
                     }
                     Ok(Event::HostOutdated) => {
-                        self.inner.lock().unwrap().outdated = true;
+                        let visible = app.get_webview_window("popup").is_some_and(|w| {
+                            w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false)
+                        });
+                        let retire_idle = self.mark_outdated(visible);
                         let _ = app.emit("popup-host-outdated", true);
+                        if retire_idle {
+                            self.announce_idle();
+                        }
                     }
                     Ok(Event::HostReload { handoff_id }) => {
                         let accepted = {
@@ -2287,5 +2298,26 @@ mod tests {
         inbox.inner.lock().unwrap().updating = false;
         tokio::time::advance(Duration::from_secs(36)).await;
         assert_eq!(submit.await.unwrap(), Err("timeout".into()));
+    }
+
+    #[test]
+    fn outdated_host_retires_immediately_only_when_idle_and_hidden() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, true);
+        assert!(inbox.mark_outdated(false));
+        assert!(inbox.inner.lock().unwrap().outdated);
+        // A visible persistent workspace stays open so the user sees the docked reload prompt.
+        assert!(!inbox.mark_outdated(true));
+
+        inbox.inner.lock().unwrap().settings_open = true;
+        assert!(!inbox.mark_outdated(false));
+        inbox.inner.lock().unwrap().settings_open = false;
+
+        inbox.inner.lock().unwrap().presented = true;
+        assert!(!inbox.mark_outdated(false));
+        inbox.inner.lock().unwrap().presented = false;
+
+        inbox.inner.lock().unwrap().insert(show("r1"));
+        assert!(!inbox.mark_outdated(false));
     }
 }

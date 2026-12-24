@@ -1976,7 +1976,8 @@ async function finishRound() {
   groupOrder.value = [];
   drawer.value = false;
   reloadFailure.value = null; showReloaded.value = false;
-  recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; modeSwitchDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
+  // hostOutdated is a process-lifetime fact; persistent workspace rounds keep this process alive.
+  recovered.value = false; modeSwitchDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
   secondary.value.clear(); silentTerminals.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
