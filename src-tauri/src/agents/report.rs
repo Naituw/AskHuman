@@ -4,11 +4,10 @@
 //! - `<agent>`：claude / codex / cursor（hook 安装时写死，**意图**家族）。
 //! - `<event>`：session-start / turn-start / turn-end / session-end。
 //!
-//! 会话 ID 解析优先级：env 专用变量 → hook 经 stdin 传入的 JSON（`session_id` 等）。
+//! Hook session IDs come from stdin first. Codex hooks never use the environment for identity.
 //! pid 通过向上 walk 进程树定位到真实 Agent 进程；cwd 取 stdin / env / 当前目录。
 //!
-//! 去重（Cursor 双触发，FINDINGS §7.6）：Cursor 会同时按自身 hook 与兼容的 Claude hook 触发；
-//! 若 env 探测出的「真实运行家族」与意图家族不一致，则**跳过**本次上报，避免重复登记。
+//! Cursor loads Claude hooks for compatibility. Grok loads both Claude and Cursor hooks.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, IsTerminal, Read};
@@ -82,7 +81,7 @@ pub fn run(args: &[String]) {
     .is_some();
     let hint_pid = detect::parent_pid(std::process::id());
     let cwd = resolve_cwd(&env, stdin.as_ref());
-    let transcript_path = resolve_transcript_path(&env, stdin.as_ref());
+    let transcript_path = resolve_transcript_path(intended, &env, stdin.as_ref());
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
     // Grok registers Stop through the lifecycle marker, including on existing installations.
     if !silent && intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
@@ -338,9 +337,33 @@ fn polls_for_interjection(
 
 /// Compatibility-loader deduplication shared by lifecycle and Stop hooks.
 pub(super) fn should_skip(intended: AgentKind, env: &HashMap<String, String>) -> bool {
-    let running = detect::detect_running_agent_from(env);
-    (running == Some(AgentKind::Grok) && intended != AgentKind::Grok)
-        || (intended == AgentKind::Claude && running == Some(AgentKind::Cursor))
+    fn has_nonempty_env(env: &HashMap<String, String>, key: &str) -> bool {
+        env.get(key).is_some_and(|value| !value.trim().is_empty())
+    }
+
+    let has_grok_hook = has_nonempty_env(env, "GROK_HOOK_EVENT");
+    let has_grok_session = has_nonempty_env(env, "GROK_SESSION_ID");
+    let has_cursor_runtime = has_nonempty_env(env, "CURSOR_AGENT")
+        || has_nonempty_env(env, "CURSOR_VERSION")
+        || has_nonempty_env(env, "CURSOR_CONVERSATION_ID");
+    let has_claude_runtime =
+        has_nonempty_env(env, "CLAUDECODE") || has_nonempty_env(env, "CLAUDE_CODE_SESSION_ID");
+
+    match intended {
+        AgentKind::Claude => {
+            has_grok_hook
+                || (!has_claude_runtime
+                    && (has_grok_session
+                        || has_cursor_runtime
+                        || has_nonempty_env(env, "CURSOR_PROJECT_DIR")))
+        }
+        AgentKind::Cursor => has_grok_hook || (has_grok_session && !has_cursor_runtime),
+        AgentKind::Codex
+        | AgentKind::Grok
+        | AgentKind::Pi
+        | AgentKind::Antigravity
+        | AgentKind::Dsh => false,
+    }
 }
 
 /// Send a lifecycle event without tool data or interjection polling. `failed` marks a turn that
@@ -358,7 +381,7 @@ pub(super) fn report_simple_event(
     let hint_pid = detect::parent_pid(std::process::id());
     let env = detect::env_snapshot();
     let silent = super::silent::classify_hook(intended, &session_id).is_some();
-    let transcript_path = resolve_transcript_path(&env, Some(input));
+    let transcript_path = resolve_transcript_path(intended, &env, Some(input));
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
     let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     crate::client::report_agent_event(ClientMsg::AgentEvent {
@@ -665,7 +688,7 @@ pub(super) fn tool_input(v: &Value) -> Option<Value> {
     None
 }
 
-/// 解析会话 ID：env 专用变量优先，其次 stdin JSON 的若干常见字段。
+/// Prefer the hook payload over agent-specific environment variables.
 ///
 /// A draft composer is not a conversation (see [`AgentKind::is_draft_session`]), so it resolves
 /// to no identity at all: each hook path that needs one (lifecycle, Stop, session info) then
@@ -689,12 +712,6 @@ fn payload_session_id(
     env: &HashMap<String, String>,
     stdin: Option<&Value>,
 ) -> String {
-    // Antigravity's environment variable is never an authority on its own (the daemon checks it
-    // against the registry), so `session_id_from_env_map` returns nothing for it and a hook's
-    // payload `conversationId` is the identity.
-    if let Some(s) = detect::session_id_from_env_map(kind, env) {
-        return s;
-    }
     if let Some(v) = stdin {
         for key in [
             "session_id",
@@ -712,7 +729,11 @@ fn payload_session_id(
             }
         }
     }
-    String::new()
+    // Codex sets CODEX_THREAD_ID for shell tools. A nested hook inherits the outer thread.
+    if kind == AgentKind::Codex {
+        return String::new();
+    }
+    detect::session_id_from_env_map(kind, env).unwrap_or_default()
 }
 
 /// 解析工作目录：stdin JSON `cwd` → env 工程目录 → 当前目录。
@@ -740,27 +761,34 @@ pub(crate) fn resolve_cwd(env: &HashMap<String, String>, stdin: Option<&Value>) 
         .map(|p| p.display().to_string())
 }
 
-fn resolve_transcript_path(env: &HashMap<String, String>, stdin: Option<&Value>) -> Option<String> {
-    if let Some(value) = env
-        .get("PI_SESSION_FILE")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return Some(value.to_string());
+fn resolve_transcript_path(
+    kind: AgentKind,
+    env: &HashMap<String, String>,
+    stdin: Option<&Value>,
+) -> Option<String> {
+    if let Some(input) = stdin {
+        for key in [
+            "transcript_path",
+            "transcriptPath",
+            "session_file",
+            "sessionFile",
+        ] {
+            if let Some(path) = input
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(path.to_string());
+            }
+        }
     }
-    let value = stdin?;
-    [
-        "transcript_path",
-        "transcriptPath",
-        "session_file",
-        "sessionFile",
-    ]
-    .into_iter()
-    .find_map(|key| value.get(key).and_then(Value::as_str))
-    .map(str::trim)
-    .filter(|value| !value.is_empty())
-    .map(str::to_string)
+    if kind != AgentKind::Pi {
+        return None;
+    }
+    env.get("PI_SESSION_FILE")
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
 }
 
 /// Read JSON delivered to a hook over stdin.
@@ -1001,6 +1029,109 @@ fn insert_summary_string(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_compat_hooks_are_skipped_but_nested_claude_runs() {
+        let mut env = HashMap::from([
+            ("CURSOR_AGENT".into(), "1".into()),
+            ("CLAUDE_PROJECT_DIR".into(), "/project".into()),
+        ]);
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.insert("CLAUDECODE".into(), "1".into());
+        assert!(!should_skip(AgentKind::Claude, &env));
+
+        let mut env = HashMap::from([
+            ("GROK_SESSION_ID".into(), "outer".into()),
+            ("GROK_HOOK_EVENT".into(), "Stop".into()),
+        ]);
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.insert("CLAUDECODE".into(), "1".into());
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.remove("GROK_HOOK_EVENT");
+        assert!(!should_skip(AgentKind::Claude, &env));
+    }
+
+    #[test]
+    fn grok_compat_hooks_are_skipped_but_nested_cursor_runs() {
+        let mut env = HashMap::from([("GROK_SESSION_ID".into(), "outer".into())]);
+        assert!(should_skip(AgentKind::Cursor, &env));
+        env.insert("CURSOR_AGENT".into(), "1".into());
+        assert!(!should_skip(AgentKind::Cursor, &env));
+        env.insert("GROK_HOOK_EVENT".into(), "Stop".into());
+        assert!(should_skip(AgentKind::Cursor, &env));
+        env.insert("GROK_HOOK_EVENT".into(), "  ".into());
+        assert!(!should_skip(AgentKind::Cursor, &env));
+    }
+
+    #[test]
+    fn inherited_loader_markers_never_skip_other_hook_families() {
+        for key in ["GROK_SESSION_ID", "GROK_WORKSPACE_ROOT", "CURSOR_AGENT"] {
+            let env = HashMap::from([(key.into(), "1".into())]);
+            for kind in [
+                AgentKind::Codex,
+                AgentKind::Pi,
+                AgentKind::Dsh,
+                AgentKind::Antigravity,
+                AgentKind::Grok,
+            ] {
+                assert!(!should_skip(kind, &env), "{kind:?} with {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn hook_session_id_prefers_stdin_and_ignores_inherited_codex_threads() {
+        for (kind, key) in [
+            (AgentKind::Codex, "thread_id"),
+            (AgentKind::Claude, "session_id"),
+            (AgentKind::Cursor, "conversation_id"),
+            (AgentKind::Grok, "conversationId"),
+            (AgentKind::Pi, "sessionId"),
+            (AgentKind::Dsh, "threadId"),
+        ] {
+            let env = HashMap::from([(detect::session_id_env_var(kind).into(), "outer".into())]);
+            let input = json!({key: " child "});
+            assert_eq!(
+                resolve_session_id(kind, &env, Some(&input)),
+                "child",
+                "{kind:?}"
+            );
+            let fallback = if kind == AgentKind::Codex {
+                ""
+            } else {
+                "outer"
+            };
+            for stdin in [None, Some(&json!({})), Some(&json!({"session_id": " "}))] {
+                assert_eq!(resolve_session_id(kind, &env, stdin), fallback, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn transcript_path_prefers_stdin_and_limits_env_fallback_to_pi() {
+        let env = HashMap::from([("PI_SESSION_FILE".into(), "/outer.jsonl".into())]);
+        for key in [
+            "transcript_path",
+            "transcriptPath",
+            "session_file",
+            "sessionFile",
+        ] {
+            let input = json!({key: "/child.jsonl"});
+            assert_eq!(
+                resolve_transcript_path(AgentKind::Pi, &env, Some(&input)).as_deref(),
+                Some("/child.jsonl")
+            );
+        }
+        for stdin in [None, Some(&json!({}))] {
+            assert_eq!(
+                resolve_transcript_path(AgentKind::Pi, &env, stdin).as_deref(),
+                Some("/outer.jsonl")
+            );
+            for kind in [AgentKind::Codex, AgentKind::Claude] {
+                assert_eq!(resolve_transcript_path(kind, &env, stdin), None);
+            }
+        }
+    }
 
     /// Cursor fires hooks for the composer that holds an unsent draft (its `empty-state-draft`
     /// went out on every window start). None of those is a conversation.

@@ -562,24 +562,8 @@ fn session_id_from_hook(
     input: &Value,
     env: &HashMap<String, String>,
 ) -> Option<String> {
-    for key in [
-        "session_id",
-        "sessionId",
-        "conversation_id",
-        "conversationId",
-        "thread_id",
-        "threadId",
-    ] {
-        if let Some(value) = input
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(value.to_string());
-        }
-    }
-    super::detect::session_id_from_env_map(kind, env)
+    let id = super::report::resolve_session_id(kind, env, Some(input));
+    (!id.is_empty()).then_some(id)
 }
 
 #[cfg(test)]
@@ -865,6 +849,7 @@ mod tests {
     #[test]
     fn session_id_prefers_hook_input_then_falls_back_to_agent_env() {
         let env = HashMap::from([
+            ("CODEX_THREAD_ID".into(), "outer".into()),
             ("CLAUDE_CODE_SESSION_ID".into(), "env-claude".into()),
             ("CURSOR_CONVERSATION_ID".into(), "env-cursor".into()),
         ]);
@@ -881,6 +866,13 @@ mod tests {
             session_id_from_hook(AgentKind::Cursor, &json!({}), &env).as_deref(),
             Some("env-cursor")
         );
+        assert!(session_id_from_hook(AgentKind::Codex, &json!({}), &env).is_none());
+        assert!(session_id_from_hook(
+            AgentKind::Cursor,
+            &json!({"conversationId": "empty-state-draft"}),
+            &env
+        )
+        .is_none());
         assert!(session_id_from_hook(AgentKind::Grok, &json!({}), &env).is_none());
     }
 

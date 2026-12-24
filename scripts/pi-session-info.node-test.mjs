@@ -101,6 +101,28 @@ export function fixture(flags, control = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  test("Pi uses the session manager before inherited values for hook stdin and command env", async () => {
+    const env = { PI_SESSION_ID: "outer", PI_SESSION_FILE: "/sessions/outer.jsonl" };
+    for (const [id, file, expectedId, expectedFile] of [
+      ["child", "/sessions/child.jsonl", "child", "/sessions/child.jsonl"],
+      // A nested --no-session child has its own ID and no file; never pair it with the outer file.
+      ["ephemeral-child", undefined, "ephemeral-child", null],
+      ["outer", undefined, "outer", "/sessions/outer.jsonl"],
+      ["", undefined, "outer", "/sessions/outer.jsonl"],
+    ]) {
+      const f = fixture({ lifecycle: true }, { env });
+      f.ctx.sessionManager = { getSessionId: () => id, getSessionFile: () => file };
+      await f.emit("session_start");
+      assert.deepEqual(f.calls.map(call => call.args[0]), ["__session-info", "__agent-hook"]);
+      for (const { payload, options } of f.calls) {
+        assert.equal(payload.session_id, expectedId);
+        assert.equal(payload.transcript_path, expectedFile);
+        assert.equal(options.env.PI_SESSION_ID, expectedId);
+        assert.equal(options.env.PI_SESSION_FILE, expectedFile ?? "");
+      }
+    }
+  });
+
   test("Pi reports exact native context even with lifecycle disabled and preserves AskHuman bash timeout", async () => {
     const f = fixture({ cli: true, lifecycle: false, stop: false });
     await f.emit("session_start");

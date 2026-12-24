@@ -37,8 +37,10 @@ let pendingStop:
 
 function sessionPayload(ctx: ExtensionContext, extra: JsonObject = {}): JsonObject {
   const manager = ctx.sessionManager;
-  const sessionId = process.env.PI_SESSION_ID || manager.getSessionId();
-  const sessionFile = process.env.PI_SESSION_FILE || manager.getSessionFile();
+  const managerId = manager.getSessionId();
+  const sessionId = managerId || process.env.PI_SESSION_ID;
+  const sameAsEnv = !managerId || managerId === process.env.PI_SESSION_ID;
+  const sessionFile = manager.getSessionFile() || (sameAsEnv ? process.env.PI_SESSION_FILE : undefined);
   return {
     session_id: sessionId,
     transcript_path: sessionFile ?? null,

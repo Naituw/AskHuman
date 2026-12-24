@@ -325,8 +325,7 @@ impl PidBinding {
 }
 
 /// Revives an ended `(kind, session_id)` record into `active`, sanitizing its PID so revival never
-/// re-attaches a process already owned by another session (and, for `upsert_working`, never keeps
-/// a dead process while awaiting async PID resolution).
+/// keeps a dead process or one exclusively owned by another session.
 #[allow(clippy::too_many_arguments)]
 fn revive_ended(
     inner: &mut Inner,
@@ -781,6 +780,27 @@ impl AgentRegistry {
         None
     }
 
+    fn reusable_ended_pid(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+    ) -> Option<u32> {
+        if pid.is_some() {
+            return None;
+        }
+        // Release the registry lock before checking the process.
+        let old = self
+            .inner
+            .lock()
+            .unwrap()
+            .ended
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)
+            .and_then(|r| r.pid);
+        old.filter(|&p| pid_alive(p))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_observed_with_presence(
         &self,
@@ -799,6 +819,7 @@ impl AgentRegistry {
         }
         let now = if ts == 0 { now_secs() } else { ts };
         let pid = event_pid.filter(|_| observation.is_none_or(|o| !o.subagent));
+        let reusable_pid = self.reusable_ended_pid(kind, session_id, pid);
         let Some((mut inner, binding)) =
             self.lock_for_event(kind, session_id, pid, inspect_presence, pid_alive)
         else {
@@ -1020,7 +1041,7 @@ impl AgentRegistry {
                     now,
                     "an event arrived after it had ended",
                     true,
-                    |_| true,
+                    |old| Some(old) == reusable_pid,
                 ) {
                     idx
                 } else {
@@ -1436,21 +1457,7 @@ impl AgentRegistry {
             return false;
         }
         let now = now_secs();
-        // A stripped event must not inherit an ended record's process. For a genuinely
-        // PID-less request, check the old process outside the registry lock.
-        let reusable_pid = if pid.is_none() {
-            let old = self
-                .inner
-                .lock()
-                .unwrap()
-                .ended
-                .iter()
-                .find(|r| r.kind == kind && r.session_id == session_id)
-                .and_then(|r| r.pid);
-            old.filter(|&p| pid_alive(p))
-        } else {
-            None
-        };
+        let reusable_pid = self.reusable_ended_pid(kind, session_id, pid);
         let Some((mut inner, binding)) =
             self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
         else {
@@ -5963,6 +5970,42 @@ mod tests {
             r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
             Some("turn-2")
         );
+    }
+
+    #[test]
+    fn pidless_lifecycle_revival_keeps_only_live_process_bindings() {
+        let live = std::process::id();
+        for (pid, expected_pid, terminal) in [
+            (i32::MAX as u32, None, None),
+            (live, Some(live), Some("iterm2")),
+        ] {
+            let r = reg();
+            let kind = AgentKind::Codex;
+            let sid = "shared-server";
+            r.apply_event(
+                kind,
+                LifecycleEvent::SessionStart,
+                sid,
+                Some(pid),
+                None,
+                100,
+            );
+            r.set_terminal_for_test(sid, "iterm2");
+            r.apply_event(kind, LifecycleEvent::SessionEnd, sid, Some(pid), None, 110);
+            let seq = {
+                let inner = r.inner.lock().unwrap();
+                let ended = inner.ended.back().unwrap();
+                assert_eq!(ended.pid, Some(pid));
+                assert_eq!(ended.terminal.as_deref(), Some("iterm2"));
+                ended.seq
+            };
+            r.apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 120);
+            let inner = r.inner.lock().unwrap();
+            let revived = &inner.active[0];
+            assert_eq!(revived.seq, seq);
+            assert_eq!(revived.pid, expected_pid);
+            assert_eq!(revived.terminal.as_deref(), terminal);
+        }
     }
 
     #[test]
