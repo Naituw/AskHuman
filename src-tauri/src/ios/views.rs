@@ -205,16 +205,20 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Decodes `path` and tries each `(longest edge, JPEG quality)` of `ladder` in turn, returning the first
-/// preview of at most `max_bytes`; `None` when the file cannot be decoded or no step is small enough.
-fn jpeg_thumbnail(
-    path: &std::path::Path,
+/// Returns the first (longest edge, JPEG quality) preview that fits the byte limit.
+fn encode_jpeg_ladder(
+    image: &image::DynamicImage,
     ladder: &[(u32, u8)],
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
-    let image = image::open(path).ok()?;
+    let longest = image.width().max(image.height()).max(1);
     for &(edge, quality) in ladder {
-        let small = image.thumbnail(edge, edge).to_rgb8();
+        // Never upscale tiny icons above their source dimensions.
+        let small = if longest <= edge {
+            image.to_rgb8()
+        } else {
+            image.thumbnail(edge, edge).to_rgb8()
+        };
         let mut out = Vec::new();
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
         if small.write_with_encoder(encoder).is_err() {
@@ -229,21 +233,32 @@ fn jpeg_thumbnail(
 
 /// Small JPEG preview (<= 24 KB) of an image file; `None` when it cannot be decoded.
 pub fn thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    jpeg_thumbnail(
-        path,
+    encode_jpeg_ladder(
+        &image::open(path).ok()?,
         &[(240, 70), (200, 60), (160, 50), (120, 40)],
         THUMB_MAX_BYTES,
     )
 }
 
+const HISTORY_LADDER: &[(u32, u8)] = &[(200, 60), (160, 50), (120, 40), (96, 35)];
+
 /// The preview of a picture in the history (docs/specs/ios-history-pictures.md HP6): smaller than a request's
 /// (<= 6 KiB), because a page can carry a few dozen of them; `None` when it cannot be decoded.
 pub fn history_thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    jpeg_thumbnail(
-        path,
-        &[(200, 60), (160, 50), (120, 40), (96, 35)],
+    encode_jpeg_ladder(
+        &image::open(path).ok()?,
+        HISTORY_LADDER,
         HISTORY_THUMB_MAX_BYTES,
     )
+}
+
+/// Keep an already compact, decodable JPEG without another lossy encoding pass.
+pub fn history_thumbnail_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    if bytes.len() <= HISTORY_THUMB_MAX_BYTES && bytes.starts_with(&[0xff, 0xd8]) {
+        return Some(bytes.to_vec());
+    }
+    encode_jpeg_ladder(&image, HISTORY_LADDER, HISTORY_THUMB_MAX_BYTES)
 }
 
 /// The identifier a phone uses for one Agent session: `{kind}:{sessionId}`. `AgentView::key`,
@@ -1055,6 +1070,34 @@ mod tests {
         assert!(decoded.height() > decoded.width());
         // It is smaller than the preview of a request.
         assert!(thumb.len() < thumbnail(&png).unwrap().len());
+    }
+
+    #[test]
+    fn compact_wire_jpegs_are_preserved_only_if_decodable() {
+        let jpeg = encode_jpeg_ladder(
+            &image::DynamicImage::new_rgb8(32, 32),
+            &[(240, 80)],
+            HISTORY_THUMB_MAX_BYTES,
+        )
+        .unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 32));
+        assert_eq!(history_thumbnail_from_bytes(&jpeg).unwrap(), jpeg);
+        assert!(history_thumbnail_from_bytes(&[0xff, 0xd8]).is_none());
+    }
+
+    #[test]
+    fn large_wire_images_fit_the_history_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        image::RgbImage::from_fn(240, 240, |x, y| image::Rgb([((x * y) % 256) as u8; 3]))
+            .save(&path)
+            .unwrap();
+        let bytes = thumbnail(&path).unwrap();
+        assert!(bytes.len() > HISTORY_THUMB_MAX_BYTES);
+        let compact = history_thumbnail_from_bytes(&bytes).unwrap();
+        assert!(image::load_from_memory(&compact).unwrap().width() <= 200);
+        assert!(compact.len() <= HISTORY_THUMB_MAX_BYTES);
     }
 
     #[test]

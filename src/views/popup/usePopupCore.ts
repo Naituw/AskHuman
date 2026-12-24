@@ -1498,7 +1498,17 @@ export function usePopupCore(scope?: PopupScope) {
     () => request.value?.message.files ?? []
   );
 
-  const remoteAttachments = computed(() => remoteOrigin.value?.attachments ?? []);
+  // Mirror RequestView::remote_asset_at so inline references share explicit attachment slots.
+  const remoteAttachments = computed(() => {
+    const assets = [...(remoteOrigin.value?.attachments ?? [])];
+    const seen = new Set(assets.map(asset => asset.assetId));
+    for (const { status, asset } of remoteOrigin.value?.view?.inlineAssets ?? []) {
+      if (status !== "file" || !asset || seen.has(asset.assetId)) continue;
+      seen.add(asset.assetId);
+      assets.push(asset);
+    }
+    return assets;
+  });
 
   // ===== 子域接线：附件 / 自更新 =====
   const attach = useAttachments({ remote: isRemote, remoteAttachments, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,

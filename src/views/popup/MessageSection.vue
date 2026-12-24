@@ -3,6 +3,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { desktopPlatform } from "../../lib/platform";
+import { attachmentRows } from "./useAttachments";
 import MessageTools from "./MessageTools.vue";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { usePopupContext } from "./context";
@@ -55,6 +56,7 @@ const {
   attachmentAnnotations,
 } = ctx;
 
+const rows = computed(() => attachmentRows(attachments.value));
 const offPreviewSavedNotice = computed(() => {
   if (!isRemoteMode()) return null;
   const idx = remoteSavedBannerIndex?.value ?? null;
@@ -149,14 +151,15 @@ function attachmentSizeText(file: { path: string; size: number }, index: number)
     </template>
 
     <div v-if="attachments.length" class="attachments" v-bind="memberAttrs">
-      <div class="att-list" @pointerdown.left="onAttachmentPointerDown">
+      <div v-for="row in rows" :key="String(row.images)" :class="row.images ? 'att-image-cards' : 'att-list'" @pointerdown.left="onAttachmentPointerDown">
         <div
-          v-for="(file, i) in attachments"
+          v-for="{ file, index: i } in row.items"
           :key="i"
           :ref="(el) => setAttRef(el as Element | null, i)"
           class="attachment"
           :data-attachment-index="i"
           :class="{
+            'att-image-card': file.isImage,
             selected: selectedFile === i,
             missing: isAttachmentMissing(file, i),
             'remote-pending': isRemotePending(i),
@@ -170,38 +173,33 @@ function attachmentSizeText(file: { path: string; size: number }, index: number)
           @dragstart="onAttachmentDragStart(file, $event, i)"
           @contextmenu="onAttachmentContextMenu(file, i, $event)"
         >
-          <button
-            v-if="isRemotePending(i)"
-            type="button"
-            class="att-icon att-icon-action"
-            :class="{ 'is-image': thumbs[file.path] }"
-            :title="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
-            :aria-label="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
-            data-find-skip
-            @click.stop="fetchRemoteAttachment(i)"
-          >
-            <template v-if="thumbs[file.path]">
-              <img :src="thumbs[file.path]" alt="" />
-              <span class="att-cloud-scrim" aria-hidden="true">
-                <svg v-if="isRemoteLoading(i)" class="att-cloud-spin" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <path d="M10 3a7 7 0 1 1-4.95 2.05" />
-                </svg>
-                <svg v-else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M6.2 13.5H5.3A3.05 3.05 0 0 1 5.05 7.42 4.45 4.45 0 0 1 13.62 6.55 3.15 3.15 0 0 1 14.65 13.5H13.8" />
-                  <path d="M10 10.1v6.7" />
-                  <path d="M7.65 14.45 10 16.8l2.35-2.35" />
-                </svg>
-              </span>
-            </template>
-            <svg v-else-if="isRemoteLoading(i)" class="att-cloud-spin" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M10 3a7 7 0 1 1-4.95 2.05" />
+          <span v-if="file.isImage || isRemotePending(i)" :class="file.isImage ? 'att-card-media' : 'att-file-action'" data-find-skip>
+            <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" draggable="false" />
+            <svg v-else-if="file.isImage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <circle cx="9" cy="10" r="1.5" />
+              <path d="m21 15-5-5L5 21" />
             </svg>
-            <svg v-else class="att-cloud-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6.2 13.5H5.3A3.05 3.05 0 0 1 5.05 7.42 4.45 4.45 0 0 1 13.62 6.55 3.15 3.15 0 0 1 14.65 13.5H13.8" />
-              <path d="M10 10.1v6.7" />
-              <path d="M7.65 14.45 10 16.8l2.35-2.35" />
-            </svg>
-          </button>
+            <button
+              v-if="isRemotePending(i)"
+              type="button"
+              class="att-icon-action"
+              :class="file.isImage ? 'att-card-dl' : 'att-icon'"
+              :title="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
+              :aria-label="isRemoteLoading(i) ? t('popup.preview.fetching') : t('popup.preview.fetchToLocal')"
+              data-find-skip
+              @click.stop="fetchRemoteAttachment(i)"
+            >
+              <svg v-if="isRemoteLoading(i)" class="att-cloud-spin" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M10 3a7 7 0 1 1-4.95 2.05" />
+              </svg>
+              <svg v-else class="att-cloud-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6.2 13.5H5.3A3.05 3.05 0 0 1 5.05 7.42 4.45 4.45 0 0 1 13.62 6.55 3.15 3.15 0 0 1 14.65 13.5H13.8" />
+                <path d="M10 10.1v6.7" />
+                <path d="M7.65 14.45 10 16.8l2.35-2.35" />
+              </svg>
+            </button>
+          </span>
           <span v-else class="att-icon" :class="{ 'is-image': thumbs[file.path] }" data-find-skip>
             <img v-if="thumbs[file.path]" :src="thumbs[file.path]" alt="" />
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -209,13 +207,14 @@ function attachmentSizeText(file: { path: string; size: number }, index: number)
               <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
             </svg>
           </span>
-          <span class="att-meta">
+          <span :class="file.isImage ? 'att-card-foot' : 'att-meta'">
             <span class="att-name" :data-find-seg="`${findPrefix}att-${i}`">{{ file.name }}</span>
             <span class="att-size" data-find-skip>{{ attachmentSizeText(file, i) }}</span>
           </span>
           <span
             v-if="attachmentAnnotations && attachmentAnnotations.countForAttachment(i, file.path) > 0"
             class="att-an-badge"
+            :class="{ 'att-card-an-badge': file.isImage }"
             data-find-skip
             :title="t('popup.annotations.listTitle', { n: attachmentAnnotations.countForAttachment(i, file.path) })"
           >

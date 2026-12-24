@@ -29,6 +29,17 @@ pub struct RemoteAssetMeta {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteDocumentImageResult {
+    pub index: usize,
+    pub asset_id: String,
+    pub name: String,
+    pub size: u64,
+    pub thumb_data_url: Option<String>,
+    pub ready_export_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteFetchResult {
     pub export_path: String,
     pub name: String,
@@ -222,8 +233,16 @@ impl Inbox {
                     .map(|d| serde_json::from_value(serde_json::json!(d)))
                     .transpose()
                     .map_err(|e| e.to_string())?;
-                let mapped_attachment_annotations =
-                    map_remote_attachment_annotations(&view, &items, attachment_annotations);
+                let mapped_attachment_annotations = {
+                    let assets = self.remote_dynamic_assets.lock().unwrap();
+                    map_remote_attachment_annotations(
+                        &view,
+                        &origin.attachments,
+                        assets.get(id).map(Vec::as_slice).unwrap_or_default(),
+                        &items,
+                        attachment_annotations,
+                    )
+                };
                 DesktopOp::PopupAnswer {
                     submission: wire::AnswerSubmit {
                         client_msg_id: op_id,
@@ -369,6 +388,7 @@ impl Inbox {
         // event. Exported drag/open files remain on disk under `remote_export_root` (bounded by
         // TTL/size pruning) so dropped paths in terminals or external apps stay valid after the
         // popup closes.
+        self.remote_dynamic_assets.lock().unwrap().remove(id);
         self.remote_assets
             .lock()
             .unwrap()
@@ -423,6 +443,7 @@ impl Inbox {
     }
 
     pub(super) fn clear_all_remote_assets(&self) {
+        self.remote_dynamic_assets.lock().unwrap().clear();
         self.remote_assets.lock().unwrap().clear();
         self.remote_history_assets.lock().unwrap().clear();
         self.remote_history_asset_meta.lock().unwrap().clear();
@@ -564,7 +585,8 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
-        let asset = origin_asset_at(&origin, index)
+        let asset = self
+            .remote_asset_at(id, &origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         let path = self
             .remote_assets
@@ -608,8 +630,8 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             unreachable!()
         };
-        let asset = origin_asset_at(&origin, index)
-            .cloned()
+        let asset = self
+            .remote_asset_at(id, &origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         if asset.gone {
             return Err("remote attachment is no longer available".into());
@@ -712,6 +734,7 @@ impl Inbox {
         let mut events = self.asset_events.subscribe();
         self.send(ClientMsg::DesktopV7(Box::new(DesktopOp::PopupAssetGet {
             request: request.clone(),
+            asset_id: Some(asset.asset_id.clone()),
             index,
             generation,
             variant: variant.clone(),
@@ -786,12 +809,121 @@ impl Inbox {
         })
     }
 
+    fn remote_asset_at(
+        &self,
+        id: &str,
+        origin: &crate::ipc::RemoteOrigin,
+        index: usize,
+    ) -> Option<wire::AssetRef> {
+        let dynamic = self.remote_dynamic_assets.lock().unwrap();
+        let mut assets = remote_assets(
+            origin.view.as_ref(),
+            &origin.attachments,
+            dynamic.get(id).map(Vec::as_slice).unwrap_or_default(),
+        );
+        assets.nth(index).cloned()
+    }
+
+    pub async fn resolve_remote_document_image(
+        &self,
+        id: &str,
+        parent_index: usize,
+        ref_key: &str,
+    ) -> Result<RemoteDocumentImageResult, String> {
+        let show = self.request(id)?;
+        let request = show.remote_ref().ok_or("not a remote popup")?;
+        let Some(PopupOrigin::Remote(origin)) = show.origin else {
+            unreachable!()
+        };
+        let parent = self
+            .remote_asset_at(id, &origin, parent_index)
+            .ok_or("invalid attachment index")?;
+        let op_id = uuid::Uuid::new_v4().to_string();
+        let mut events = self.asset_link_events.subscribe();
+        self.send(ClientMsg::DesktopV7(Box::new(
+            DesktopOp::PopupAssetLinkGet {
+                request: request.clone(),
+                op_id: op_id.clone(),
+                asset_id: parent.asset_id,
+                ref_key: ref_key.to_owned(),
+                image: true,
+            },
+        )))?;
+        let asset = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match events.recv().await {
+                    Ok(DesktopEvent::PopupAssetLinkResult {
+                        request: r,
+                        op_id: op,
+                        asset,
+                        reason,
+                    }) if r == request && op == op_id => {
+                        return asset.ok_or_else(|| reason.unwrap_or_else(|| "notFound".into()));
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return Err("remote image channel closed".into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            let _ = self.send(ClientMsg::DesktopV7(Box::new(
+                DesktopOp::PopupAssetLinkCancel { request, op_id },
+            )));
+            "remote document image request timed out"
+        })??;
+        let index = self.register_document_asset(id, &asset)?;
+        let key = RemoteAssetKey::Request {
+            id: id.to_owned(),
+            index,
+            variant: None,
+        };
+        let ready_export_path = self
+            .remote_exported_paths
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned());
+        Ok(RemoteDocumentImageResult {
+            index,
+            asset_id: asset.asset_id,
+            name: asset.name,
+            size: asset.size,
+            thumb_data_url: asset.thumb.as_deref().and_then(wire_thumb_data_url),
+            ready_export_path,
+        })
+    }
+
+    pub async fn remote_cached_image(
+        &self,
+        registry: &crate::local_image::Registry,
+        window_label: &str,
+        id: &str,
+        index: usize,
+    ) -> Result<Option<crate::local_image::Prepared>, String> {
+        let path = self
+            .remote_assets
+            .lock()
+            .unwrap()
+            .get(&(id.to_owned(), index, None))
+            .cloned();
+        let Some(path) = path.filter(|path| path.is_file()) else {
+            return Ok(None);
+        };
+        registry
+            .prepare_remote_cached(window_label, id, path)
+            .await
+            .map(Some)
+    }
+
     pub fn remote_thumbnail(&self, id: &str, index: usize) -> Result<Option<String>, String> {
         let show = self.request(id)?;
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
-        let asset = origin_asset_at(&origin, index)
+        let asset = self
+            .remote_asset_at(id, &origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         if let Some(url) = asset.thumb.as_deref().and_then(wire_thumb_data_url) {
             return Ok(Some(url));
@@ -812,8 +944,7 @@ impl Inbox {
         Ok(None)
     }
 
-    /// Resolve a clicked Markdown local link on a remote Mac-to-Mac popup against the
-    /// origin Mac's `inline_assets` sidecar without ever probing the receiver's local disk.
+    /// Drawer entries carry an asset ID; Markdown links carry the original href.
     pub fn resolve_remote_inline_link(
         &self,
         id: &str,
@@ -824,6 +955,39 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
+        let linked_file = |index: usize, asset: &wire::AssetRef| -> Result<Linked, String> {
+            if asset.gone {
+                return Err("file is no longer available on origin Mac".into());
+            }
+            if asset.too_large {
+                return Err("file exceeds 10 MB transfer limit".into());
+            }
+            Ok(Linked::File {
+                index,
+                file: FileAttachment {
+                    path: asset.asset_id.clone(),
+                    name: asset.name.clone(),
+                    size: asset.size,
+                    is_image: asset.is_image,
+                },
+            })
+        };
+        let path = raw_path.trim();
+        let asset_id = path
+            .strip_prefix(&format!("remote:{}:", origin.host_id))
+            .unwrap_or(path);
+        {
+            let dynamic = self.remote_dynamic_assets.lock().unwrap();
+            let mut assets = remote_assets(
+                origin.view.as_ref(),
+                &origin.attachments,
+                dynamic.get(id).map(Vec::as_slice).unwrap_or_default(),
+            )
+            .enumerate();
+            if let Some((index, asset)) = assets.find(|(_, asset)| asset.asset_id == asset_id) {
+                return linked_file(index, asset);
+            }
+        }
         let Some(view) = origin.view.as_ref() else {
             return Err("waiting for the complete request from Origin".into());
         };
@@ -837,21 +1001,7 @@ impl Inbox {
                 let (Some(index), Some(asset)) = (index_opt, entry.asset.as_ref()) else {
                     return Err("remote inline asset unavailable".into());
                 };
-                if asset.gone {
-                    return Err("file is no longer available on origin Mac".into());
-                }
-                if asset.too_large {
-                    return Err("file exceeds 10 MB transfer limit".into());
-                }
-                Ok(Linked::File {
-                    index,
-                    file: FileAttachment {
-                        path: asset.asset_id.clone(),
-                        name: asset.name.clone(),
-                        size: asset.size,
-                        is_image: asset.is_image,
-                    },
-                })
+                linked_file(index, asset)
             }
             wire::InlineAssetStatus::Directory => Ok(Linked::Other),
             wire::InlineAssetStatus::Missing => Err("file does not exist on origin Mac".into()),
@@ -1214,7 +1364,8 @@ impl Inbox {
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
         };
-        let asset = origin_asset_at(&origin, index)
+        let asset = self
+            .remote_asset_at(owner_id, &origin, index)
             .ok_or_else(|| "invalid attachment index".to_string())?;
         Ok(RemoteAssetMeta {
             name: asset.name.clone(),
@@ -2289,17 +2440,28 @@ fn write_private_preview_file(
     Ok(path)
 }
 
-fn origin_asset_at(origin: &crate::ipc::RemoteOrigin, index: usize) -> Option<&wire::AssetRef> {
-    origin
-        .attachments
-        .get(index)
-        .or_else(|| origin.view.as_ref().and_then(|v| v.remote_asset_at(index)))
+/// Keep explicit popup metadata while using the wire view's deduplicated index space.
+pub(super) fn remote_assets<'a>(
+    view: Option<&'a wire::RequestView>,
+    attachments: &'a [wire::AssetRef],
+    dynamic: &'a [wire::AssetRef],
+) -> impl Iterator<Item = &'a wire::AssetRef> {
+    (0..)
+        .map_while(move |index| match view {
+            Some(view) => view
+                .remote_asset_at(index)
+                .map(|asset| attachments.get(index).unwrap_or(asset)),
+            None => attachments.get(index),
+        })
+        .chain(dynamic)
 }
 
 /// Maps local popup attachment/reply-image targets onto wire `assetId` / `uploadId` identifiers
 /// when forwarding a remote console answer to the origin Mac for local baking.
 fn map_remote_attachment_annotations(
     view: &wire::RequestView,
+    attachments: &[wire::AssetRef],
+    dynamic: &[wire::AssetRef],
     items: &[wire::AnswerItem],
     groups: Vec<crate::annotations::AttachmentAnnotationGroup>,
 ) -> Vec<crate::annotations::AttachmentAnnotationGroup> {
@@ -2313,16 +2475,10 @@ fn map_remote_attachment_annotations(
                 asset_id,
                 name,
             } => {
-                let resolved_asset = asset_id.or_else(|| {
-                    index
-                        .and_then(|i| view.remote_asset_at(i))
-                        .map(|f| f.asset_id.clone())
-                });
-                let resolved_name = name.or_else(|| {
-                    index
-                        .and_then(|i| view.remote_asset_at(i))
-                        .map(|f| f.name.clone())
-                });
+                let asset =
+                    index.and_then(|i| remote_assets(Some(view), attachments, dynamic).nth(i));
+                let resolved_asset = asset_id.or_else(|| asset.map(|f| f.asset_id.clone()));
+                let resolved_name = name.or_else(|| asset.map(|f| f.name.clone()));
                 AttachmentAnnotationTarget::Attachment {
                     index,
                     path,
@@ -2337,6 +2493,7 @@ fn map_remote_attachment_annotations(
                     .inline_assets
                     .iter()
                     .filter_map(|e| e.asset.as_ref())
+                    .chain(dynamic.iter())
                     .find(|a| a.asset_id == path)
                     .or_else(|| {
                         crate::inline_links::normalize_inline_href(&path)
@@ -2726,6 +2883,213 @@ mod tests {
             .unwrap();
         let expected_id = responder.await.unwrap();
         assert_eq!(finished_id, expected_id);
+    }
+
+    #[tokio::test]
+    async fn document_images_reuse_static_and_dynamic_indices() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/document";
+        let mut show = sample_remote_show(id, true, "ask");
+        let Some(PopupOrigin::Remote(origin)) = &mut show.origin else {
+            unreachable!()
+        };
+        let explicit = origin.attachments[0].clone();
+        let mut inline = explicit.clone();
+        inline.asset_id = "inline".into();
+        let view = origin.view.as_mut().unwrap();
+        for asset in [&explicit, &inline, &inline] {
+            view.inline_assets.push(wire::InlineAssetRef {
+                ref_keys: vec![],
+                status: wire::InlineAssetStatus::File,
+                asset: Some(asset.clone()),
+                name: None,
+            });
+        }
+        let mut image = inline.clone();
+        image.asset_id = "figure".into();
+        image.name = "figure.png".into();
+        image.is_image = true;
+        image.mime = "image/png".into();
+        image.thumb = Some(crate::ios::crypto::b64u(b"jpeg"));
+        inbox.insert_for_test(show);
+        assert_eq!(inbox.register_document_asset(id, &explicit).unwrap(), 0);
+        assert_eq!(inbox.register_document_asset(id, &inline).unwrap(), 1);
+        let links = inbox.asset_link_events.clone();
+        let assets = inbox.asset_events.clone();
+        let responder = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Some(ClientMsg::DesktopV7(op)) = rx.recv().await else {
+                    panic!("missing link request")
+                };
+                let DesktopOp::PopupAssetLinkGet {
+                    request,
+                    op_id,
+                    asset_id,
+                    ref_key,
+                    image: true,
+                } = *op
+                else {
+                    panic!("expected image link request")
+                };
+                assert_eq!(asset_id, "asset-1");
+                assert_eq!(ref_key, "figure-key");
+                links
+                    .send(DesktopEvent::PopupAssetLinkResult {
+                        request,
+                        op_id,
+                        asset: Some(image.clone()),
+                        reason: None,
+                    })
+                    .unwrap();
+            }
+            let Some(ClientMsg::DesktopV7(op)) = rx.recv().await else {
+                panic!("missing asset request")
+            };
+            let DesktopOp::PopupAssetGet {
+                request,
+                asset_id,
+                index,
+                generation,
+                variant,
+            } = *op
+            else {
+                panic!("expected asset request")
+            };
+            assert_eq!(asset_id.as_deref(), Some("figure"));
+            assert_eq!(index, 2);
+            assets
+                .send(DesktopEvent::PopupAssetResult {
+                    request,
+                    index,
+                    generation,
+                    variant,
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(b"image")),
+                    error: None,
+                })
+                .unwrap();
+        });
+        for _ in 0..2 {
+            let result = inbox
+                .resolve_remote_document_image(id, 0, "figure-key")
+                .await
+                .unwrap();
+            assert_eq!(result.index, 2);
+            assert_eq!(
+                result.thumb_data_url,
+                inbox.remote_thumbnail(id, 2).unwrap()
+            );
+            assert_eq!(inbox.remote_owner_meta(id, 2).unwrap().name, "figure.png");
+        }
+        assert_eq!(inbox.remote_dynamic_assets.lock().unwrap()[id].len(), 1);
+        let file = inbox
+            .resolve_remote_preview_file(id, 2, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(file.path).unwrap(), b"image");
+        responder.await.unwrap();
+        inbox.clear_remote_assets_for(id).await.unwrap();
+        assert!(!inbox.remote_dynamic_assets.lock().unwrap().contains_key(id));
+    }
+
+    #[test]
+    fn annotation_navigation_reopens_document_images_by_asset_id() {
+        use crate::app::linked_files::Linked;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/annotation";
+        let show = sample_remote_show(id, true, "ask");
+        inbox.insert_for_test(show);
+        let mut image = inbox.remote_origin(id).unwrap().attachments[0].clone();
+        image.asset_id = "figure".into();
+        image.name = "figure.png".into();
+        image.is_image = true;
+        assert_eq!(inbox.register_document_asset(id, &image).unwrap(), 1);
+        for path in ["figure", " remote:mac-a:figure "] {
+            let Linked::File { index, file } = inbox.resolve_remote_inline_link(id, path).unwrap()
+            else {
+                panic!("expected a document image");
+            };
+            assert_eq!(index, 1);
+            assert_eq!(file.path, "figure");
+            assert!(file.is_image);
+        }
+        assert!(inbox
+            .resolve_remote_inline_link(id, "remote:other:figure")
+            .is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn document_image_timeout_cancels_the_matching_lookup() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/timeout";
+        inbox.insert_for_test(sample_remote_show(id, true, "ask"));
+        assert_eq!(
+            inbox
+                .resolve_remote_document_image(id, 0, "key")
+                .await
+                .unwrap_err(),
+            "remote document image request timed out"
+        );
+        let ClientMsg::DesktopV7(get) = rx.try_recv().unwrap() else {
+            panic!("missing lookup")
+        };
+        let DesktopOp::PopupAssetLinkGet { request, op_id, .. } = *get else {
+            panic!("expected lookup")
+        };
+        let ClientMsg::DesktopV7(cancel) = rx.try_recv().unwrap() else {
+            panic!("missing cancellation")
+        };
+        assert!(matches!(*cancel, DesktopOp::PopupAssetLinkCancel {
+            request: r, op_id: op,
+        } if r == request && op == op_id));
+    }
+
+    #[tokio::test]
+    async fn cached_image_only_serves_the_original_until_request_release() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/cached";
+        inbox.insert_for_test(sample_remote_show(id, true, "ask"));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cached.png");
+        image::RgbImage::new(4, 3).save(&path).unwrap();
+        let registry = crate::local_image::Registry::default();
+        inbox.commit_remote_asset(id, (id.into(), 0, Some("preview".into())), path.clone());
+        assert!(inbox
+            .remote_cached_image(&registry, "popup", id, 0)
+            .await
+            .unwrap()
+            .is_none());
+        inbox.commit_remote_asset(id, (id.into(), 0, None), path);
+        let prepared = inbox
+            .remote_cached_image(&registry, "popup", id, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = tauri::http::Request::builder()
+            .uri(format!(
+                "{}://localhost/{}",
+                crate::local_image::SCHEME,
+                prepared.token
+            ))
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            registry.respond("popup", &request).status(),
+            tauri::http::StatusCode::OK
+        );
+        assert_eq!(
+            registry.respond("history", &request).status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
+        registry.release_remote_request(id);
+        assert_eq!(
+            registry.respond("popup", &request).status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -3211,7 +3575,8 @@ mod tests {
                     index: 0,
                     generation: 1,
                     variant: None,
-                } => request,
+                    asset_id: Some(asset_id),
+                } if asset_id == "asset-1" => request,
                 other => panic!("unexpected op: {other:?}"),
             },
             other => panic!("unexpected msg: {other:?}"),
@@ -3276,6 +3641,7 @@ mod tests {
                         index,
                         generation,
                         variant,
+                        ..
                     } = *op
                     {
                         let _ = inbox_resp

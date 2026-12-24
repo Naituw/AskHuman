@@ -30,12 +30,13 @@ vi.mock("../../lib/ipc", () => ({
   readImageDataUrl: vi.fn(async () => ""),
   showAttachmentMenu: vi.fn(async () => {}),
   popupPreviewLink: mocks.link,
+  popupRemoteAttachmentStates: vi.fn(),
   localImageCreateScope: vi.fn(async () => "scope"),
   localImagePrepare: vi.fn(async (_scope: string, path: string) => ({ token: path, width: 10, height: 10 })),
   localImageReleaseAsset: vi.fn(async () => {}),
   localImageReleaseScope: vi.fn(async () => {}),
 }));
-import { localImagePrepare, localImageReleaseScope, openPath } from "../../lib/ipc";
+import { attachmentsExist, localImagePrepare, localImageReleaseScope, openPath, popupRemoteAttachmentStates } from "../../lib/ipc";
 import { desktopPlatform } from "../../lib/platform";
 import { useHistoryPreview, type HistoryPreview } from "./useHistoryPreview";
 
@@ -129,6 +130,54 @@ describe("history attachment preview controller", () => {
     expect(preview.panel.findScope).toBe(preview.find.findScope);
     expect(preview.panel.findActive.value).toBe(false);
     expect(preview.panel.popupActive.value).toBe(true);
+  });
+
+  it("closes the local split on a remote entry without probing files or live remote state", async () => {
+    const entry = shallowRef(entryOf("local", ["/tmp/local.png"]));
+    const { preview } = host(entry);
+    preview.attach.selectFile(0);
+    await settle();
+    expect(preview.attach.previewLayout.value.side).toBe("right");
+    vi.clearAllMocks();
+    const inline = { refKeys: ["first", "alias"], status: "file" as const };
+    entry.value = {
+      ...entryOf("remote", ["remote:origin:asset:0"], [["/tmp/reply.png"]]),
+      remote: { hostId: "origin", hostName: "", outcome: "answered", inlineAssets: [inline] },
+    };
+    await preview.attach.loadThumbs();
+    preview.openReplyImageClick(0, 0);
+    preview.openReplyFile("/tmp/reply.txt");
+    await settle();
+    expect(preview.panel.remote?.value).toBe(true);
+    expect(preview.panel.remoteReadOnly?.value).toBe(true);
+    expect(preview.panel.remoteHostName?.value).toBe("origin");
+    expect(preview.panel.remoteInlineAssets?.value).toEqual(new Map([["first", inline], ["alias", inline]]));
+    expect(preview.attach.previewOpen.value).toBe(false);
+    expect(preview.attach.previewLayout.value.side).toBe("closed");
+    expect(last(layoutCalls("history:local"))[1]).toMatchObject({ open: false });
+    expect(popupRemoteAttachmentStates).not.toHaveBeenCalled();
+    expect(attachmentsExist).not.toHaveBeenCalled();
+    expect(localImagePrepare).not.toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("popup_preview_thumbnail");
+
+    entry.value = entryOf("other", ["/tmp/other.png"]);
+    await settle();
+    expect(preview.panel.remoteReadOnly?.value).toBe(false);
+    expect(preview.panel.remoteInlineAssets?.value.size).toBe(0);
+    expect(attachmentsExist).toHaveBeenCalledExactlyOnceWith(["/tmp/other.png"]);
+  });
+
+  it("acquires split layout for an expanded Markdown table in remote history", async () => {
+    const entry = entryOf("remote");
+    entry.remote = { hostId: "origin", hostName: "Studio", outcome: "answered" };
+    const { preview } = host(ref(entry));
+    preview.panel.activateBlock({ id: "table-1", kind: "table", title: "Table", text: "A | B" });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+    expect(preview.attach.previewLayout.value.side).toBe("right");
+    expect(last(layoutCalls("history:remote"))[1]).toMatchObject({ open: true });
+    expect(popupRemoteAttachmentStates).not.toHaveBeenCalled();
   });
 
   it("tells the panel the project the entry on screen was recorded for, and follows the entry", async () => {

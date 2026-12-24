@@ -438,6 +438,7 @@
 }
 .markdown-local-image:focus-visible,
 button.markdown-image-error:focus-visible,
+button.markdown-remote-figure:focus-visible,
 button.markdown-remote-image:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -463,15 +464,82 @@ button.markdown-remote-image {
 button.markdown-remote-image:hover {
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
+button.markdown-remote-figure.is-active,
 button.markdown-remote-image.is-active {
   box-shadow: 0 0 0 2px var(--accent);
 }
-.markdown-remote-image-thumb {
-  width: 28px;
-  height: 28px;
-  object-fit: cover;
-  border-radius: 6px;
-  flex: 0 0 auto;
+.markdown-remote-figure {
+  display: inline-block;
+  position: relative;
+  vertical-align: middle;
+  overflow: hidden;
+  max-width: 100%;
+  margin: 4px 6px 4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.markdown-remote-figure::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 14%, transparent);
+  pointer-events: none;
+}
+.markdown-remote-figure.is-readonly { cursor: default; }
+.markdown-body .markdown-remote-figure > img {
+  display: block;
+  max-height: 200px;
+  max-width: 240px;
+}
+.markdown-body .markdown-remote-figure[data-display-box-locked] > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.markdown-remote-figure-corner, .markdown-remote-figure-badge {
+  position: absolute;
+  right: 5px;
+  pointer-events: none;
+  border-radius: 10px;
+  color: white;
+  font: 500 10px/16px var(--font-sans, system-ui);
+}
+.markdown-remote-figure-corner {
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  background: rgb(0 0 0 / 52%);
+  backdrop-filter: blur(6px);
+  transition: opacity 140ms;
+}
+.markdown-remote-figure-badge {
+  top: 5px;
+  padding: 0 5px;
+  background: var(--accent-annotation);
+}
+.markdown-remote-figure-corner.is-cached { opacity: 0; }
+.markdown-remote-figure:is(:hover, :focus-visible) .is-cached { opacity: 1; }
+.markdown-remote-figure-corner svg, .markdown-remote-image svg { width: 14px; height: 14px; flex: none; }
+.markdown-remote-figure-corner svg.is-loading, .markdown-remote-image svg.is-loading {
+  animation: markdown-remote-spin .85s linear infinite;
+}
+@keyframes markdown-remote-spin { to { transform: rotate(360deg); } }
+.markdown-remote-origin-only, span.markdown-image-error {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--control-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 .markdown-remote-image-label {
   overflow: hidden;

@@ -1,4 +1,4 @@
-//! The original request projection, before the phone's thumbnail and text fitting pass.
+//! The Mac projection keeps request thumbnails and full text before the phone's fitting pass.
 
 use crate::ios::{
     crypto, envelope,
@@ -28,16 +28,6 @@ impl MacView {
         std::sync::LazyLock::new(Box::new(move || Self::new(request)))
     }
     pub fn new(mut request: RequestView) -> Self {
-        if let Some(ask) = &mut request.ask {
-            for file in &mut ask.message.files {
-                file.thumb = None;
-            }
-        }
-        for inline in &mut request.inline_assets {
-            if let Some(asset) = &mut inline.asset {
-                asset.thumb = None;
-            }
-        }
         request.popup_kind.get_or_insert_with(|| {
             if request.ask.as_ref().is_some_and(|a| a.r#async) {
                 "note".into()
@@ -63,6 +53,7 @@ impl MacView {
         RequestView {
             ask: None,
             confirm: None,
+            inline_assets: Vec::new(),
             ..self.request.clone()
         }
     }

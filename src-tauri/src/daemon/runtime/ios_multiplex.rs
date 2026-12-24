@@ -175,6 +175,7 @@ struct BridgeState {
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
     history_assets: HistoryAssetTargets,
+    asset_links: Map<(String, String), (PopupRef, String)>,
     session_history: Map<(String, String), (PopupRef, String)>,
     away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
     /// The edits of the mark or the title of another Mac's session that wait for that Mac's answer, by `(host, client_msg_id)`.
@@ -334,6 +335,7 @@ fn emit(state: &ServerState, event: DesktopEvent) {
         DesktopEvent::PopupSubmissionAck { .. }
             | DesktopEvent::Cancel { .. }
             | DesktopEvent::PopupBodyState { .. }
+            | DesktopEvent::PopupAssetLinkResult { .. }
             | DesktopEvent::PopupAssetResult { .. }
             | DesktopEvent::PopupTodoResult { .. }
             | DesktopEvent::PopupSessionHistoryResult { .. }
@@ -512,6 +514,9 @@ impl RemoteBridge {
     pub(super) fn resolved(state: &Arc<ServerState>, host: &str, outcome: &wire::ResolvedOutcome) {
         let (retained, sent) = {
             let mut inner = state.remote.inner.lock().unwrap();
+            inner
+                .asset_links
+                .retain(|_, (r, _)| r.target_host != host || r.origin_request_id != outcome.id);
             let sent = inner.take_sent(host, &outcome.id);
             (
                 inner.retained.remove(&(host.into(), outcome.id.clone())),
@@ -586,13 +591,8 @@ impl RemoteBridge {
         host.icon = peer.effective_icon().map(str::to_string);
     }
     pub(super) fn connection(&self, origin: &str, online: bool) {
-        self.inner
-            .lock()
-            .unwrap()
-            .hosts
-            .entry(origin.into())
-            .or_default()
-            .online = online;
+        let mut inner = self.inner.lock().unwrap();
+        inner.hosts.entry(origin.into()).or_default().online = online;
     }
     pub(super) fn agents(&self, origin: &str, agents: &[wire::AgentView]) {
         self.inner
@@ -745,18 +745,20 @@ impl RemoteBridge {
             h.paused = peer.receive_paused;
         }
     }
-    pub(super) fn clear_hosts(&self) {
-        self.inner.lock().unwrap().hosts.clear();
+    pub(super) fn clear_hosts(state: &ServerState) {
+        state.remote.inner.lock().unwrap().hosts.clear();
+        Self::disconnect_asset_links(state, None);
     }
-    pub(super) fn remove_host(&self, origin: &str) {
+    pub(super) fn remove_host(state: &ServerState, origin: &str) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = state.remote.inner.lock().unwrap();
             inner.hosts.remove(origin);
             // Nothing is answered once the pairing is gone: the edits that wait for the Mac stop waiting.
             inner
                 .session_edit_replies
                 .retain(|(host, _), _| host != origin);
         }
+        Self::disconnect_asset_links(state, Some(origin));
         super::ios_marks::forget(origin);
     }
     pub(super) fn tray_peers(&self) -> Vec<ipc::TrayMacPeerInfo> {
@@ -991,6 +993,49 @@ impl RemoteBridge {
             );
         }
     }
+    pub(super) fn disconnect_asset_links(state: &ServerState, host: Option<&str>) {
+        let pending: Vec<_> = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .asset_links
+            .extract_if(|(origin, _), _| host.is_none_or(|id| origin == id))
+            .map(|(_, target)| target)
+            .collect();
+        for (request, op_id) in pending {
+            emit(
+                state,
+                DesktopEvent::PopupAssetLinkResult {
+                    request,
+                    op_id,
+                    asset: None,
+                    reason: Some("disconnected".into()),
+                },
+            );
+        }
+    }
+
+    pub(super) fn asset_link(state: &ServerState, host: &str, link: &wire::AssetLink) {
+        let target = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .asset_links
+            .remove(&(host.into(), link.req_id.clone()));
+        if let Some((request, op_id)) = target {
+            emit(
+                state,
+                DesktopEvent::PopupAssetLinkResult {
+                    request,
+                    op_id,
+                    asset: link.asset.clone(),
+                    reason: link.reason.clone(),
+                },
+            );
+        }
+    }
     pub(super) fn session_history(
         state: &Arc<ServerState>,
         host: &str,
@@ -1068,7 +1113,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         );
         return;
     }
-    let (submission, assets, history_assets, todos, session_history) = {
+    let (submission, assets, history_assets, todos, session_history, asset_link) = {
         let mut inner = state.remote.inner.lock().unwrap();
         let sub_key = format!("{host}/{op}");
         let submission = inner
@@ -1108,8 +1153,21 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
             failed_history_assets,
             todos,
             session_history,
+            inner.asset_links.remove(&(host.into(), op.into())),
         )
     };
+    if let Some((request, op_id)) = asset_link {
+        emit(
+            state,
+            DesktopEvent::PopupAssetLinkResult {
+                request,
+                op_id,
+                asset: None,
+                reason: Some(reason.into()),
+            },
+        );
+        return;
+    }
     if let Some(request) = submission {
         // Withdraw the unacknowledged popup submission from the durable peer outbox so the user
         // can safely edit or retry without a stale background reply racing ahead later.
@@ -1222,6 +1280,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
 
 impl RemoteBridge {
     pub(super) fn detach_for_stop(state: &ServerState) {
+        Self::disconnect_asset_links(state, None);
         for mirror in state.registry.mirrors() {
             state
                 .popup_inbox
@@ -1239,17 +1298,15 @@ impl RemoteBridge {
         inner.retained.clear();
     }
     pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
-        super::ios_marks::forget(host);
+        Self::remove_host(state, host);
         {
             let mut inner = state.remote.inner.lock().unwrap();
-            inner.hosts.remove(host);
             inner
                 .pending
                 .retain(|_, op| op.request().is_none_or(|r| r.target_host != host));
             inner.accepted.retain(|((h, _), _)| h != host);
             // Nothing is answered once the pairing is gone.
             inner.task.retain(|(h, _), _| h != host);
-            inner.session_edit_replies.retain(|(h, _), _| h != host);
             inner.session_history.retain(|(h, _), _| h != host);
             inner.history_assets.retain(|(h, _, _), _| h != host);
         }
@@ -1289,6 +1346,18 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         .registry
         .remote_by_origin(host, &r.origin_request_id)
         .filter(|e| e.request == *r);
+    if let DesktopOp::PopupAssetLinkCancel { op_id, .. } = op {
+        let mut inner = state.remote.inner.lock().unwrap();
+        let key = (host.clone(), op_id.clone());
+        if inner
+            .asset_links
+            .get(&key)
+            .is_some_and(|(request, _)| request == r)
+        {
+            inner.asset_links.remove(&key);
+        }
+        return Ok(());
+    }
     if matches!(op, DesktopOp::PopupClosed { .. }) {
         let has_inflight_submission = {
             let mut inner = state.remote.inner.lock().unwrap();
@@ -1299,6 +1368,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 }
                 inner.retained.remove(&key);
             }
+            inner.asset_links.retain(|_, (request, _)| request != r);
             inner.pending.values().any(|op| op.request() == Some(r))
         };
         if let Some(entry) = entry {
@@ -1383,17 +1453,57 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 Ok(())
             }
         }
+        DesktopOp::PopupAssetLinkGet {
+            op_id,
+            asset_id,
+            ref_key,
+            image,
+            ..
+        } => {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .asset_links
+                .insert((host.clone(), op_id.clone()), (r.clone(), op_id.clone()));
+            let get = wire::AssetLinkGet {
+                req_id: op_id.clone(),
+                asset_id: asset_id.clone(),
+                ref_key: ref_key.clone(),
+                image: *image,
+            };
+            if let Err(reason) = g.remote_send(host, &get).await {
+                RemoteBridge::asset_link(
+                    state,
+                    host,
+                    &wire::AssetLink {
+                        req_id: get.req_id,
+                        asset: None,
+                        reason: Some(reason),
+                    },
+                );
+            }
+            Ok(())
+        }
         DesktopOp::PopupAssetGet {
+            asset_id,
             index,
             generation,
             variant,
             ..
         } => {
-            let asset = view
-                .as_ref()
-                .and_then(|v| v.remote_asset_at(*index))
+            // Origin checks the asset registry, including files granted by asset.link.
+            let resolved_asset_id = asset_id
+                .as_deref()
+                .or_else(|| {
+                    view.as_ref()
+                        .and_then(|v| v.remote_asset_at(*index))
+                        .map(|a| a.asset_id.as_str())
+                })
+                .filter(|id| !id.is_empty())
                 .ok_or("unknown request attachment")?;
-            let key = (host.clone(), asset.asset_id.clone(), variant.clone());
+            let key = (host.clone(), resolved_asset_id.to_owned(), variant.clone());
             let target = (r.clone(), *index, *generation);
             {
                 let mut inner = state.remote.inner.lock().unwrap();
@@ -1410,7 +1520,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 .remote_send(
                     host,
                     &wire::AssetGet {
-                        asset_id: asset.asset_id.clone(),
+                        asset_id: resolved_asset_id.to_owned(),
                         from: 0,
                         count: 1,
                         variant: variant.clone(),
@@ -1418,7 +1528,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 )
                 .await;
             if let Err(reason) = sent {
-                error(state, host, &asset.asset_id, &reason);
+                error(state, host, resolved_asset_id, &reason);
             }
             Ok(())
         }
@@ -1798,6 +1908,57 @@ impl RemoteBridge {
 #[cfg(test)]
 mod broadcast_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disconnected_document_links_wake_only_the_affected_popup_waiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut inbox = state.popup_inbox.lock().unwrap();
+            let lease = inbox.start().unwrap();
+            inbox
+                .connect_protocol(&lease.token, tx, ipc::PROTOCOL_VERSION)
+                .unwrap();
+        }
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+        let request = |host: &str| PopupRef {
+            target_host: host.into(),
+            ui_key: format!("remote/{host}"),
+            origin_request_id: "ask".into(),
+        };
+        for host in ["first", "second"] {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .asset_links
+                .insert((host.into(), "link".into()), (request(host), "link".into()));
+        }
+        RemoteBridge::disconnect_asset_links(&state, Some("first"));
+        let ServerMsg::DesktopV7(event) = rx.try_recv().unwrap() else {
+            panic!("expected popup event")
+        };
+        assert!(matches!(*event, DesktopEvent::PopupAssetLinkResult {
+            request: r, op_id, asset: None, reason: Some(reason),
+        } if r == request("first") && op_id == "link" && reason == "disconnected"));
+        assert_eq!(state.remote.inner.lock().unwrap().asset_links.len(), 1);
+        popup_op(
+            &state,
+            &DesktopOp::PopupAssetLinkCancel {
+                request: request("second"),
+                op_id: "link".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(state.remote.inner.lock().unwrap().asset_links.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn agent_broadcast_reaches_both_consoles_and_the_tray_once() {

@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { ref, shallowRef } from "vue";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import { openPath } from "../../lib/ipc";
+import { openPath, popupRemoteDocumentImage } from "../../lib/ipc";
 import { desktopPlatform } from "../../lib/platform";
 import type { FileAttachment } from "../../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPanelContext";
@@ -19,6 +19,9 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => undefined),
 }));
 vi.mock("../../lib/ipc", () => ({
+  popupRemoteDocumentImage: vi.fn(async () => ({
+    index: 5, assetId: "img", name: "chart.jpg", size: 30, thumbDataUrl: "_9j_2Q", readyExportPath: null,
+  })),
   openPath: vi.fn(async () => {}),
   htmlSandboxRegister: vi.fn(async (html: string) => {
     const token = `panel-${++sandboxSeq}`;
@@ -125,6 +128,47 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     await prev.trigger("click");
     expect(showPreview).toHaveBeenCalledWith(1);
     expect(wrapper.find(".attachment-preview-back").exists()).toBe(false);
+  });
+
+  it("counts and steps through image cards before file pills while retaining original indices", async () => {
+    const previewIndex = ref(1);
+    const { wrapper, showPreview } = setup({ previewIndex, attachmentVisualOrder: ref([1, 0, 2]) });
+    showPreview.mockImplementation((index: number) => { previewIndex.value = index; });
+    const prev = wrapper.get(`button[aria-label="${i18n.global.t("popup.prev")}"]`);
+    const next = wrapper.get(`button[aria-label="${i18n.global.t("popup.next")}"]`);
+    const count = () => wrapper.get(".attachment-preview-count").text();
+    expect(count()).toBe("1 / 3");
+    expect(prev.attributes("disabled")).toBeDefined();
+    await next.trigger("click");
+    expect(count()).toBe("2 / 3");
+    await next.trigger("click");
+    expect(count()).toBe("3 / 3");
+    expect(next.attributes("disabled")).toBeDefined();
+    await prev.trigger("click");
+    await prev.trigger("click");
+    expect(showPreview.mock.calls).toEqual([[0], [2], [0], [1]]);
+  });
+
+  it.each(["remote", "remoteReadOnly"])("blocks receiver files in an expanded %s table and preserves other links", async flag => {
+    const block = {
+      id: "table", kind: "table", title: "Links", text: "",
+      html: '<table><tr><td id="section"><a href="/Users/me/file.md">local</a><a href="https://example.com/">web</a><a href="mailto:dev@example.invalid">mail</a><a href="#section">jump</a></td></tr></table>',
+    };
+    const { wrapper, activateLink } = setup({
+      [flag]: ref(true), activeBlock: ref(block), blockMode: ref(true), isInlineBlockPreview: ref(true),
+      panelContent: ref({ kind: "inlineBlock", block }),
+    });
+    const [local, web, mail, jump] = wrapper.findAll(".inline-block-table a");
+    const event = mouse("click");
+    local.element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(openPath).not.toHaveBeenCalled();
+    expect(activateLink).not.toHaveBeenCalled();
+    await web.trigger("click");
+    await mail.trigger("click");
+    await jump.trigger("click");
+    expect(vi.mocked(openPath).mock.calls).toEqual([["https://example.com/"], ["mailto:dev@example.invalid"]]);
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledOnce();
   });
 
   it("shows a linked file on its own: no count, no arrows, the same close, open and menu", async () => {
@@ -556,6 +600,15 @@ describe("AttachmentPreviewPanel: the file name as the attachment picker", () =>
     expect(document.activeElement).toBe(picker(wrapper).element);
   });
 
+  it("orders the picker by visual position and picks by original index", async () => {
+    const { wrapper, showPreview } = setup({ ...several(), attachmentVisualOrder: ref([1, 0, 2, 3]) }, { persistent: true });
+    await picker(wrapper).trigger("click");
+    await flushPromises();
+    expect(entries().map(item => item.dataset.attachmentIndex)).toEqual(["1", "0", "2", "3"]);
+    entries()[0].click();
+    expect(showPreview).toHaveBeenCalledWith(1);
+  });
+
   it("opens with the down arrow, and closes on Esc without leaving the preview", async () => {
     const { wrapper, stopPreview } = setup(several(), { persistent: true });
     await flushPromises();
@@ -625,6 +678,18 @@ describe("AttachmentPreviewPanel: the file name as the attachment picker", () =>
 });
 
 describe("AttachmentPreviewPanel remote download & drag actions", () => {
+  it("passes the remote Markdown owner and parent index through to the document image", async () => {
+    const visitRemoteDocumentImage = vi.fn();
+    const { wrapper } = setup({
+      remote: ref(true), visitRemoteDocumentImage,
+      panelContent: shallowRef({ kind: "markdown", text: "", html: '<img data-md-image="chart.jpg">' }),
+    });
+    await flushPromises();
+    expect(popupRemoteDocumentImage).toHaveBeenCalledWith("a", 2, expect.any(String));
+    await wrapper.get(".markdown-remote-figure").trigger("click");
+    expect(visitRemoteDocumentImage).toHaveBeenCalledWith(5, { path: "img", name: "chart.jpg", size: 30, isImage: true });
+  });
+
   it("shows Download primary button, more menu, and saved reveal notice for remote attachments", async () => {
     const downloadRemoteAttachment = vi.fn(async () => {});
     const revealRemoteSaved = vi.fn(async () => {});

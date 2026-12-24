@@ -200,6 +200,28 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     expect(wrapper.find("[data-session-history-thread]").exists()).toBe(false);
   });
 
+  it("moves focus and preview together across a turn's image and file rows", async () => {
+    const files = ["a.md", "shot.png", "b.md"].map(name => ({
+      name, path: "/work/sample/" + name, size: 100, isImage: name.endsWith(".png"),
+    }));
+    const entry = makeEntry({ id: "mixed", timestampMs: 1000, message: { text: "Files", files } });
+    sessionHistoryMock.mockResolvedValueOnce({ origin: "local", items: [entry], more: false, historyEnabled: true });
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    const cards = wrapper.findAll<HTMLElement>(".sh-attachments .attachment");
+    expect(cards.map(item => item.get(".att-name").text())).toEqual(["shot.png", "a.md", "b.md"]);
+    cards[0].element.focus();
+    await cards[0].trigger("keydown", { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cards[1].element);
+    expect(history.previewPanelContext.previewIndex.value).toBe(0);
+    expect(history.previewPanelContext.attachmentVisualOrder?.value).toEqual([1, 0, 2]);
+    await cards[1].trigger("keydown", { key: "ArrowRight" });
+    expect(history.previewPanelContext.previewIndex.value).toBe(2);
+    await cards[2].trigger("keydown", { key: "ArrowLeft" });
+    expect(history.previewPanelContext.previewIndex.value).toBe(0);
+  });
+
   it("renders native read-only turns chronologically without a redundant Reply caption, highlights inline annotations, and opens shared preview with origin label", async () => {
     const older = makeEntry({
       id: "e1",
@@ -372,7 +394,9 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     expect(thumbBtn.classes()).toContain("remote-pending");
     expect(thumbBtn.attributes("draggable")).toBe("false");
 
-    // Clicking the left cloud icon silently fetches without opening preview and turns the pill draggable.
+    expect(thumbBtn.classes()).toContain("att-image-card");
+    expect(thumbBtn.find(".att-cloud-scrim").exists()).toBe(false);
+    expect(thumbBtn.find(".att-card-media .att-card-dl").exists()).toBe(true);
     await thumbBtn.get("button.att-icon-action").trigger("click");
     await flushPromises();
     expect(remoteAttachmentFetchMock).toHaveBeenCalledWith(
@@ -382,6 +406,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     expect(history.previewOpen.value).toBe(false);
     expect(thumbBtn.classes()).not.toContain("remote-pending");
     expect(thumbBtn.attributes("draggable")).toBe("true");
+    expect(thumbBtn.find(".att-card-dl").exists()).toBe(false);
 
     // Right-clicking opens the native remote attachment menu.
     await thumbBtn.trigger("contextmenu");

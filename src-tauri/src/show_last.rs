@@ -1104,6 +1104,8 @@ mod tests {
             host_icon: None,
             outcome: crate::history::RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: std::collections::HashMap::new(),
         });
         let path = dir.path().join("history.jsonl");
         std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();

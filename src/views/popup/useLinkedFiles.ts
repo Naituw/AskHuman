@@ -98,6 +98,11 @@ export function useLinkedFiles(deps: {
     try { deps.show(item); } finally { jumping = false; }
   }
 
+  function visitRemoteDocumentImage(index: number, file: FileAttachment) {
+    remember(file.path, { kind: "file", index, file });
+    visit(index);
+  }
+
   function visit(item: PreviewItem) {
     cancelPending();
     const previous = deps.shown.value;
@@ -184,5 +189,5 @@ export function useLinkedFiles(deps: {
     stopOwner(); stopShown();
   }
 
-  return { fileAt, isLinkedPreview, canGoBack, activePaths, activate, showLinkMenu, visit, goBack, forgetReply, cancelPending, previousBlock, disposeLinked };
+  return { fileAt, files, visitRemoteDocumentImage, isLinkedPreview, canGoBack, activePaths, activate, showLinkMenu, visit, goBack, forgetReply, cancelPending, previousBlock, disposeLinked };
 }

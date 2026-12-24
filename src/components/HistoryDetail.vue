@@ -6,6 +6,7 @@ import DeviceIcon from "./DeviceIcon.vue";
 import HistoryAttachments from "./HistoryAttachments.vue";
 import BrandBadge from "../views/setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../views/setup/brandBadges";
+import { remoteThumbDataUrl } from "../lib/inlineImageLayout";
 import { useLocalImageUrls } from "../lib/localImageUrls";
 import { copyToClipboard } from "../lib/clipboard";
 import { openPath } from "../lib/ipc";
@@ -414,6 +415,7 @@ function answerOwnsPath(answer: HistoryAnswer | null, path: string): boolean {
 }
 
 function openAnnotatedTarget(target: AttachmentAnnotationTarget) {
+  if (remote.value && target.kind !== "inlineHtml") return;
   if (target.kind === "attachment") {
     const idx =
       target.index !== undefined
@@ -450,14 +452,25 @@ onBeforeUnmount(() => {
   }
 });
 
-const imagePaths = computed(() => [
+const imagePaths = computed(() => remote.value ? [] : [
   ...props.entry.answers.flatMap(answer => answer.images),
   ...(draft.value?.answers ?? []).flatMap(answer => answer.images),
   ...props.entry.message.files.filter(file => file.isImage).map(file => file.path),
   ...(noteReply.value?.attachments ?? []).filter(file => file.isImage).map(file => file.path),
 ]);
 const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true });
-const thumbs = images.urls;
+const thumbs = computed(() => {
+  if (!remote.value) return images.urls.value;
+  const { hostId, attachmentThumbs } = remote.value;
+  const prefix = `remote:${hostId}:`;
+  const urls: Record<string, string> = {};
+  for (const file of [...attachments.value, ...(noteReply.value?.attachments ?? [])]) {
+    const assetId = file.path.startsWith(prefix) ? file.path.slice(prefix.length) : file.path;
+    const url = remoteThumbDataUrl(attachmentThumbs?.[assetId] ?? attachmentThumbs?.[file.path]);
+    if (url) urls[file.path] = url;
+  }
+  return urls;
+});
 </script>
 
 <template>
@@ -575,11 +588,12 @@ const thumbs = images.urls;
         data-find-seg="message"
         :source="entry.message.text"
         :base-directory="baseDirectory"
+        :remote="!!remote"
       />
       <pre v-else-if="entry.message.text" class="plain-body" data-find-seg="message">{{ entry.message.text }}</pre>
 
       <HistoryAttachments v-if="attachments.length" data-find-seg="files" :files="attachments" :offset="0" :images="images" :thumbs="thumbs"
-        @pointerdown.left="preview.onAttachmentPointerDown" />
+        :remote="!!remote" :remote-host-name="remote?.hostName" />
     </template>
 
     <!-- A note: what became of it. A reply keeps the way it reached the Agent. -->
@@ -591,7 +605,7 @@ const thumbs = images.urls;
         </div>
         <pre v-if="noteReply.text.trim()" class="reply-text">{{ noteReply.text }}</pre>
         <HistoryAttachments v-if="noteReply.attachments.length" :files="noteReply.attachments" :offset="attachments.length" :images="images" :thumbs="thumbs"
-          @pointerdown.left="preview.onAttachmentPointerDown" />
+          :remote="!!remote" :remote-host-name="remote?.hostName" />
       </template>
       <p v-else class="note-received">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
@@ -619,6 +633,7 @@ const thumbs = images.urls;
         v-if="entry.isMarkdown && q.message"
         :source="q.message"
         :base-directory="baseDirectory"
+        :remote="!!remote"
       />
       <pre v-else-if="q.message" class="plain-body">{{ q.message }}</pre>
 
@@ -650,7 +665,7 @@ const thumbs = images.urls;
           <div
             v-for="(img, ii) in answerOf(i)?.images ?? []"
             :key="ii"
-            :ref="el => images.observe(el, img)"
+            :ref="el => !remote && images.observe(el, img)"
             class="thumb previewable"
             :class="{
               selected: replyPreviewQuestion === i && selectedReplyImage === ii,
@@ -664,6 +679,7 @@ const thumbs = images.urls;
           >
             <button
               class="thumb-preview"
+              :disabled="!!remote"
               type="button"
               :data-question-index="i"
               :data-image-index="ii"
@@ -722,7 +738,7 @@ const thumbs = images.urls;
           <div
             v-for="(img, ii) in draftAnswerOf(i)!.images"
             :key="ii"
-            :ref="el => images.observe(el, img)"
+            :ref="el => !remote && images.observe(el, img)"
             class="thumb previewable"
             :class="{
               selected: replyPreviewQuestion === i && selectedReplyImage === ii,
@@ -736,6 +752,7 @@ const thumbs = images.urls;
           >
             <button
               class="thumb-preview"
+              :disabled="!!remote"
               type="button"
               :data-question-index="i"
               :data-image-index="ii"

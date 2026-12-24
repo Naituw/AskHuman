@@ -431,6 +431,9 @@ impl Host for TestHost {
     fn on_remote_transcript(&self, id: &str, page: &super::mx::TranscriptPage) {
         self.remote_event(id, super::mx::TranscriptPage::TYPE, page.to_value());
     }
+    fn on_remote_asset_link(&self, id: &str, link: &wire::AssetLink) {
+        self.remote_event(id, t::ASSET_LINK, link.to_value());
+    }
     fn on_remote_session_history(&self, id: &str, page: &wire::SessionHistory) {
         self.remote_event(id, t::HISTORY_SESSION, page.to_value());
     }

@@ -154,6 +154,7 @@ fn release_generated(
 
 struct Scope {
     window: String,
+    cached_images: bool,
     remote_request: Option<String>,
     assets: HashMap<String, Asset>,
     pixels: u64,
@@ -202,7 +203,19 @@ impl Registry {
         Ok(store.as_ref().unwrap().clone())
     }
     pub fn create_scope(&self, window: &str) -> Result<String, &'static str> {
+        self.scope(window, false)
+    }
+
+    fn scope(&self, window: &str, cached_images: bool) -> Result<String, &'static str> {
         let mut scopes = self.scopes.lock().unwrap();
+        // Document images share one request budget independent of short-lived preview scopes.
+        if cached_images {
+            if let Some((id, _)) = scopes.iter().find(|(_, s)| {
+                s.cached_images && s.window == window && s.remote_request == self.remote_request
+            }) {
+                return Ok(id.clone());
+            }
+        }
         if scopes.len() >= MAX_SCOPES {
             return Err("limit");
         }
@@ -210,6 +223,7 @@ impl Registry {
         scopes.insert(
             id.clone(),
             Scope {
+                cached_images,
                 window: window.to_owned(),
                 remote_request: self.remote_request.clone(),
                 assets: HashMap::new(),
@@ -218,6 +232,31 @@ impl Registry {
         );
         Ok(id)
     }
+    pub async fn prepare_remote_cached(
+        &self,
+        window: &str,
+        request_id: &str,
+        path: PathBuf,
+    ) -> Result<Prepared, String> {
+        let registry = self.for_remote_request(request_id);
+        let scope = registry.scope(window, true)?;
+        let window = window.to_owned();
+        let permit = registry
+            .workers
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "stale")?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            registry
+                .prepare(&window, &scope, &path)
+                .map_err(str::to_owned)
+        })
+        .await
+        .map_err(|_| "readFailed".to_owned())?
+    }
+
     pub fn release_scope(
         &self,
         window: &str,

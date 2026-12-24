@@ -1179,6 +1179,10 @@ export interface RemoteHistory {
   outcome: RemoteOutcome;
   /** The device that answered instead of this Mac, when the asking Mac named it. */
   by?: string | null;
+  /** Compact inline Markdown assets (with <= 6 KiB JPEG thumbs) saved when this remote entry ended. */
+  inlineAssets?: InlineAssetRef[];
+  /** Compact <= 6 KiB JPEG thumbnails keyed by remote attachment `assetId` (base64url). */
+  attachmentThumbs?: Record<string, string>;
 }
 
 /** How a reply to a note reached its Agent: queued behind the work in progress, or by starting a new turn. */

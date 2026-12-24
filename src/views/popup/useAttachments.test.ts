@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   popupPreviewLink: vi.fn(async (_owner: string, path: string): Promise<unknown> => ({
     kind: "file", index: 3, file: { path, name: path.split("/").pop(), size: 7, isImage: false },
   })),
+  popupRemoteCachedImage: vi.fn(async () => ({ token: "full", width: 600, height: 300 })),
   popupRemoteAttachmentStates: vi.fn(async () => ({ readyPaths: {}, savedFiles: {}, historyReadyPaths: {} })),
   popupRemoteAttachmentFetch: vi.fn(async (_id: string, index: number) => ({
     exportPath: `/tmp/askhuman-remote-exports/hash/${index}.patch`, name: `${index}.patch`, size: 128,
@@ -33,10 +34,11 @@ const mocks = vi.hoisted(() => ({
   platform: { value: "mac" as "mac" | "windows" | "linux" },
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}` }));
 vi.mock("../../lib/ipc", () => ({
   fileIconDataUrl: mocks.fileIconDataUrl, openPath: mocks.openPath, attachmentsExist: mocks.attachmentsExist,
   readImageDataUrl: vi.fn(async () => ""), showAttachmentMenu: vi.fn(async () => {}), popupPreviewLink: mocks.popupPreviewLink,
+  popupRemoteCachedImage: mocks.popupRemoteCachedImage,
   popupRemoteAttachmentStates: mocks.popupRemoteAttachmentStates,
   popupRemoteAttachmentFetch: mocks.popupRemoteAttachmentFetch,
   popupRemoteAttachmentDownload: mocks.popupRemoteAttachmentDownload,
@@ -722,6 +724,59 @@ describe("same-window attachment activation", () => {
   });
 
   describe("remote Mac-to-Mac attachments", () => {
+    it("keeps original indices in visual order and upgrades ready images once", async () => {
+      const attachments = computed(() => ["a.md", "shot.png", "b.md"].map((name, index) => ({
+        name, path: "remote:studio:" + index, size: 100, isImage: index === 1,
+      })));
+      const remoteAttachments = computed(() => attachments.value.map((file, index) => ({
+        ...file, assetId: String(index), mime: file.isImage ? "image/png" : "text/markdown",
+      })));
+      const state = useAttachments({ attachments, remoteAttachments, remote: ref(true), requestId: computed(() => "r") });
+      state.thumbs.value[attachments.value[1].path] = "data:image/jpeg;base64,AAAA";
+      await state.initAttachmentPreviewListeners();
+      const wrapper = mount(MessageSection, {
+        attachTo: document.body,
+        global: {
+          plugins: [createI18n({ legacy: false, locale: "en", messages: { en } })],
+          provide: { [PopupCtxKey as symbol]: {
+            ...state, attachments, isRemote: ref(true), request: ref(null), showDescription: ref(true),
+            messageText: ref(""), viewSource: ref(false), copiedMessage: ref(false), copyMessage: vi.fn(),
+          } },
+        },
+      });
+      try {
+        const chips = wrapper.findAll<HTMLElement>(".attachment");
+        expect(chips.map(chip => chip.attributes("data-attachment-index"))).toEqual(["1", "0", "2"]);
+        expect(wrapper.findAll(".att-list .attachment")).toHaveLength(2);
+        const card = wrapper.get(".att-image-cards .att-image-card");
+        expect(card.find(".att-cloud-scrim").exists()).toBe(false);
+        await card.get(".att-card-media button.att-card-dl").trigger("click");
+        await settle();
+        expect(mocks.popupRemoteAttachmentFetch).toHaveBeenCalledExactlyOnceWith("r", 1);
+        expect(state.selectedFile.value).toBeNull();
+        expect(state.remoteAssetStateById("1")).toBe("ready");
+        expect(card.find(".att-card-dl").exists()).toBe(false);
+        expect(card.get("img").attributes("src")).toBe("askhuman-image://localhost/full");
+        expect(state.remoteCachedImageUrls.value["1"]).toBe(card.get("img").attributes("src"));
+        mocks.listeners.get("popup-remote-attachment-ready")!({ payload: { requestId: "r", index: 1, exportPath: "/tmp/new.png" } });
+        await settle();
+        expect(mocks.popupRemoteCachedImage).toHaveBeenCalledExactlyOnceWith("r", 1);
+        state.showPreview(1);
+        expect(state.activeLinkPaths.value.has("1")).toBe(true);
+        state.handleAttachmentKey(key(chips[0].element, "ArrowRight"));
+        expect(state.selectedFile.value).toBe(0);
+        state.handleAttachmentKey(key(chips[1].element, "ArrowRight"));
+        expect(state.selectedFile.value).toBe(2);
+        state.handleAttachmentKey(key(chips[2].element, "ArrowLeft"));
+        expect(state.selectedFile.value).toBe(0);
+        state.visitRemoteDocumentImage(5, { name: "chart.png", path: "chart", isImage: true, size: 20 });
+        expect(state.previewFile.value?.path).toBe("chart");
+        expect(state.canGoBack.value).toBe(true);
+        state.goBack();
+        expect(state.selectedFile.value).toBe(0);
+      } finally { wrapper.unmount(); state.disposeAttachments(); }
+    });
+
     it("starts uncached pills non-draggable, fetches silently on cloud icon click, and enables 0ms drag once ready", async () => {
       const remoteFiles: FileAttachment[] = [
         { path: "a1", name: "spec.md", size: 2048, isImage: false },

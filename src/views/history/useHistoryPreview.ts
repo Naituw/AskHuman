@@ -11,7 +11,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { attachmentsExist, openPath } from "../../lib/ipc";
 import { createLocalImageLoader } from "../../lib/localImageUrls";
 import type { HtmlFindKey } from "../../lib/htmlFind";
-import type { FileAttachment, HistoryEntry, ImageAttachment } from "../../lib/types";
+import type { FileAttachment, HistoryEntry, ImageAttachment, InlineAssetRef } from "../../lib/types";
 import { draftOf, shownReplies } from "../../lib/history";
 import {
   classifyBrowserOpenError,
@@ -29,7 +29,7 @@ import { htmlPreviewOf } from "../../lib/wideBlocks";
 import type { AttachmentPanelContext } from "../popup/attachmentPanelContext";
 import { HISTORY_LAYOUT_EVENT } from "../popup/useAttachmentPreview";
 import { useAttachmentAnnotations } from "../popup/useAttachmentAnnotations";
-import { cachedDragIcon, prepareDragIcon, useAttachments } from "../popup/useAttachments";
+import { cachedDragIcon, prepareDragIcon, useAttachments, visualAttachmentIndices } from "../popup/useAttachments";
 import { useHistoryFind } from "./useHistoryFind";
 
 /** Owner ids of history entries start with this; the backend tells them from Popup request ids by it. */
@@ -58,7 +58,7 @@ function replyPathsOf(entry: HistoryEntry | null): string[] {
  * tracks the selected image by identity, so a reload of the same entry must hand back the same objects.
  */
 function replyImagesOf(entry: HistoryEntry | null, cache: Map<string, ImageAttachment>): ImageAttachment[][] {
-  if (!entry) return [];
+  if (!entry || entry.remote) return [];
   return shownReplies(entry).map((answer, q) => answer.images.map((path, i) => {
     const key = `${q}\u0000${i}\u0000${path}`;
     let image = cache.get(key);
@@ -87,8 +87,18 @@ export function useHistoryPreview(deps: {
   // The preview follows this, not `deps.entry`: it moves to a new entry only after the panel has collapsed.
   const owner = shallowRef<HistoryEntry | null>(deps.entry.value);
   const ownerId = computed(() => historyOwnerId(owner.value?.id));
+  const isRemote = computed(() => Boolean(owner.value?.remote));
+  const remoteHostName = computed(() => owner.value?.remote?.hostName || owner.value?.remote?.hostId || "");
+  const remoteInlineAssets = computed<ReadonlyMap<string, InlineAssetRef>>(() => {
+    const map = new Map<string, InlineAssetRef>();
+    for (const item of owner.value?.remote?.inlineAssets ?? []) {
+      for (const key of item.refKeys ?? []) map.set(key, item);
+    }
+    return map;
+  });
+  // Remote asset IDs belong only to the read-only detail, never to the file preview controller.
   // The backend lists the files of a history record in this order: the Agent's, then those of a reply to a note.
-  const attachments = computed<FileAttachment[]>(() => [
+  const attachments = computed<FileAttachment[]>(() => isRemote.value ? [] : [
     ...(owner.value?.message.files ?? []),
     ...(owner.value?.noteReply?.attachments ?? []),
   ]);
@@ -199,8 +209,18 @@ export function useHistoryPreview(deps: {
     attach.selectReplyImage(questionIndex, imageIndex, event);
   }
 
+  const attachmentOrder = computed<number[]>(() => {
+    if (isRemote.value) return [];
+    const messageFiles = owner.value?.message.files ?? [];
+    const replyFiles = owner.value?.noteReply?.attachments ?? [];
+    return [
+      ...visualAttachmentIndices(messageFiles),
+      ...visualAttachmentIndices(replyFiles).map((i) => i + messageFiles.length),
+    ];
+  });
   const attach = useAttachments({
     attachments,
+    attachmentOrder,
     requestId: ownerId,
     layoutEvent: HISTORY_LAYOUT_EVENT,
     replyImages,
@@ -265,6 +285,7 @@ export function useHistoryPreview(deps: {
     enabled: ref(false),
     readonly: true,
     onOpenTarget: (target) => {
+      if (isRemote.value && target.kind !== "inlineHtml") return;
       if (target.kind === "attachment") {
         const idx =
           target.index !== undefined
@@ -405,6 +426,10 @@ export function useHistoryPreview(deps: {
   const panel: AttachmentPanelContext = {
     ...attach,
     ownerId,
+    remote: isRemote,
+    remoteReadOnly: isRemote,
+    remoteHostName,
+    remoteInlineAssets,
     ownerProject: computed(() => owner.value?.project ?? ""),
     popupActive: ref(true),
     nativePreviewBlocked: deps.blocked,

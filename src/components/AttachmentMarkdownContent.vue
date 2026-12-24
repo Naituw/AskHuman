@@ -5,12 +5,12 @@ import { useI18n } from "vue-i18n";
 import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import { enhanceWideBlocks } from "../lib/inlineWideBlocks";
 import { attachCodeHighlightUpgrade, codeCopyButtonHtml, decorateAttachmentInlines, handleCodeCopyClick, markdownReady } from "../lib/markdown";
-import { hydrateImages, type DocumentImages } from "../lib/markdownImages";
+import { hydrateImages, type DocumentImages, type RemoteDocumentImages } from "../lib/markdownImages";
 import { wrapTable } from "../lib/markdownHtml";
 import { shouldDefaultWrap } from "../lib/wideBlocks";
 import { effectiveColorScheme } from "../lib/theme";
 
-const props = defineProps<{ html: string; documentImages?: DocumentImages; localLinkPath?: (link: Element) => string | null }>();
+const props = defineProps<{ html: string; documentImages?: DocumentImages; remoteDocumentImages?: RemoteDocumentImages; localLinkPath?: (link: Element) => string | null }>();
 const root = ref<HTMLElement | null>(null);
 const { t, locale } = useI18n();
 let generation = 0;
@@ -59,17 +59,17 @@ async function hydrate(forceReset = false) {
   function announceUpdate(heightDelta = 0) {
     root.value?.dispatchEvent(new CustomEvent("markdown-content-updated", { bubbles: true, detail: { heightDelta } }));
   }
-  const disposeImages = props.documentImages && hydrateImages(root.value, { file: props.documentImages, t, panel: true, changed: announceUpdate });
+  const disposeImages = (props.documentImages || props.remoteDocumentImages) && hydrateImages(root.value, { remoteFile: props.remoteDocumentImages, file: props.documentImages, t, panel: true, changed: announceUpdate });
   const disposeDiagrams = enhanceInlineMermaid(root.value, { t, announceUpdate });
   domMutated = true;
   dispose = () => { disposeCodeHighlight(); disposeImages?.(); disposeWideBlocks(); disposeDiagrams(); };
   announceUpdate();
 }
 onMounted(() => { mounted = true; void hydrate(false); });
-watch([() => props.html, effectiveColorScheme, locale, () => props.documentImages], (next, prev) => {
+watch([() => props.html, effectiveColorScheme, locale, () => props.documentImages, () => props.remoteDocumentImages], (next, prev) => {
   if (!mounted) return;
   const htmlChanged = next[0] !== prev[0];
-  if (!htmlChanged && next[1] !== prev[1] && next[2] === prev[2] && next[3] === prev[3] && !props.html.includes("mermaid-block") && !/data-md-(dark|light)=/.test(props.html)) {
+  if (!htmlChanged && next[1] !== prev[1] && next[2] === prev[2] && next[3] === prev[3] && next[4] === prev[4] && !props.html.includes("mermaid-block") && !/data-md-(dark|light)=/.test(props.html)) {
     return;
   }
   void hydrate(!htmlChanged);

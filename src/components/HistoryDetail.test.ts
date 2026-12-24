@@ -320,7 +320,7 @@ describe("HistoryDetail", () => {
     });
     const { wrapper, preview } = mountDetail(entry);
     await flushPromises();
-    expect(wrapper.get(".att-icon img").attributes("src")).toBe("askhuman-image://localhost//tmp/a.png");
+    expect(wrapper.get(".att-image-card img").attributes("src")).toBe("askhuman-image://localhost//tmp/a.png");
     expect(readImageDataUrl).not.toHaveBeenCalled();
     expect(localImagePrepare).toHaveBeenCalledWith("history-scope", "/tmp/a.png");
 
@@ -350,17 +350,27 @@ describe("HistoryDetail", () => {
     expect(localImageReleaseScope).toHaveBeenCalledWith("history-scope");
   });
 
-  it("keeps the original-file actions: Enter opens it, the context menu and drag-out act on the history file", async () => {
+  it("groups images above file pills while keeping original indexes for preview, menu and drag", async () => {
     const entry = baseEntry({
-      id: "files", message: { text: "files", files: [{ path: "/tmp/a.png", name: "a.png", size: 10, isImage: true }] },
+      id: "files", message: { text: "files", files: [
+        { path: "/tmp/a.txt", name: "a.txt", size: 20, isImage: false },
+        { path: "/tmp/a.png", name: "a.png", size: 10, isImage: true },
+      ] },
     });
-    const { wrapper } = mountDetail(entry);
+    const { wrapper, preview } = mountDetail(entry);
     await flushPromises();
-    const attachment = wrapper.get(".attachment");
+    const attachment = wrapper.get(".att-image-cards .attachment");
+    expect(wrapper.findAll(".attachment").map(item => item.attributes("data-attachment-index"))).toEqual(["1", "0"]);
+    expect(wrapper.get(".att-list .att-name").text()).toBe("a.txt");
+    expect(attachment.attributes("draggable")).toBe("true");
+    click(attachment.element);
+    await flushPromises();
+    expect(preview.attach.selectedFile.value).toBe(1);
+    expect(attachment.classes()).toContain("selected");
     await attachment.trigger("keydown", { key: "Enter" });
     expect(openPath).toHaveBeenCalledExactlyOnceWith("/tmp/a.png");
     await attachment.trigger("contextmenu");
-    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", { requestId: "history:files", index: 0 });
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", { requestId: "history:files", index: 1 });
     await attachment.trigger("dragstart");
     const drag = vi.mocked(startDrag).mock.calls[0][0];
     expect(drag.item).toEqual(["/tmp/a.png"]);
@@ -609,8 +619,8 @@ describe("HistoryDetail", () => {
     const { wrapper } = mountDetail(entry);
     await flushPromises();
 
-    // Agent attachment thumbnails stay non-draggable images so WKWebView drags the pill cleanly.
-    expect(wrapper.get(".att-icon img").attributes("draggable")).toBe("false");
+    // Agent attachment thumbnails stay non-draggable images so WKWebView drags the card cleanly.
+    expect(wrapper.get(".att-image-card img").attributes("draggable")).toBe("false");
 
     const thumbs = wrapper.findAll(".thumbs .thumb");
     expect(thumbs[0].attributes("draggable")).toBe("true");

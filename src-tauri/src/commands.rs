@@ -3198,22 +3198,54 @@ pub fn popup_remote_attachment_states(
     inbox.remote_owner_states(&request_id)
 }
 
-#[tauri::command]
-pub async fn popup_remote_attachment_fetch(
-    window: tauri::Window,
-    request_id: String,
-    index: usize,
-) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
-    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+fn active_remote_inbox<'a>(
+    window: &'a tauri::Window,
+    request_id: &str,
+) -> Result<tauri::State<'a, crate::app::popup_inbox::Inbox>, String> {
+    if !crate::app::attachment_owner::is_remote(window, request_id) {
         return Err("not a remote popup".into());
     }
     let inbox = window
         .app_handle()
         .try_state::<crate::app::popup_inbox::Inbox>()
         .ok_or("popup inbox is unavailable")?;
-    if !inbox.active(&request_id) {
+    if !inbox.active(request_id) {
         return Err("Popup request is not active".into());
     }
+    Ok(inbox)
+}
+
+#[tauri::command]
+pub async fn popup_remote_document_image(
+    window: tauri::Window,
+    request_id: String,
+    parent_index: usize,
+    ref_key: String,
+) -> Result<crate::app::popup_remote::RemoteDocumentImageResult, String> {
+    active_remote_inbox(&window, &request_id)?
+        .resolve_remote_document_image(&request_id, parent_index, &ref_key)
+        .await
+}
+
+#[tauri::command]
+pub async fn popup_remote_cached_image(
+    window: tauri::Window,
+    registry: tauri::State<'_, crate::local_image::Registry>,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::local_image::Prepared>, String> {
+    active_remote_inbox(&window, &request_id)?
+        .remote_cached_image(registry.inner(), window.label(), &request_id, index)
+        .await
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_fetch(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    let inbox = active_remote_inbox(&window, &request_id)?;
     let result = inbox.fetch_remote_owner_file(&request_id, index).await?;
     emit_remote_attachment_ready(&window, &request_id, index, &result.export_path);
     Ok(result)

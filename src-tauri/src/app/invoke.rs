@@ -226,6 +226,8 @@ fn core(invoke: Invoke<Wry>) -> bool {
         crate::commands::popup_preview_reveal,
         crate::commands::popup_preview_menu,
         crate::commands::popup_preview_link,
+        crate::commands::popup_remote_document_image,
+        crate::commands::popup_remote_cached_image,
         crate::commands::popup_remote_attachment_states,
         crate::commands::popup_remote_attachment_fetch,
         crate::commands::popup_remote_attachment_download,

@@ -286,6 +286,8 @@ pub struct RemoteSavedInfo {
 
 pub struct Inbox {
     pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
+    pub(super) asset_link_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) remote_dynamic_assets: Mutex<HashMap<String, Vec<crate::ios::wire::AssetRef>>>,
     pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) todo_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) history_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
@@ -367,6 +369,8 @@ impl Inbox {
         let remote_export_root = std::env::temp_dir().join("askhuman-remote-exports");
         Self {
             upload_events: tokio::sync::broadcast::channel(32).0,
+            asset_link_events: tokio::sync::broadcast::channel(64).0,
+            remote_dynamic_assets: Mutex::new(HashMap::new()),
             asset_events: tokio::sync::broadcast::channel(32).0,
             todo_events: tokio::sync::broadcast::channel(32).0,
             history_events: tokio::sync::broadcast::channel(32).0,
@@ -489,6 +493,31 @@ impl Inbox {
             .get(id)
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
+    }
+    pub(super) fn register_document_asset(
+        &self,
+        id: &str,
+        asset: &crate::ios::wire::AssetRef,
+    ) -> Result<usize, String> {
+        let state = self.inner.lock().unwrap();
+        let Some(crate::ipc::PopupOrigin::Remote(origin)) =
+            state.requests.get(id).and_then(|show| show.origin.as_ref())
+        else {
+            return Err("popup request is no longer pending".into());
+        };
+        let mut assets = self.remote_dynamic_assets.lock().unwrap();
+        let dynamic = assets.entry(id.to_owned()).or_default();
+        let mut index = 0;
+        for known in
+            super::popup_remote::remote_assets(origin.view.as_ref(), &origin.attachments, dynamic)
+        {
+            if known.asset_id == asset.asset_id {
+                return Ok(index);
+            }
+            index += 1;
+        }
+        dynamic.push(asset.clone());
+        Ok(index)
     }
     pub(super) fn commit_remote_asset(
         &self,
@@ -1046,6 +1075,9 @@ impl Inbox {
     }
     fn emit_terminal(&self, app: &AppHandle, id: &str, terminal: Terminal) {
         self.clear_remote_assets_for(id);
+        if let Some(registry) = app.try_state::<crate::local_image::Registry>() {
+            registry.release_remote_request(id);
+        }
         // The files the card's text linked to were only ever addressable while it was open.
         if let Some(linked) = app.try_state::<super::linked_files::LinkedFiles>() {
             linked.forget(id);
@@ -1280,6 +1312,9 @@ impl Inbox {
                             "show": updated_show,
                         }),
                     );
+                }
+                event @ crate::ipc::DesktopEvent::PopupAssetLinkResult { .. } => {
+                    let _ = self.asset_link_events.send(event);
                 }
                 event @ crate::ipc::DesktopEvent::PopupAssetResult { .. } => {
                     let _ = self.asset_events.send(event);

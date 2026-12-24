@@ -95,8 +95,21 @@ pub enum DesktopOp {
         request: PopupRef,
         generation: u64,
     },
+    PopupAssetLinkGet {
+        request: PopupRef,
+        op_id: String,
+        asset_id: String,
+        ref_key: String,
+        image: bool,
+    },
+    PopupAssetLinkCancel {
+        request: PopupRef,
+        op_id: String,
+    },
     PopupAssetGet {
         request: PopupRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset_id: Option<String>,
         index: usize,
         generation: u64,
         variant: Option<String>,
@@ -221,6 +234,8 @@ impl DesktopOp {
             | Self::PopupSeen { request }
             | Self::PopupBodyGet { request, .. }
             | Self::PopupLoadCancel { request, .. }
+            | Self::PopupAssetLinkGet { request, .. }
+            | Self::PopupAssetLinkCancel { request, .. }
             | Self::PopupAssetGet { request, .. }
             | Self::PopupTodosGet { request, .. }
             | Self::PopupTodoOp { request, .. }
@@ -318,6 +333,12 @@ pub enum DesktopEvent {
         status: BodyStatus,
         view: Option<Box<wire::RequestView>>,
         error: Option<String>,
+    },
+    PopupAssetLinkResult {
+        request: PopupRef,
+        op_id: String,
+        asset: Option<wire::AssetRef>,
+        reason: Option<String>,
     },
     PopupAssetResult {
         request: PopupRef,

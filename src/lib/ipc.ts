@@ -266,6 +266,15 @@ export interface RemoteDownloadResult {
   exportPath: string;
 }
 
+export interface RemoteDocumentImageResult {
+  index: number;
+  assetId: string;
+  name: string;
+  size: number;
+  thumbDataUrl: string | null;
+  readyExportPath: string | null;
+}
+
 export const popupRemoteAttachmentStates = (requestId: string) =>
   invoke<RemoteAttachmentStates>("popup_remote_attachment_states", { requestId });
 
@@ -283,6 +292,23 @@ export const popupRemoteAttachmentOpen = (requestId: string, index: number) =>
 
 export const popupRemoteAttachmentRevealSaved = (requestId: string, index: number) =>
   invoke<void>("popup_remote_attachment_reveal_saved", { requestId, index });
+
+export const popupRemoteDocumentImage = (
+  requestId: string,
+  parentIndex: number,
+  refKey: string,
+) =>
+  invoke<RemoteDocumentImageResult>("popup_remote_document_image", {
+    requestId,
+    parentIndex,
+    refKey,
+  });
+
+export const popupRemoteCachedImage = (requestId: string, index: number) =>
+  invoke<{ token: string; width: number; height: number } | null>("popup_remote_cached_image", {
+    requestId,
+    index,
+  });
 
 export const popupSessionHistory = (
   requestId: string,

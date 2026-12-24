@@ -174,6 +174,9 @@ impl Host for DaemonHost {
     fn on_remote_connection(&self, origin: &str, online: bool) {
         if let Some(state) = self.state.upgrade() {
             state.remote.connection(origin, online);
+            if !online {
+                Bridge::disconnect_asset_links(&state, Some(origin));
+            }
             Bridge::publish_hosts(&state);
         }
     }
@@ -200,6 +203,11 @@ impl Host for DaemonHost {
     fn on_remote_todos(&self, reply: RemoteReply<'_>) {
         if let Some(state) = self.state.upgrade() {
             Bridge::reply(&state, reply);
+        }
+    }
+    fn on_remote_asset_link(&self, id: &str, link: &wire::AssetLink) {
+        if let Some(state) = self.state.upgrade() {
+            Bridge::asset_link(&state, id, link);
         }
     }
     fn on_remote_session_history(&self, origin: &str, page: &wire::SessionHistory) {
@@ -848,7 +856,7 @@ async fn reconcile_ios_gateway(
         }
         None if replaced => {
             log("iOS gateway stopped");
-            state.remote.clear_hosts();
+            Bridge::clear_hosts(state);
             super::ios_multiplex::RemoteBridge::publish_hosts(state);
         }
         None => {}
@@ -956,7 +964,7 @@ pub(super) async fn handle_ios_op(
         }
         ipc::IosOp::MacRevoke { host_id } => {
             gateway.mac_revoke(&host_id).await?;
-            state.remote.remove_host(&host_id);
+            Bridge::remove_host(state, &host_id);
             super::ios_multiplex::RemoteBridge::publish_hosts(state);
             Ok(ipc::IosResult::Done { found: true })
         }

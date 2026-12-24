@@ -10,6 +10,8 @@ import { useHistoryPreviewContext } from "../views/history/useHistoryPreview";
 const props = defineProps<{
   files: readonly FileAttachment[];
   offset: number;
+  remote?: boolean;
+  remoteHostName?: string;
   /** The loader of the pictures and the display URLs it has made so far, by path. */
   images: Pick<ReturnType<typeof useLocalImageUrls>, "observe" | "fail">;
   thumbs: Record<string, string>;
@@ -17,12 +19,14 @@ const props = defineProps<{
 const { t } = useI18n();
 const {
   attach: {
+    formatBytes,
     selectedFile,
     missing,
     refusedDrag,
     setAttRef,
     selectFile,
     openFile,
+    onAttachmentPointerDown,
     onAttachmentContextMenu,
     onAttachmentDragStart,
     browserActionError,
@@ -36,10 +40,21 @@ const holdsBrowserError = computed(() => {
   return index !== null && index >= props.offset && index < props.offset + props.files.length;
 });
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+const rows = computed(() => {
+  const indexed = props.files.map((file, i) => ({
+    file,
+    index: props.offset + i,
+    gone: !props.remote && missing.value.has(file.path),
+  }));
+  return [
+    { className: "att-image-cards", items: indexed.filter(({ file }) => file.isImage) },
+    { className: "att-list", items: indexed.filter(({ file }) => !file.isImage) },
+  ].filter(row => row.items.length);
+});
+
+function remoteDescription(file: FileAttachment) {
+  const key = props.thumbs[file.path] ? "remoteHistoryThumb" : "remoteImageOriginOnly";
+  return props.remoteHostName ? t(`common.${key}`, { host: props.remoteHostName }) : t(`common.${key}Plain`);
 }
 </script>
 
@@ -51,41 +66,50 @@ function formatBytes(n: number): string {
       </svg>
       <span>{{ t("history.attachments", { n: files.length }) }}</span>
     </div>
-    <div class="att-list">
+    <div v-for="row in rows" :key="row.className" :class="row.className">
       <div
-        v-for="(file, i) in files"
-        :key="file.path"
-        :ref="(el) => setAttRef(el as Element | null, offset + i)"
+        v-for="{ file, index, gone } in row.items"
+        :key="index"
+        :ref="el => !remote && setAttRef(el as Element | null, index)"
         class="attachment"
-        :data-attachment-index="offset + i"
-        :class="{ selected: selectedFile === offset + i, missing: missing.has(file.path) }"
-        tabindex="0"
-        draggable="true"
-        :title="file.path"
-        @click="selectFile(offset + i, $event)"
-        @dragstart="onAttachmentDragStart(file, $event)"
-        @contextmenu="onAttachmentContextMenu(file, offset + i, $event)"
+        :data-attachment-index="index"
+        :class="{ selected: !remote && selectedFile === index, missing: gone, 'att-image-card': file.isImage, remote }"
+        :tabindex="remote ? undefined : 0"
+        :draggable="!remote"
+        :title="remote ? file.name : file.path"
+        :aria-description="remote ? remoteDescription(file) : undefined"
+        @pointerdown.left="!remote && onAttachmentPointerDown($event)"
+        @click="!remote && selectFile(index, $event)"
+        @dragstart="!remote && onAttachmentDragStart(file, $event)"
+        @contextmenu.prevent="!remote && onAttachmentContextMenu(file, index, $event)"
       >
-        <span :ref="el => images.observe(el, file.path)" class="att-icon" :class="{ 'is-image': file.isImage && thumbs[file.path] }">
-          <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" loading="lazy" decoding="async" draggable="false" @error="images.fail(file.path, $event)" />
-          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <span v-if="file.isImage" :ref="el => !remote && images.observe(el, file.path)" class="att-image-thumb">
+          <img v-if="thumbs[file.path]" :src="thumbs[file.path]" alt="" loading="lazy" decoding="async" draggable="false" @error="!remote && images.fail(file.path, $event)" />
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <circle cx="9" cy="9" r="1.5" />
+            <path d="m3 17 5-4 4 3 5-6 4 5" />
+          </svg>
+        </span>
+        <span v-else class="att-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 3v4a1 1 0 0 0 1 1h4" />
             <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />
           </svg>
         </span>
         <span class="att-meta">
           <span class="att-name">{{ file.name }}</span>
-          <span class="att-size" data-find-skip>{{ missing.has(file.path) ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
+          <span class="att-size" data-find-skip>{{ gone ? t("popup.preview.missing") : formatBytes(file.size) }}</span>
         </span>
       </div>
     </div>
     <!-- Opening in the browser failed for a file the panel is not showing: say so here, as the popup does. -->
-    <div v-if="browserActionError && browserErrorFile && holdsBrowserError && browserErrorIndex !== selectedFile" class="attachment-browser-error" role="alert" data-find-skip>
+    <div v-if="!remote && browserActionError && browserErrorFile && holdsBrowserError && browserErrorIndex !== selectedFile" class="attachment-browser-error" role="alert" data-find-skip>
       <span>{{ browserErrorFile.name }} — {{ t(`popup.preview.${browserActionError}`) }}</span>
       <button type="button" @click="openFile(browserErrorFile)">{{ t("popup.preview.openOriginal") }}</button>
     </div>
     <!-- A drag of a file that is gone is refused: say why, as the popup does. -->
-    <div v-if="refusedDrag && files.some(file => file.path === refusedDrag!.path)" class="attachment-browser-error" role="alert" data-find-skip>
+    <div v-if="!remote && refusedDrag && files.some(file => file.path === refusedDrag!.path)" class="attachment-browser-error" role="alert" data-find-skip>
       <span>{{ refusedDrag.name }} — {{ t("popup.preview.missing") }}</span>
     </div>
   </div>
@@ -110,6 +134,7 @@ function formatBytes(n: number): string {
   width: 13px;
   height: 13px;
 }
+.att-image-cards,
 .att-list {
   display: flex;
   flex-flow: row wrap;
@@ -130,7 +155,7 @@ function formatBytes(n: number): string {
   outline: none;
   box-shadow: var(--clickable-shadow);
 }
-.attachment:hover {
+.attachment:not(.remote):hover {
   background: var(--control-hover-bg);
 }
 .attachment.selected,
@@ -149,11 +174,48 @@ function formatBytes(n: number): string {
   overflow: hidden;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-.att-icon.is-image {
-  border-radius: 7px;
+.attachment.remote {
+  box-shadow: none;
+}
+.att-image-card {
+  position: relative;
+  width: 116px;
+  height: 70px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.att-image-thumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-secondary);
   background: var(--card-bg);
 }
-.att-icon img {
+.att-image-thumb svg {
+  width: 24px;
+  height: 24px;
+}
+.att-image-card .att-meta {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 12px 6px 4px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 75%) 40%);
+  opacity: 0;
+}
+.att-image-card:is(:hover, :focus-visible, .missing) .att-meta {
+  opacity: 1;
+}
+.att-image-card .att-name,
+.att-image-card .att-size {
+  color: white;
+  font-size: 11px;
+}
+.att-image-thumb img {
+  min-height: 0;
+  min-width: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;

@@ -1295,6 +1295,7 @@ pre code mark.popup-find-hit-current {
   flex-direction: column;
   gap: 7px;
 }
+.att-image-cards,
 .att-list {
   display: flex;
   flex-flow: row wrap;
@@ -1399,27 +1400,64 @@ pre code mark.popup-find-hit-current {
   background: color-mix(in srgb, var(--text-primary) 15%, transparent);
   color: var(--text-primary);
 }
-.att-cloud-scrim {
+.att-file-action { display: contents; }
+.attachment.att-image-card {
+  flex-direction: column;
+  align-items: stretch;
+  width: 116px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  overflow: hidden;
+  gap: 0;
+}
+.att-card-media {
+  position: relative;
+  height: 70px;
+  overflow: hidden;
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  background: var(--card-bg);
+  color: var(--text-tertiary);
+}
+.att-card-media > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  min-height: 0;
+}
+.att-card-media > svg { width: 24px; height: 24px; }
+.att-card-dl {
   position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.50);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 140ms ease;
+  right: 5px;
+  bottom: 5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 48%);
+  backdrop-filter: blur(5px);
+  color: white;
 }
-.attachment.remote-pending .att-icon.is-image:hover .att-cloud-scrim {
-  background: rgba(0, 0, 0, 0.62);
+.att-card-dl:hover { background: rgb(0 0 0 / 68%); }
+.att-card-dl svg { width: 15px; height: 15px; }
+.att-card-foot { display: flex; flex-direction: column; padding: 4px 7px 5px; }
+.att-card-foot .att-name { font-size: 11px; line-height: 15px; }
+.att-card-foot .att-size {
+  font-size: 10px;
+  line-height: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.att-cloud-scrim svg {
-  width: 16px;
-  height: 16px;
-  filter: drop-shadow(0 0.75px 1.5px rgba(0, 0, 0, 0.48));
-}
+.att-image-card .att-card-an-badge { top: 5px; right: 5px; }
 @keyframes att-cloud-rotate {
   to { transform: rotate(360deg); }
 }
+.att-card-dl svg.att-cloud-spin,
 .att-icon svg.att-cloud-spin {
   width: 14px;
   height: 14px;

@@ -177,6 +177,9 @@ export const markdownReady: Promise<void> = Promise.all([
           token.attrSet("data-remote-inline-name", match.asset?.name ?? match.name ?? norm?.canonical ?? "");
         } else {
           token.attrSet("data-remote-inline-status", "missing");
+          token.attrSet("data-remote-inline-unmatched", "1");
+          const base = (norm?.canonical ?? source).split(/[\\/]/).pop();
+          if (base) token.attrSet("data-remote-inline-name", base);
         }
         token.attrs = token.attrs?.filter(([name]) => name !== "src") ?? null;
       }

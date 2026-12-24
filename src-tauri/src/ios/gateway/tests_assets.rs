@@ -1221,6 +1221,85 @@ async fn temporary_markdown_only_opens_authored_project_files_from_an_original_a
 }
 
 #[tokio::test(start_paused = true)]
+async fn paired_mac_resolves_and_downloads_a_markdown_image() {
+    use super::test_multiplex::TestMultiplex;
+    use crate::{
+        channels::ConversationOrigin, inline_links::compute_ref_key, ios::views,
+        models::FileAttachment,
+    };
+
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    net.settle_until(|| {
+        peer.host
+            .remote_values("online")
+            .contains(&serde_json::Value::Bool(true))
+    })
+    .await;
+    let root = origin.dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let image_path = root.join("figure.png");
+    image::RgbImage::new(12, 8).save(&image_path).unwrap();
+    let file = asset_file(&root, "README.md", b"![figure](figure.png)");
+    let (mut ask, _) = sample_ask("document-image");
+    Arc::make_mut(&mut ask).message.files.push(FileAttachment {
+        path: file.path.display().to_string(),
+        name: file.name,
+        size: file.size,
+        is_image: false,
+    });
+    let context = ConversationOrigin::new("test", None, root.to_str().unwrap());
+    let built = views::ask_view_with(&ask, &context, BASE_MS, 1, &|_| Vec::new());
+    origin.gateway.deliver(DeliverRequest {
+        view: built.view,
+        sink: Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: built.assets,
+    });
+    net.settle_until(|| !peer.host.remote_values("body").is_empty())
+        .await;
+    let view: wire::RequestView =
+        serde_json::from_value(peer.host.remote_values("body").remove(0)).unwrap();
+    let get_link = wire::AssetLinkGet {
+        req_id: crypto::new_id(),
+        asset_id: view.remote_asset_at(0).unwrap().asset_id.clone(),
+        ref_key: compute_ref_key("figure.png"),
+        image: true,
+    };
+    peer.gateway
+        .remote_send(&origin.mac_id, &get_link)
+        .await
+        .unwrap();
+    net.settle_until(|| !peer.host.remote_values(t::ASSET_LINK).is_empty())
+        .await;
+    let link: wire::AssetLink =
+        serde_json::from_value(peer.host.remote_values(t::ASSET_LINK).remove(0)).unwrap();
+    assert_eq!(link.req_id, get_link.req_id);
+    let asset = link.asset.unwrap();
+    assert!(asset.is_image);
+    let thumb = crypto::b64u_decode(asset.thumb.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        image::guess_format(&thumb).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    peer.gateway
+        .remote_send(&origin.mac_id, &get(&asset.asset_id, 0, 1))
+        .await
+        .unwrap();
+    net.settle_until(|| !peer.host.remote_values("asset").is_empty())
+        .await;
+    assert_eq!(
+        peer.host.remote_values("asset"),
+        [serde_json::json!({
+            "id": asset.asset_id, "sha256": crypto::sha256_hex(&std::fs::read(image_path).unwrap())
+        })]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request() {
     use crate::{
         channels::ConversationOrigin, inline_links::compute_ref_key, ios::views,

@@ -2,9 +2,9 @@
 // context (createPopupContext); the History window builds one from its preview controller. The panel itself
 // never learns which window it is in, only the owner id it reads, previews natively and searches by.
 import { inject, provide, type InjectionKey, type Ref } from "vue";
-import type { InlineAssetRef, TodoRefState } from "../../lib/types";
+import type { FileAttachment, InlineAssetRef, TodoRefState } from "../../lib/types";
 import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
-import type { useAttachments } from "./useAttachments";
+import type { RemoteAttachmentVisualState, useAttachments } from "./useAttachments";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
 import type { AttachmentAnnotationsController } from "./useAttachmentAnnotations";
 
@@ -53,13 +53,25 @@ export type AttachmentPanelContext = Pick<Attachments,
    * hand them over (History) keeps a plain name; the persistent window needs it because a drawer's scrim hides the answer's own list.
    */
   previewList?: Readonly<Ref<readonly PreviewListEntry[]>>;
+  /** Original attachment indices in the order shown by the image and file rows. */
+  attachmentVisualOrder?: Readonly<Ref<readonly number[]>>;
   remote?: Readonly<Ref<boolean>>;
+  /** True for read-only remote history entries where original files live only on the origin Mac. */
+  remoteReadOnly?: Readonly<Ref<boolean>>;
+  /** Origin Mac display name when viewing remote content. */
+  remoteHostName?: Readonly<Ref<string>>;
   /**
    * The project the message on show was written for ("" or absent when the host cannot tell). A todo it
    * refers to that sits under another project is shown but not written on (docs/specs/todo-collaboration.md I12).
    */
   ownerProject?: Readonly<Ref<string>>;
   remoteInlineAssets?: Readonly<Ref<ReadonlyMap<string, InlineAssetRef>>>;
+  /** Full-resolution `askhuman-image://` URLs keyed by remote `assetId` once cached on this Mac. */
+  remoteCachedImageUrls?: Readonly<Ref<Readonly<Record<string, string>>>>;
+  /** Visual state (`remote` / `loading` / `ready` / `tooLarge` / `gone`) for a remote `assetId`. */
+  remoteAssetStateById?: (assetId: string) => RemoteAttachmentVisualState | null;
+  /** Navigate inside the preview panel to a dynamically resolved remote Markdown document image. */
+  visitRemoteDocumentImage?: (index: number, file: FileAttachment) => void;
   /** Origin Mac's snapshot of todo ref states (`RequestView.refs`) for a remote popup. */
   remoteTodoRefs?: Readonly<Ref<ReadonlyMap<string, TodoRefState>>>;
   popupActive: Readonly<Ref<boolean>>;

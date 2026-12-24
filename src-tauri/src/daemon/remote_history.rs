@@ -7,7 +7,7 @@
 use super::remote_entry::RemoteEntry;
 use crate::{
     history::{HistoryAnswer, HistoryEntry, RemoteOutcome, RemoteRecord},
-    ios::wire,
+    ios::{crypto, views, wire},
     ipc::{PopupOrigin, PopupRequestKind, ShowPayload},
     models::*,
 };
@@ -16,6 +16,11 @@ use crate::{
 const UNPAIRED: &str = "unpaired";
 /// The `cancel_reason` of an outcome this Mac made up because the origin no longer knew the request.
 const ORIGIN_UNRESOLVED: &str = "origin_unresolved";
+
+fn compact_thumb(thumb: &str) -> Option<String> {
+    let bytes = crypto::b64u_decode(thumb)?;
+    views::history_thumbnail_from_bytes(&bytes).map(|jpeg| crypto::b64u(&jpeg))
+}
 
 /// The history entry of a remote request that ended as `outcome` says, or `None` when it is not kept: only asks are
 /// (a Stop card is one, kept as it is on the Mac that asks it; a permission card is no reply there either), a note
@@ -84,6 +89,29 @@ pub(crate) fn entry(
         _ => now_ms,
     };
     let asked_at_ms = (created_at_ms > 0).then(|| (created_at_ms as i64).min(timestamp_ms));
+    // show() already cloned the view, so compact that copy in place.
+    let view = origin.view;
+    let attachment_thumbs = view
+        .as_ref()
+        .and_then(|v| v.ask.as_ref())
+        .into_iter()
+        .flat_map(|ask| &ask.message.files)
+        .filter(|file| file.is_image)
+        .filter_map(|file| {
+            let thumb = compact_thumb(file.thumb.as_deref()?)?;
+            Some((file.asset_id.clone(), thumb))
+        })
+        .collect();
+    let mut inline_assets = view.map(|v| v.inline_assets).unwrap_or_default();
+    for asset in inline_assets
+        .iter_mut()
+        .filter_map(|item| item.asset.as_mut())
+    {
+        asset.thumb = asset.thumb.as_deref().and_then(compact_thumb);
+        asset.sha256 = None;
+        asset.preview = false;
+        asset.project_file_links = false;
+    }
     Some(HistoryEntry {
         winner_device: None,
         id: format!("mac:{}:{}", origin.host_id, origin.origin_request_id),
@@ -119,6 +147,8 @@ pub(crate) fn entry(
             host_icon: origin.host_icon,
             outcome: how,
             by,
+            inline_assets,
+            attachment_thumbs,
         }),
     })
 }
@@ -461,6 +491,54 @@ mod tests {
     }
 
     #[test]
+    fn remote_history_compacts_pictures_and_omits_transfer_fields() {
+        let picture =
+            image::RgbImage::from_fn(240, 240, |x, y| image::Rgb([((x * y) % 256) as u8; 3]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 55)
+            .encode_image(&picture)
+            .unwrap();
+        assert!(jpeg.len() > wire::HISTORY_THUMB_MAX_BYTES);
+        let remote = ask_entry();
+        {
+            let mut mirror = remote.mirror.lock().unwrap();
+            let view = mirror.view.as_mut().unwrap();
+            let asset = json!({
+                "assetId": "photo", "name": "photo.jpg", "mime": "image/jpeg",
+                "size": jpeg.len(), "isImage": true, "thumb": crypto::b64u(&jpeg),
+                "sha256": "abc", "preview": true, "projectFileLinks": true
+            });
+            let files = &mut view.ask.as_mut().unwrap().message.files;
+            files[0].thumb = Some(crypto::b64u(&jpeg));
+            files.push(serde_json::from_value(asset.clone()).unwrap());
+            view.inline_assets = serde_json::from_value(json!([
+                {"refKeys": ["photo.jpg"], "status": "file", "asset": asset},
+                {"refKeys": ["missing.jpg"], "status": "missing"}
+            ]))
+            .unwrap();
+        }
+        let kept = entry(&remote, &resolved("answered", Some(false), None), None, NOW).unwrap();
+        let line = serde_json::to_value(&kept).unwrap();
+        let back: HistoryEntry = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(back.remote, kept.remote);
+        let stored = &line["remote"];
+        let inline = &stored["inlineAssets"];
+        assert_eq!(inline[1]["status"], "missing");
+        let asset = &inline[0]["asset"];
+        for key in ["sha256", "preview", "projectFileLinks"] {
+            assert!(asset.get(key).is_none());
+        }
+        let thumbs = &stored["attachmentThumbs"];
+        assert_eq!(thumbs.as_object().unwrap().len(), 1);
+        assert_eq!(asset["thumb"], thumbs["photo"]);
+        let bytes = crypto::b64u_decode(thumbs["photo"].as_str().unwrap()).unwrap();
+        assert!(bytes.len() <= wire::HISTORY_THUMB_MAX_BYTES);
+        assert!(image::load_from_memory(&bytes).is_ok());
+        assert!(compact_thumb("!").is_none());
+        assert!(compact_thumb("dGh1bWI").is_none());
+    }
+
+    #[test]
     fn a_remote_entry_survives_the_store_and_leaves_local_ones_alone() {
         let kept = entry(
             &ask_entry(),
@@ -473,6 +551,8 @@ mod tests {
         assert_eq!(line["remote"]["outcome"], "answeredElsewhere");
         assert_eq!(line["remote"]["by"], "iPhone 15");
         assert_eq!(line["remote"]["hostId"], "mac-a");
+        assert!(line["remote"].get("inlineAssets").is_none());
+        assert!(line["remote"].get("attachmentThumbs").is_none());
         let back: HistoryEntry = serde_json::from_value(line).unwrap();
         assert_eq!(back.remote, kept.remote);
 

@@ -173,6 +173,14 @@ export default {
     imageUnavailable: "图片无法显示",
     imageTooLarge: "图片过大，无法在这里显示",
     imageOpenOriginal: "打开原图",
+    remoteImageOriginal: "原图 · {size}",
+    remoteImageOriginalPlain: "原图",
+    remoteImageLoading: "下载中…",
+    remoteImageLoaded: "已加载原图",
+    remoteHistoryThumb: "历史缩略图 · {host}",
+    remoteHistoryThumbPlain: "历史缩略图",
+    remoteImageOriginOnly: "原文件仅在 {host}",
+    remoteImageOriginOnlyPlain: "原文件仅在原机",
     // 文本里指向待办的链接所指待办的状态（docs/message-elements.json，`todo-ref`）。
     todoRef: {
       pending: "待办",

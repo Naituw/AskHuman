@@ -173,6 +173,14 @@ export default {
     imageUnavailable: "Image could not be displayed",
     imageTooLarge: "Image is too large to display here",
     imageOpenOriginal: "Open original image",
+    remoteImageOriginal: "Original · {size}",
+    remoteImageOriginalPlain: "Original",
+    remoteImageLoading: "Downloading…",
+    remoteImageLoaded: "Original loaded",
+    remoteHistoryThumb: "History thumbnail · {host}",
+    remoteHistoryThumbPlain: "History thumbnail",
+    remoteImageOriginOnly: "File only on {host}",
+    remoteImageOriginOnlyPlain: "File only on origin Mac",
     // What a link to a todo in the text says about the todo it points at (docs/message-elements.json, `todo-ref`).
     todoRef: {
       pending: "Todo",

@@ -68,8 +68,9 @@ pub(super) struct HostSession {
     watch_seq: u64,
     desktop_generation: Option<u64>,
     last_submit: HashMap<String, i64>,
-    // Maps outbound `history.session.get` envelope message IDs (`plain.i`) to their `reqId`,
+    // Maps outbound history and document link envelope message IDs (`plain.i`) to their `reqId`,
     // so an `error` referencing `plain.i` (e.g. `unknown_type` from an older Origin Mac) fails fast.
+    asset_link_ops: HashMap<String, String>,
     history_ops: HashMap<String, String>,
     dedup: Dedup,
 }
@@ -91,6 +92,7 @@ impl HostSession {
         self.watch_seq = 0;
         self.last_submit.clear();
         self.history_ops.clear();
+        self.asset_link_ops.clear();
         self.last_outcome_query = None;
         for entry in self.unresolved_held.values_mut() {
             entry.awaiting_reply = false;
@@ -379,8 +381,20 @@ impl Actor {
             if !online || s.epoch.is_some() {
                 self.rt.remove(&key);
             }
+            let failed_links: Vec<String> =
+                s.asset_link_ops.drain().map(|(_, req_id)| req_id).collect();
             s.reset();
             s.epoch = presence.e;
+            for req_id in failed_links {
+                self.host.on_remote_asset_link(
+                    id,
+                    &wire::AssetLink {
+                        req_id,
+                        asset: None,
+                        reason: Some("disconnected".into()),
+                    },
+                );
+            }
         } else if let Some(rt) = self.rt.get_mut(&key) {
             rt.online = true;
         }
@@ -661,19 +675,24 @@ impl Actor {
             );
             body["count"] = 1.into();
         }
-        let history_req_id = (ty == t::HISTORY_SESSION_GET)
+        let req_id = matches!(ty, t::HISTORY_SESSION_GET | t::ASSET_LINK_GET)
             .then(|| body["reqId"].as_str().map(str::to_owned))
             .flatten();
         let nonce = s.nonce.clone();
         let Some(msg_id) = self.uplink_id(id, &nonce, ty, body, None) else {
             return Err("message could not be sent".into());
         };
-        if let Some(req_id) = history_req_id {
+        if let Some(req_id) = req_id {
             if let Some(s) = self.host_sessions.get_mut(id) {
-                if s.history_ops.len() >= 64 {
-                    s.history_ops.clear();
+                let ops = if ty == t::ASSET_LINK_GET {
+                    &mut s.asset_link_ops
+                } else {
+                    &mut s.history_ops
+                };
+                if ops.len() >= 64 {
+                    ops.clear();
                 }
-                s.history_ops.insert(msg_id, req_id);
+                ops.insert(msg_id, req_id);
             }
         }
         Ok(())
@@ -848,6 +867,16 @@ impl Actor {
             body: b,
         };
         if p.t == t::ERROR && b["code"] == "hello_required" {
+            for (_, req_id) in s.asset_link_ops.drain() {
+                self.host.on_remote_asset_link(
+                    id,
+                    &wire::AssetLink {
+                        req_id,
+                        asset: None,
+                        reason: Some("hello_required".into()),
+                    },
+                );
+            }
             s.reset();
             s.epoch = b["epoch"].as_str().map(str::to_owned);
             return;
@@ -1055,6 +1084,11 @@ impl Actor {
             t::TODO_ACK | t::TODO_CHANGED | t::TODO_LIST | t::TODO_PROJECTS => {
                 self.host.on_remote_todos(reply())
             }
+            t::ASSET_LINK => {
+                let link = body!(wire::AssetLink);
+                s.asset_link_ops.retain(|_, req_id| req_id != &link.req_id);
+                self.host.on_remote_asset_link(id, &link);
+            }
             t::HISTORY_SESSION => {
                 let page = body!(wire::SessionHistory);
                 s.history_ops.retain(|_, req_id| req_id != &page.req_id);
@@ -1086,6 +1120,17 @@ impl Actor {
                         .entry(e.reference.clone())
                         .or_insert_with(|| UnresolvedEntry::new(self.now()));
                     self.query_unresolved(id, s, self.now());
+                }
+                if let Some(req_id) = s.asset_link_ops.remove(&e.reference) {
+                    self.host.on_remote_asset_link(
+                        id,
+                        &wire::AssetLink {
+                            req_id,
+                            asset: None,
+                            reason: Some(e.code.clone()),
+                        },
+                    );
+                    return;
                 }
                 if let Some(req_id) = s.history_ops.remove(&e.reference) {
                     self.host.on_remote_error(id, &req_id, &e.code);

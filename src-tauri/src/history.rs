@@ -128,6 +128,10 @@ pub struct RemoteRecord {
     /// The device that answered instead of this Mac (`AnsweredElsewhere`), as the origin named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_assets: Vec<crate::ios::wire::InlineAssetRef>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub attachment_thumbs: std::collections::HashMap<String, String>,
 }
 
 /// One recorded reply (one per request: the winning terminal result).
@@ -1301,6 +1305,8 @@ mod tests {
                     host_icon: None,
                     outcome: RemoteOutcome::Answered,
                     by: None,
+                    inline_assets: Vec::new(),
+                    attachment_thumbs: Default::default(),
                 }),
                 ..note
             },
@@ -1877,6 +1883,8 @@ mod tests {
             host_icon: None,
             outcome: RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
         });
         record_at(&path, remote, 200);
         assert!(!has_agent_origin_at(&path));
@@ -2355,6 +2363,8 @@ mod tests {
             host_icon: None,
             outcome: RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
         });
         record_at(&path, remote, 200);
         record_at(
@@ -2416,6 +2426,8 @@ mod tests {
             host_icon: None,
             outcome: RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
         });
         remote.answers = vec![HistoryAnswer {
             selected_options: vec![],

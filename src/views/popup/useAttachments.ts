@@ -15,6 +15,7 @@ import {
 } from "../../lib/ipc";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import type { FileAttachment, ImageAttachment, RemoteAttachmentRef } from "../../lib/types";
+import { cachedRemoteImageUrl } from "../../lib/markdownImages";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isMac, primaryModifierPressed } from "../../lib/platform";
@@ -82,12 +83,28 @@ function parseRemoteHistoryOwner(ownerId: string): { parentRequestId: string; as
   return { parentRequestId: rest.slice(0, sep), assetId: rest.slice(sep + 2) };
 }
 
+export function attachmentRows(files: readonly FileAttachment[]) {
+  const items = files.map((file, index) => ({ file, index }));
+  const imageAttachments = items.filter(({ file }) => file.isImage);
+  const fileAttachments = items.filter(({ file }) => !file.isImage);
+  return [
+    { images: true, items: imageAttachments },
+    { images: false, items: fileAttachments },
+  ].filter(row => row.items.length);
+}
+
+export function visualAttachmentIndices(files: readonly FileAttachment[]) {
+  return attachmentRows(files).flatMap(row => row.items.map(entry => entry.index));
+}
+
 export function useAttachments(deps: {
   attachments: ComputedRef<FileAttachment[]>;
+  /** Optional override when attachments are rendered across multiple sections (e.g. note + note reply). */
+  attachmentOrder?: ComputedRef<number[]>;
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   requestId: ComputedRef<string>;
   remote?: Readonly<Ref<boolean>>;
-  /** Remote attachment metadata (tooLarge / gone) aligned with `attachments` by index. */
+  /** Explicit attachments followed by unique inline assets in wire order. */
   remoteAttachments?: Readonly<Ref<readonly RemoteAttachmentRef[]>>;
   /** Optional listeners for remote session history events sharing this window's subscription. */
   onRemoteHistoryAssetReady?: (parentRequestId: string, assetId: string, exportPath: string) => void;
@@ -144,6 +161,8 @@ export function useAttachments(deps: {
       linked.forgetReply();
       if (isReplyPreview.value) stopPreview();
     }, deps.replyResolve);
+  const attachmentVisualOrder = computed(() =>
+    deps.attachmentOrder ? deps.attachmentOrder.value : visualAttachmentIndices(attachments.value));
   const previewIndex = computed(() => isReplyPreview.value ? reply.index.value : selectedFile.value);
   function activateBlock(block: InlineBlockPayload, opener?: HTMLButtonElement) {
     if (block.id === activeBlockId.value && blockItem.value) {
@@ -265,12 +284,32 @@ export function useAttachments(deps: {
     }
   }
 
+  const remoteCachedImageUrls = shallowRef<Record<string, string>>({});
+  const fetchingUrls = new Set<number>();
+  const assetIndices = computed(() => {
+    const indices = new Map<string, number>();
+    deps.remoteAttachments?.value.forEach(({ assetId }, index) => indices.set(assetId, index));
+    for (const [index, file] of linked.files.value) indices.set(file.path, index);
+    return indices;
+  });
+  const activeLinkPaths = computed(() => {
+    const index = selectedFile.value;
+    const assetId = index === null ? undefined : deps.remoteAttachments?.value[index]?.assetId;
+    return assetId ? new Set([...linked.activePaths.value, assetId]) : linked.activePaths.value;
+  });
+  function remoteAssetStateById(assetId: string) {
+    const index = assetIndices.value.get(assetId);
+    return index === undefined ? null : remoteAttachmentState(index);
+  }
+
   const stopRemoteStatesWatch = watch(
     [deps.requestId, () => !!deps.remote?.value, () => deps.active?.value ?? true],
     ([id, isRemote, visible], [oldId]) => {
       if (id !== oldId || !isRemote) {
         remoteStatesToken++;
         remoteOpGen++;
+        fetchingUrls.clear();
+        remoteCachedImageUrls.value = {};
         remoteReadyPaths.value = {};
         remoteFetching.value = new Set();
         remoteSaved.value = {};
@@ -436,6 +475,24 @@ export function useAttachments(deps: {
   );
   const stopBrowserWatch = watch(deps.requestId, () => { browserToken++; browserOpening.value = false; }, { flush: "sync" });
   const thumbs = ref<Record<string, string>>({});
+  const stopImageWatch = watch([remoteReadyPaths, assetIndices], ([paths, indices]) => {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || parseRemoteHistoryOwner(id)) return;
+    const generation = remoteOpGen;
+    for (const [assetId, index] of indices) {
+      if (!paths[index] || fetchingUrls.has(index) || remoteCachedImageUrls.value[assetId]) continue;
+      if (!(deps.remoteAttachments?.value[index] ?? fileAt(index))?.isImage) continue;
+      fetchingUrls.add(index);
+      void cachedRemoteImageUrl(id, index).then(url => {
+        if (!url || disposed || generation !== remoteOpGen || id !== deps.requestId.value) return;
+        remoteCachedImageUrls.value = { ...remoteCachedImageUrls.value, [assetId]: url };
+        const file = attachments.value[index];
+        if (file) thumbs.value[file.path] = url;
+      }).catch(() => { /* Keep the wire thumbnail. */ }).finally(() => {
+        if (generation === remoteOpGen) fetchingUrls.delete(index);
+      });
+    }
+  });
   const attRefs = ref<HTMLElement[]>([]);
   const draggingOut = ref(false);
   let suppressClickUntil = 0;
@@ -605,12 +662,11 @@ export function useAttachments(deps: {
       else openFile(attachments.value[i]);
     }
     else if (item && e.key === " ") selectFile(i);
-    else if (e.key === "ArrowRight" || (item && e.key === "ArrowDown")) {
-      const next = Math.min(i + 1, count - 1);
-      if (item) { focusedFile.value = next; attRefs.value[next]?.focus(); }
-      if (item) showQuestionPreview(next); else showPreview(next);
-    } else if (e.key === "ArrowLeft" || (item && e.key === "ArrowUp")) {
-      const next = Math.max(i - 1, 0);
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft" || (item && (e.key === "ArrowDown" || e.key === "ArrowUp"))) {
+      const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+      const order = !item && isReplyPreview.value ? reply.items.value.map((_, index) => index)
+        : attachmentVisualOrder.value;
+      const next = order[order.indexOf(i) + step] ?? i;
       if (item) { focusedFile.value = next; attRefs.value[next]?.focus(); }
       if (item) showQuestionPreview(next); else showPreview(next);
     } else return false;
@@ -622,6 +678,7 @@ export function useAttachments(deps: {
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
   async function loadThumbs() {
+    const requestId = deps.requestId.value;
     let budget = 0;
     const pending = attachments.value
       .map((file, index) => ({ file, index }))
@@ -636,9 +693,9 @@ export function useAttachments(deps: {
         const { file, index } = pending[cursor++];
         if (thumbs.value[file.path]) continue;
         try {
-          const url = await invoke<string | null>("popup_preview_thumbnail", { requestId: deps.requestId.value, index });
-          if (disposed) return;
-          if (url && budget + url.length * 2 <= 8 * 1024 * 1024) {
+          const url = await invoke<string | null>("popup_preview_thumbnail", { requestId, index });
+          if (disposed || requestId !== deps.requestId.value) return;
+          if (url && !thumbs.value[file.path] && budget + url.length * 2 <= 8 * 1024 * 1024) {
             thumbs.value[file.path] = url;
             budget += url.length * 2;
           }
@@ -782,7 +839,7 @@ export function useAttachments(deps: {
   }, { flush: "sync" });
   function disposeAttachments() {
     disposed = true; browserToken++; missingToken++; remoteStatesToken++; clearTimeout(refusedTimer); stopMissingWatch();
-    stopRemoteStatesWatch(); stopPreviewReadyWatch();
+    stopImageWatch(); stopRemoteStatesWatch(); stopPreviewReadyWatch();
     stopRequest(); reply.dispose(); stopBrowserWatch(); stopErrorWatch(); menuListener?.(); linked.disposeLinked();
     content.disposeContent(); preview.disposePreview();
   }
@@ -824,13 +881,14 @@ export function useAttachments(deps: {
   const previewFile = computed(() => selectedFile.value === null ? null : fileAt(selectedFile.value));
   const browserErrorFile = computed(() => browserErrorIndex.value === null ? null : fileAt(browserErrorIndex.value));
   return {
-    ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, activeTodoId, activateTodo, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    ...preview, ...content, previewIndex, attachmentVisualOrder, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, activeTodoId, activateTodo, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    remoteCachedImageUrls, remoteAssetStateById, visitRemoteDocumentImage: linked.visitRemoteDocumentImage,
     remoteReadyPaths, remoteFetching, remoteSaved, remoteSavedBannerIndex,
     remoteDownloading, remoteDownloadingIndices, isRemoteDownloading,
     remoteDownloadError, remoteErrors, remoteErrorBannerIndex,
     remoteAttachmentState, fetchRemoteAttachment, downloadRemoteAttachment, saveRemoteAttachmentAs, openRemoteAttachment, revealRemoteSaved, dismissRemoteSavedNotice, dismissRemoteErrorNotice,
     fileAt, isLinkedPreview: linked.isLinkedPreview, canGoBack: linked.canGoBack, goBack: linked.goBack,
-    activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths: linked.activePaths,
+    activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths,
     isReplyPreview, selectReplyImage, openAttachment, openLinkedFile, openReplyImage, replyPreviewQuestion: reply.questionIndex,
     selectedReplyImage: computed(() => isReplyPreview.value && preview.previewOpen.value ? reply.index.value : null),
     previewName: computed(() => activeBlock.value?.title ?? (isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name)),
