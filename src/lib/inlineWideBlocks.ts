@@ -1,4 +1,4 @@
-import { computeFitTableColumnWidths, isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } from "./wideBlocks";
+import { computeFitTableColumnWidths, formatFitTableColumnWidth, isTextLanguage, serializeTableToMarkdown, type InlineBlockPayload } from "./wideBlocks";
 
 export type Translate = (key: string, values?: Record<string, string | number>) => string;
 export type ActivateBlock = (payload: InlineBlockPayload, opener: HTMLButtonElement) => void;
@@ -229,6 +229,7 @@ export function applyTableFitLayout(
   table: HTMLTableElement,
   fitCols: Array<number | null> | null,
   fits: boolean,
+  containerWidth = 0,
 ): void {
   block.classList.remove("is-measuring", "is-measuring-uncapped");
   block.classList.toggle("is-fit-table", fits);
@@ -238,7 +239,7 @@ export function applyTableFitLayout(
   colgroup.setAttribute(TABLE_COLGROUP_ATTR, "");
   for (const colWidth of fitCols) {
     const col = table.ownerDocument.createElement("col");
-    if (colWidth !== null) col.style.width = `${colWidth}px`;
+    if (colWidth !== null) col.style.width = formatFitTableColumnWidth(colWidth, containerWidth);
     colgroup.append(col);
   }
   table.prepend(colgroup);
@@ -458,7 +459,7 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
           const edgeScrollWidth = tableFit?.overflow ? tableFit.naturalWidth : width;
           return () => {
             if (enabled) clearTableFitLayout(block, table);
-            else applyTableFitLayout(block, table, tableFit!.fitCols, tableFit!.fits);
+            else applyTableFitLayout(block, table, tableFit!.fitCols, tableFit!.fits, width);
             block.classList.toggle("has-sticky-col", sticky);
             if (hasBar && !bar) bar = makeBar();
             block.classList.toggle("has-bar", hasBar);
