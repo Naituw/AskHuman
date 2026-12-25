@@ -1708,6 +1708,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "This Agent is no longer working or available. No message was sent.",
             "该 Agent 已不在工作中或暂时不可用，未发送消息。",
         ),
+        "tray.agentCannotMessage" => pick(
+            lang,
+            "This session cannot accept messages right now. No message was sent.",
+            "该会话当前无法发送消息，未发送。",
+        ),
         "tray.agentFocusTerminal" => pick(lang, "Focus Terminal", "聚焦终端"),
         "tray.rexRemoteControlRequired" => pick(
             lang,

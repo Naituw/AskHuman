@@ -2638,8 +2638,17 @@ impl AgentRegistry {
 
     /// 托盘「Agent 状态」子菜单摘要（spec agent-interject D7）：仅活动会话，**工作中在前**、
     /// 组内按最近活动倒序；ended 不含。`pending_interject` 恒 false，由 daemon 按插话队列注入。
+    #[cfg(test)]
     pub fn tray_agent_infos(&self) -> Vec<crate::ipc::TrayAgentInfo> {
-        // 标题按 TTL 重读原生名（与 snapshot 同口径）：标题用于条目文案。
+        self.tray_agent_entries()
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect()
+    }
+
+    /// Pair each active summary with the inputs needed by AgentMessenger.
+    pub fn tray_agent_entries(&self) -> Vec<(crate::ipc::TrayAgentInfo, serde_json::Value)> {
+        // Refresh titles once for both views.
         self.refresh_titles(None);
         let mut inner = self.inner.lock().unwrap();
         // 终端类型惰性补齐（与 snapshot 同口径）：终端决定「聚焦终端」显隐。
@@ -2672,43 +2681,57 @@ impl AgentRegistry {
         });
         drop(inner);
         list.into_iter()
-            .map(|r| crate::ipc::TrayAgentInfo {
-                session_id: r.session_id.clone(),
-                seq: r.seq,
-                kind: r.kind.as_str().to_string(),
-                title: r.title.clone().unwrap_or_default(),
-                forked_from_seq: r
-                    .forked_from_session_id
-                    .as_ref()
-                    .and_then(|parent_id| session_seqs.get(parent_id).copied()),
-                project_name: r
-                    .cwd
-                    .as_deref()
-                    .map(crate::project::display_name)
-                    .unwrap_or_default(),
-                cwd: r.cwd.clone(),
-                state: match r.state {
-                    AgentState::Working => "working",
-                    _ => "idle",
+            .map(|r| {
+                let info = crate::ipc::TrayAgentInfo {
+                    session_id: r.session_id.clone(),
+                    seq: r.seq,
+                    kind: r.kind.as_str().to_string(),
+                    title: r.title.clone().unwrap_or_default(),
+                    forked_from_seq: r
+                        .forked_from_session_id
+                        .as_ref()
+                        .and_then(|parent_id| session_seqs.get(parent_id).copied()),
+                    project_name: r
+                        .cwd
+                        .as_deref()
+                        .map(crate::project::display_name)
+                        .unwrap_or_default(),
+                    cwd: r.cwd.clone(),
+                    state: match r.state {
+                        AgentState::Working => "working",
+                        _ => "idle",
+                    }
+                    .to_string(),
+                    can_send: None,
+                    pending_interject: false,
+                    focusable: match r.terminal.as_deref() {
+                        Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
+                        Some("windows-terminal") => r.launch_id.is_some(),
+                        _ => false,
+                    },
+                    forkable: r
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
+                        && crate::integrations::agent_launch::fork_readiness(r.kind).ready
+                        && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
+                            .is_some(),
+                    pid: r.pid,
+                    launch_id: r.launch_id.clone(),
+                    // Filled in by the daemon from the away engine.
+                    mode: None,
+                };
+                let mut rec = serde_json::json!({
+                    "kind": info.kind, "sessionId": info.session_id, "state": info.state,
+                    "pid": r.pid, "terminal": r.terminal, "transcriptPath": r.transcript_path,
+                });
+                if r.terminal.as_deref() == Some("codex-app") {
+                    let connected = crate::codex_desktop::shared()
+                        .session(&r.session_id)
+                        .is_some_and(|s| s.connected);
+                    rec["desktop"] = serde_json::json!({"connected": connected});
                 }
-                .to_string(),
-                pending_interject: false,
-                focusable: match r.terminal.as_deref() {
-                    Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
-                    Some("windows-terminal") => r.launch_id.is_some(),
-                    _ => false,
-                },
-                forkable: r
-                    .cwd
-                    .as_deref()
-                    .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
-                    && crate::integrations::agent_launch::fork_readiness(r.kind).ready
-                    && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
-                        .is_some(),
-                pid: r.pid,
-                launch_id: r.launch_id.clone(),
-                // Filled in by the daemon from the away engine.
-                mode: None,
+                (info, rec)
             })
             .collect()
     }

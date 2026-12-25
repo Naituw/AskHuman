@@ -377,15 +377,13 @@ pub(super) fn interject_clear(state: &Arc<ServerState>, agent_key: &str) -> bool
     had
 }
 
-/// `(queued entries, their full text)` for a session.
+/// `(queued entries, their full text)` for a session, excluding system notices.
 pub(super) fn interject_state(state: &Arc<ServerState>, agent_key: &str) -> (u64, String) {
     let Some((_, session_id)) = split_key(agent_key) else {
         return (0, String::new());
     };
-    (
-        state.interject.pending_count(session_id) as u64,
-        state.interject.queued_text(session_id),
-    )
+    let (text, count, _) = state.interject.view(session_id, false);
+    (count as u64, text)
 }
 
 /// The phone an `ios:<phoneId>` receipt channel names.
@@ -768,5 +766,17 @@ mod tests {
             event_kind(LifecycleEvent::Activity),
             AgentEventKind::Activity
         );
+    }
+
+    #[test]
+    fn interject_state_excludes_system_notices_from_count_and_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state
+            .interject
+            .upsert_tagged_notice("s1", "inbox", "Pending child question");
+        assert_eq!(interject_state(&state, "claude:s1"), (0, String::new()));
+        state.interject.submit("s1", "continue", Vec::new());
+        assert_eq!(interject_state(&state, "claude:s1"), (1, "continue".into()));
     }
 }

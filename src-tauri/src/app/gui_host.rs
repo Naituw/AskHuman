@@ -1049,7 +1049,7 @@ fn menu_signature(
         .iter()
         .map(|a| {
             format!(
-                "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
                 a.session_id,
                 a.seq,
                 a.kind,
@@ -1057,6 +1057,7 @@ fn menu_signature(
                 a.forked_from_seq.unwrap_or_default(),
                 a.project_name,
                 a.state,
+                tray_allows_send(a) as u8,
                 a.pending_interject as u8,
                 a.focusable as u8,
                 a.forkable as u8,
@@ -1497,12 +1498,14 @@ fn build_specs(
                         true,
                     ));
                 }
-                if tray_allows_interject(a) {
+                if tray_allows_ask_now(a) {
                     sub.push(Node::item(
                         format!("ijask:{}", a.session_id),
                         i18n::tr(lang, "tray.agentAskNow").to_string(),
                         true,
                     ));
+                }
+                if tray_allows_send(a) {
                     let text = if a.pending_interject {
                         i18n::tr(lang, "tray.agentSendMessagePending").to_string()
                     } else {
@@ -1908,8 +1911,12 @@ fn agent_state_label(state: &str, lang: Lang) -> &'static str {
     }
 }
 
-fn tray_allows_interject(agent: &ipc::TrayAgentInfo) -> bool {
-    agent.state == "working"
+fn tray_allows_send(agent: &ipc::TrayAgentInfo) -> bool {
+    agent.can_send.unwrap_or_else(|| agent.state == "working")
+}
+
+fn tray_allows_ask_now(agent: &ipc::TrayAgentInfo) -> bool {
+    agent.state == "working" && tray_allows_send(agent)
 }
 
 /// Agent 子菜单条目里会话标题的截断长度（与「待答」预览同 24 字符口径）。
@@ -1971,6 +1978,11 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         .split_once(':')
         .filter(|(action, _)| matches!(*action, "ij" | "ijask"))
     {
+        let (allowed, refusal): (fn(&ipc::TrayAgentInfo) -> bool, _) = if action == "ij" {
+            (tray_allows_send, "tray.agentCannotMessage")
+        } else {
+            (tray_allows_ask_now, "tray.agentNoLongerWorking")
+        };
         // The visible menu may still show an action from before the latest daemon snapshot.
         let info = app.try_state::<HostState>().and_then(|s| {
             if !s.daemon_up.load(Ordering::SeqCst) {
@@ -1981,14 +1993,14 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                 .unwrap()
                 .agents
                 .iter()
-                .find(|a| a.session_id == session_id && tray_allows_interject(a))
+                .find(|a| a.session_id == session_id && allowed(a))
                 .cloned()
         });
         let Some(a) = info else {
             use tauri_plugin_dialog::DialogExt;
             let lang = app.state::<HostState>().lang();
             app.dialog()
-                .message(i18n::tr(lang, "tray.agentNoLongerWorking"))
+                .message(i18n::tr(lang, refusal))
                 .title("AskHuman")
                 .show(|_| {});
             return;
@@ -3953,6 +3965,7 @@ mod tests {
                     project_name: "HumanInLoop".to_string(),
                     cwd: Some("/tmp/HumanInLoop".to_string()),
                     state: "working".to_string(),
+                    can_send: None,
                     pending_interject: false,
                     focusable: true,
                     forkable: true,
@@ -4320,6 +4333,7 @@ mod tests {
                 project_name: "App".into(),
                 cwd: None,
                 state: "idle".into(),
+                can_send: None,
                 pending_interject: false,
                 focusable: false,
                 forkable: false,
@@ -4694,8 +4708,23 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_gets_the_two_session_switches_with_a_mark_when_on() {
-        let agent = |mode: Option<&str>| ipc::TrayAgentInfo {
+    fn tray_message_actions_follow_capability_and_legacy_state() {
+        for (state, can_send, send, ask) in [
+            ("idle", Some(true), true, false),
+            ("working", Some(true), true, true),
+            ("working", Some(false), false, false),
+            ("working", None, true, true),
+            ("idle", None, false, false),
+        ] {
+            let nodes = menu_for(&tray_message_data(state, can_send));
+            let children = agent_submenu(&nodes);
+            assert_eq!(has_item(children, "ij:s1"), send, "{state} {can_send:?}");
+            assert_eq!(has_item(children, "ijask:s1"), ask, "{state} {can_send:?}");
+        }
+    }
+
+    fn tray_test_agent() -> ipc::TrayAgentInfo {
+        ipc::TrayAgentInfo {
             session_id: "s1".to_string(),
             seq: 1,
             kind: "claude".to_string(),
@@ -4704,28 +4733,64 @@ mod tests {
             project_name: "p".to_string(),
             cwd: None,
             state: "idle".to_string(),
+            can_send: None,
             pending_interject: false,
             focusable: false,
             forkable: false,
             pid: None,
             launch_id: None,
+            mode: None,
+        }
+    }
+
+    fn agent_submenu(nodes: &[Node]) -> &[Node] {
+        nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Submenu { key, children, .. } if key == "agents_menu" => {
+                    children.iter().find_map(|child| match child {
+                        Node::Submenu { key, children, .. } if key == "agent:s1" => Some(children),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("agent submenu")
+    }
+
+    fn tray_message_data(state: &str, can_send: Option<bool>) -> TrayData {
+        TrayData {
+            agents: vec![ipc::TrayAgentInfo {
+                state: state.into(),
+                can_send,
+                ..tray_test_agent()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn menu_signature_tracks_idle_send_capability() {
+        let sig = |can| {
+            menu_signature(
+                TrayStatus::Running,
+                Lang::En,
+                &tray_message_data("idle", Some(can)),
+                &TrayHostSnapshot::default(),
+                &UpdateActionState::Idle,
+            )
+        };
+        assert_ne!(sig(false), sig(true));
+    }
+
+    #[test]
+    fn each_agent_gets_the_two_session_switches_with_a_mark_when_on() {
+        let agent = |mode: Option<&str>| ipc::TrayAgentInfo {
             mode: mode.map(str::to_string),
+            ..tray_test_agent()
         };
         let submenu_items = |nodes: &[Node]| -> Vec<(String, String)> {
-            nodes
-                .iter()
-                .find_map(|node| match node {
-                    Node::Submenu { key, children, .. } if key == "agents_menu" => {
-                        children.iter().find_map(|child| match child {
-                            Node::Submenu { key, children, .. } if key == "agent:s1" => {
-                                Some(children)
-                            }
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                })
-                .expect("agent submenu")
+            agent_submenu(nodes)
                 .iter()
                 .filter_map(|node| match node {
                     Node::Item { key, text, .. } if key.starts_with("awayset:") => {
@@ -4846,6 +4911,7 @@ mod tests {
             project_name: String::new(),
             cwd: None,
             state: "idle".to_string(),
+            can_send: None,
             pending_interject: false,
             focusable: false,
             forkable: false,

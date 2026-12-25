@@ -119,32 +119,39 @@ function isRemote(): boolean {
   return !!props.record.hostId && props.record.hostId !== "local";
 }
 
-function remoteInterjectAllowed(): boolean {
+function interjectAllowed(): boolean {
   if (props.record.canInterject) {
     return props.record.canInterject.ok ?? props.record.canInterject.allowed ?? false;
   }
-  return props.record.state === "working";
+  if (isRemote()) {
+    return props.record.state === "working";
+  }
+  return !!props.record.desktop || !!props.record.canMessage || props.record.state === "working";
 }
 
 function canSend(): boolean {
-  if (isRemote()) {
-    if (props.hostOnline === false) return false;
-    return remoteInterjectAllowed();
-  }
-  return (
-    !!props.record.desktop || !!props.record.canMessage || !!direct.value ||
-    props.record.state === "working"
-  );
+  if (isRemote() && props.hostOnline === false) return false;
+  if (!isRemote() && (!!direct.value || !!pending.value)) return true;
+  return interjectAllowed();
+}
+
+function hasUnsentDraft(): boolean {
+  return draft.value.trim().length > 0 || attachments.hasAttachments.value;
 }
 
 function showComposer(): boolean {
   if (canSend()) return true;
-  return (
-    isRemote() &&
-    props.hostOnline === false &&
-    (draft.value.trim().length > 0 || remoteInterjectAllowed())
-  );
+  if (hasUnsentDraft()) return true;
+  return isRemote() && props.hostOnline === false && interjectAllowed();
 }
+
+function unavailableHint(): string {
+  const reason = props.record.canInterject?.reason;
+  if (reason === "desktopDisconnected") return t("console.desktopDisconnectedHint");
+  if (reason === "controlStarting") return t("console.controlStartingHint");
+  return props.record.state === "idle" ? t("console.idleHint") : t("console.endedHint");
+}
+
 function placeholder(): string {
   if (props.record.desktop?.connected) return t("desktop.message");
   // Working Cursor sessions route only through the preToolUse hook; other agents use the
@@ -259,7 +266,12 @@ async function send(): Promise<void> {
     await sendDirect(direct.value?.text ?? text);
     return;
   }
-  if (!props.record.desktop || (!props.record.desktop.connected && props.record.state === "working" && !pending.value)) {
+  if (
+    !props.record.desktop ||
+    (!props.record.desktop.connected &&
+      (props.record.canInterject ? interjectAllowed() : props.record.state === "working") &&
+      !pending.value)
+  ) {
     if (!props.localSend) {
       emit("send", text, attachments.filePaths.value, attachments.pastedImages.value);
     } else {
@@ -367,18 +379,21 @@ onBeforeUnmount(() => unlistenDrop?.());
 
 <template>
   <div class="interact">
+    <div v-if="pendingCount > 0" class="ij-pending">
+      <span class="pending-badge">{{ t("console.pendingCount", { n: pendingCount }) }}</span>
+      <span v-if="pendingAttachmentCount" class="pending-attachments">
+        {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}
+      </span>
+      <span class="pending-text" :title="pendingText">{{ pendingText }}</span>
+      <button class="pending-revoke" type="button" @click="revokePending">{{ t("console.revoke") }}</button>
+    </div>
     <template v-if="showComposer()">
       <p v-if="isRemote() && hostOnline === false" class="interact-hint" role="status" data-testid="remote-offline-hint">
         {{ t("console.macs.offlineNoWrite", { mac: record.hostName || record.hostId }) }}
       </p>
-      <div v-if="pendingCount > 0" class="ij-pending">
-        <span class="pending-badge">{{ t("console.pendingCount", { n: pendingCount }) }}</span>
-        <span v-if="pendingAttachmentCount" class="pending-attachments">
-          {{ t("console.pendingAttachments", { n: pendingAttachmentCount }) }}
-        </span>
-        <span class="pending-text" :title="pendingText">{{ pendingText }}</span>
-        <button class="pending-revoke" type="button" @click="revokePending">{{ t("console.revoke") }}</button>
-      </div>
+      <p v-else-if="!canSend()" class="interact-hint" role="status">
+        {{ unavailableHint() }}
+      </p>
       <div class="composer-stack" data-interject-drop @paste="paste">
         <div class="composer">
           <textarea
@@ -428,14 +443,16 @@ onBeforeUnmount(() => unlistenDrop?.());
         <button v-if="(pending || direct) && !busy" class="pending-revoke" type="button" @click="pending = null; direct = null; error = ''">{{ t('desktop.checked') }}</button>
       </div>
     </template>
-    <p v-else-if="record.state === 'idle'" class="interact-hint">
-      {{ t("console.idleHint") }}
-      <template v-if="newTaskSupported && record.cwd">
-        ·
-        <a href="#" @click.prevent="emit('newTask', record.cwd!)">{{ t("console.newTask") }}</a>
-      </template>
-    </p>
-    <p v-else class="interact-hint">{{ t("console.endedHint") }}</p>
+    <template v-else>
+      <p class="interact-hint">
+        {{ unavailableHint() }}
+        <template v-if="record.state === 'idle' && newTaskSupported && record.cwd && record.canInterject?.reason !== 'controlStarting'">
+          ·
+          <a href="#" @click.prevent="emit('newTask', record.cwd!)">{{ t("console.newTask") }}</a>
+        </template>
+      </p>
+      <p v-if="error" class="attachment-error" role="alert">{{ error }}</p>
+    </template>
   </div>
 </template>
 

@@ -577,6 +577,10 @@ pub struct TrayAgentInfo {
     pub cwd: Option<String>,
     /// working / idle。
     pub state: String,
+    /// Whether the unified AgentMessenger can deliver a message right now. `None` from older
+    /// daemons falls back to `state == "working"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_send: Option<bool>,
     /// 有待送达的插话消息。
     #[serde(default)]
     pub pending_interject: bool,
@@ -1880,6 +1884,23 @@ mod tests {
         assert!(matches!(back, ClientMsg::RefreshUpdateState));
     }
 
+    #[test]
+    fn tray_agent_send_capability_is_optional_on_the_wire() {
+        let mut payload = serde_json::json!({"sessionId":"s","kind":"claude","state":"idle"});
+        let legacy: TrayAgentInfo = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(legacy.can_send, None);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("canSend")
+            .is_none());
+        for can in [true, false] {
+            payload["canSend"] = can.into();
+            let info: TrayAgentInfo = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(info.can_send, Some(can));
+            assert_eq!(serde_json::to_value(info).unwrap()["canSend"], can);
+        }
+    }
+
     /// TrayState 序列化往返（变体名 camelCase、字段 snake_case）。
     #[test]
     fn tray_state_roundtrip() {
@@ -1913,6 +1934,7 @@ mod tests {
                 project_name: "proj".to_string(),
                 cwd: Some("/w/proj".to_string()),
                 state: "working".to_string(),
+                can_send: None,
                 pending_interject: true,
                 focusable: true,
                 forkable: false,

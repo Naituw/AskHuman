@@ -260,18 +260,24 @@ fn fold_pending_rows(pending: &mut Vec<ipc::PendingRequestInfo>, rows: &[Vec<Str
 pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
     let u = { state.update.lock().unwrap().clone() };
     // Agent 子菜单摘要（spec agent-interject D7）：注册表活动会话 + 插话「待送达」标记。
-    let mut agents = state.agents.tray_agent_infos();
     let pending_ij = state.interject.pending_sessions();
     // Away mode and mute: the picture for the icon, the menu group and each Agent's two toggles.
     let away_picture = away_snapshot(state);
-    for a in agents.iter_mut() {
-        if pending_ij.iter().any(|p| p == &a.session_id) {
-            a.pending_interject = true;
-        }
-        a.mode = away_picture
-            .session_mode(&crate::daemon::away::sid_key(&a.session_id))
-            .map(|mode| mode.as_str().to_string());
-    }
+    let agents = state
+        .agents
+        .tray_agent_entries()
+        .into_iter()
+        .map(|(mut a, rec)| {
+            a.can_send = Some(super::agent_control::can_send(state, &rec).ok);
+            if pending_ij.iter().any(|p| p == &a.session_id) {
+                a.pending_interject = true;
+            }
+            a.mode = away_picture
+                .session_mode(&crate::daemon::away::sid_key(&a.session_id))
+                .map(|mode| mode.as_str().to_string());
+            a
+        })
+        .collect();
     let mut pending_requests = state.registry.pending_infos();
     let mut mirrors = state.registry.mirrors();
     mirrors.sort_by_key(|e| e.sequence);
@@ -516,6 +522,33 @@ pub(super) async fn handle_stop_gate_hold(
 mod tests {
     use super::remote_tray_preview;
     use crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+
+    #[test]
+    fn tray_reports_whether_idle_claude_can_receive_a_message() {
+        use crate::agents::{AgentKind, LifecycleEvent};
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let _rex = crate::integrations::rex_terminal::fake::install(None);
+        for (sid, pid) in [("rex", 4242), ("other", 4243)] {
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionStart,
+                sid,
+                Some(pid),
+                None,
+                0,
+            );
+            state.agents.set_terminal_for_test(sid, sid);
+        }
+        let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+            panic!("expected tray state");
+        };
+        assert_eq!(agents.len(), 2);
+        for agent in agents {
+            assert_eq!(agent.state, "idle");
+            assert_eq!(agent.can_send, Some(agent.session_id == "rex"));
+        }
+    }
 
     #[test]
     fn a_request_on_another_mac_is_listed_as_short_as_one_on_this_mac() {

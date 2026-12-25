@@ -1705,6 +1705,8 @@ export default {
     revoke: "Revoke",
     idleHint: "The message channel is unavailable. Open the original session in the Agent to continue.",
     endedHint: "The message channel is unavailable. Open the original session in the Agent to continue.",
+    desktopDisconnectedHint: "Desktop session is disconnected. Open the original chat to reconnect before sending.",
+    controlStartingHint: "The previous message is still waiting for the Agent to start. Try again in a moment.",
     elapsed: "active {t}",
     durationHM: "{h}h {m}m",
     durationM: "{m}m",

@@ -573,12 +573,13 @@ fn terminal_offered(kind: AgentKind, rec: &Value) -> bool {
 
 pub(super) fn effective_state(state: &ServerState, rec: &Value) -> EffectiveState {
     let sid = rec["sessionId"].as_str().unwrap_or_default();
+    let waiting_request = rec["waitingRequestId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .is_some_and(|id| state.registry.ask(id).is_none_or(|entry| !entry.held));
     EffectiveState::resolve(
         rec["state"].as_str().unwrap_or_default(),
-        state.registry.waiting_for_session(sid)
-            || rec["waitingRequestId"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty()),
+        state.registry.waiting_for_session(sid) || waiting_request,
         rec["kind"] == "antigravity" && state.antigravity_trees.parked_on_tasks(sid),
     )
 }
@@ -1505,9 +1506,7 @@ const CONSOLE_SENDER: &str = "mac-console";
 /// The same ceiling as a message from the phone.
 const CONSOLE_MAX_CHARS: usize = 20_000;
 
-/// Marks the records of the console's snapshot that the console may message directly:
-/// `canMessage: true` on a chat that is idle, or that the registry has called ended, and that
-/// [`can_send_with`] says can take a message. The console shows its composer from this flag alone.
+/// Expose the shared send decision on every record and keep canMessage specific to wakes.
 pub(super) fn mark_messageable(
     state: &Arc<ServerState>,
     snapshot: &mut Value,
@@ -1517,9 +1516,11 @@ pub(super) fn mark_messageable(
         return;
     };
     for rec in records.iter_mut() {
-        if effective_state(state, rec).wakes() && can_send_with(state, rec, has_chat).ok {
+        let can = can_send_with(state, rec, has_chat);
+        if can.ok && effective_state(state, rec).wakes() {
             rec["canMessage"] = Value::Bool(true);
         }
+        rec["canInterject"] = serde_json::json!(can);
     }
 }
 
@@ -3393,6 +3394,81 @@ mod tests {
             .filter_map(|rec| rec["sessionId"].as_str())
             .collect();
         assert_eq!(flagged, ["app", "app-ended"]);
+    }
+
+    #[test]
+    fn console_exposes_send_decisions_and_only_marks_allowed_wakes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        state.agent_controls.begin(queued_operation()).unwrap();
+        let mut snapshot = json!([
+            {"kind":"cursor","sessionId":"busy","state":"working"},
+            {"kind":"cursor","sessionId":"asking","state":"idle","waitingRequestId":"r1"},
+            {"kind":"cursor","sessionId":"idle","state":"idle"},
+            {"kind":"cursor","sessionId":"chat","state":"idle"},
+            {"kind":"codex","sessionId":"desktop","state":"idle","terminal":"codex-app","desktop":{"connected":false}},
+        ]);
+        mark_messageable(&state, &mut snapshot, &|kind, sid| {
+            assert_eq!(kind, AgentKind::Cursor);
+            assert!(matches!(sid, "idle" | "chat"));
+            true
+        });
+        for index in 0..3 {
+            assert_eq!(snapshot[index]["canInterject"], json!({"ok":true}));
+        }
+        assert_eq!(snapshot[2]["canMessage"], true);
+        assert_eq!(
+            snapshot[3]["canInterject"],
+            json!({"ok":false,"reason":"controlStarting"})
+        );
+        assert_eq!(
+            snapshot[4]["canInterject"],
+            json!({"ok":false,"reason":"desktopDisconnected"})
+        );
+        for index in [0, 1, 3, 4] {
+            assert!(snapshot[index].get("canMessage").is_none());
+        }
+    }
+
+    #[test]
+    fn held_failure_cards_do_not_make_ended_sessions_messageable() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        ended(&state, AgentKind::Claude, "ended-fail");
+        let failure_task = crate::agents::failure::task(
+            AgentKind::Claude,
+            "ended-fail",
+            "/tmp/project",
+            &TurnResult {
+                notify: None,
+                id: "r1".into(),
+                outcome: TurnOutcome::Failed,
+                source: Some("hook".into()),
+                turn_id: None,
+                reason: None,
+                summary: None,
+                at: 0,
+            },
+            crate::agents::failure::Continuation::Unavailable,
+            Lang::En,
+        );
+        let (entry, _rx) = state.registry.create(failure_task, None);
+        assert!(entry.held);
+        let mut snapshot = super::super::subs::agents_snapshot_for_gui(&state);
+        mark_messageable(&state, &mut snapshot, &|_, _| false);
+        let rec = snapshot
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["sessionId"] == "ended-fail")
+            .unwrap();
+        assert_eq!(rec["waitingRequestId"], entry.request_id);
+        assert_eq!(effective_state(&state, rec), EffectiveState::Ended);
+        assert_eq!(
+            rec["canInterject"],
+            json!({"ok": false, "reason": "idleUnsupported"})
+        );
+        assert!(rec.get("canMessage").is_none());
     }
 
     #[test]

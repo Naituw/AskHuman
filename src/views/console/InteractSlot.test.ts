@@ -96,6 +96,98 @@ describe("local console messages", () => {
     });
   });
 
+  it.each([undefined, { connected: false }])("queues an eligible idle session with desktop %o", async (desktop) => {
+    const { wrapper, input, send, localSend } = composer({
+      ...record, state: "idle", desktop, canInterject: { ok: true },
+    });
+    await input.setValue("continue");
+    await send.trigger("click");
+    await flushPromises();
+    expect(localSend).toHaveBeenCalledWith("continue", [], []);
+    expect(input.element.value).toBe("");
+    wrapper.unmount();
+  });
+
+  it("explains why a disconnected idle desktop cannot accept messages", async () => {
+    const { wrapper } = composer();
+    await wrapper.setProps({
+      record: {
+        ...record, state: "idle", desktop: { connected: false },
+        canInterject: { ok: false, reason: "desktopDisconnected" },
+      },
+    });
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    expect(wrapper.get(".interact-hint").text()).toBe(i18n.global.t("console.desktopDisconnectedHint"));
+    wrapper.unmount();
+  });
+
+  it("preserves unsent draft, attachment and delivery error when capability is lost", async () => {
+    const { wrapper, input, send } = composer({
+      ...record, state: "idle", canMessage: true, canInterject: { ok: true },
+    });
+    vi.mocked(agentsMessage).mockResolvedValueOnce({
+      status: "rejected", reason: "desktopDisconnected", message: "Desktop disconnected",
+    });
+    await input.setValue("keep this draft");
+    vi.mocked(openDialog).mockResolvedValueOnce(["/tmp/notes.txt"]);
+    await wrapper.get(".composer-bar .ws-icon-btn").trigger("click");
+    await flushPromises();
+    await send.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe("Desktop disconnected");
+
+    await wrapper.setProps({
+      record: {
+        ...record, state: "idle", desktop: { connected: false },
+        canInterject: { ok: false, reason: "desktopDisconnected" },
+      },
+    });
+    expect(wrapper.get('[role="status"]').text()).toBe(i18n.global.t("console.desktopDisconnectedHint"));
+    expect(wrapper.get('[role="alert"]').text()).toBe("Desktop disconnected");
+    expect(input.element.value).toBe("keep this draft");
+    expect(wrapper.get(".reply-file").text()).toContain("notes.txt");
+    expect(send.attributes("disabled")).toBeDefined();
+
+    // Clearing the draft and attachment collapses the composer while keeping the rejection error visible.
+    await input.setValue("");
+    await wrapper.get(".reply-file button").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    expect(wrapper.get('[role="alert"]').text()).toBe("Desktop disconnected");
+    wrapper.unmount();
+  });
+
+  it.each(["local", "mac-a"])("hides the composer and new task link while control starts on %s", async (hostId) => {
+    const { wrapper } = composer();
+    await wrapper.setProps({
+      record: {
+        ...record, hostId, state: "idle", cwd: "/project", canMessage: true,
+        canInterject: { ok: false, reason: "controlStarting" },
+      },
+      hostOnline: true, newTaskSupported: true,
+    });
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    expect(wrapper.get(".interact-hint").text()).toBe(i18n.global.t("console.controlStartingHint"));
+    expect(wrapper.find("a").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps queued messages revocable when the composer becomes unavailable", async () => {
+    const { wrapper } = composer();
+    await wrapper.setProps({
+      record: { ...record, state: "idle", canInterject: { ok: false, reason: "idleUnsupported" } },
+      pendingCount: 1, pendingText: "continue", pendingAttachmentCount: 2,
+    });
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    const queue = wrapper.get(".ij-pending");
+    expect(queue.get(".pending-badge").text()).toContain("1");
+    expect(queue.get(".pending-attachments").text()).toContain("2");
+    expect(queue.get(".pending-text").text()).toBe("continue");
+    await queue.get(".pending-revoke").trigger("click");
+    expect(wrapper.emitted("revoke")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it("shows revoke only while the queue reports pending entries", async () => {
     const { wrapper } = composer({ ...record, desktop: { connected: true } });
     await wrapper.setProps({ pendingCount: 1, pendingText: "continue" });

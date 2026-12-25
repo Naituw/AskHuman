@@ -1455,11 +1455,12 @@ impl RequestRegistry {
     }
 
     /// Continuation cannot bypass an unanswered question or permission gate. Resolved cards
-    /// may still be registered while their terminal presentation is being cleaned up.
+    /// and daemon-held cards (notes, todo questions, failure confirmations) have no blocked
+    /// Agent caller waiting for an answer.
     pub fn waiting_for_session(&self, session: &str) -> bool {
         let inner = self.inner.lock().unwrap();
         inner.by_id.values().any(|entry| {
-            !entry.is_note
+            !entry.held
                 && entry.agent_session_id.as_deref() == Some(session)
                 && !entry.coordinator.is_finalizing()
         }) || inner
@@ -2046,6 +2047,11 @@ mod tests {
         let (ask, _ask_rx) = registry.create(ask_task(Some("session"), "Question"), None);
         assert!(registry.waiting_for_session("session"));
         assert_eq!(registry.in_flight_agent_requests()[0].1, ask.request_id);
+        let mut failure = ask_task(Some("ended-session"), "Retry?");
+        failure.native_request_id = Some("failure:claude:ended-session:r1".into());
+        let (card, _card_rx) = registry.create(failure, None);
+        assert!(card.held);
+        assert!(!registry.waiting_for_session("ended-session"));
     }
 
     #[test]

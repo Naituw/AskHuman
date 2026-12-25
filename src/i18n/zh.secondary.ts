@@ -1688,6 +1688,8 @@ export default {
     revoke: "撤回",
     idleHint: "消息通道当前不可用，请在 Agent 中打开原会话继续。",
     endedHint: "消息通道当前不可用，请在 Agent 中打开原会话继续。",
+    desktopDisconnectedHint: "桌面会话连接已断开，请打开原会话待连接恢复后再发送。",
+    controlStartingHint: "上一条消息还在等 Agent 开始运行，请稍候再发。",
     elapsed: "累计工作 {t}",
     durationHM: "{h} 小时 {m} 分",
     durationM: "{m} 分钟",
