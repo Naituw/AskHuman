@@ -472,10 +472,28 @@ pub(crate) struct OwnedHandle {
     store: std::sync::Arc<crate::daemon::recovery::Store>,
     pub call: Call,
     pub effect: crate::daemon::recovery::OwnedEffect,
+    pub presented_select_only: Option<bool>,
     key: String,
 }
 
 impl OwnedHandle {
+    fn from_saved(
+        store: crate::daemon::recovery::Store,
+        key: &str,
+        saved: &crate::daemon::recovery::OwnedCall,
+    ) -> Self {
+        Self {
+            store: std::sync::Arc::new(store),
+            call: saved.call.clone(),
+            effect: saved.effect.clone(),
+            presented_select_only: match &saved.task {
+                Some(Task::Ask(ask)) => Some(ask.select_only),
+                _ => None,
+            },
+            key: key.to_owned(),
+        }
+    }
+
     pub async fn claim(&self) -> bool {
         loop {
             match self.store.claim_owned(&self.key) {
@@ -537,12 +555,7 @@ pub(crate) async fn run_owned_observed(
         if let Ok(store) = opened {
             match store.owned(&key, &task, None) {
                 Ok(saved) => {
-                    let handle = OwnedHandle {
-                        store: std::sync::Arc::new(store),
-                        call: saved.call.clone(),
-                        effect: saved.effect.clone(),
-                        key: key.clone(),
-                    };
+                    let handle = OwnedHandle::from_saved(store, &key, &saved);
                     if matches!(
                         saved.effect,
                         crate::daemon::recovery::OwnedEffect::Complete
@@ -568,6 +581,26 @@ pub(crate) async fn run_owned_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_answers_use_the_options_originally_presented() {
+        let task =
+            |select_only| {
+                Task::Ask(Box::new(serde_json::from_value(serde_json::json!({
+            "message":{"text":"Continue?"},"questions":[],"isMarkdown":true,
+            "source":"Codex App","lang":"en","project":"/project","selectOnly":select_only
+        })).unwrap()))
+            };
+        for original in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                crate::daemon::recovery::Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+            store.owned("card", &task(original), None).unwrap();
+            let saved = store.owned("card", &task(!original), None).unwrap();
+            let handle = OwnedHandle::from_saved(store, "card", &saved);
+            assert_eq!(handle.presented_select_only, Some(original));
+        }
+    }
 
     #[test]
     fn a_cancelled_final_event_warns_before_retrying_the_ask() {

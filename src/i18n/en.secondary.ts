@@ -486,7 +486,7 @@ export default {
       stopTitle: "Confirm on completion or error",
       stopHint:
         "Ask before a natural completion, or show a card after a final turn failure. Sessions with a continuation channel can continue. Automatic retries, tool errors and manual cancellations do not trigger a reminder. Phone pushes use the existing notification timing.",
-      stopGrokHint: "Final error reminders only. Natural completions are not intercepted and continuation from an error card is not yet supported; choose Got it to dismiss.",
+      stopGrokHint: "Final error reminders only. Natural completions are not intercepted; a card is shown after a final turn failure, and sessions with a continuation channel can continue.",
       stopAntigravityHint:
         "Ask before a natural completion, once the Agent and every sub-agent it started have finished (sub-agents never ask on their own), or show a card after a final turn failure. A failed turn can be continued when its conversation can be messaged. Manual cancellations do not trigger a reminder.",
       stopCoexist:

@@ -1,6 +1,8 @@
 //! Daemon-owned final-failure cards. Passive hooks report without waiting for a decision.
 
+use super::agent_control::{classify_attempt, AttemptOutcome};
 use super::*;
+use crate::agents::failure::{control_reason, Continuation};
 use crate::agents::result::TurnResult;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -755,37 +757,6 @@ pub(super) fn restore(state: &Arc<ServerState>) {
     }
 }
 
-fn supports_continue(kind: AgentKind, record: &serde_json::Value) -> bool {
-    let sid = record["sessionId"].as_str().unwrap_or_default();
-    supports_continue_with(
-        kind,
-        record,
-        || crate::agents::cursor_vscdb::session_metadata(sid).is_some(),
-        || crate::cursor_desktop::molten_rpc::session_exists_on_disk(sid),
-    )
-}
-
-fn supports_continue_with(
-    kind: AgentKind,
-    record: &serde_json::Value,
-    has_vscdb_session: impl FnOnce() -> bool,
-    has_molten_session: impl FnOnce() -> bool,
-) -> bool {
-    match kind {
-        AgentKind::Cursor => {
-            cfg!(target_os = "macos")
-                && (record["lastTurnResult"]["source"] == "cursorLog"
-                    || has_vscdb_session()
-                    || has_molten_session())
-        }
-        AgentKind::Pi => true,
-        // The instruction travels like any message to an idle session: through a connected host.
-        AgentKind::Dsh => crate::dsh_host::can_deliver(crate::dsh_host::manager()),
-        AgentKind::Codex => crate::codex_desktop::is_desktop_session(record),
-        _ => false,
-    }
-}
-
 fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: TurnResult) {
     let Some((cancel, created_ms)) = state.failure_confirmations.begin(kind, sid, &result.id)
     else {
@@ -795,6 +766,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
     let sid = sid.to_string();
     tokio::spawn(async move {
         let deadline_ms = created_ms.saturating_add(CARD_LIFETIME.as_millis() as u64);
+        let key = ios_agents::agent_key(kind, &sid);
         let mut feedback = String::new();
         let mut consumed: Option<crate::client::recovery::OwnedHandle> = None;
         loop {
@@ -839,53 +811,56 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                 .failure_confirmations
                 .saved(kind, &sid)
                 .and_then(|s| s.attempt);
-            if let Some(operation) = previous
-                .as_ref()
-                .and_then(|attempt| {
-                    state
-                        .agent_controls
-                        .existing(&super::agent_control::operation_id(
-                            &attempt.phone,
-                            &attempt.message,
-                        ))
-                        .ok()
-                        .flatten()
-                })
-                .filter(|operation| operation.status == "started")
-            {
-                if let Some(turn_id) = operation.turn_id {
-                    let observation = crate::agents::result::Observation {
-                        turn_id: Some(turn_id),
-                        ..Default::default()
-                    };
-                    state.agents.apply_observed(
-                        kind,
-                        LifecycleEvent::TurnStart,
-                        &sid,
-                        None,
-                        None,
-                        0,
-                        Some(&observation),
-                    );
-                }
-                break;
-            }
-            let uncertain = previous.as_ref().is_some_and(|attempt| {
+            let mut uncertain = None;
+            if let Some(attempt) = previous {
                 let id = super::agent_control::operation_id(&attempt.phone, &attempt.message);
-                match state.agent_controls.existing(&id) {
-                    Ok(None) => false, // No durable journal means no dispatch could have happened.
-                    Ok(Some(op)) => !matches!(op.status.as_str(), "rejected" | "started"),
-                    Err(_) => true,
+                uncertain = match state.agent_controls.existing(&id) {
+                    Ok(Some(op)) => match classify_attempt(&op) {
+                        AttemptOutcome::Succeeded => {
+                            if let (Some(gateway), Some(control)) =
+                                (ios_gateway(&state), op.started_control())
+                            {
+                                gateway.follow_control(&key, control);
+                            }
+                            if let ("started", Some(turn_id)) = (op.status.as_str(), op.turn_id) {
+                                let observation = crate::agents::result::Observation {
+                                    turn_id: Some(turn_id),
+                                    ..Default::default()
+                                };
+                                state.agents.apply_observed(
+                                    kind,
+                                    LifecycleEvent::TurnStart,
+                                    &sid,
+                                    None,
+                                    None,
+                                    0,
+                                    Some(&observation),
+                                );
+                            }
+                            break;
+                        }
+                        AttemptOutcome::RejectedRetryable => None,
+                        AttemptOutcome::Uncertain { terminal_leftover } => Some(terminal_leftover),
+                    },
+                    Ok(None) => None,
+                    Err(_) => Some(false),
+                };
+                if uncertain.is_none() {
+                    state
+                        .failure_confirmations
+                        .attempt(kind, &sid, &result.id, None);
                 }
-            });
-            if previous.is_some() && !uncertain {
-                state
-                    .failure_confirmations
-                    .attempt(kind, &sid, &result.id, None);
             }
-            let can_continue = supports_continue(kind, record) && !uncertain;
+            let continuation = match uncertain {
+                Some(terminal_leftover) => Continuation::Uncertain { terminal_leftover },
+                None if super::agent_control::can_continue_failure(&state, record) => {
+                    Continuation::Available
+                }
+                None => Continuation::Unavailable,
+            };
+            let can_continue = continuation == Continuation::Available;
             let mut task =
-                crate::agents::failure::task(kind, &sid, &project, &result, can_continue, lang);
+                crate::agents::failure::task(kind, &sid, &project, &result, continuation, lang);
             // A new delivery must not replay the answer to the previous delivery of this failure.
             let quiet_feedback = state
                 .failure_confirmations
@@ -898,17 +873,12 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                 task.native_request_id.take().unwrap()
             };
             task.native_request_id = Some(format!("{}:{}", identity, uuid::Uuid::new_v4()));
-            if uncertain {
-                task.questions[0].predefined_options[0].text = match lang {
-                    Lang::Zh => "知道了",
-                    Lang::En => "Got it",
-                }
-                .into();
-                task.message.text.push_str(match lang {
-                    Lang::Zh => "\n\n接续已提交，但尚未确认是否开始。请检查原会话；为避免重复执行，当前不会再次发送。",
-                    Lang::En => "\n\nContinuation may have been submitted. Check the original chat; another send is blocked to avoid duplicates.",
-                });
-            } else if !feedback.is_empty() {
+            if uncertain.is_none()
+                && !feedback.is_empty()
+                && !(continuation == Continuation::Unavailable
+                    && feedback
+                        == control_reason(Some("idleUnsupported"), lang).unwrap_or_default())
+            {
                 task.message.text.push_str(&format!("\n\n{feedback}"));
             }
             if crate::development::verification::decorate_native_task(&mut task, kind, &sid)
@@ -918,7 +888,6 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
             }
             let info = task.message.development.clone();
             let accepted = Mutex::new(None::<String>);
-            let key = ios_agents::agent_key(kind, &sid);
             if let Some(gateway) = ios_gateway(&state) {
                 gateway.hold_failure(&key, &result.id);
             }
@@ -1008,7 +977,13 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                 }
                 continue;
             }
-            let Some(instruction) = crate::agents::failure::instruction(&stdout, can_continue)
+            let presented_can_continue = consumed
+                .as_ref()
+                .and_then(|h| h.presented_select_only)
+                .map(|select_only| !select_only)
+                .unwrap_or(can_continue);
+            let Some(instruction) =
+                crate::agents::failure::instruction(&stdout, presented_can_continue)
             else {
                 if let Some(gateway) = ios_gateway(&state) {
                     gateway.consume_failure(&key, &result.id);
@@ -1070,6 +1045,11 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
             )
             .await;
             if matches!(response.status, "delivered" | "queued") {
+                if let (Some(gateway), Some(control)) =
+                    (ios_gateway(&state), response.started_control)
+                {
+                    gateway.follow_control(&key, control);
+                }
                 break;
             }
             let unknown = matches!(
@@ -1079,6 +1059,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                         | "conflict"
                         | "interrupted"
                         | "desktopUnknown"
+                        | "terminalLeftover"
                         | "controlStarting"
                 )
             );
@@ -1087,7 +1068,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                     .failure_confirmations
                     .attempt(kind, &sid, &result.id, None);
             }
-            feedback = crate::agents::failure::control_reason(response.reason.as_deref(), lang)
+            feedback = control_reason(response.reason.as_deref(), lang)
                 .unwrap_or(match lang {
                     Lang::Zh => "没有发送。请恢复原会话后重试。",
                     Lang::En => "Nothing was sent. Restore the original chat and retry.",
@@ -1610,29 +1591,21 @@ mod tests {
     }
 
     #[test]
-    fn cursor_molten_hook_session_supports_continue_on_macos() {
-        let hook_record = serde_json::json!({
-            "kind": "cursor",
-            "sessionId": "molten-sid-1",
-            "lastTurnResult": {
-                "id": "r1",
-                "outcome": "failed",
-                "source": "hook"
-            }
-        });
-        assert_eq!(
-            supports_continue_with(AgentKind::Cursor, &hook_record, || false, || true),
-            cfg!(target_os = "macos")
-        );
-        assert_eq!(
-            supports_continue_with(AgentKind::Cursor, &hook_record, || true, || false),
-            cfg!(target_os = "macos")
-        );
-        assert!(!supports_continue_with(
-            AgentKind::Cursor,
-            &hook_record,
-            || false,
-            || false
+    fn another_question_cannot_supply_a_failure_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let task = serde_json::from_value(serde_json::json!({
+            "message":{"text":"Question","files":[]},
+            "questions":[{"message":"Continue?", "predefinedOptions":[]}],
+            "isMarkdown":true, "source":"Claude", "lang":"en", "project":"/tmp/project",
+            "agentKind":"claude", "agentSessionId":"s"
+        }))
+        .unwrap();
+        state.registry.create(task, None);
+        assert!(state.registry.waiting_for_session("s"));
+        let record = serde_json::json!({"kind":"claude","sessionId":"s","state":"idle"});
+        assert!(!super::super::agent_control::can_continue_failure(
+            &state, &record
         ));
     }
 }

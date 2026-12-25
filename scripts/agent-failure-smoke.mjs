@@ -77,7 +77,7 @@ try {
   hook(session,"StopFailure",{error:"overloaded",error_details:"selected model is at capacity"});
   await until(()=>cards.length===1);await idle();
   assert.ok(messages.some(text=>/capacity/.test(text)),"the shared description carries the native error");
-  assert.match(cards[0].text,/continuation is not supported|暂不支持接续/);
+  assert.match(cards[0].text,/cannot continue|当前无法接续/);
   let records=JSON.parse(run(["agents","monitor","--json"]));
   assert.equal(records.find(record=>record.sessionId===session).lastTurnResult.outcome,"failed");
   hook(session,"StopFailure",{error:"overloaded",error_details:"selected model is at capacity"});

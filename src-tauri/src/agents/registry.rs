@@ -159,6 +159,14 @@ pub struct AgentRecord {
     pub closed_turn_ids: VecDeque<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalOwnerSnapshot {
+    pub state: AgentState,
+    pub pid: Option<u32>,
+    pub shares_process: bool,
+    pub valid_failure_result: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedObservation {
     pub accepted: bool,
@@ -1769,6 +1777,53 @@ impl AgentRegistry {
             .active
             .iter()
             .any(|record| record.kind == kind && record.session_id == session_id)
+    }
+
+    /// Narrow single-lock view used to validate Rex terminal ownership right before typing and
+    /// pressing Enter, without refreshing titles or serializing the full registry.
+    pub fn terminal_owner(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        expected_result_id: Option<&str>,
+    ) -> Option<TerminalOwnerSnapshot> {
+        if !crate::development::session::native_binding_allowed(kind, session_id) {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        let rec = inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|r| r.kind == kind && r.session_id == session_id)?;
+        let shares_process = rec.pid.is_some_and(|pid| {
+            inner.active.iter().any(|other| {
+                other.pid == Some(pid)
+                    && !(other.kind == rec.kind && other.session_id == rec.session_id)
+                    && other.state != AgentState::Ended
+                    && crate::development::session::native_binding_allowed(
+                        other.kind,
+                        &other.session_id,
+                    )
+            })
+        });
+        let valid_failure_result = expected_result_id.is_none_or(|id| {
+            !id.is_empty()
+                && rec.last_turn_result.as_ref().is_some_and(|res| {
+                    res.id == id
+                        && matches!(
+                            res.outcome,
+                            crate::agents::result::TurnOutcome::Failed
+                                | crate::agents::result::TurnOutcome::Incomplete
+                        )
+                })
+        });
+        Some(TerminalOwnerSnapshot {
+            state: rec.state,
+            pid: rec.pid,
+            shares_process,
+            valid_failure_result,
+        })
     }
 
     /// Persist the direct parent of a newly matched fork. The child may have already ended by the

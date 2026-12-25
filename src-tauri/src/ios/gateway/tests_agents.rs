@@ -250,6 +250,25 @@ async fn a_phone_that_left_while_the_mac_was_off_the_broker_is_not_served_as_if_
 // ---------------------------------------------------------------- follow
 
 #[tokio::test(start_paused = true)]
+async fn follow_control_does_not_reenroll_an_unfollowed_operation() {
+    let (fx, mut phone) = with_agent().await;
+    let key = "claude:s1";
+    let control = crate::agents::control::StartedControl {
+        phone_id: phone.phone_id.clone(),
+        operation_id: "operation-1".into(),
+        turn_id: "turn-1".into(),
+    };
+    fx.gateway.follow_control(key, control.clone());
+    let state: wire::FollowState = phone.recv_body(t::FOLLOW_STATE).await;
+    assert_eq!(state.keys, [key]);
+    phone.send(&follow(key, false)).await;
+    let state: wire::FollowState = phone.recv_body(t::FOLLOW_STATE).await;
+    assert!(state.keys.is_empty());
+    fx.gateway.follow_control(key, control);
+    assert!(follows_nothing(&mut phone).await);
+}
+
+#[tokio::test(start_paused = true)]
 async fn following_is_limited_and_unknown_agents_are_refused() {
     let fx = Fixture::new().await;
     fx.host

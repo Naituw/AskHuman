@@ -761,6 +761,13 @@ impl IosGateway {
         })));
     }
 
+    pub fn follow_control(&self, key: &str, control: crate::agents::control::StartedControl) {
+        let key = key.to_owned();
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            actor.activate_control_follow(&key, &control);
+        })));
+    }
+
     pub fn hold_failure(&self, key: &str, result_id: &str) {
         let (key, result_id) = (key.to_string(), result_id.to_string());
         let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {

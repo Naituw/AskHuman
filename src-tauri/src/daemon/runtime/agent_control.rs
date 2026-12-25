@@ -5,6 +5,7 @@ use crate::agents::messenger::{
     AdapterResult, AgentMessenger, DeliveryAdapter, DeliveryOutcome, EffectiveState,
     MessageRequest, NativeDelivery, Sender, Transport,
 };
+use crate::agents::registry::AgentState;
 use crate::agents::result::{Observation, TurnOutcome, TurnResult};
 use crate::agents::{codex_cli, grok_rpc};
 use crate::antigravity_desktop::{DeliveryStrategy, LsSendRequest, SurfaceHint};
@@ -604,12 +605,59 @@ fn resolve_messenger(
     chats: &impl NativeChat,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
 ) -> Option<AgentMessenger> {
+    messenger_for_state(
+        state,
+        rec,
+        chats,
+        has_chat,
+        effective_state(state, rec),
+        |kind, sid| state.agent_controls.pending(kind, sid),
+    )
+}
+
+pub(super) fn can_continue_failure(state: &ServerState, rec: &Value) -> bool {
+    can_continue_failure_with(state, rec, &LiveChats)
+}
+
+pub(super) fn can_continue_failure_with(
+    state: &ServerState,
+    rec: &Value,
+    chats: &impl NativeChat,
+) -> bool {
+    // A failure needs a wake even when another card could carry a hook message.
+    let effective =
+        EffectiveState::resolve(rec["state"].as_str().unwrap_or_default(), false, false);
+    if !effective.wakes() {
+        return false;
+    }
+    messenger_for_state(
+        state,
+        rec,
+        chats,
+        &|kind, sid| chats.available(kind, sid),
+        effective,
+        |_, _| false,
+    )
+    .is_some_and(|messenger| {
+        messenger
+            .can_send(&Sender::human("failure-confirmation"))
+            .is_ok()
+    })
+}
+
+fn messenger_for_state(
+    state: &ServerState,
+    rec: &Value,
+    chats: &impl NativeChat,
+    has_chat: &dyn Fn(AgentKind, &str) -> bool,
+    effective: EffectiveState,
+    pending: impl FnOnce(AgentKind, &str) -> bool,
+) -> Option<AgentMessenger> {
     let kind = AgentKind::parse(rec["kind"].as_str()?)?;
     let sid = rec["sessionId"].as_str()?;
     if !crate::development::session::native_binding_allowed(kind, sid) {
         return None;
     }
-    let effective = effective_state(state, rec);
     let wake = effective.wakes();
     let live = matches!(effective, EffectiveState::Idle | EffectiveState::Working);
     let legacy_desktop = rec["desktop"]["connected"] == true;
@@ -651,24 +699,12 @@ fn resolve_messenger(
             && chats.codex_cli_available(sid),
         grok_rpc: kind == AgentKind::Grok && live && chats.grok_rpc_available(sid),
         rex,
-        pending: state.agent_controls.pending(kind, sid),
+        pending: pending(kind, sid),
         unavailable: if kind == AgentKind::Codex && crate::codex_desktop::is_desktop_session(rec) {
             "desktopDisconnected"
         } else {
             "idleUnsupported"
         },
-    })
-}
-
-/// Whether another session that has not ended is registered on the same process: the terminal
-/// holds one of them, and nothing says which.
-fn shares_process(snapshot: &Value, rec: &Value) -> bool {
-    snapshot.as_array().is_some_and(|records| {
-        records.iter().any(|other| {
-            other["pid"] == rec["pid"]
-                && !(other["kind"] == rec["kind"] && other["sessionId"] == rec["sessionId"])
-                && other["state"] != "ended"
-        })
     })
 }
 
@@ -690,6 +726,45 @@ pub(super) fn can_send_with(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttemptOutcome {
+    Succeeded,
+    RejectedRetryable,
+    Uncertain { terminal_leftover: bool },
+}
+
+enum Receipt {
+    Delivered,
+    NativeQueued,
+    HookQueued,
+    Rejected,
+    Unknown,
+}
+
+fn receipt(op: &Operation) -> Receipt {
+    match op.status.as_str() {
+        "started" | "confirmed" | "desktopDelivered" => Receipt::Delivered,
+        "desktopQueued" | "accepted" if !op.pending() => Receipt::NativeQueued,
+        "hookQueued" => Receipt::HookQueued,
+        "rejected" => Receipt::Rejected,
+        _ => Receipt::Unknown,
+    }
+}
+
+pub(super) fn classify_attempt(op: &Operation) -> AttemptOutcome {
+    use AttemptOutcome::*;
+    match receipt(op) {
+        Receipt::Delivered | Receipt::NativeQueued => Succeeded,
+        Receipt::Rejected if op.reason.as_deref() != Some("terminalLeftover") => RejectedRetryable,
+        Receipt::Rejected => Uncertain {
+            terminal_leftover: true,
+        },
+        Receipt::HookQueued | Receipt::Unknown => Uncertain {
+            terminal_leftover: false,
+        },
+    }
+}
+
 fn saved_outcome(state: &ServerState, op: &Operation) -> DeliveryOutcome {
     let transport = op.transport.unwrap_or(match op.kind {
         AgentKind::Cursor => Transport::CursorDesktop,
@@ -701,21 +776,21 @@ fn saved_outcome(state: &ServerState, op: &Operation) -> DeliveryOutcome {
     });
     let tier = transport.tier();
     let transport = transport.name();
-    match op.status.as_str() {
-        "started" | "confirmed" | "desktopDelivered" => DeliveryOutcome::Delivered {
+    match receipt(op) {
+        Receipt::Delivered => DeliveryOutcome::Delivered {
             tier,
             transport,
             started_control: op.started_control(),
         },
-        "desktopQueued" | "accepted" if !op.pending() => {
-            DeliveryOutcome::NativeQueued { tier, transport }
-        }
-        "hookQueued" => DeliveryOutcome::HookQueued {
+        Receipt::NativeQueued => DeliveryOutcome::NativeQueued { tier, transport },
+        Receipt::HookQueued => DeliveryOutcome::HookQueued {
             tier,
             pending: state.interject.pending_count(&op.session_id),
         },
-        "rejected" => DeliveryOutcome::rejected(op.reason.as_deref().unwrap_or("stateChanged")),
-        _ => DeliveryOutcome::Unknown { tier, transport },
+        Receipt::Rejected => {
+            DeliveryOutcome::rejected(op.reason.as_deref().unwrap_or("stateChanged"))
+        }
+        Receipt::Unknown => DeliveryOutcome::Unknown { tier, transport },
     }
 }
 
@@ -867,7 +942,6 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("resultChanged");
         }
     }
-    let snapshot = &snapshot;
     // The gate protects receipt lookup and initial reservation only. Hook deliveries
     // stay in the queue and never create a pending native operation.
     let outcome = target
@@ -935,8 +1009,7 @@ async fn deliver_checked(
                         return AdapterResult::Final(DeliveryOutcome::rejected("stateChanged"));
                     }
                 }
-                match deliver_immediate(state, request, chats, adapter, target, rec, snapshot).await
-                {
+                match deliver_immediate(state, request, chats, adapter, target, rec).await {
                     Ok(op) => match saved_outcome(state, &op) {
                         DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
                             AdapterResult::Leftover
@@ -1051,7 +1124,6 @@ async fn deliver_immediate(
     adapter: Transport,
     target: &AgentMessenger,
     rec: &Value,
-    snapshot: &Value,
 ) -> anyhow::Result<Operation> {
     let store = &state.agent_controls;
     let id = &request.operation_id;
@@ -1089,22 +1161,18 @@ async fn deliver_immediate(
     }
     match adapter {
         Transport::Rex => {
-            if let Some(pid) = owner.filter(|&pid| {
-                !shares_process(snapshot, rec)
-                    && !(kind == AgentKind::Antigravity
-                        && chats.antigravity_presence_conflict(sid, pid))
-            }) {
-                let mode = match effective {
-                    EffectiveState::Idle => DeliveryMode::Idle,
-                    EffectiveState::Parked => DeliveryMode::Parked,
-                    EffectiveState::Working => DeliveryMode::WorkingSteer,
-                    EffectiveState::WaitingHuman | EffectiveState::Ended => {
-                        unreachable!("Rex is unavailable")
-                    }
-                };
-                return send_to_terminal(state, chats, request, pid, &text, mode).await;
+            let mode = match effective {
+                EffectiveState::Idle => DeliveryMode::Idle,
+                EffectiveState::Parked => DeliveryMode::Parked,
+                EffectiveState::Working => DeliveryMode::WorkingSteer,
+                EffectiveState::WaitingHuman | EffectiveState::Ended => {
+                    unreachable!("Rex is unavailable")
+                }
+            };
+            match terminal_owner(state, chats, request, mode) {
+                Ok(pid) => return send_to_terminal(state, chats, request, pid, &text, mode).await,
+                Err(reason) => store.reject(id, reason)?,
             }
-            store.reject(id, "terminalUnavailable")?;
         }
         Transport::PiControl if legacy_pi => {} // Only the legacy extension polls the journal.
         Transport::PiControl => {
@@ -1270,6 +1338,62 @@ fn start_window(kind: AgentKind) -> Duration {
     }
 }
 
+// A native RPC or the terminal paste can outlive the conversation that owned the PID.
+fn terminal_owner(
+    state: &ServerState,
+    chats: &impl NativeChat,
+    request: &MessageRequest,
+    mode: DeliveryMode,
+) -> Result<u32, &'static str> {
+    let kind = request.kind;
+    let sid = &request.session_id;
+    let owner = state
+        .agents
+        .terminal_owner(kind, sid, request.expected_result_id.as_deref())
+        .ok_or("stateChanged")?;
+    let lifecycle = match owner.state {
+        AgentState::Working => "working",
+        AgentState::Idle => "idle",
+        AgentState::Ended => "ended",
+    };
+    let effective = EffectiveState::resolve(
+        lifecycle,
+        state.registry.waiting_for_session(sid),
+        kind == AgentKind::Antigravity && state.antigravity_trees.parked_on_tasks(sid),
+    );
+    match mode {
+        DeliveryMode::Idle => {
+            if effective != EffectiveState::Idle {
+                return Err("stateChanged");
+            }
+            if !owner.valid_failure_result {
+                return Err("resultChanged");
+            }
+        }
+        DeliveryMode::Parked => {
+            if effective != EffectiveState::Parked
+                || !matches!(owner.state, AgentState::Idle | AgentState::Working)
+            {
+                return Err("stateChanged");
+            }
+        }
+        DeliveryMode::WorkingSteer => {
+            if effective == EffectiveState::WaitingHuman
+                || !matches!(owner.state, AgentState::Idle | AgentState::Working)
+            {
+                return Err("stateChanged");
+            }
+        }
+    }
+    let pid = owner.pid.ok_or("terminalUnavailable")?;
+    if owner.shares_process
+        || (kind == AgentKind::Antigravity && chats.antigravity_presence_conflict(sid, pid))
+    {
+        return Err("terminalUnavailable");
+    }
+    Ok(pid)
+}
+
 /// Wakes stay cancellable until dispatch. Steers correlate the exact pasted prompt with
 /// UserPromptSubmit without reserving a new turn.
 async fn send_to_terminal(
@@ -1290,13 +1414,13 @@ async fn send_to_terminal(
     let steering = mode == DeliveryMode::WorkingSteer;
     let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
     let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
-        if kind == AgentKind::Antigravity && chats.antigravity_presence_conflict(sid, pid) {
+        if terminal_owner(state, chats, request, mode) != Ok(pid) {
             return false;
         }
         if !steering {
             return store.dispatch(id, &uuid::Uuid::new_v4().to_string());
         }
-        if state.registry.waiting_for_session(sid) || !state.agents.has_active_session(kind, sid) {
+        if !state.agents.has_active_session(kind, sid) {
             return false;
         }
         if correlate {
@@ -1760,6 +1884,7 @@ mod tests {
         switch_after_ls: bool,
         turn_on_ls_lookup: Option<Arc<ServerState>>,
         turn_on_ls_send: Option<Arc<ServerState>>,
+        rotate_on_grok_send: Option<Arc<ServerState>>,
         antigravity_reply: StdMutex<Option<AntigravitySend>>,
         antigravity_sent: StdMutex<Vec<(String, String, Option<String>)>>,
         /// Whether a DeepSeek Harness host is connected, and what it answers.
@@ -1792,6 +1917,7 @@ mod tests {
                 switch_after_ls: false,
                 turn_on_ls_lookup: None,
                 turn_on_ls_send: None,
+                rotate_on_grok_send: None,
                 antigravity_reply: StdMutex::new(None),
                 antigravity_sent: Default::default(),
                 dsh_exists: false,
@@ -1909,6 +2035,9 @@ mod tests {
             state: EffectiveState,
         ) -> grok_rpc::GrokSend {
             use grok_rpc::GrokSend;
+            if let Some(server) = &self.rotate_on_grok_send {
+                in_rex(server, AgentKind::Grok, "new", REX_PID);
+            }
             match self.record(Call::Grok(state), text) {
                 NativeDelivery::Delivered => GrokSend::Delivered {
                     turn_id: "turn".into(),
@@ -2043,7 +2172,7 @@ mod tests {
             })
             .unwrap();
         turn_starts(&state, kind, "ag", None);
-        let receipt = deliver_immediate(&state, &request, &chat, adapter, &target, rec, &snapshot)
+        let receipt = deliver_immediate(&state, &request, &chat, adapter, &target, rec)
             .await
             .unwrap();
         assert_eq!(receipt.status, "rejected");
@@ -2454,6 +2583,11 @@ mod tests {
                 rename: None,
             };
             state.agent_controls.poll("pi", &signal).unwrap();
+            assert!(can_continue_failure_with(
+                &state,
+                &record(&state, "pi"),
+                &Chat::new(false, None)
+            ));
             let mut snapshot = state.agents.snapshot();
             mark_messageable(&state, &mut snapshot, &|_, _| panic!("Cursor lookup"));
             assert_eq!(snapshot[0]["canMessage"], true);
@@ -2545,29 +2679,111 @@ mod tests {
         assert_eq!(refused.reason.as_deref(), Some("idleUnsupported"));
     }
 
+    fn queued_operation() -> Operation {
+        Operation {
+            transport: None,
+            id: operation_id("mac-console", "earlier"),
+            kind: AgentKind::Cursor,
+            session_id: "chat".into(),
+            phone_id: "mac-console".into(),
+            generation: None,
+            text: "first".into(),
+            files: Vec::new(),
+            expected_result_id: None,
+            status: "queued".into(),
+            reason: None,
+            turn_id: None,
+        }
+    }
+
+    #[test]
+    fn continuation_attempts_distinguish_final_receipts_from_pending_wakes() {
+        use AttemptOutcome::*;
+        let mut op = queued_operation();
+        for status in ["started", "confirmed", "desktopDelivered", "desktopQueued"] {
+            op.status = status.into();
+            assert_eq!(classify_attempt(&op), Succeeded, "{status}");
+        }
+        for status in ["queued", "dispatched", "steering", "unknown", "accepted"] {
+            op.status = status.into();
+            assert_eq!(
+                classify_attempt(&op),
+                Uncertain {
+                    terminal_leftover: false
+                },
+                "{status}"
+            );
+        }
+        op.transport = Some(Transport::AntigravityLs);
+        assert_eq!(classify_attempt(&op), Succeeded);
+        op.status = "rejected".into();
+        op.reason = Some("terminalDraft".into());
+        assert_eq!(classify_attempt(&op), RejectedRetryable);
+        op.reason = Some("terminalLeftover".into());
+        assert_eq!(
+            classify_attempt(&op),
+            Uncertain {
+                terminal_leftover: true
+            }
+        );
+    }
+
+    #[test]
+    fn failure_continuation_requires_a_wake_channel_for_each_agent() {
+        use AgentKind::*;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let _rex = crate::integrations::rex_terminal::fake::install(None);
+        let native = Chat::native(NativeDelivery::Delivered);
+        let offline = Chat::new(false, None);
+        let cursor = Chat::new(true, None);
+        let app = Chat::new(false, None).antigravity(true, None);
+        let dsh = Chat::new(false, None).dsh(true, None);
+        let rex = json!({"terminal":"rex","pid":4242});
+        let cli = json!({"pid":4242,"transcriptPath":"/example/antigravity-cli/brain/s/log"});
+        let desktop = json!({"desktop":{"connected":true}});
+        for (kind, mut rec, chat, idle, ended) in [
+            (Antigravity, cli, &native, true, false),
+            (Antigravity, json!({}), &app, true, true),
+            (Codex, json!({}), &native, true, false),
+            (Codex, desktop, &offline, true, true),
+            (Grok, json!({}), &native, true, false),
+            (Grok, rex.clone(), &offline, true, false),
+            (Claude, rex, &offline, true, false),
+            (Claude, json!({}), &offline, false, false),
+            (Cursor, json!({}), &cursor, true, true),
+            (Cursor, json!({}), &offline, false, false),
+            (Pi, json!({}), &native, true, true),
+            (Pi, json!({}), &offline, false, false),
+            (Dsh, json!({}), &dsh, true, true),
+            (Dsh, json!({}), &offline, false, false),
+        ] {
+            rec["kind"] = kind.as_str().into();
+            rec["sessionId"] = "s".into();
+            for (status, expected) in [("idle", idle), ("ended", ended), ("working", false)] {
+                rec["state"] = status.into();
+                assert_eq!(
+                    can_continue_failure_with(&state, &rec, chat),
+                    expected,
+                    "{rec}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_second_message_waits_for_the_first_to_start() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         ended(&state, AgentKind::Cursor, "chat");
-        state
-            .agent_controls
-            .begin(Operation {
-                transport: None,
-                id: operation_id("mac-console", "earlier"),
-                kind: AgentKind::Cursor,
-                session_id: "chat".into(),
-                phone_id: "mac-console".into(),
-                generation: None,
-                text: "first".into(),
-                files: Vec::new(),
-                expected_result_id: None,
-                status: "queued".into(),
-                reason: None,
-                turn_id: None,
-            })
-            .unwrap();
-        let refused = can_send_with(&state, &record(&state, "chat"), &|_, _| true);
+        state.agent_controls.begin(queued_operation()).unwrap();
+        let rec = record(&state, "chat");
+        assert!(can_continue_failure_with(
+            &state,
+            &rec,
+            &Chat::new(true, None)
+        ));
+        let refused = can_send_with(&state, &rec, &|_, _| true);
         assert_eq!(refused.reason.as_deref(), Some("controlStarting"));
     }
 
@@ -2616,6 +2832,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
         dsh_ended(&state, "ds", 4242);
+        let owner = record(&state, "ds")["pid"].as_u64().map(|pid| pid as u32);
         let chat = Chat::new(false, None).dsh(true, Some(Delivery::Delivered));
         let operation = operation_id("mac-console", "m1");
         let submit = send_with(&state, dsh_message("m1", "ds", "please continue"), &chat);
@@ -2641,7 +2858,7 @@ mod tests {
                 "ds".to_string(),
                 operation.clone(),
                 "please continue".to_string(),
-                record(&state, "ds")["pid"].as_u64().map(|pid| pid as u32),
+                owner,
             )]
         );
         assert_eq!(record(&state, "ds")["state"], "working");
@@ -3729,6 +3946,36 @@ mod tests {
             }
         }
 
+        #[tokio::test]
+        async fn an_idle_wake_stops_before_submission_if_a_question_opens_while_typing() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Claude;
+            in_rex(&state, kind, "s", REX_PID);
+            let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                let state = state.clone();
+                move || {
+                    let task = serde_json::from_value(json!({
+                        "message":{"text":"Question","files":[]},
+                        "questions":[{"message":"Continue?", "predefinedOptions":[]}],
+                        "isMarkdown":true, "source":"Claude", "lang":"en", "project":"/tmp/project",
+                        "agentKind":"claude", "agentSessionId":"s"
+                    }))
+                    .unwrap();
+                    state.registry.create(task, None);
+                }
+            })));
+            let sent = send_with(
+                &state,
+                terminal_message(kind, "m1", "s", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent.status, "rejected");
+            assert!(!rex.typed()[0].entered);
+            assert!(state.agent_controls.awaiting_start(kind, "s").is_none());
+        }
+
         #[test]
         fn a_connected_codex_desktop_never_offers_rex() {
             let dir = tempfile::tempdir().unwrap();
@@ -3907,6 +4154,44 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn grok_rpc_refusal_cannot_fall_back_to_a_reused_terminal() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            in_rex(&state, AgentKind::Grok, "old", REX_PID);
+            let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+            chat.rotate_on_grok_send = Some(state.clone());
+            let rex = fake::install(None);
+            let sent = send_with(
+                &state,
+                terminal_message(AgentKind::Grok, "m1", "old", "hello"),
+                &chat,
+            )
+            .await;
+            assert_eq!(record(&state, "old")["state"], "ended");
+            assert_eq!(sent, InterjectResult::rejected("stateChanged"));
+            assert!(rex.typed().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_rotated_terminal_cannot_submit_the_previous_sessions_paste() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            in_rex(&state, AgentKind::Grok, "old", REX_PID);
+            let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                let state = state.clone();
+                move || in_rex(&state, AgentKind::Grok, "new", REX_PID)
+            })));
+            let sent = send_with(
+                &state,
+                terminal_message(AgentKind::Grok, "m1", "old", "hello"),
+                &no_app_chat(),
+            )
+            .await;
+            assert_eq!(sent.status, "rejected");
+            assert!(!rex.typed()[0].entered);
+        }
+
+        #[tokio::test]
         async fn only_the_session_that_owns_the_process_is_typed_to() {
             let directory = tempfile::tempdir().unwrap();
             let state = state(directory.path());
@@ -3938,20 +4223,78 @@ mod tests {
 
         #[test]
         fn a_process_with_two_live_sessions_is_shared() {
-            let snapshot = json!([
-                {"kind": "claude", "sessionId": "a", "pid": 7, "state": "idle"},
-                {"kind": "claude", "sessionId": "b", "pid": 7, "state": "ended"},
-                {"kind": "claude", "sessionId": "c", "pid": 8, "state": "idle"},
-            ]);
-            let records = snapshot.as_array().unwrap();
-            // An ended session next to a live one does not share anything with it, the other
-            // way round it does: the terminal belongs to the live one.
-            assert!(!shares_process(&snapshot, &records[0]));
-            assert!(shares_process(&snapshot, &records[1]));
-            assert!(!shares_process(&snapshot, &records[2]));
-            let mut two = snapshot.clone();
-            two[1]["state"] = json!("working");
-            assert!(shares_process(&two, &two.as_array().unwrap()[0]));
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionStart,
+                "a",
+                Some(7),
+                None,
+                0,
+            );
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionStart,
+                "c",
+                Some(8),
+                None,
+                0,
+            );
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionStart,
+                "b",
+                Some(7),
+                None,
+                0,
+            );
+            // Rotating PID 7 onto "b" ends "a": "b" owns the terminal, while ended "a" shares it
+            // with live "b".
+            assert!(
+                state
+                    .agents
+                    .terminal_owner(AgentKind::Claude, "a", None)
+                    .unwrap()
+                    .shares_process
+            );
+            assert!(
+                !state
+                    .agents
+                    .terminal_owner(AgentKind::Claude, "b", None)
+                    .unwrap()
+                    .shares_process
+            );
+            assert!(
+                !state
+                    .agents
+                    .terminal_owner(AgentKind::Claude, "c", None)
+                    .unwrap()
+                    .shares_process
+            );
+            // A multi-session host (DSH) can leave two live records on the same PID.
+            state.agents.apply_event(
+                AgentKind::Dsh,
+                LifecycleEvent::SessionStart,
+                "d",
+                Some(7),
+                None,
+                0,
+            );
+            assert!(
+                state
+                    .agents
+                    .terminal_owner(AgentKind::Claude, "b", None)
+                    .unwrap()
+                    .shares_process
+            );
+            assert!(
+                state
+                    .agents
+                    .terminal_owner(AgentKind::Dsh, "d", None)
+                    .unwrap()
+                    .shares_process
+            );
         }
 
         #[test]
@@ -4627,26 +4970,22 @@ mod tests {
         rec["lastTurnResult"]["outcome"] = json!("interrupted");
         assert!(!valid_result(&rec, "r"));
     }
-    #[tokio::test]
-    async fn failure_continuation_after_ttl_can_retry_a_definite_rejection_but_not_replay_a_click()
-    {
-        let directory = tempfile::tempdir().unwrap();
-        let state = state(directory.path());
+    fn failed_chat(state: &Arc<ServerState>, kind: AgentKind) -> String {
         let result = TurnResult {
             notify: None,
             id: "failure".into(),
             outcome: TurnOutcome::Failed,
-            source: Some("cursorLog".into()),
+            source: (kind == AgentKind::Cursor).then(|| "cursorLog".into()),
             turn_id: Some("failed-turn".into()),
             at: now_ms(),
             reason: None,
             summary: None,
         };
         state.agents.apply_observed(
-            AgentKind::Cursor,
+            kind,
             LifecycleEvent::TurnEnd,
             "chat",
-            None,
+            (kind == AgentKind::Antigravity).then_some(4242),
             Some("/tmp/project".into()),
             0,
             Some(&Observation {
@@ -4655,10 +4994,61 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let result_id = record(&state, "chat")["lastTurnResult"]["id"]
+        record(state, "chat")["lastTurnResult"]["id"]
             .as_str()
             .unwrap()
-            .to_string();
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn failure_instructions_reach_native_wakes_with_their_actual_receipts() {
+        use AgentKind::*;
+        use NativeDelivery::{Accepted, Delivered};
+        for (kind, answer, transport, status) in [
+            (
+                Antigravity,
+                Delivered,
+                Transport::AntigravityLs,
+                "delivered",
+            ),
+            (Antigravity, Accepted, Transport::AntigravityLs, "queued"),
+            (Codex, Accepted, Transport::CodexCli, "queued"),
+            (Grok, Delivered, Transport::GrokRpc, "delivered"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let result_id = failed_chat(&state, kind);
+            let chat = Chat::native(answer);
+            let request = Message {
+                kind,
+                expected_result_id: Some(result_id),
+                continuation_instruction: Some("Resume the review"),
+                ..message("click", "chat", "")
+            };
+            let receipt = send_with(&state, request, &chat).await;
+            assert_eq!(receipt.status, status, "{kind:?} {:?}", receipt.reason);
+            let op = state
+                .agent_controls
+                .existing(&operation_id("mac-console", "click"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(op.transport, Some(transport));
+            assert_eq!(classify_attempt(&op), AttemptOutcome::Succeeded);
+            let calls = chat.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].1,
+                format!("{CONTINUE_PROMPT}\n\nUser instruction:\nResume the review")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn failure_continuation_after_ttl_can_retry_a_definite_rejection_but_not_replay_a_click()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        let result_id = failed_chat(&state, AgentKind::Cursor);
         state
             .agents
             .retain_failure(AgentKind::Cursor, "chat", &result_id, now_ms() + 86_400_000);
