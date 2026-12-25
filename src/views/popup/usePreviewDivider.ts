@@ -24,7 +24,10 @@ export function usePreviewDivider(deps: {
     target.setPointerCapture(event.pointerId);
     let frame = 0;
     let latest = extent;
+    let moved = false;
     const move = (e: PointerEvent) => {
+      if (e.clientX !== start) moved = true;
+      if (!moved) return;
       latest = extent + (e.clientX - start);
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; deps.resize(latest, false); });
     };
@@ -34,7 +37,10 @@ export function usePreviewDivider(deps: {
       target.removeEventListener("lostpointercapture", end);
       stopDivider = undefined;
     };
-    const end = () => { cleanup(); deps.resize(latest, true); };
+    const end = () => {
+      cleanup();
+      if (moved) deps.resize(latest, true);
+    };
     stopDivider = cleanup;
     target.addEventListener("pointermove", move);
     target.addEventListener("lostpointercapture", end);

@@ -49,6 +49,7 @@ use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, InteractionRequest};
 use crate::slack::client::SlackClient;
 use crate::telegram::TelegramClient;
+use popup_size::AuxWindow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -1004,6 +1005,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .manage(state)
         .manage(Mutex::new(FileWatchRegistry::default()))
         .manage(std::sync::Mutex::new(popup_size::SizeMemory::default()))
+        .manage(std::sync::Mutex::<popup_size::AuxSizeMemories>::default())
         .manage(std::sync::Mutex::new(popup_preview::Controller::default()))
         .manage(popup_preview::HistoryController::default())
         .manage(crate::attachment_preview::ReadGeneration::default())
@@ -1035,9 +1037,9 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     .state::<crate::html_sandbox::Registry>()
                     .release_window(window.label());
             }
-            match window.label() {
+            match (window.label(), AuxWindow::from_label(window.label())) {
                 // 弹窗：关闭即取消 / 记忆尺寸。
-                "popup" => match event {
+                ("popup", _) => match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         inbox_window::dismiss_peeks(window.app_handle());
                         popup_size::flush_pending_geometry();
@@ -1106,10 +1108,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
                     _ => {}
                 },
-                // 历史窗口：详情页与弹窗共用附件右侧面板，窗口几何在此同步（不记忆尺寸）；
-                // 关窗时先释放原生预览视图，再清 Liquid Glass（见下一分支的说明）。
-                "history" => match event {
+                // History projects attachment resizes into separate main and preview widths.
+                (_, Some(AuxWindow::History)) => match event {
                     WindowEvent::CloseRequested { .. } => {
+                        popup_size::flush_pending_geometry();
                         #[cfg(target_os = "macos")]
                         {
                             crate::macos_attachment_preview::release_window(window);
@@ -1117,30 +1119,48 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Resized(size) => {
-                        let _ = popup_preview::resized(window, *size);
+                        persist_history_size(window, *size);
                     }
                     WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                         popup_preview::moved(window)
                     }
                     WindowEvent::Focused(true) => popup_preview::moved(window),
-                    WindowEvent::Destroyed => attachment_owner::forget_history(window.app_handle()),
+                    WindowEvent::Destroyed => {
+                        popup_size::flush_pending_geometry();
+                        forget_aux_size(window.app_handle(), AuxWindow::History);
+                        attachment_owner::forget_history(window.app_handle());
+                    }
                     _ => {}
                 },
-                inbox_window::LABEL => {
+                (_, Some(kind)) => match event {
+                    WindowEvent::CloseRequested { .. } => {
+                        popup_size::flush_pending_geometry();
+                        #[cfg(target_os = "macos")]
+                        clear_window_glass(window);
+                    }
+                    WindowEvent::Resized(size) => {
+                        persist_aux_window_size(window, kind, *size);
+                    }
+                    WindowEvent::Destroyed => {
+                        popup_size::flush_pending_geometry();
+                        forget_aux_size(window.app_handle(), kind);
+                    }
+                    _ => {}
+                },
+                (inbox_window::LABEL, _) => {
                     if let WindowEvent::Moved(position) = event {
                         inbox_flight::moved(window.app_handle(), *position);
                     }
                 }
                 // The away-mode capsule: remember where the user drags it.
-                away_capsule::LABEL => {
+                (away_capsule::LABEL, _) => {
                     if matches!(event, WindowEvent::Moved(_)) {
                         away_capsule::moved(window);
                     }
                 }
-                // 设置窗口关闭时清掉 Liquid Glass 注册表条目：插件按 label 缓存玻璃视图，
-                // 若不清理，下次同 label 重开会走 update 分支去操作已销毁的旧视图，导致背景透明无玻璃。
+                // Release the remaining hosted windows' cached glass views before label reuse.
                 #[cfg(target_os = "macos")]
-                l if gui_host::is_hosted_label(l) => {
+                (l, _) if gui_host::is_hosted_label(l) => {
                     if matches!(event, WindowEvent::CloseRequested { .. }) {
                         clear_window_glass(window);
                     }
@@ -1549,12 +1569,12 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
                 }
                 View::Settings => {
-                    // Window build only needs general (theme); get_settings() reads secrets later.
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
                     let _ = create_settings_window(app, &config, popup_pin(app, &config), None)?;
                 }
                 View::History { all } => {
-                    // History window only needs general (theme); skip keychain.
                     let config = AppConfig::load_without_secrets();
                     #[cfg(target_os = "linux")]
                     linux_dpi::initialize_page_scale(app)?;
@@ -1570,6 +1590,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     )?;
                 }
                 View::Todos => {
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
                     // 预选项目在 AppState.project（CLI 探测的 cwd git 根）。
                     let project = app.state::<AppState>().project.clone();
@@ -1589,6 +1611,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     gui_host::setup(app, &handle.state::<AppState>().config)?;
                 }
                 View::Agents => {
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
                     let _ = create_agents_window(
                         app,
@@ -2516,6 +2540,8 @@ where
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::Settings;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder =
         WebviewWindowBuilder::new(manager, "settings", WebviewUrl::App(url.clone().into()))
             .title(crate::development::window_title(i18n::tr(
@@ -2524,14 +2550,19 @@ where
             )))
             // A sidebar and a page side by side: below 780 px the sidebar folds into a rail of icons
             // (see `shell.css`), which the minimum width still leaves a page to read in.
-            .inner_size(920.0, 650.0)
-            .min_inner_size(680.0, 480.0)
+            .inner_size(initial.0, initial.1)
+            .min_inner_size(minimum.0, minimum.1)
             .center()
             .always_on_top(pin_above_popup)
             .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
@@ -2650,27 +2681,9 @@ where
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
-    #[cfg(target_os = "linux")]
-    let page_scale = linux_dpi::page_scale(manager).get();
-    #[cfg(not(target_os = "linux"))]
-    let page_scale = 1.0;
-    let initial =
-        popup_size::platform_window_size((820.0, 600.0), page_scale, cfg!(target_os = "linux"))
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "history initial size is invalid",
-                )
-            })?;
-    let minimum =
-        popup_size::platform_window_size((600.0, 440.0), page_scale, cfg!(target_os = "linux"))
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "history minimum size is invalid",
-                )
-            })?;
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::History;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder =
         WebviewWindowBuilder::new(manager, "history", WebviewUrl::App(url.clone().into()))
             .title(crate::development::window_title(i18n::tr(
@@ -2684,7 +2697,12 @@ where
             .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     // 监听 history.jsonl 变更 → 通知历史窗口实时重载（写入方在别的进程，靠文件监听跨进程感知）。
@@ -3077,14 +3095,16 @@ where
         }
     }
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::Agents;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder = WebviewWindowBuilder::new(manager, "agents", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.agents",
         )))
         // 双栏控制台（spec gui-agent-console C1）：边栏 + 详情区需要更宽的默认尺寸。
-        .inner_size(980.0, 640.0)
-        .min_inner_size(760.0, 480.0)
+        .inner_size(initial.0, initial.1)
+        .min_inner_size(minimum.0, minimum.1)
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
@@ -3092,7 +3112,12 @@ where
     // The sidebar runs up to the top edge, so the traffic lights sit on its heading row as they do in the persistent window.
     #[cfg(target_os = "macos")]
     let builder = builder.traffic_light_position(workspace_traffic_lights());
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     // The embedded New Task form follows the todo list, and the session timeline follows history/title changes.
@@ -3147,6 +3172,8 @@ where
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
     crate::perf::mark_env("todos.win.create");
+    let kind = AuxWindow::Todos;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder = WebviewWindowBuilder::new(manager, "todos", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
@@ -3154,14 +3181,19 @@ where
         )))
         // Sidebar (about 220 px) + the todo column; below ~640 px wide the sidebar becomes a
         // drawer (spec todo-sync §9.2).
-        .inner_size(760.0, 580.0)
-        .min_inner_size(560.0, 360.0)
+        .inner_size(initial.0, initial.1)
+        .min_inner_size(minimum.0, minimum.1)
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     crate::perf::mark_env("todos.win.built");
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
@@ -3450,6 +3482,138 @@ mod popup_scale_tests {
             popup_size::platform_window_size((560.0, 620.0), 1.0, true),
             Some((560.0, 620.0))
         );
+    }
+}
+
+type WindowSize = (f64, f64);
+
+fn aux_window_sizes<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    config: &AppConfig,
+    kind: AuxWindow,
+) -> tauri::Result<(WindowSize, WindowSize, WindowSize)> {
+    let restored = popup_size::restored_aux_size_live(kind, &config.channels.popup);
+    let page_scale = page_scale_for(manager);
+    let fitted = manager
+        .app_handle()
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .and_then(|monitor| {
+            let scale = popup_size::persistence_scale(
+                monitor.scale_factor(),
+                page_scale,
+                cfg!(target_os = "linux"),
+            )?;
+            let area = monitor.work_area().size;
+            let work = (area.width as f64 / scale, area.height as f64 / scale);
+            (work.0.is_finite() && work.1.is_finite() && work.0 > 0. && work.1 > 0.)
+                .then(|| popup_size::fit_size_to_work_area(restored, kind.min_size(), work))
+        })
+        .unwrap_or(restored);
+    let platform = |size| {
+        popup_size::platform_window_size(size, page_scale, cfg!(target_os = "linux")).ok_or_else(
+            || {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid auxiliary window size",
+                )
+            },
+        )
+    };
+    Ok((fitted, platform(fitted)?, platform(kind.min_size())?))
+}
+
+fn build_aux_window<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    kind: AuxWindow,
+    restored: WindowSize,
+    builder: WebviewWindowBuilder<'_, R, M>,
+) -> tauri::Result<tauri::WebviewWindow<R>> {
+    manager
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .restoring(kind, restored);
+    builder
+        .build()
+        .inspect_err(|_| forget_aux_size(manager, kind))
+}
+
+fn forget_aux_size<R: tauri::Runtime, M: Manager<R>>(manager: &M, kind: AuxWindow) {
+    manager
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .forget(kind);
+}
+
+fn aux_window_size_eligible(window: &tauri::Window) -> bool {
+    if window
+        .app_handle()
+        .try_state::<gui_host::HostState>()
+        .is_some_and(|host| !host.config().channels.popup.remember_size)
+    {
+        return false;
+    }
+    popup_preview::is_live_resize(window)
+        && window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(true)
+        && !window.is_maximized().unwrap_or(true)
+        && !window.is_fullscreen().unwrap_or(true)
+}
+
+fn aux_persistence_scales(window: &tauri::Window) -> Option<(f64, f64)> {
+    if !aux_window_size_eligible(window) {
+        return None;
+    }
+    let native_scale = window.scale_factor().ok()?;
+    let page_scale = page_scale_for(window);
+    let scale = popup_size::persistence_scale(native_scale, page_scale, cfg!(target_os = "linux"))?;
+    let rounding =
+        popup_size::min_rounding_scale(native_scale, page_scale, cfg!(target_os = "linux"))?;
+    Some((scale, rounding))
+}
+
+fn persist_history_size(window: &tauri::Window, event_size: tauri::PhysicalSize<u32>) {
+    let Some(projected) = popup_preview::resized(window, event_size) else {
+        return;
+    };
+    let Some((scale, rounding)) = aux_persistence_scales(window) else {
+        return;
+    };
+    let remembered = window
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .observe(AuxWindow::History, projected.main, scale, rounding, true);
+    if remembered.is_some() || projected.preview.is_some() {
+        popup_size::schedule_aux_geometry(AuxWindow::History, remembered, projected.preview);
+    }
+}
+
+fn persist_aux_window_size(
+    window: &tauri::Window,
+    kind: AuxWindow,
+    event_size: tauri::PhysicalSize<u32>,
+) {
+    let Some((scale, rounding)) = aux_persistence_scales(window) else {
+        return;
+    };
+    let current = window.inner_size().ok() == Some(event_size);
+    let remembered = window
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .observe(
+            kind,
+            (event_size.width, event_size.height),
+            scale,
+            rounding,
+            current,
+        );
+    if remembered.is_some() {
+        popup_size::schedule_aux_geometry(kind, remembered, None);
     }
 }
 

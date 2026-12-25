@@ -1774,15 +1774,7 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
     let native_scale = window.scale_factor().ok()?;
     // AppKit sends intermediate resize events while zooming/restoring, before isZoomed
     // reflects the destination. Only a real edge drag may update durable dimensions.
-    #[cfg(target_os = "macos")]
-    let user_resize = window.ns_window().ok().is_some_and(|pointer| unsafe {
-        use objc2::{msg_send, runtime::AnyObject};
-        let native = pointer as *mut AnyObject;
-        let live: bool = msg_send![native, inLiveResize];
-        live
-    });
-    #[cfg(not(target_os = "macos"))]
-    let user_resize = true;
+    let user_resize = super::popup_preview::is_live_resize(window);
     #[cfg(not(target_os = "macos"))]
     if window.inner_size().ok()? != event {
         return None;

@@ -5125,9 +5125,17 @@ fn save_settings_sync(
             crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
             secret_actions.ios_broker_password,
         );
+        let was_remembering = previous.channels.popup.remember_size;
+        let remember = config.channels.popup.remember_size;
+        if was_remembering && !remember {
+            crate::app::popup_size::flush_pending_geometry();
+        }
         config
             .save_to(&crate::paths::config_file())
             .map_err(|e| e.to_string())?;
+        if !was_remembering && remember {
+            crate::app::popup_size::discard_pending_geometry();
+        }
         let edited_width = ((previous.channels.popup.width - config.channels.popup.width).abs()
             > f64::EPSILON)
             .then_some(config.channels.popup.width);

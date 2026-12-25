@@ -494,7 +494,7 @@ impl HostState {
         }
     }
 
-    fn config(&self) -> Arc<AppConfig> {
+    pub(super) fn config(&self) -> Arc<AppConfig> {
         self.config.lock().unwrap().clone()
     }
     pub(crate) fn mode(&self) -> MenuBarIconMode {
@@ -3455,6 +3455,9 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
         return;
     };
     let old = state.config();
+    if !old.channels.popup.remember_size && cfg.channels.popup.remember_size {
+        super::popup_size::discard_pending_geometry();
+    }
     let old_mode = old.general.menu_bar_icon;
     let new_mode = cfg.general.menu_bar_icon;
     if new_mode != old_mode {
