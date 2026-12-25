@@ -986,14 +986,22 @@
       return result;
     }
 
-    function applyTableFitColgroup(table, colWidths) {
+    function formatFitTableColumnWidth(colWidth, containerWidth) {
+      if (containerWidth > 0 && isFinite(containerWidth)) {
+        var pct = Math.min(100, (colWidth / containerWidth) * 100);
+        return Number(pct.toFixed(4)) + '%';
+      }
+      return colWidth + 'px';
+    }
+
+    function applyTableFitColgroup(table, colWidths, containerWidth) {
       removeTableFitColgroup(table);
       if (!colWidths) return;
       var colgroup = document.createElement('colgroup');
       colgroup.setAttribute(TABLE_COLGROUP_ATTR, '');
       for (var i = 0; i < colWidths.length; i++) {
         var col = document.createElement('col');
-        if (colWidths[i] !== null) col.style.width = colWidths[i] + 'px';
+        if (colWidths[i] !== null) col.style.width = formatFitTableColumnWidth(colWidths[i], containerWidth);
         colgroup.appendChild(col);
       }
       table.insertBefore(colgroup, table.firstChild);
@@ -1047,6 +1055,7 @@
           bar: card || overflow,
           fits: fits,
           fitCols: fitCols,
+          containerWidth: containerWidth,
           sticky: !card && overflow && t.cols >= 3 && cells && cells.length > 0 &&
             cells[0].getBoundingClientRect().width <= containerWidth * 0.35
         };
@@ -1063,7 +1072,7 @@
         t.block.classList.toggle('has-bar', dimensions[i].bar);
         t.block.classList.toggle('has-sticky-col', dimensions[i].sticky);
         t.block.classList.toggle('is-fit-table', dimensions[i].fits);
-        applyTableFitColgroup(t.table, dimensions[i].fits ? dimensions[i].fitCols : null);
+        applyTableFitColgroup(t.table, dimensions[i].fits ? dimensions[i].fitCols : null, dimensions[i].containerWidth);
         t.block.measuredWidth = t.block.getBoundingClientRect().width;
         t.table.measuredWidth = t.table.getBoundingClientRect().width;
       });
