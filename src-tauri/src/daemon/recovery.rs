@@ -560,11 +560,30 @@ pub struct Store {
 }
 
 impl Store {
+    /// Run once before restoring workers. A legacy follower's identity lived
+    /// only on its old IPC connection, so it cannot receive a restored answer.
     pub fn discard_unowned(&self) -> Result<()> {
-        self.connection.lock().unwrap().execute(
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        let lost_waiters: Vec<(String, String, bool)> = {
+            let mut statement = transaction.prepare(
+                "SELECT c.id,c.request_id,r.decision IS NOT NULL
+                 FROM calls c JOIN requests r ON r.id=c.request_id
+                 WHERE c.legacy=1 AND c.daemon_owned=0 AND c.cancelled=0 AND c.delivered=0
+                   AND r.outcome IS NULL",
+            )?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (call, request, decided) in lost_waiters {
+            cancel_waiter(&transaction, &call, &request, false, decided)?;
+        }
+        transaction.execute(
             "DELETE FROM requests WHERE decision IS NULL AND NOT EXISTS(SELECT 1 FROM calls WHERE calls.request_id=requests.id)",
             [],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -987,17 +1006,7 @@ impl Store {
         {
             // Cancellation can race rendering and history writes. Decide whether
             // to include the reserved batch in the same transaction as the result.
-            // The original caller owns the request ID. If it left, choose the
-            // earliest remaining waiter, including a coalesced legacy caller.
-            let recipient: Option<String> = transaction
-                .query_row(
-                    "SELECT id FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0
-                     ORDER BY (id=?1) DESC, rowid LIMIT 1",
-                    [request_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(recipient) = recipient {
+            if let Some(recipient) = interjection_recipient(&transaction, request_id)? {
                 rendered = Some((batch, recipient));
             } else {
                 let answer = Outcome::Ask(batch.without_queue.clone());
@@ -1345,6 +1354,19 @@ fn require_uncancelled(connection: &Connection, call: &Call) -> Result<()> {
         bail!("the caller cancelled this recovery call");
     }
     Ok(())
+}
+
+/// The original caller owns the request ID. If it left, choose the earliest
+/// remaining waiter, including a legacy follower on a live connection.
+fn interjection_recipient(connection: &Connection, request_id: &str) -> Result<Option<String>> {
+    Ok(connection
+        .query_row(
+            "SELECT id FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0
+             ORDER BY (id=?1) DESC, rowid LIMIT 1",
+            [request_id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn cancel_waiter(
@@ -1754,6 +1776,126 @@ mod tests {
             .is_err());
     }
 
+    fn legacy_follower() -> Call {
+        Call {
+            legacy: true,
+            daemon_owned: false,
+            ..Call::new()
+        }
+    }
+
+    #[test]
+    fn restored_interjections_skip_lost_legacy_followers_in_either_arrival_order() {
+        for legacy_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("requests.sqlite3");
+            let original = Call::new();
+            let mut request = make_request();
+            request.id = original.id.clone();
+            let lost = legacy_follower();
+            let follower = Call::new();
+            let recipient = |store: &Store| {
+                interjection_recipient(&store.connection.lock().unwrap(), &request.id).unwrap()
+            };
+            {
+                let store = Store::open(&path).unwrap();
+                store.accept(&request, &original, "task").unwrap();
+                let calls = if legacy_first {
+                    [&lost, &follower]
+                } else {
+                    [&follower, &lost]
+                };
+                for call in calls {
+                    store.attach(&request.id, call, "task").unwrap();
+                }
+                assert_eq!(recipient(&store), Some(original.id.clone()));
+                assert_eq!(store.cancel_call(&original).unwrap(), None);
+                assert_eq!(recipient(&store), Some(calls[0].id.clone()));
+            }
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.active_calls(&request.id).unwrap(), 2);
+            store.discard_unowned().unwrap();
+            assert!(store.resume(&lost, None).unwrap().unwrap().cancelled);
+            assert_eq!(store.active_calls(&request.id).unwrap(), 1);
+            assert_eq!(recipient(&store), Some(follower.id.clone()));
+
+            // A new connection on this daemon remains eligible, even if a
+            // separate reader opens the database while the answer is pending.
+            let live = legacy_follower();
+            store.attach(&request.id, &live, "task").unwrap();
+            drop(Store::open(&path).unwrap());
+            assert_eq!(store.cancel_call(&follower).unwrap(), None);
+            assert_eq!(recipient(&store), Some(live.id));
+        }
+    }
+
+    #[test]
+    fn losing_the_last_legacy_waiter_cancels_only_an_undecided_request() {
+        for decided in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("requests.sqlite3");
+            let request = make_request();
+            let original = Call::new();
+            let decision = json!({"answer": "saved"});
+            {
+                let store = Store::open(&path).unwrap();
+                store.accept(&request, &original, "task").unwrap();
+                for _ in 0..2 {
+                    store
+                        .attach(&request.id, &legacy_follower(), "task")
+                        .unwrap();
+                }
+                assert_eq!(store.cancel_call(&original).unwrap(), None);
+                if decided {
+                    assert!(store.decide(&request.id, &decision).unwrap());
+                }
+            }
+            let store = Store::open(&path).unwrap();
+            store.discard_unowned().unwrap();
+            assert_eq!(store.active_calls(&request.id).unwrap(), 0);
+            assert!(!store.has_legacy_waiters().unwrap());
+            assert!(
+                interjection_recipient(&store.connection.lock().unwrap(), &request.id)
+                    .unwrap()
+                    .is_none()
+            );
+            let saved = store.request(&request.id).unwrap().unwrap();
+            if decided {
+                assert_eq!(saved.decision, Some(decision));
+                assert!(saved.outcome.is_none());
+            } else {
+                assert!(matches!(saved.outcome, Some(Outcome::Cancelled)));
+                assert!(saved.finished_at_ms.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn restoring_does_not_change_legacy_calls_with_terminal_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.sqlite3");
+        let request = make_request();
+        let delivered = legacy_follower();
+        let unacknowledged = legacy_follower();
+        {
+            let store = Store::open(&path).unwrap();
+            store.accept(&request, &Call::new(), "task").unwrap();
+            for call in [&delivered, &unacknowledged] {
+                store.attach(&request.id, call, "task").unwrap();
+            }
+            store.finish(&request.id, &outcome("done")).unwrap();
+            store.delivered(&delivered).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        store.discard_unowned().unwrap();
+        for (call, acknowledged) in [(&delivered, true), (&unacknowledged, false)] {
+            let saved = store.resume(call, None).unwrap().unwrap();
+            assert!(!saved.cancelled);
+            assert_eq!(saved.delivered, acknowledged);
+            assert!(matches!(saved.outcome, Some(Outcome::Ask(result)) if result.stdout == "done"));
+        }
+    }
+
     #[test]
     fn early_recovery_schemas_are_repaired_without_losing_pending_or_answered_calls() {
         for version in 1..=5 {
@@ -1833,6 +1975,8 @@ mod tests {
             // Opening twice also covers an already repaired database on restart.
             for _ in 0..2 {
                 let store = Store::open(&path).unwrap();
+                store.discard_unowned().unwrap();
+                assert_eq!(store.active_calls(&pending.id).unwrap(), 1);
                 assert_eq!(
                     store
                         .resume(&pending_call, None)
