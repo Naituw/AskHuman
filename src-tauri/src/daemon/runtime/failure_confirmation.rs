@@ -4,6 +4,7 @@ use super::agent_control::{classify_attempt, AttemptOutcome};
 use super::*;
 use crate::agents::failure::{control_reason, Continuation};
 use crate::agents::result::TurnResult;
+use crate::ios::gateway::{AgentEventInfo, AgentEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -827,7 +828,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                                     turn_id: Some(turn_id),
                                     ..Default::default()
                                 };
-                                state.agents.apply_observed(
+                                let applied = state.agents.apply_observed(
                                     kind,
                                     LifecycleEvent::TurnStart,
                                     &sid,
@@ -836,6 +837,21 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                                     0,
                                     Some(&observation),
                                 );
+                                if applied.changed {
+                                    state.agents.persist();
+                                    broadcast_agents_state(&state);
+                                }
+                                if applied.accepted {
+                                    if let Some(gateway) = ios_gateway(&state) {
+                                        gateway.agent_event(AgentEventInfo {
+                                            agent_key: key.clone(),
+                                            event: AgentEventKind::TurnStart,
+                                            failed: false,
+                                            result: None,
+                                            started_control: None,
+                                        });
+                                    }
+                                }
                             }
                             break;
                         }

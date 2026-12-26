@@ -3988,22 +3988,32 @@
         }
       }
     },
+    "Last output before error" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出错前最后输出"
+          }
+        }
+      }
+    },
+    "Last output before stop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止前最后输出"
+          }
+        }
+      }
+    },
     "Last seen" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "最近在线"
-          }
-        }
-      }
-    },
-    "Last turn failed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上轮出错"
           }
         }
       }
@@ -6591,6 +6601,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "旋转"
+          }
+        }
+      }
+    },
+    "Run failed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行出错"
           }
         }
       }

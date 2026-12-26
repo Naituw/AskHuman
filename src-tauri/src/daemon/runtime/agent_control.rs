@@ -1871,9 +1871,14 @@ pub(super) fn observe_desktop(
             );
         }
     } else {
+        let active = session.active();
+        let was_working = state.agents.session_working(AgentKind::Codex, sid);
         state
             .agents
-            .update_desktop(sid, &meta.title, &meta.cwd, session.active());
+            .update_desktop(sid, &meta.title, &meta.cwd, active);
+        if active && !was_working {
+            super::notify_working_resumed(state, AgentKind::Codex, sid);
+        }
     }
     if let Some(superseded) = state.agents.annotate_desktop_manual(
         sid,

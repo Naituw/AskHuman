@@ -4012,6 +4012,37 @@ fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&
         && !todo_questions::is_card(native_request_id)
 }
 
+/// Tells failure cards and the iOS gateway that a session resumed work outside a normal hook
+/// turn-start so a prior failure cannot linger across polls or while mobile polling is idle.
+fn notify_working_resumed(state: &Arc<ServerState>, kind: AgentKind, sid: &str) {
+    failure_confirmation::observe(state, kind, sid, LifecycleEvent::TurnStart);
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: ios_agents::agent_key(kind, sid),
+            event: crate::ios::gateway::AgentEventKind::TurnStart,
+            failed: false,
+            result: None,
+            started_control: None,
+        });
+    }
+}
+
+/// Marks a session working in the registry and tells failure cards and the iOS gateway so a
+/// prior failure cannot linger across polls or while mobile polling is idle.
+fn upsert_working_and_notify(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    pid: Option<u32>,
+    cwd: Option<String>,
+) -> bool {
+    let changed = state.agents.upsert_working(kind, sid, pid, cwd);
+    if changed {
+        notify_working_resumed(state, kind, sid);
+    }
+    changed
+}
+
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
 /// session when a lifecycle hook has registered that conversation and it has not ended; any other
 /// value is dropped and the call keeps its family alone, as it did before the hooks existed.
@@ -4527,7 +4558,7 @@ async fn handle_submit_recoverable(
             // MCP 工具调用不单独创建 lifecycle session；可信的每调用绑定仅用于
             // 刷新已由 lifecycle hook 追踪的 session。
             if register_working {
-                state.agents.upsert_working(kind, &sid, pid, cwd.clone())
+                upsert_working_and_notify(state, kind, &sid, pid, cwd.clone())
             } else {
                 state.agents.touch_activity(kind, &sid, pid)
             }
@@ -5934,7 +5965,7 @@ fn spawn_agent_resolve(
             _ if entry.held => false,
             (Some(k), Some(sid)) => {
                 if register_working {
-                    state.agents.upsert_working(k, sid, Some(pid), cwd.clone())
+                    upsert_working_and_notify(&state, k, sid, Some(pid), cwd.clone())
                 } else {
                     state.agents.touch_activity(k, sid, Some(pid))
                 }

@@ -87,6 +87,10 @@ fn bounded(value: Option<&str>, maximum: usize) -> Option<String> {
     })
 }
 
+pub(super) fn bounded_summary(value: Option<&str>) -> Option<String> {
+    bounded(value, 320)
+}
+
 fn event_name(input: &Value) -> String {
     input
         .get("hook_event_name")
@@ -168,7 +172,9 @@ pub fn observation(
         subagent,
         control_operation_id: bounded(text("control_operation_id"), 64),
         tool_started: name == "pretooluse",
-        tool_finished: matches!(name.as_str(), "posttooluse" | "posttoolusefailure"),
+        tool_finished: matches!(name.as_str(), "posttooluse" | "posttoolusefailure")
+            || (name.is_empty()
+                && super::report::detect_phase(input) == Some(crate::ipc::ToolPhase::Post)),
         provisional: kind == AgentKind::Grok
             && name == "stop"
             && !matches!(text("reason"), Some("channel_closed" | "shutdown")),
@@ -260,7 +266,7 @@ pub fn observation(
         outcome,
         turn_id,
         reason: bounded(reason, 80),
-        summary: bounded(
+        summary: bounded_summary(
             text("error_details")
                 .or_else(|| text("errorDetails"))
                 .or_else(|| text("reasonDetails"))
@@ -277,7 +283,6 @@ pub fn observation(
                         None
                     }
                 }),
-            320,
         ),
         at: 0,
     });

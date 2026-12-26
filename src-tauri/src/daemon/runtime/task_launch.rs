@@ -286,6 +286,12 @@ pub(super) fn register_dsh_session(
 /// Registers a conversation the Antigravity App just created, under its own id, so a watch can
 /// start before the first hook arrives; the hooks then find the record and carry on from it.
 pub(super) fn register_app_session(state: &Arc<ServerState>, session_id: &str, workspace: &str) {
+    if state
+        .agents
+        .knows_session(AgentKind::Antigravity, session_id)
+    {
+        return;
+    }
     if state.agents.apply_event(
         AgentKind::Antigravity,
         LifecycleEvent::TurnStart,
@@ -805,6 +811,34 @@ mod tests {
             .iter()
             .find(|record| record["kind"] == "dsh" && record["sessionId"] == session_id)
             .and_then(|record| record["state"].as_str().map(str::to_string))
+    }
+
+    #[test]
+    fn replayed_app_create_preserves_a_finished_failure() {
+        use crate::agents::result::{observation, TurnOutcome};
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let kind = AgentKind::Antigravity;
+        let sid = "sample-session";
+        register_app_session(&state, sid, "/work/project");
+        assert_eq!(state.agents.working_count(), 1);
+        let end = LifecycleEvent::TurnEnd;
+        let failed = observation(
+            kind,
+            end,
+            Some(&serde_json::json!({"terminationReason":"ERROR"})),
+        );
+        assert!(
+            state
+                .agents
+                .apply_observed(kind, end, sid, None, None, 0, Some(&failed))
+                .accepted
+        );
+        let failure = state.agents.last_turn_result(kind, sid).unwrap();
+        assert_eq!(failure.outcome, TurnOutcome::Failed);
+        register_app_session(&state, sid, "/work/project");
+        assert_eq!(state.agents.idle_count(), 1);
+        assert_eq!(state.agents.last_turn_result(kind, sid), Some(failure));
     }
 
     #[test]

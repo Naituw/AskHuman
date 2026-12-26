@@ -1116,46 +1116,50 @@ impl AgentRegistry {
         // false**，避免长回合里每次工具调用都落盘/广播（last_activity 仍已在内存刷新，喂兜底超时；
         // 相对时间由前端 ticker + 15s 轮询广播兜底）。
         let prev = inner.active[idx].state;
-        if let Some(observation) = observation {
-            let effective_turn_id = authoritative_turn_id
-                .then_some(())
-                .and(observation.turn_id.as_deref());
-            let record = &mut inner.active[idx];
-            if event == LifecycleEvent::Activity && observation.tool_started {
+        let record = &mut inner.active[idx];
+        let new_local_id =
+            || (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string());
+        match (event, observation) {
+            (LifecycleEvent::TurnStart, obs) => {
+                changed |= record.last_turn_result.take().is_some();
                 changed |= record.pending_turn_result.take().is_some();
+                let id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
+                changed |= record.active_turn_id != id;
+                record.active_turn_id = id;
             }
-            if event == LifecycleEvent::TurnEnd && observation.provisional {
-                if record.pending_turn_result != observation.result {
-                    record.pending_turn_result = observation.result.clone();
-                    changed = true;
+            (LifecycleEvent::Activity, obs) => {
+                if obs.is_some_and(|o| o.tool_started) {
+                    changed |= record.pending_turn_result.take().is_some();
                 }
-                return AppliedObservation {
-                    accepted: false,
-                    changed,
-                    rotated,
-                };
-            }
-            if event == LifecycleEvent::TurnStart {
-                changed |= record.last_turn_result.take().is_some()
-                    | record.pending_turn_result.take().is_some();
-                let new_turn_id = observation.turn_id.clone().or_else(|| {
-                    (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string())
-                });
-                changed |= record.active_turn_id != new_turn_id;
-                record.active_turn_id = new_turn_id;
-            } else if event == LifecycleEvent::Activity && record.active_turn_id.is_none() {
-                if let Some(turn_id) = effective_turn_id {
-                    record.active_turn_id = Some(turn_id.to_string());
-                    changed = true;
-                    record.last_turn_result = None;
-                } else if observation.tool_started {
-                    changed |= record.last_turn_result.take().is_some();
-                    if !uses_native_turn_ids(kind) {
-                        record.active_turn_id = Some(uuid::Uuid::new_v4().to_string());
-                        changed = true;
+                if record.active_turn_id.is_none() {
+                    let id = obs
+                        .filter(|_| authoritative_turn_id)
+                        .and_then(|o| o.turn_id.as_ref());
+                    // Activity can be the first sign of a turn when its start was missed.
+                    if id.is_some() || obs.is_none_or(|o| !o.tool_finished) {
+                        changed |= record.last_turn_result.take().is_some();
+                        changed |= record.pending_turn_result.take().is_some();
+                        record.active_turn_id = id.cloned().or_else(new_local_id);
+                        changed |= record.active_turn_id.is_some();
                     }
                 }
-            } else if event == LifecycleEvent::TurnEnd {
+            }
+            (LifecycleEvent::TurnEnd, None) => {
+                changed |= record.pending_turn_result.take().is_some();
+                changed |= record.active_turn_id.take().is_some();
+            }
+            (LifecycleEvent::TurnEnd, Some(observation)) => {
+                if observation.provisional {
+                    if record.pending_turn_result != observation.result {
+                        record.pending_turn_result = observation.result.clone();
+                        changed = true;
+                    }
+                    return AppliedObservation {
+                        accepted: false,
+                        changed,
+                        rotated,
+                    };
+                }
                 let mut result = observation.result.clone();
                 if result
                     .as_ref()
@@ -1199,6 +1203,7 @@ impl AgentRegistry {
                 }
                 record.active_turn_id = None;
             }
+            _ => {}
         }
         match event {
             LifecycleEvent::SessionStart => { /* 已确保登记，保持 Idle */ }
@@ -1419,6 +1424,10 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == session_id && r.kind == kind)
         {
+            if r.state != AgentState::Working && r.active_turn_id.is_none() {
+                r.last_turn_result = None;
+                r.pending_turn_result = None;
+            }
             r.state = AgentState::Working;
             r.last_activity = now;
             start_active(r, now);
@@ -1496,17 +1505,17 @@ impl AgentRegistry {
             r.state = AgentState::Working;
             r.last_activity = now;
             let timing_changed = start_active(r, now);
-            let mut result_cleared = false;
             // Retiring the previous round's result lets an anonymous working turn end cleanly
             // under its real TurnEnd ID without weakening stale-terminal guards.
             if !was_working && r.active_turn_id.is_none() {
-                result_cleared = r.last_turn_result.take().is_some();
+                r.last_turn_result = None;
+                r.pending_turn_result = None;
             }
             let binding_changed = !revived && binding.fill_or_strip(r);
             if !revived && r.cwd.is_none() && cwd.is_some() {
                 r.cwd = cwd;
             }
-            revived || binding_changed || !was_working || timing_changed || result_cleared
+            revived || binding_changed || !was_working || timing_changed
         } else {
             let pid = binding.pid();
             let seq = inner.alloc_seq();
@@ -3160,6 +3169,132 @@ mod tests {
         assert!(!late.accepted);
         assert_eq!(r.working_count(), 1);
         assert!(r.last_turn_result(AgentKind::Grok, "s").is_none());
+    }
+
+    #[test]
+    fn antigravity_activity_opens_a_turn_after_a_missed_start() {
+        use super::super::result::{observation, TurnOutcome};
+        use LifecycleEvent::*;
+        let r = reg();
+        let kind = AgentKind::Antigravity;
+        let apply = |event, input| {
+            let obs = observation(kind, event, Some(&input));
+            assert!(obs.turn_id.is_none() && !obs.tool_started);
+            assert!(
+                r.apply_observed(kind, event, "s", None, None, 0, Some(&obs))
+                    .accepted
+            );
+        };
+        apply(TurnEnd, serde_json::json!({"terminationReason":"ERROR"}));
+        assert_eq!(
+            r.last_turn_result(kind, "s").unwrap().outcome,
+            TurnOutcome::Failed
+        );
+        apply(Activity, serde_json::json!({"invocationNum": 2}));
+        assert!(r.last_turn_result(kind, "s").is_none());
+        let id = r.inner.lock().unwrap().active[0]
+            .active_turn_id
+            .clone()
+            .unwrap();
+        apply(
+            TurnEnd,
+            serde_json::json!({"terminationReason":"NO_TOOL_CALL"}),
+        );
+        let result = r.last_turn_result(kind, "s").unwrap();
+        assert_eq!(result.outcome, TurnOutcome::Completed);
+        assert_eq!(result.turn_id, Some(id));
+        assert_eq!(r.idle_count(), 1);
+    }
+
+    fn after_failure(kind: AgentKind) -> AgentRegistry {
+        let r = reg();
+        let failure = observed("previous", Some(super::super::result::TurnOutcome::Failed));
+        assert!(
+            r.apply_observed(
+                kind,
+                LifecycleEvent::TurnEnd,
+                "s",
+                None,
+                None,
+                0,
+                Some(&failure)
+            )
+            .accepted
+        );
+        r
+    }
+
+    #[test]
+    fn desktop_activity_retires_failure_and_desktop_end_closes_a_native_turn() {
+        let kind = AgentKind::Codex;
+        let r = after_failure(kind);
+        r.update_desktop("s", "Task", "/repo", true);
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+        r.apply_observed(
+            kind,
+            LifecycleEvent::TurnStart,
+            "s",
+            None,
+            None,
+            0,
+            Some(&observed("next", None)),
+        );
+        assert_eq!(
+            r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
+            Some("next")
+        );
+        r.update_desktop("s", "Task", "/repo", false);
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+        assert_eq!(r.idle_count(), 1);
+    }
+
+    #[test]
+    fn unobserved_start_and_end_manage_local_turn_identity() {
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        assert!(r.apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0));
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_some());
+        assert!(r.apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0));
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+    }
+
+    #[test]
+    fn inferred_post_tool_activity_cannot_reopen_a_failed_turn() {
+        use super::super::result::observation;
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        let failure = r.last_turn_result(kind, "s").unwrap();
+        let event = LifecycleEvent::Activity;
+        let post = observation(
+            kind,
+            event,
+            Some(&serde_json::json!({"tool_name":"Bash","tool_response":"ok"})),
+        );
+        assert!(post.tool_finished);
+        assert!(
+            !r.apply_observed(kind, event, "s", None, None, 0, Some(&post))
+                .accepted
+        );
+        assert_eq!(r.last_turn_result(kind, "s"), Some(failure));
+        assert_eq!(r.idle_count(), 1);
+
+        let named = observation(
+            kind,
+            event,
+            Some(&serde_json::json!({"hook_event_name":"Notification","output":"ok"})),
+        );
+        assert!(!named.tool_finished);
+    }
+
+    #[test]
+    fn first_tool_after_idle_retires_the_previous_failure() {
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        r.set_current_tool(kind, "s", None, "Read".into(), None);
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert_eq!(r.working_count(), 1);
     }
 
     #[test]

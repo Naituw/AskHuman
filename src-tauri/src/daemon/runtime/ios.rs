@@ -1643,4 +1643,183 @@ mod tests {
         let arrival: wire::RequestNew = second_phone.recv_body(wire::t::REQUEST_NEW).await;
         assert_eq!(arrival.request.id, entry.request_id);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn upsert_working_resumption_retires_a_failed_turn_even_without_a_poll() {
+        use crate::agents::result::{Observation, TurnOutcome, TurnResult};
+        use crate::ios::gateway::testkit;
+
+        let fx = Fixture::new().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "test");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .expect("gateway attached");
+        let key = "claude:s1";
+        fx.host
+            .set_agents(vec![testkit::sample_agent(key, "working")]);
+        let mut phone = fx.live_phone().await;
+        let snap: wire::AgentsSnapshot = phone.recv_body(wire::t::AGENTS_SNAPSHOT).await;
+        assert_eq!(snap.agents.len(), 1);
+        assert_eq!(snap.agents[0].key, key);
+        assert_eq!(snap.agents[0].state, "working");
+        phone.set_presence(true, false).await; // suspend agent polling
+
+        // Record a failed turn in the registry and notify the gateway.
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "s1", None, None);
+        let failure = Observation {
+            turn_id: Some("t1".into()),
+            result: Some(TurnResult {
+                id: String::new(),
+                outcome: TurnOutcome::Failed,
+                notify: None,
+                source: None,
+                reason: Some("error".into()),
+                summary: Some("boom".into()),
+                turn_id: Some("t1".into()),
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        state.agents.apply_observed(
+            AgentKind::Claude,
+            LifecycleEvent::TurnEnd,
+            "s1",
+            None,
+            None,
+            0,
+            Some(&failure),
+        );
+        fx.gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: key.into(),
+            event: crate::ios::gateway::AgentEventKind::TurnEnd,
+            failed: true,
+            result: state.agents.last_turn_result(AgentKind::Claude, "s1"),
+            started_control: None,
+        });
+
+        // Resume through upsert_working while polling is suspended, then force idle.
+        assert!(super::super::upsert_working_and_notify(
+            &state,
+            AgentKind::Claude,
+            "s1",
+            None,
+            None,
+        ));
+        assert!(state.agents.force_idle("s1"));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Claude, "s1")
+            .is_none());
+
+        // When the phone returns and refreshes, the stale failure must not reappear.
+        fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        phone.set_presence(true, true).await;
+        fx.gateway.refresh_agents_now(key.into());
+        let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
+        let agent = delta.upsert.iter().find(|a| a.key == key).unwrap();
+        assert_eq!(agent.state, "idle");
+        assert!(!agent.last_turn_failed);
+        assert!(agent.last_turn_result.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn desktop_status_only_resumption_retires_a_failed_turn_even_without_a_poll() {
+        use crate::agents::result::{Observation, TurnOutcome, TurnResult};
+        use crate::codex_desktop::{Session, SessionMeta};
+        use crate::ios::gateway::testkit;
+
+        let fx = Fixture::new().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "test");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .expect("gateway attached");
+        let sid = "s1";
+        let key = "codex:s1";
+        fx.host
+            .set_agents(vec![testkit::sample_agent(key, "working")]);
+        let mut phone = fx.live_phone().await;
+        let snap: wire::AgentsSnapshot = phone.recv_body(wire::t::AGENTS_SNAPSHOT).await;
+        assert_eq!(snap.agents.len(), 1);
+        assert_eq!(snap.agents[0].key, key);
+        assert_eq!(snap.agents[0].state, "working");
+        phone.set_presence(true, false).await; // suspend agent polling
+
+        // Record a failed turn in the registry and notify the gateway.
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let failure = Observation {
+            turn_id: Some("t1".into()),
+            result: Some(TurnResult {
+                id: String::new(),
+                outcome: TurnOutcome::Failed,
+                notify: None,
+                source: None,
+                reason: Some("error".into()),
+                summary: Some("boom".into()),
+                turn_id: Some("t1".into()),
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        state.agents.apply_observed(
+            AgentKind::Codex,
+            LifecycleEvent::TurnEnd,
+            sid,
+            None,
+            None,
+            0,
+            Some(&failure),
+        );
+        fx.gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: key.into(),
+            event: crate::ios::gateway::AgentEventKind::TurnEnd,
+            failed: true,
+            result: state.agents.last_turn_result(AgentKind::Codex, sid),
+            started_control: None,
+        });
+
+        let desktop_snapshot = |status: &str| Session {
+            meta: Some(SessionMeta {
+                id: sid.into(),
+                title: "Desktop task".into(),
+                manual_title: None,
+                cwd: "/tmp/SampleApp".into(),
+            }),
+            owner: None,
+            state: Arc::new(serde_json::json!({
+                "threadRuntimeStatus": { "type": status }
+            })),
+            revision: None,
+            connected: true,
+            error: None,
+        };
+        // Deliver status-only desktop snapshots (active -> idle) while polling is suspended.
+        super::super::agent_control::observe_desktop(&state, sid, &desktop_snapshot("active"));
+        assert!(state.agents.session_working(AgentKind::Codex, sid));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Codex, sid)
+            .is_none());
+        super::super::agent_control::observe_desktop(&state, sid, &desktop_snapshot("idle"));
+        assert!(!state.agents.session_working(AgentKind::Codex, sid));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Codex, sid)
+            .is_none());
+
+        // Returning to foreground must not resurrect the retired failure.
+        fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        phone.set_presence(true, true).await;
+        fx.gateway.refresh_agents_now(key.into());
+        let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
+        let agent = delta.upsert.iter().find(|a| a.key == key).unwrap();
+        assert_eq!(agent.state, "idle");
+        assert!(!agent.last_turn_failed);
+        assert!(agent.last_turn_result.is_none());
+    }
 }

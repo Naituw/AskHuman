@@ -624,7 +624,7 @@ fn extract_tool(stdin: Option<&Value>) -> Option<ToolReport> {
 }
 
 /// 判断工具阶段：优先看显式 hook 事件名，否则按「有无结果字段 / 有无工具输入」启发式。
-fn detect_phase(v: &Value) -> Option<ToolPhase> {
+pub(super) fn detect_phase(v: &Value) -> Option<ToolPhase> {
     for k in ["hook_event_name", "hookEventName"] {
         if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
             let l = s.to_ascii_lowercase();

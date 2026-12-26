@@ -20,6 +20,7 @@ pub(crate) struct WatchRt {
     /// Number of the last frame sent.
     pub seq: u64,
     pub last_sig: String,
+    last_failed: bool,
     /// When the host was asked last (frames are polled, not pushed).
     pub last_polled_ms: i64,
     /// The `(kind, revision)` of the latest text this phone was last sent in full. Only kept for a
@@ -163,6 +164,7 @@ impl Actor {
                 agent_key: agent_key.to_string(),
                 seq: 0,
                 last_sig: String::new(),
+                last_failed: false,
                 last_polled_ms: 0,
                 sent_latest: None,
             });
@@ -217,7 +219,17 @@ impl Actor {
 
     fn watch_step(&mut self, phone_id: &str, key: &str, now: i64) {
         let data = self.host.watch_frame(key);
-        let failed = self.live.failed.contains(key);
+        // A closing watch has no later frame to correct a cached result.
+        if data.as_ref().is_some_and(|frame| frame.ended) {
+            self.refresh_agents(now);
+        }
+        let result = self
+            .live
+            .agents
+            .iter()
+            .find(|agent| agent.key == key)
+            .and_then(|agent| agent.last_turn_result.as_ref());
+        let failed = self.live.last_turn_failed(key, result);
         let Some(rt) = self.rt.get_mut(phone_id) else {
             return;
         };
@@ -239,7 +251,8 @@ impl Actor {
             return;
         };
         let mut frame_to_send = None;
-        if data.sig != watch.last_sig {
+        if data.sig != watch.last_sig || failed != watch.last_failed {
+            watch.last_failed = failed;
             watch.seq += 1;
             watch.last_sig = data.sig.clone();
             let mut frame = data.frame.clone();

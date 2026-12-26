@@ -216,6 +216,39 @@ pub(crate) enum Ask {
     StopGate,
 }
 
+fn transcript_error(report: &Report) -> Option<String> {
+    let path = report
+        .transcript_path
+        .as_deref()
+        .and_then(|raw| {
+            super::session_paths::validate_path(
+                AgentKind::Antigravity,
+                &report.session_id,
+                raw,
+                None,
+            )
+        })
+        .or_else(|| super::title::transcript_path(AgentKind::Antigravity, &report.session_id))?;
+    for line in super::activity::read_tail(&path, 64 * 1024).iter().rev() {
+        let Ok(step) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match step["type"].as_str() {
+            // Never borrow an error from an earlier turn or planner response.
+            Some("USER_INPUT" | "PLANNER_RESPONSE") => return None,
+            Some("ERROR_MESSAGE") => {
+                if let Some(summary) = super::result::bounded_summary(
+                    text(&step, "error").or_else(|| text(&step, "content")),
+                ) {
+                    return Some(summary);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The wire message for a report.
 fn message(
     report: Report,
@@ -235,6 +268,15 @@ fn message(
             Some(input),
         )
         .result;
+    }
+    if let Some(result) = observation
+        .result
+        .as_mut()
+        .or(observation.deferred_end.as_mut())
+    {
+        if result.outcome == super::result::TurnOutcome::Failed && result.summary.is_none() {
+            result.summary = transcript_error(&report);
+        }
     }
     ClientMsg::AgentEvent {
         agent: AgentKind::Antigravity.as_str().to_string(),
@@ -632,6 +674,104 @@ mod tests {
         // An unreadable flag is not idle: the 30-minute backstop settles it instead.
         let unknown = report_for(HookEvent::Stop, &json!({"conversationId": "c"})).unwrap();
         assert_eq!(unknown.event, LifecycleEvent::Activity);
+    }
+
+    fn transcript_file(root: &std::path::Path, sid: &str, transcript: &str) -> std::path::PathBuf {
+        let path = root
+            .join("antigravity/brain")
+            .join(sid)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, transcript).unwrap();
+        path
+    }
+
+    #[test]
+    fn wrong_conversation_and_missing_hints_fall_back_to_the_registered_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let own = transcript_file(
+            dir.path(),
+            &sid,
+            r#"{"type":"ERROR_MESSAGE","error":"current"}"#,
+        );
+        let wrong = transcript_file(
+            dir.path(),
+            &other,
+            r#"{"type":"ERROR_MESSAGE","error":"unrelated"}"#,
+        );
+        super::super::session_paths::register(
+            AgentKind::Antigravity,
+            &sid,
+            &own.to_string_lossy(),
+            None,
+        )
+        .unwrap();
+        for hint in [wrong, dir.path().join("missing.jsonl")] {
+            let input = json!({"conversationId":sid,"terminationReason":"ERROR","fullyIdle":true,"transcriptPath":hint});
+            let report = report_for(HookEvent::Stop, &input).unwrap();
+            assert_eq!(transcript_error(&report).as_deref(), Some("current"));
+        }
+    }
+
+    fn error_summary(transcript: &str, error: &str, idle: bool) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let path = transcript_file(dir.path(), &sid, transcript);
+        let input = json!({"conversationId":sid, "terminationReason":"ERROR",
+            "fullyIdle":idle, "error":error, "transcriptPath":path});
+        let ClientMsg::AgentEvent {
+            observation: Some(obs),
+            ..
+        } = wire(HookEvent::Stop, &input, Ask::Nothing)
+        else {
+            panic!("missing observation")
+        };
+        let result = if idle { obs.result } else { obs.deferred_end }.unwrap();
+        assert_eq!(result.outcome, super::super::result::TurnOutcome::Failed);
+        result.summary
+    }
+
+    #[test]
+    fn final_and_deferred_errors_use_the_trailing_transcript_error() {
+        let transcript = r#"{"type":"USER_INPUT"}
+{"type":"ERROR_MESSAGE","error":"API error: request failed"}
+{"type":"SYSTEM_MESSAGE"}
+
+"#;
+        for idle in [true, false] {
+            assert_eq!(
+                error_summary(transcript, "", idle).as_deref(),
+                Some("API error: request failed")
+            );
+            assert_eq!(
+                error_summary(transcript, "hook error", idle).as_deref(),
+                Some("hook error")
+            );
+        }
+    }
+
+    #[test]
+    fn transcript_errors_cannot_cross_a_turn_or_response_boundary() {
+        for boundary in ["PLANNER_RESPONSE", "USER_INPUT"] {
+            let transcript = format!(
+                "{}\n{}\n",
+                json!({"type":"ERROR_MESSAGE","error":"old"}),
+                json!({"type":boundary})
+            );
+            assert_eq!(error_summary(&transcript, "", true), None);
+        }
+    }
+
+    #[test]
+    fn transcript_error_content_is_sanitized_and_bounded() {
+        let content = format!("a\x01{}", "x".repeat(400));
+        let step = json!({"type":"ERROR_MESSAGE","error":" ", "content":content});
+        assert_eq!(
+            error_summary(&step.to_string(), "", true).unwrap(),
+            format!("a{}", "x".repeat(319))
+        );
     }
 
     #[test]
