@@ -119,7 +119,7 @@ pub(super) fn saved_winner(state: &ServerState, id: &str) -> Option<String> {
 }
 
 pub(super) struct LegacyWaiter {
-    store: Arc<Store>,
+    context: Arc<RequestContext>,
     call: Call,
     pub delivered: bool,
 }
@@ -151,7 +151,7 @@ impl LegacyWaiter {
         let event = Event::Final {
             outcome: Outcome::Ask(answer),
         };
-        match event_for_call(&self.store, &self.call, event) {
+        match event_for_call(&self.context.store, &self.call, event) {
             Event::Final {
                 outcome: Outcome::Ask(answer),
             } => Some(answer),
@@ -162,12 +162,7 @@ impl LegacyWaiter {
 
 impl Drop for LegacyWaiter {
     fn drop(&mut self) {
-        let saved = if self.delivered {
-            self.store.delivered(&self.call)
-        } else {
-            self.store.cancel_call(&self.call).map(|_| ())
-        };
-        if let Err(error) = saved {
+        if let Err(error) = self.context.finish_legacy(&self.call, self.delivered) {
             log(&format!("cannot finish legacy recovery waiter: {error}"));
             let _ = self.call.persist_cancellation();
         }
@@ -191,7 +186,7 @@ pub(super) fn legacy_waiter(
         &crate::daemon::ask_dedup::fingerprint(task),
     )?;
     Ok(Some(LegacyWaiter {
-        store: context.store.clone(),
+        context: context.clone(),
         call,
         delivered: false,
     }))
@@ -1807,6 +1802,7 @@ mod replay_entries_tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn coalesced_calls_share_the_answer_but_only_one_gets_the_numbered_batch() {
+        use crate::agents::interject::{InterjectStore, PollOutcome};
         use crate::onboarding::testutil;
 
         // This is an ordinary history-enabled ask, isolated from the user's history.
@@ -1816,7 +1812,13 @@ mod replay_entries_tests {
                 "coalesced_calls_share_the_answer_but_only_one_gets_the_numbered_batch",
             );
         }
-        for (numbered, cancelled) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+        for (numbered, cancelled, fail_write) in [
+            (false, 0, false),
+            (true, 0, false),
+            (true, 1, false),
+            (true, 2, false),
+            (true, 2, true),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("requests.sqlite3");
             let mut state = test_state(dir.path());
@@ -1861,11 +1863,20 @@ mod replay_entries_tests {
                     caller: Mutex::default(),
                 }),
             );
+            // The recoverable follower must outrank even an earlier legacy socket.
+            let (attached, legacy_rx) = state
+                .registry
+                .try_attach(
+                    entry.session_key.as_deref().unwrap(),
+                    &entry.coalesce_fingerprint,
+                )
+                .unwrap();
+            let legacy = legacy_waiter(&task, &attached).unwrap().unwrap();
+            let legacy_call = legacy.call.clone();
             let second = runtime
                 .submit(&follower, request.task.clone(), &state)
                 .await
                 .unwrap();
-            let mut legacy = legacy_waiter(&task, &entry).unwrap().unwrap();
             assert_eq!(runtime.store.active_calls(&request.id).unwrap(), 3);
             if numbered {
                 state
@@ -1889,20 +1900,37 @@ mod replay_entries_tests {
                 (3 - cancelled) as u64
             );
             let answer = save_ask(&entry, answer).await;
+            let queue_path = dir.path().join("interject.json");
+            if cancelled == 2 {
+                // A restart before the only remaining socket writes its final
+                // frame must recover the reserved batch with one warning.
+                assert!(completed_interjections(&runtime.store, &request.id)
+                    .unwrap()
+                    .is_empty());
+                assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+                assert!(matches!(
+                    state.interject.poll_codex("session"),
+                    PollOutcome::None
+                ));
+                let restored = InterjectStore::load_reconciled(&queue_path, |id| {
+                    completed_interjections(&runtime.store, id)
+                });
+                let batch = restored.snapshot("session");
+                assert_eq!(batch.len(), 2);
+                assert!(batch[0]
+                    .1
+                    .message
+                    .starts_with("numbered\n[AskHuman recovery]"));
+                assert_eq!(batch[1].1.message, "ordinary");
+            }
             let outcome = Outcome::Ask(answer.clone());
             events.send_replace(Some(Event::Final {
                 outcome: outcome.clone(),
             }));
-            let check = |index: usize, answer: RenderOutcome| {
-                assert!(answer.stdout.contains("shared answer"));
-                assert_eq!(
-                    answer.stdout.contains("numbered"),
-                    numbered && index == cancelled
-                );
-                assert_eq!(
-                    answer.stdout.contains("ordinary"),
-                    !numbered || index == cancelled
-                );
+            let check = |index: usize, stdout: &str| {
+                assert!(stdout.contains("shared answer"));
+                assert_eq!(stdout.contains("numbered"), numbered && index == cancelled);
+                assert_eq!(stdout.contains("ordinary"), !numbered || index == cancelled);
             };
             for (index, (call, receiver)) in [(&original, first), (&follower, second)]
                 .into_iter()
@@ -1915,12 +1943,66 @@ mod replay_entries_tests {
                 else {
                     panic!("missing shared answer");
                 };
-                check(index, answer);
+                check(index, &answer.stdout);
             }
-            check(2, legacy.answer(answer).unwrap());
-            let legacy_call = legacy.call.clone();
-            legacy.delivered = true;
-            drop(legacy);
+            // Keep input open so a broken output tests the final write, not EOF.
+            let (_input, reader) = tokio::io::duplex(1);
+            let (client, writer) = tokio::io::duplex(1024);
+            let serving = handle_coalesced(
+                attached,
+                legacy_rx,
+                Box::new(BufReader::new(reader)),
+                Box::new(writer),
+                Some(legacy),
+            );
+            let receive = async {
+                let mut client = BufReader::new(client);
+                assert!(matches!(
+                    ipc::read_msg(&mut client).await.unwrap(),
+                    Some(ServerMsg::Accepted { .. })
+                ));
+                if fail_write {
+                    drop(client);
+                    entry.broadcast_outcome(&answer);
+                    return;
+                }
+                entry.broadcast_outcome(&answer);
+                let Some(ServerMsg::Final {
+                    stdout,
+                    exit_code: 0,
+                }) = ipc::read_msg(&mut client).await.unwrap()
+                else {
+                    panic!("missing legacy answer");
+                };
+                check(2, &stdout);
+            };
+            tokio::join!(serving, receive);
+            if cancelled == 2 {
+                let completed = completed_interjections(&runtime.store, &request.id).unwrap();
+                assert_eq!(
+                    state.interject_receipt_trace.lock().unwrap().len(),
+                    usize::from(!fail_write)
+                );
+                if fail_write {
+                    assert!(completed.is_empty());
+                    let PollOutcome::Message {
+                        delivery,
+                        receipt_channels,
+                    } = state.interject.poll_codex("session")
+                    else {
+                        panic!("lost the batch after a failed final write");
+                    };
+                    assert_eq!(delivery.text, "numbered\n\nordinary");
+                    assert_eq!(receipt_channels, ["feishu"]);
+                    assert_eq!(
+                        InterjectStore::load_from(&queue_path).queued_text("session"),
+                        delivery.text
+                    );
+                } else {
+                    assert_eq!(completed.len(), 2);
+                    assert!(state.interject.snapshot("session").is_empty());
+                }
+            }
             let mut impostor = original.clone();
             impostor.secret = Call::new().secret;
             assert!(matches!(
@@ -1944,24 +2026,28 @@ mod replay_entries_tests {
             for (index, call) in [&original, &follower, &legacy_call].into_iter().enumerate() {
                 let saved = reopened.resume(call, None).unwrap().unwrap();
                 assert_eq!(saved.request_id, request.id);
-                assert_eq!(saved.cancelled, index < cancelled);
-                assert_eq!(saved.delivered, index == cancelled || index == 2);
+                let failed_legacy = index == 2 && fail_write;
+                assert_eq!(saved.cancelled, index < cancelled || failed_legacy);
+                assert_eq!(
+                    saved.delivered,
+                    !failed_legacy && (index == cancelled || index == 2)
+                );
                 let Some(Outcome::Ask(answer)) = saved.outcome else {
                     panic!("missing recovered answer");
                 };
-                check(index, answer);
+                check(index, &answer.stdout);
             }
             let late_call = Call::new();
             let late = reopened.attach(&request.id, &late_call, "late").unwrap();
             let Some(Outcome::Ask(answer)) = late.outcome else {
                 panic!("missing answer for late attachment");
             };
-            check(3, answer);
+            check(3, &answer.stdout);
             let resumed = reopened.resume(&late_call, Some("late")).unwrap().unwrap();
             let Some(Outcome::Ask(answer)) = resumed.outcome else {
                 panic!("missing answer after the late caller reconnects");
             };
-            check(3, answer);
+            check(3, &answer.stdout);
         }
     }
 

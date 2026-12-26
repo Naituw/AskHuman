@@ -426,9 +426,13 @@ async fn dispatch_in(
                 && cli_target(row, crate::codex_desktop::queue_send_available)
         })
     };
-    let working = |observed: Option<(u64, String)>,
-                   service: Option<(PathBuf, Vec<PathBuf>)>,
-                   mode: numbered::WorkMode| async move {
+    struct ObservedWork {
+        check_id: u64,
+        turn_id: String,
+        home: PathBuf,
+        profiles: Vec<PathBuf>,
+    }
+    let working = |observed: Option<ObservedWork>, mode: numbered::WorkMode| async move {
         let Ok(_guard) = state.begin_feishu_request("feishu") else {
             return Handled::Silent;
         };
@@ -438,15 +442,11 @@ async fn dispatch_in(
         let Some(current) = current_cli(false) else {
             return Handled::Idle(SubmitOutcome::Rejected);
         };
-        let check = observed.as_ref().map(|(id, turn)| (*id, turn.as_str()));
-        let running = service
-            .as_ref()
-            .map(|(home, _)| home.as_path())
-            .zip(check.map(|(_, turn)| turn));
+        let observed = observed.as_ref();
+        let check = observed.map(|work| (work.check_id, work.turn_id.as_str()));
+        let running = observed.map(|work| (work.home.as_path(), work.turn_id.as_str()));
         let valid = |transport| {
-            service
-                .as_ref()
-                .is_none_or(|(_, expected)| roots(sid).as_ref() == Ok(expected))
+            observed.is_none_or(|work| roots(sid).as_ref() == Ok(&work.profiles))
                 && still_authorized()
                 && (state
                     .agents
@@ -486,7 +486,7 @@ async fn dispatch_in(
             || (record["state"] == "idle"
                 && state.registry.waiting_on_known_agent(sid, AgentKind::Codex))
         {
-            working(None, None, numbered::WorkMode::Hook).await
+            working(None, numbered::WorkMode::Hook).await
         } else {
             Handled::Idle(SubmitOutcome::Rejected)
         };
@@ -670,15 +670,22 @@ async fn dispatch_in(
         }
         Err(outcome) => outcome,
     };
-    if let (SubmitOutcome::Working, Some(turn)) = (result, running_turn) {
+    if let (SubmitOutcome::Working, Some((check_id, turn_id))) = (result, running_turn) {
         // A human gate that appeared during the history read changes the
         // working plan to hook-only. It only vetoes the wake path.
         if let Err(reason) = validate_target(false, false) {
             return Handled::Idle(reason);
         }
+        let Some(home) = selected_home else {
+            return Handled::Idle(SubmitOutcome::Rejected);
+        };
         return working(
-            Some(turn),
-            selected_home.map(|home| (home, homes.clone())),
+            Some(ObservedWork {
+                check_id,
+                turn_id,
+                home,
+                profiles: homes,
+            }),
             numbered::WorkMode::Live,
         )
         .await;
@@ -705,7 +712,7 @@ async fn dispatch_in(
                 } else {
                     numbered::WorkMode::Live
                 };
-                return working(None, None, mode).await;
+                return working(None, mode).await;
             }
             Err(ThreadState::Mismatched | ThreadState::Unloaded)
                 if result == SubmitOutcome::Working =>

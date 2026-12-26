@@ -6,6 +6,7 @@
 
 use super::RenderOutcome;
 use crate::channels::{Channel, Interruption};
+use crate::daemon::recovery::NUMBERED_INTERJECTION_IDS;
 use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, Interjection};
 use std::collections::HashMap;
@@ -512,7 +513,7 @@ impl Coordinator {
             Some(SavedInterjections {
                 ids,
                 // An explicit empty subset still identifies a current ordinary batch.
-                legacy: decision.get("numbered_interjection_ids").is_none(),
+                legacy: decision.get(NUMBERED_INTERJECTION_IDS).is_none(),
             }),
             None,
             directive,
@@ -613,7 +614,7 @@ impl Coordinator {
             if !interjection_ids.is_empty() {
                 decision["interjection_ids"] = serde_json::json!(interjection_ids);
                 // An empty subset distinguishes ordinary text from older untyped decisions.
-                decision["numbered_interjection_ids"] = serde_json::json!(numbered_ids);
+                decision[NUMBERED_INTERJECTION_IDS] = serde_json::json!(numbered_ids);
             }
             if let Some(reply) = &note_reply {
                 decision["note_reply"] = serde_json::json!(reply);

@@ -5548,18 +5548,19 @@ fn interrupted_ask(reason: &str) -> RenderOutcome {
     }
 }
 
-async fn write_ask_outcome(w: &mut Writer, outcome: RenderOutcome) {
+async fn write_ask_outcome(w: &mut Writer, outcome: RenderOutcome) -> bool {
     if let Some(text) = outcome.stderr {
         let _ = ipc::write_msg(w, &ServerMsg::Warn { text }).await;
     }
-    let _ = ipc::write_msg(
+    ipc::write_msg(
         w,
         &ServerMsg::Final {
             stdout: outcome.stdout,
             exit_code: outcome.exit_code,
         },
     )
-    .await;
+    .await
+    .is_ok()
 }
 
 /// 一次提问完结后的公共收尾：活跃槽、弹窗焦点、登记表、菜单栏与 `/watch` 跟底。
@@ -5686,9 +5687,9 @@ async fn handle_coalesced(
     let outcome = outcome.unwrap_or_else(|| {
         interrupted_ask("The shared request ended before this coalesced caller received the reply")
     });
-    write_ask_outcome(&mut w, outcome).await;
+    let written = write_ask_outcome(&mut w, outcome).await;
     if let Some(waiter) = &mut legacy {
-        waiter.delivered = received;
+        waiter.delivered = received && written;
     }
     entry.release_waiter();
 }
@@ -7901,7 +7902,9 @@ mod tests {
         let (client, daemon) = tokio::io::duplex(1024);
         let mut reader = tokio::io::BufReader::new(client);
         let mut writer: super::Writer = Box::new(daemon);
-        super::write_ask_outcome(&mut writer, super::interrupted_ask("Channel closed")).await;
+        assert!(
+            super::write_ask_outcome(&mut writer, super::interrupted_ask("Channel closed")).await
+        );
         let Some(ServerMsg::Warn { text }) = read_msg(&mut reader).await.unwrap() else {
             panic!("missing warning");
         };
@@ -7909,6 +7912,19 @@ mod tests {
         assert!(text.contains("delivered"));
         assert!(matches!(read_msg(&mut reader).await.unwrap(),
             Some(ServerMsg::Final { stdout, exit_code: 3 }) if stdout.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_closed_legacy_connection_does_not_acknowledge_the_final_answer() {
+        let (client, daemon) = tokio::io::duplex(1024);
+        let mut writer: super::Writer = Box::new(daemon);
+        drop(client);
+        let answer = crate::app::RenderOutcome {
+            stdout: "answer with input".into(),
+            stderr: None,
+            exit_code: 0,
+        };
+        assert!(!super::write_ask_outcome(&mut writer, answer).await);
     }
 
     fn interject_task(whats_next: bool) -> crate::ipc::TaskRequest {

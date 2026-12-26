@@ -19,6 +19,8 @@ pub const VERSION: u32 = 1;
 const SCHEMA_VERSION: u32 = 6;
 pub(super) const RENDERED_INTERJECTIONS: &str = "ask/rendered-interjections";
 pub(super) const REPLAY_ANSWER: &str = "replay_answer";
+// Absence denotes a legacy decision. An empty array names an ordinary batch.
+pub(crate) const NUMBERED_INTERJECTION_IDS: &str = "numbered_interjection_ids";
 const NUMBERED_RECIPIENT: &str = "numbered_recipient";
 
 /// Returned when the on-disk recovery database has a newer `user_version` than this binary supports.
@@ -303,6 +305,8 @@ struct Finalization {
     replacement: Option<Outcome>,
     // Otherwise only a new, identical ask needs a copy without the consumed input.
     replay: Option<crate::app::RenderOutcome>,
+    // A legacy connection cannot resume its saved answer after an IPC failure.
+    legacy_recipient: Option<String>,
 }
 
 pub struct ProcessCall {
@@ -341,6 +345,7 @@ pub struct RequestContext {
     // Scoped to this rendering attempt. A restored decision can carry more
     // input than the answer actually returned to the caller.
     rendered_interjections: Mutex<Option<crate::app::coordinator::RenderedInterjections>>,
+    legacy_recipient: OnceLock<String>,
     replay_answer: OnceLock<crate::app::RenderOutcome>,
     pending: Mutex<std::collections::HashMap<String, serde_json::Map<String, Value>>>,
     routing: Mutex<()>,
@@ -368,6 +373,7 @@ impl RequestContext {
             pause_draining: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             rendered_interjections: Default::default(),
+            legacy_recipient: OnceLock::new(),
             replay_answer: OnceLock::new(),
             pending: Mutex::new(std::collections::HashMap::new()),
             routing: Mutex::new(()),
@@ -509,12 +515,20 @@ impl RequestContext {
         let Finalization {
             replacement,
             replay,
+            legacy_recipient,
         } = self
             .store
             .finish_with_interjections(&self.id, outcome, pending.as_ref())?;
         // A failed commit keeps the reservation and the checkpoint intact.
         if let Some(answer) = replay {
             let _ = self.replay_answer.set(answer);
+        }
+        if let Some(id) = legacy_recipient {
+            let _ = self.legacy_recipient.set(id);
+        }
+        // Keep the reservation across repeated finalization until that socket settles.
+        if self.legacy_recipient.get().is_some() {
+            return Ok(outcome.clone());
         }
         let batch = pending.take();
         drop(pending);
@@ -525,6 +539,30 @@ impl RequestContext {
             );
         }
         Ok(replacement.unwrap_or_else(|| outcome.clone()))
+    }
+
+    /// Serialize a legacy disconnect with selection of the single recipient.
+    /// The same ordering protects a disconnect immediately before finalization.
+    pub(super) fn finish_legacy(&self, call: &Call, delivered: bool) -> Result<()> {
+        let mut pending = self.rendered_interjections.lock().unwrap();
+        let batch = if self.legacy_recipient.get() == Some(&call.id) {
+            pending.take()
+        } else {
+            None
+        };
+        let saved = if delivered {
+            self.store.delivered_with_interjections(
+                call,
+                batch.as_ref().map(|batch| batch.ids.as_slice()),
+            )
+        } else {
+            self.store.cancel_call(call).map(drop)
+        };
+        drop(pending);
+        if let Some(batch) = batch {
+            batch.finish(delivered);
+        }
+        saved
     }
 
     pub fn mark_finished(&self) {
@@ -565,6 +603,15 @@ impl Store {
     pub fn discard_unowned(&self) -> Result<()> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
+        // A terminal numbered answer can still be waiting for a legacy socket.
+        // Retire that lost recipient without changing its saved answer.
+        transaction.execute(
+            "UPDATE calls SET cancelled=1
+             WHERE legacy=1 AND daemon_owned=0 AND cancelled=0 AND delivered=0
+               AND EXISTS (SELECT 1 FROM requests r WHERE r.id=calls.request_id
+                           AND r.outcome IS NOT NULL AND json_extract(r.decision,?1)=calls.id)",
+            [format!("$.{NUMBERED_RECIPIENT}")],
+        )?;
         let lost_waiters: Vec<(String, String, bool)> = {
             let mut statement = transaction.prepare(
                 "SELECT c.id,c.request_id,r.decision IS NOT NULL
@@ -1024,17 +1071,9 @@ impl Store {
             "UPDATE requests SET outcome=?2 WHERE id=?1 AND outcome IS NULL",
             params![request_id, encoded],
         )?;
-        // Only an actual successful rendering can settle a stale queue. The
-        // evidence and terminal result must survive or roll back together.
-        if let Some((batch, recipient)) = rendered.filter(|(batch, _)| !batch.ids.is_empty()) {
-            transaction.execute(
-                "INSERT INTO checkpoints(request_id,channel,payload) VALUES(?1,?2,?3)",
-                params![
-                    request_id,
-                    RENDERED_INTERJECTIONS,
-                    serde_json::to_string(&batch.ids)?
-                ],
-            )?;
+        if let Some((batch, (recipient, legacy))) =
+            rendered.filter(|(batch, _)| !batch.ids.is_empty())
+        {
             // A restored decision can contain numbered IDs already taken by a hook.
             // Omit the batch from future asks only if this answer actually carried one.
             let decision: Option<String> = transaction.query_row(
@@ -1044,7 +1083,7 @@ impl Store {
             )?;
             if let Some(decision) = decision {
                 let mut decision: Value = serde_json::from_str(&decision)?;
-                let numbered = decision["numbered_interjection_ids"]
+                let numbered = decision[NUMBERED_INTERJECTION_IDS]
                     .as_array()
                     .is_some_and(|ids| {
                         ids.iter()
@@ -1052,6 +1091,9 @@ impl Store {
                             .any(|id| batch.ids.iter().any(|sent| sent == id))
                     });
                 if numbered {
+                    if legacy {
+                        result.legacy_recipient = Some(recipient.clone());
+                    }
                     decision[NUMBERED_RECIPIENT] = recipient.into();
                     decision[REPLAY_ANSWER] = serde_json::to_value(&batch.without_queue)?;
                     transaction.execute(
@@ -1060,6 +1102,11 @@ impl Store {
                     )?;
                     result.replay = Some(batch.without_queue.clone());
                 }
+            }
+            // A recoverable caller can read the committed result after reconnecting.
+            // For a legacy recipient only a successful final frame proves consumption.
+            if result.legacy_recipient.is_none() {
+                record_consumed(&transaction, request_id, &batch.ids)?;
             }
         }
         transaction.execute("INSERT INTO completed(request_id,at_ms) VALUES(?1,?2) ON CONFLICT(request_id) DO NOTHING", params![request_id, chrono::Utc::now().timestamp_millis()])?;
@@ -1319,12 +1366,19 @@ impl Store {
     }
 
     pub fn delivered(&self, call: &Call) -> Result<()> {
+        self.delivered_with_interjections(call, None)
+    }
+
+    fn delivered_with_interjections(&self, call: &Call, ids: Option<&[String]>) -> Result<()> {
         call.validate()?;
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
         let resumed = lookup(&transaction, call, None)?.context("unknown recovery call")?;
         if resumed.outcome.is_none() {
             bail!("cannot acknowledge an unfinished request");
+        }
+        if let Some(ids) = ids {
+            record_consumed(&transaction, &resumed.request_id, ids)?;
         }
         transaction.execute("UPDATE calls SET delivered=1 WHERE id=?1", [&call.id])?;
         transaction.commit()?;
@@ -1356,15 +1410,30 @@ fn require_uncancelled(connection: &Connection, call: &Call) -> Result<()> {
     Ok(())
 }
 
-/// The original caller owns the request ID. If it left, choose the earliest
-/// remaining waiter, including a legacy follower on a live connection.
-fn interjection_recipient(connection: &Connection, request_id: &str) -> Result<Option<String>> {
+fn record_consumed(connection: &Connection, request_id: &str, ids: &[String]) -> Result<()> {
+    connection.execute(
+        "INSERT INTO checkpoints(request_id,channel,payload) VALUES(?1,?2,?3)",
+        params![
+            request_id,
+            RENDERED_INTERJECTIONS,
+            serde_json::to_string(ids)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Prefer the original call and then the earliest remaining recoverable
+/// waiter. A live legacy socket may be the only receiver left.
+fn interjection_recipient(
+    connection: &Connection,
+    request_id: &str,
+) -> Result<Option<(String, bool)>> {
     Ok(connection
         .query_row(
-            "SELECT id FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0
-             ORDER BY (id=?1) DESC, rowid LIMIT 1",
+            "SELECT id,legacy FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0
+             ORDER BY legacy, (id=?1) DESC, rowid LIMIT 1",
             [request_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
 }
@@ -1795,7 +1864,9 @@ mod tests {
             let lost = legacy_follower();
             let follower = Call::new();
             let recipient = |store: &Store| {
-                interjection_recipient(&store.connection.lock().unwrap(), &request.id).unwrap()
+                interjection_recipient(&store.connection.lock().unwrap(), &request.id)
+                    .unwrap()
+                    .map(|(id, _)| id)
             };
             {
                 let store = Store::open(&path).unwrap();
@@ -1810,7 +1881,7 @@ mod tests {
                 }
                 assert_eq!(recipient(&store), Some(original.id.clone()));
                 assert_eq!(store.cancel_call(&original).unwrap(), None);
-                assert_eq!(recipient(&store), Some(calls[0].id.clone()));
+                assert_eq!(recipient(&store), Some(follower.id.clone()));
             }
             let store = Store::open(&path).unwrap();
             assert_eq!(store.active_calls(&request.id).unwrap(), 2);
@@ -1868,6 +1939,43 @@ mod tests {
                 assert!(saved.finished_at_ms.is_some());
             }
         }
+    }
+
+    #[test]
+    fn restarting_retires_an_unacknowledged_legacy_recipient_without_confirming_consumption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests.sqlite3");
+        let request = make_request();
+        let recipient = legacy_follower();
+        {
+            let store = Store::open(&path).unwrap();
+            let original = Call::new();
+            store.accept(&request, &original, "task").unwrap();
+            store.attach(&request.id, &recipient, "task").unwrap();
+            store.cancel_call(&original).unwrap();
+            let decision = json!({
+                "numbered_recipient": recipient.id,
+                "replay_answer": crate::app::RenderOutcome {
+                    stdout: "answer".into(), stderr: None, exit_code: 0,
+                }
+            });
+            assert!(store.decide(&request.id, &decision).unwrap());
+            store
+                .finish(&request.id, &outcome("answer with input"))
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        store.discard_unowned().unwrap();
+        assert!(!store.has_legacy_waiters().unwrap());
+        let saved = store.resume(&recipient, None).unwrap().unwrap();
+        assert!(saved.cancelled && !saved.delivered);
+        assert!(
+            matches!(saved.outcome, Some(Outcome::Ask(result)) if result.stdout == "answer with input")
+        );
+        assert!(store
+            .load_checkpoint(&request.id, RENDERED_INTERJECTIONS)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
