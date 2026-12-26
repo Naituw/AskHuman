@@ -53,7 +53,7 @@ fn run_inner(args: &[String]) -> Option<Value> {
     }
     let mut input = super::report::read_stdin_json()?;
     let session_id = super::report::resolve_session_id(kind, &env, Some(&input));
-    if session_id.is_empty() {
+    if session_id.is_empty() || super::result::is_subagent_event(kind, &input) {
         return None;
     }
     if let Some(reason) = super::external_host::classify_and_record_hook(kind, &session_id) {
@@ -323,10 +323,19 @@ pub(super) fn drain_stop(
 ) -> Option<Value> {
     if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Grok)
         || !is_natural_stop(kind, input)
-        || super::result::is_subagent_event(kind, input)
     {
         return None;
     }
+    let observation = super::result::observation(kind, LifecycleEvent::Activity, Some(input));
+    if observation.subagent {
+        return None;
+    }
+    let transcript_path = ["transcript_path", "transcriptPath"]
+        .into_iter()
+        .find_map(|key| input.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string);
     let outcome = poll(crate::ipc::ClientMsg::AgentEvent {
         agent: kind.as_str().into(),
         event: "activity".into(),
@@ -338,12 +347,12 @@ pub(super) fn drain_stop(
         pid: None,
         hint_pid: None,
         cwd: None,
-        transcript_path: None,
+        transcript_path,
         launch_id: None,
         prompt_sha256: None,
         ts: 0,
         failed: false,
-        observation: None,
+        observation: Some(Box::new(observation)),
         title: None,
         clear_title: false,
         session_candidate: None,
@@ -460,6 +469,9 @@ fn confirmation_suppression_reason_with(
                 .reason()
                 .to_string(),
         );
+    }
+    if super::result::is_subagent_event(kind, input) {
+        return Some("codex_subagent".into());
     }
     delegated_silence(session_id, Some(input))
 }
@@ -875,6 +887,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn codex_subagent_stop_neither_drains_nor_triggers_confirmation() {
+        const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+        const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+        let root = json!({"hook_event_name": "Stop", "session_id": ROOT});
+        let suppressed = |input: &Value| {
+            confirmation_suppression_reason_with(AgentKind::Codex, ROOT, input, &|_, _| None)
+                .is_some()
+        };
+        assert!(!suppressed(&root));
+        for (key, value) in [
+            ("agent_id", json!(CHILD)),
+            (
+                "transcript_path",
+                json!(format!("/tmp/rollout-2026-12-26T10-00-00-{CHILD}.jsonl")),
+            ),
+        ] {
+            let mut input = root.clone();
+            input[key] = value;
+            let answer = drain_stop(AgentKind::Codex, ROOT, &input, |_| {
+                panic!("subagent Stop polled the root queue: {input}")
+            });
+            assert!(answer.is_none(), "{input}");
+            assert!(suppressed(&input), "{input}");
+        }
+        let thread_only_subagent = json!({
+            "hook_event_name": "Stop",
+            "thread_id": ROOT,
+            "transcript_path": format!("/tmp/rollout-2026-12-26T10-00-00-{CHILD}.jsonl"),
+        });
+        assert!(
+            drain_stop(AgentKind::Codex, ROOT, &thread_only_subagent, |_| {
+                panic!("thread_id-only subagent Stop polled the root queue")
+            })
+            .is_none()
+        );
+        assert!(suppressed(&thread_only_subagent));
+    }
 
     #[test]
     fn natural_stop_matrix() {

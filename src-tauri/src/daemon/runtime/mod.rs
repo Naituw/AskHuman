@@ -2036,6 +2036,7 @@ enum Control {
 
 /// The interjection queue of one Agent session, as the answer to one of its requests sees it.
 struct SessionInterjections {
+    kind: Option<AgentKind>,
     state: std::sync::Weak<ServerState>,
     session_id: String,
 }
@@ -2059,6 +2060,7 @@ impl SessionInterjections {
             .as_ref()
             .filter(|id| !id.trim().is_empty())?;
         Some(Arc::new(Self {
+            kind: task.agent_kind.as_deref().and_then(AgentKind::parse),
             state: Arc::downgrade(state),
             session_id: session_id.clone(),
         }))
@@ -2083,6 +2085,15 @@ impl crate::app::coordinator::PendingInterjectionSource for SessionInterjections
         if let Some(state) = self.state.upgrade() {
             if let Some(receipts) = state.interject.complete_claimed(&self.session_id, ids) {
                 interjections_consumed(&state, &self.session_id, receipts);
+                record_consumption(
+                    &state,
+                    self.kind,
+                    &self.session_id,
+                    "askAnswer",
+                    Some("AskHumanAnswer"),
+                    &self.session_id,
+                    ids,
+                );
             }
         }
     }
@@ -2096,6 +2107,110 @@ fn interjections_consumed(state: &Arc<ServerState>, session_id: &str, receipts: 
     spawn_read_receipts(state, session_id, receipts);
 }
 
+async fn answer_no_interjection(w: &mut Writer) {
+    let _ = ipc::write_msg(
+        w,
+        &ServerMsg::InterjectDecision {
+            control: None,
+            action: crate::ipc::InterjectAction::None,
+            text: String::new(),
+            attachments: Vec::new(),
+            interjections: Vec::new(),
+        },
+    )
+    .await;
+}
+
+struct HookConsumeMeta {
+    hook_event: Option<String>,
+    thread_id: String,
+}
+
+impl HookConsumeMeta {
+    fn from_poll(
+        kind: AgentKind,
+        observation: Option<&crate::agents::result::Observation>,
+        session_id: &str,
+        stop_drain: bool,
+        tool: Option<&crate::ipc::ToolReport>,
+    ) -> Self {
+        let hook_event = observation
+            .and_then(|o| o.hook_event_name.as_deref())
+            .or_else(|| {
+                if stop_drain {
+                    return Some("Stop");
+                }
+                if kind == AgentKind::Antigravity {
+                    return Some("PreInvocation");
+                }
+                tool.map(|tool| match tool.phase {
+                    crate::ipc::ToolPhase::Pre => "PreToolUse",
+                    crate::ipc::ToolPhase::Post => "PostToolUse",
+                })
+            });
+        let thread_id = observation
+            .and_then(|o| o.consumer_thread_id.as_deref())
+            .unwrap_or(session_id);
+        Self {
+            hook_event: hook_event.map(str::to_owned),
+            thread_id: thread_id.to_owned(),
+        }
+    }
+
+    fn record(&self, state: &ServerState, kind: AgentKind, session_id: &str, op_ids: &[String]) {
+        use crate::agents::messenger::{DeliveryAdapter, Transport};
+        record_consumption(
+            state,
+            Some(kind),
+            session_id,
+            Transport::hook(kind).name(),
+            self.hook_event.as_deref(),
+            &self.thread_id,
+            op_ids,
+        );
+    }
+}
+
+fn record_consumption(
+    state: &ServerState,
+    kind: Option<AgentKind>,
+    session_id: &str,
+    transport: &str,
+    hook_event: Option<&str>,
+    thread_id: &str,
+    op_ids: &[String],
+) {
+    let consumed_at = now_ms();
+    let hook = hook_event.unwrap_or("hook");
+    let count = op_ids.len();
+    let agent = kind.map(AgentKind::as_str).unwrap_or("unknown");
+    log(&format!(
+        "{transport} consumed: agent={agent} session={session_id} thread={thread_id} hook={hook} count={count} at={consumed_at} ops=[{}]",
+        op_ids.join(",")
+    ));
+    if let Some(kind) = kind {
+        let brief = format!("{hook} thread={thread_id} count={count}");
+        state.activity_timeline.message_consumed(
+            kind,
+            session_id,
+            hook.to_owned(),
+            &brief,
+            consumed_at,
+            op_ids,
+        );
+    }
+    if !op_ids.is_empty() {
+        if let Err(error) = state.collab_audit.record_hook_consumed(
+            op_ids,
+            consumed_at,
+            hook_event,
+            Some(thread_id),
+        ) {
+            log(&format!("{transport} consumption audit failed: {error}"));
+        }
+    }
+}
+
 /// Only a failed socket write returns a batch to the queue.
 async fn answer_interject_poll(
     state: &Arc<ServerState>,
@@ -2103,6 +2218,7 @@ async fn answer_interject_poll(
     kind: AgentKind,
     session_id: &str,
     stop_drain: bool,
+    meta: &HookConsumeMeta,
 ) -> Option<Control> {
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
@@ -2126,17 +2242,7 @@ async fn answer_interject_poll(
     };
     match poll {
         PollOutcome::None => {
-            let _ = ipc::write_msg(
-                w,
-                &ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::None,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            )
-            .await;
+            answer_no_interjection(w).await;
             None
         }
         PollOutcome::Message {
@@ -2171,11 +2277,15 @@ async fn answer_interject_poll(
                 broadcast_agents_state(state);
                 return Some(Control::Closed);
             }
+            let partial_split = split.as_ref().is_some_and(|s| s.has_remainder());
             let mut receipt_channels = receipt_channels;
             if let Some(split) = split {
                 receipt_channels.extend(state.interject.commit_split(session_id, split));
             }
             interjections_consumed(state, session_id, receipt_channels);
+            if !partial_split {
+                meta.record(state, kind, session_id, &delivery.operation_ids());
+            }
             None
         }
     }
@@ -2725,22 +2835,46 @@ async fn control_loop_from(
                             None => continue,
                         }
                     }
-                    // Apply Antigravity's PreInvocation first because it may start a turn.
-                    let answer_after = interject_poll && kind == AgentKind::Antigravity;
-                    if interject_poll && !answer_after {
-                        if let Some(control) =
-                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
-                        {
-                            return control;
-                        }
-                    }
-
                     // The sub-agents of an Antigravity conversation are folded into it (spec D17).
                     let folded = if kind == AgentKind::Antigravity {
                         antigravity_tree::record(state, &session_id, ev, observation.as_deref())
                     } else {
                         None
                     };
+                    let codex_subagent = kind == AgentKind::Codex
+                        && crate::agents::result::is_codex_subagent_identity(
+                            &session_id,
+                            observation
+                                .as_ref()
+                                .and_then(|o| o.consumer_thread_id.as_deref()),
+                            transcript_path.as_deref(),
+                        );
+                    let subagent = observation.as_ref().is_some_and(|o| o.subagent)
+                        || folded.as_ref().is_some_and(|f| f.child)
+                        || codex_subagent;
+                    if interject_poll && subagent {
+                        answer_no_interjection(w).await;
+                    }
+                    let poll = (interject_poll && !subagent).then(|| {
+                        HookConsumeMeta::from_poll(
+                            kind,
+                            observation.as_deref(),
+                            &session_id,
+                            stop_drain,
+                            tool.as_ref(),
+                        )
+                    });
+                    // Apply Antigravity's PreInvocation first because it may start a turn.
+                    let answer_after = kind == AgentKind::Antigravity;
+                    if let Some(meta) = poll.as_ref().filter(|_| !answer_after) {
+                        if let Some(control) =
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                .await
+                        {
+                            return control;
+                        }
+                    }
+
                     // What follows applies the event to the registry; an event the registry does
                     // not take leaves the block early (it used to leave the whole message).
                     'apply: {
@@ -2802,16 +2936,11 @@ async fn control_loop_from(
                             }
                             Some(Box::new(legacy))
                         });
-                        if folded.as_ref().is_some_and(|folded| folded.child) {
-                            // A sub-agent is not a session of its own: the registry ignores the event.
-                            if let Some(observation) = observation.as_mut() {
-                                observation.subagent = true;
-                            }
-                        }
                         // A conversation that a message woke up announces its turn like any
                         // other; the message waiting for it is matched here, before the registry
                         // names the turn.
                         if let Some(observation) = observation.as_mut() {
+                            observation.subagent = subagent;
                             agent_control::claim_turn_start(
                                 state,
                                 kind,
@@ -2977,9 +3106,10 @@ async fn control_loop_from(
                             .await;
                         }
                     }
-                    if answer_after {
+                    if let Some(meta) = poll.as_ref().filter(|_| answer_after) {
                         if let Some(control) =
-                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                .await
                         {
                             return control;
                         }
@@ -2989,17 +3119,7 @@ async fn control_loop_from(
                         state.collab_notify.notify_waiters();
                     }
                 } else if interject_poll {
-                    let _ = ipc::write_msg(
-                        w,
-                        &ServerMsg::InterjectDecision {
-                            control: None,
-                            action: crate::ipc::InterjectAction::None,
-                            text: String::new(),
-                            attachments: Vec::new(),
-                            interjections: Vec::new(),
-                        },
-                    )
-                    .await;
+                    answer_no_interjection(w).await;
                 }
             }
             ClientMsg::McpInstanceRegister {
@@ -7602,6 +7722,189 @@ mod tests {
             quiet_for_an_hour();
             assert!(idle_exit_due(&state, timeout), "{key}");
         }
+    }
+
+    const ROOT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn enqueue_audited_message(state: &super::ServerState, kind: AgentKind, text: &str) {
+        use crate::agents::messenger::{MessageRequest, Sender};
+        state.agents.upsert_working(kind, ROOT_SESSION, None, None);
+        let mut request =
+            MessageRequest::new(kind, ROOT_SESSION, Sender::human("test"), text, vec![]);
+        request.operation_id = "op-1".into();
+        state.interject.enqueue(&request).unwrap();
+        let entry = serde_json::from_value(serde_json::json!({
+            "id":request.operation_id,"at":1,"fromLabel":"test","toKind":kind.as_str(),
+            "toSessionId":ROOT_SESSION,"action":"send","summary":"review this",
+            "outcome":"accepted","transport":"losslessHook"
+        }))
+        .unwrap();
+        state.collab_audit.append(entry).unwrap();
+    }
+
+    async fn send_agent_event(
+        state: &Arc<super::ServerState>,
+        event: serde_json::Value,
+    ) -> Option<crate::ipc::InterjectAction> {
+        use crate::ipc::{ClientMsg, ServerMsg};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (mut hook, daemon) = tokio::io::duplex(64 * 1024);
+        let (read, write) = tokio::io::split(daemon);
+        let mut reader: super::Reader = Box::new(BufReader::new(read));
+        let mut writer: super::Writer = Box::new(write);
+        let event: ClientMsg = serde_json::from_value(event).unwrap();
+        crate::ipc::write_msg(&mut hook, &event).await.unwrap();
+        hook.shutdown().await.unwrap();
+        assert!(matches!(
+            super::control_loop(&mut reader, &mut writer, state).await,
+            super::Control::Closed
+        ));
+        drop((reader, writer));
+        match crate::ipc::read_msg(&mut BufReader::new(hook))
+            .await
+            .unwrap()
+        {
+            Some(ServerMsg::InterjectDecision { action, .. }) => Some(action),
+            None => None,
+            _ => panic!("expected interject decision"),
+        }
+    }
+
+    #[tokio::test]
+    async fn daemon_interject_poll_ignores_subagent_observation_and_leaves_queue_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,"observation":{"subagent":true}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::None));
+        assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+    }
+
+    #[tokio::test]
+    async fn daemon_blocks_unflagged_v7_codex_subagent_poll_and_session_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let child = dir
+            .path()
+            .join("rollout-2026-12-26T10-00-00-00000000-0000-4000-8000-000000000002.jsonl");
+        for (event, poll) in [("activity", true), ("session-end", false)] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"codex","event":event,"session_id":ROOT_SESSION,
+                    "interject_poll":poll,"transcript_path":child
+                }),
+            )
+            .await;
+            assert_eq!(action, poll.then_some(crate::ipc::InterjectAction::None));
+            assert!(state.agents.session_working(AgentKind::Codex, ROOT_SESSION));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+        }
+    }
+
+    fn assert_consumption(state: &super::ServerState, kind: AgentKind, hook: Option<&str>) {
+        use crate::agents::collab::ActivityKind;
+        let recent = state.activity_timeline.recent(kind, ROOT_SESSION, 20);
+        let consumed: Vec<_> = recent
+            .iter()
+            .filter(|entry| entry.kind == ActivityKind::Message && entry.name == "consumed")
+            .collect();
+        let rows = state.collab_audit.query(Some(ROOT_SESSION), 10).unwrap();
+        let row = rows.iter().find(|row| row.id == "op-1").unwrap();
+        assert_eq!(row.consumed_hook_event.as_deref(), hook);
+        if let Some(hook) = hook {
+            assert_eq!(consumed.len(), 1, "{recent:?}");
+            assert!(consumed[0].brief.contains(hook));
+            assert!(consumed[0].brief.contains(ROOT_SESSION));
+            assert_eq!(row.consumed_at, Some(consumed[0].at));
+            assert_eq!(row.consumed_thread_id.as_deref(), Some(ROOT_SESSION));
+        } else {
+            assert!(consumed.is_empty(), "{recent:?}");
+            assert_eq!(row.consumed_at, None);
+            assert_eq!(row.consumed_thread_id, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn lossless_hook_consumption_records_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,
+                "observation":{"hookEventName":"PostToolUse","consumerThreadId":ROOT_SESSION}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Codex, Some("PostToolUse"));
+    }
+
+    #[tokio::test]
+    async fn grok_split_records_consumption_only_after_the_final_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        let text = "x".repeat(crate::prompts::GROK_HOOK_CONTEXT_CHARS + 1);
+        enqueue_audited_message(&state, AgentKind::Grok, &text);
+        for pending in [1, 0] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"grok","event":"activity","session_id":ROOT_SESSION,
+                    "interject_poll":true,"observation":{"hookEventName":"PostToolUse"}
+                }),
+            )
+            .await;
+            assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), pending);
+            assert_consumption(
+                &state,
+                AgentKind::Grok,
+                (pending == 0).then_some("PostToolUse"),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_antigravity_poll_infers_pre_invocation_hook_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Antigravity, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"antigravity","event":"turn-start",
+                "session_id":ROOT_SESSION,"interject_poll":true
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Antigravity, Some("PreInvocation"));
+    }
+
+    #[tokio::test]
+    async fn complete_claimed_records_ask_answer_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Claude, "review this");
+        let mut task = interject_task(false);
+        task.agent_session_id = Some(ROOT_SESSION.into());
+        let source = super::SessionInterjections::for_task(&state, &task).unwrap();
+        let (id, _) = source.snapshot(None).pop().unwrap();
+        assert_consumption(&state, AgentKind::Claude, None);
+        source.complete_claimed(&[id]);
+        assert_consumption(&state, AgentKind::Claude, Some("AskHumanAnswer"));
     }
 
     #[tokio::test]

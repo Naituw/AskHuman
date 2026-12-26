@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 
 use super::AgentKind;
 
@@ -55,6 +56,10 @@ pub struct TurnResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_event_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,8 +120,137 @@ pub(super) fn is_subagent_event(kind: AgentKind, input: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
-    kind == AgentKind::Grok && text("subagentType")
-        || matches!(kind, AgentKind::Claude | AgentKind::Dsh) && text("agent_id")
+    match kind {
+        AgentKind::Grok => text("subagentType"),
+        AgentKind::Claude | AgentKind::Dsh => text("agent_id"),
+        AgentKind::Codex => is_codex_subagent_event(input),
+        _ => false,
+    }
+}
+
+fn hook_field<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|&key| {
+        input
+            .get(key)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+fn rollout_uuid(path: &Path) -> Option<&str> {
+    let stem = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix("rollout-")?
+        .strip_suffix(".jsonl")?;
+    let suffix = stem.get(stem.len().checked_sub(37)?..)?;
+    let id = suffix.strip_prefix('-')?;
+    uuid::Uuid::parse_str(id).ok()?;
+    Some(id)
+}
+
+// Multi-Agent V2 can report a child thread under the root session id.
+fn is_codex_subagent_event(input: &Value) -> bool {
+    if hook_field(input, &["agent_id", "agent_type"]).is_some() {
+        return true;
+    }
+    let session = hook_field(
+        input,
+        &[
+            "session_id",
+            "sessionId",
+            "conversation_id",
+            "conversationId",
+            "thread_id",
+            "threadId",
+        ],
+    )
+    .unwrap_or("");
+    is_codex_subagent_identity(
+        session,
+        hook_field(input, &["thread_id", "threadId"]),
+        hook_field(input, &["transcript_path", "transcriptPath"]),
+    )
+}
+
+const SUBAGENT_META_STREAM_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct SessionMetaLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<SessionMetaPayload>,
+}
+
+#[derive(Deserialize)]
+struct SessionMetaPayload {
+    id: Option<String>,
+    thread_source: Option<String>,
+    #[serde(default)]
+    source: Option<SessionMetaSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SessionMetaSource {
+    Object {
+        #[serde(default)]
+        subagent: Option<serde::de::IgnoredAny>,
+    },
+    Other(serde::de::IgnoredAny),
+}
+
+fn read_session_meta_payload(path: &Path) -> Option<SessionMetaPayload> {
+    use std::io::{BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    let reader = BufReader::with_capacity(64 * 1024, file.take(SUBAGENT_META_STREAM_LIMIT));
+    let line = serde_json::Deserializer::from_reader(reader)
+        .into_iter::<SessionMetaLine>()
+        .next()?
+        .ok()?;
+    (line.kind.as_deref() == Some("session_meta")).then_some(line.payload?)
+}
+
+pub(crate) fn is_codex_subagent_identity(
+    session_id: &str,
+    thread_id: Option<&str>,
+    transcript_path: Option<&str>,
+) -> bool {
+    let session_id = session_id.trim();
+    let session = (!session_id.is_empty()).then_some(session_id);
+    let differs = |id: &str| session.is_some_and(|root| !id.eq_ignore_ascii_case(root));
+    if thread_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .is_some_and(differs)
+    {
+        return true;
+    }
+    let Some(path) = transcript_path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
+        return false;
+    };
+    let path = Path::new(path);
+    if rollout_uuid(path).is_some_and(differs) {
+        return true;
+    }
+    let Some(payload) = read_session_meta_payload(path) else {
+        return false;
+    };
+    payload.thread_source.as_deref() == Some("subagent")
+        || matches!(
+            payload.source,
+            Some(SessionMetaSource::Object { subagent: Some(_) })
+        )
+        || payload
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .is_some_and(differs)
 }
 
 /// Whether a Claude `Stop` leaves a background sub-agent running.
@@ -153,6 +287,16 @@ pub fn observation(
     event: super::LifecycleEvent,
     input: Option<&Value>,
 ) -> Observation {
+    let subagent = input.is_some_and(|v| is_subagent_event(kind, v));
+    observation_with_subagent(kind, event, input, subagent)
+}
+
+pub(super) fn observation_with_subagent(
+    kind: AgentKind,
+    event: super::LifecycleEvent,
+    input: Option<&Value>,
+    subagent: bool,
+) -> Observation {
     let Some(input) = input else {
         return Observation::default();
     };
@@ -166,8 +310,31 @@ pub fn observation(
         256,
     );
     let name = event_name(input);
-    let subagent = is_subagent_event(kind, input);
+    let consumer_thread_id = hook_field(input, &["thread_id", "threadId"])
+        .or_else(|| {
+            if kind != AgentKind::Codex {
+                return None;
+            }
+            let path = hook_field(input, &["transcript_path", "transcriptPath"])?;
+            rollout_uuid(Path::new(path))
+        })
+        .or_else(|| {
+            hook_field(
+                input,
+                &[
+                    "session_id",
+                    "sessionId",
+                    "conversation_id",
+                    "conversationId",
+                ],
+            )
+        });
     let mut observation = Observation {
+        hook_event_name: bounded(
+            text("hook_event_name").or_else(|| text("hookEventName")),
+            64,
+        ),
+        consumer_thread_id: bounded(consumer_thread_id, 256),
         turn_id: turn_id.clone(),
         subagent,
         control_operation_id: bounded(text("control_operation_id"), 64),
@@ -426,6 +593,156 @@ mod tests {
         assert!(!stop_leaves_subagents_running(AgentKind::Claude, &failure));
     }
 
+    const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+    const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+
+    fn root_post_tool_use() -> Value {
+        json!({"session_id": ROOT, "hook_event_name": "PostToolUse", "tool_name": "Shell"})
+    }
+
+    #[test]
+    fn codex_subagent_with_agent_id_or_agent_type_is_detected() {
+        for (markers, expected) in [
+            (json!({}), false),
+            (json!({"agent_id": "", "agent_type": ""}), false),
+            (json!({"agent_id": CHILD}), true),
+            (json!({"agent_type": "worker"}), true),
+        ] {
+            let mut input = root_post_tool_use();
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(markers.as_object().unwrap().clone());
+            assert_eq!(
+                is_subagent_event(AgentKind::Codex, &input),
+                expected,
+                "{input}"
+            );
+            let observed = observation(
+                AgentKind::Codex,
+                super::super::LifecycleEvent::Activity,
+                Some(&input),
+            );
+            assert_eq!(observed.subagent, expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn codex_subagent_with_mismatched_thread_id_or_rollout_uuid_is_detected() {
+        let rollout = |id: &str| format!("/tmp/rollout-2026-12-26T10-00-00-{id}.jsonl");
+        for (input, expected) in [
+            (json!({"session_id": ROOT, "thread_id": ROOT}), false),
+            (
+                json!({"session_id": ROOT, "transcript_path": rollout(ROOT)}),
+                false,
+            ),
+            (
+                json!({"session_id": ROOT, "transcript_path": "/tmp/rollout.jsonl"}),
+                false,
+            ),
+            (json!({"session_id": ROOT, "thread_id": CHILD}), true),
+            (
+                json!({"session_id": ROOT, "transcript_path": rollout(CHILD)}),
+                true,
+            ),
+        ] {
+            assert_eq!(
+                is_subagent_event(AgentKind::Codex, &input),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_subagent_identity_checks_thread_rollout_and_session_meta() {
+        assert!(is_codex_subagent_identity(ROOT, Some(CHILD), None));
+        assert!(!is_codex_subagent_identity(ROOT, Some("  "), None));
+        let dir = tempfile::tempdir().unwrap();
+        let rollout = |id: &str| {
+            dir.path()
+                .join(format!("rollout-2026-12-26T10-00-00-{id}.jsonl"))
+        };
+        assert!(is_codex_subagent_identity(
+            ROOT,
+            None,
+            rollout(CHILD).to_str()
+        ));
+
+        let path = rollout(ROOT);
+        let root =
+            json!({"type": "session_meta", "payload": {"id": ROOT, "thread_source": "user"}});
+        std::fs::write(&path, format!("{root}\n")).unwrap();
+        assert!(!is_codex_subagent_identity(
+            &format!(" {ROOT} "),
+            Some(ROOT),
+            path.to_str()
+        ));
+
+        let child =
+            json!({"type": "session_meta", "payload": {"id": ROOT, "source": {"subagent": {}}}});
+        std::fs::write(&path, format!("{child}\n")).unwrap();
+        assert!(is_codex_subagent_identity(ROOT, Some(ROOT), path.to_str()));
+    }
+
+    #[test]
+    fn codex_subagent_identity_reads_large_session_meta_with_base_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let meta = json!({
+            "type": "session_meta",
+            "payload": {
+                "id": ROOT,
+                "base_instructions": {"text": "x".repeat(320 * 1024)},
+                "thread_source": "subagent",
+            }
+        });
+        std::fs::write(&path, format!("{meta}\n")).unwrap();
+        assert!(is_codex_subagent_identity(ROOT, None, path.to_str()));
+    }
+
+    #[test]
+    fn codex_subagent_rollout_session_meta_fallback_detects_subagent_without_agent_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            (
+                json!({"id": ROOT, "thread_source": "user", "source": "cli"}),
+                false,
+            ),
+            (json!({"id": ROOT, "thread_source": "subagent"}), true),
+            (
+                json!({"id": ROOT, "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT}}}}),
+                true,
+            ),
+            (
+                json!({"id": CHILD, "thread_source": "user", "source": "cli"}),
+                true,
+            ),
+        ];
+        for (index, (payload, expected)) in cases.into_iter().enumerate() {
+            let path = dir.path().join(format!("rollout-{index}.jsonl"));
+            let meta = json!({"type": "session_meta", "payload": payload});
+            std::fs::write(&path, format!("{meta}\n")).unwrap();
+            let input = json!({"session_id": ROOT, "transcript_path": path});
+            assert_eq!(
+                is_subagent_event(AgentKind::Codex, &input),
+                expected,
+                "{meta}"
+            );
+        }
+    }
+
+    #[test]
+    fn observation_records_hook_event_name_and_consumer_thread_id() {
+        let observed = observation(
+            AgentKind::Codex,
+            super::super::LifecycleEvent::Activity,
+            Some(&root_post_tool_use()),
+        );
+        assert_eq!(observed.hook_event_name.as_deref(), Some("PostToolUse"));
+        assert_eq!(observed.consumer_thread_id.as_deref(), Some(ROOT));
+    }
+
     #[test]
     fn a_hook_input_from_inside_a_subagent_carries_its_own_agents_marker() {
         let claude = |input: Value| is_subagent_event(AgentKind::Claude, &input);
@@ -436,7 +753,7 @@ mod tests {
             json!({"hook_event_name": "PreToolUse", "agent_id": ""})
         ));
         assert!(!claude(json!({"hook_event_name": "PreToolUse"})));
-        // A marker belongs to one agent: Claude's is not Grok's, and Codex has neither.
+        // Grok has its own marker. Cursor ignores both markers.
         assert!(is_subagent_event(
             AgentKind::Grok,
             &json!({"subagentType": "explore"})
@@ -448,6 +765,10 @@ mod tests {
         ));
         assert!(!is_subagent_event(
             AgentKind::Codex,
+            &json!({"subagentType": "explore"})
+        ));
+        assert!(!is_subagent_event(
+            AgentKind::Cursor,
             &json!({"agent_id": "ab68", "subagentType": "explore"})
         ));
     }
@@ -566,6 +887,49 @@ mod tests {
             Some(&json!({"hookEventName": "Stop", "fullyIdle": false})),
         );
         assert!(activity.result.is_none() && !activity.subagent);
+    }
+
+    #[test]
+    fn codex_thread_id_only_payload_still_catches_child_rollout_and_multimegabyte_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_rollout = format!("/tmp/rollout-2026-12-26T10-00-00-{CHILD}.jsonl");
+        let root_rollout = format!("/tmp/rollout-2026-12-26T10-00-00-{ROOT}.jsonl");
+        assert!(is_subagent_event(
+            AgentKind::Codex,
+            &json!({"thread_id": ROOT, "transcript_path": child_rollout})
+        ));
+        assert!(!is_subagent_event(
+            AgentKind::Codex,
+            &json!({"thread_id": ROOT, "transcript_path": root_rollout})
+        ));
+        let large_instructions = "x".repeat(1_500_000);
+        let child_path = dir.path().join("rollout-huge-subagent.jsonl");
+        let meta = json!({
+            "type": "session_meta",
+            "payload": {
+                "base_instructions": large_instructions,
+                "id": ROOT,
+                "thread_source": "subagent",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": ROOT}}}
+            }
+        });
+        std::fs::write(
+            &child_path,
+            format!("{meta}\n{{\"type\":\"response_item\"}}\n"),
+        )
+        .unwrap();
+        assert!(is_codex_subagent_identity(ROOT, None, child_path.to_str()));
+        let null_source_path = dir.path().join("rollout-null-subagent.jsonl");
+        let root_meta = json!({
+            "type": "session_meta",
+            "payload": {"id": ROOT, "thread_source": "user", "source": {"subagent": null}}
+        });
+        std::fs::write(&null_source_path, format!("{root_meta}\n")).unwrap();
+        assert!(!is_codex_subagent_identity(
+            ROOT,
+            None,
+            null_source_path.to_str()
+        ));
     }
 
     #[test]

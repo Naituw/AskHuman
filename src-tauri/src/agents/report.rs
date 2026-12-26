@@ -46,7 +46,10 @@ pub fn run(args: &[String]) {
     }
 
     let stdin = read_stdin_json();
-    if let Some(input) = &stdin {
+    let is_subagent = stdin
+        .as_ref()
+        .is_some_and(|input| super::result::is_subagent_event(intended, input));
+    if let Some(input) = stdin.as_ref().filter(|_| !is_subagent) {
         super::session_info::capture_hook(intended, input, &env);
     }
     let session_id = resolve_session_id(intended, &env, stdin.as_ref());
@@ -54,7 +57,12 @@ pub fn run(args: &[String]) {
     if session_id.is_empty() {
         return;
     }
-    if let Some(reason) = super::external_host::classify_and_record_hook(intended, &session_id) {
+    let external_host_reason = if is_subagent {
+        super::external_host::marker_silenced(intended, &session_id)
+    } else {
+        super::external_host::classify_and_record_hook(intended, &session_id)
+    };
+    if let Some(reason) = external_host_reason {
         if event == super::LifecycleEvent::SessionStart {
             super::external_host::log_suppressed(
                 "lifecycle_hook",
@@ -67,7 +75,9 @@ pub fn run(args: &[String]) {
         return;
     }
     // 不在 hook 侧 walk 进程树（~280ms），改发 ppid 给 daemon 缓存解析。
-    let silent = if event == super::LifecycleEvent::SessionStart {
+    let silent = if is_subagent {
+        None
+    } else if event == super::LifecycleEvent::SessionStart {
         let is_compact = stdin.as_ref().is_some_and(|input| {
             ["source", "session_start_source", "sessionStartSource"]
                 .into_iter()
@@ -81,8 +91,13 @@ pub fn run(args: &[String]) {
     .is_some();
     let hint_pid = detect::parent_pid(std::process::id());
     let cwd = resolve_cwd(&env, stdin.as_ref());
-    let transcript_path = resolve_transcript_path(intended, &env, stdin.as_ref());
-    crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    let transcript_path = if is_subagent {
+        None
+    } else {
+        let path = resolve_transcript_path(intended, &env, stdin.as_ref());
+        crate::development::session::bind_native(intended, &session_id, path.as_deref());
+        path
+    };
     // Grok registers Stop through the lifecycle marker, including on existing installations.
     if !silent && intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
         if let Some(answer) = stdin.as_ref().and_then(|input| {
@@ -118,6 +133,7 @@ pub fn run(args: &[String]) {
         .map(|prompt| format!("{:x}", Sha256::digest(prompt.as_bytes())));
 
     let cursor_pre_tool_protection = !silent
+        && !is_subagent
         && cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
             crate::config::AppConfig::load_without_secrets()
                 .cursor_desktop
@@ -153,16 +169,19 @@ pub fn run(args: &[String]) {
     };
 
     // Only activity events carry tool metadata; omit it when a guard denied tool execution.
-    let tool = if matches!(event, super::LifecycleEvent::Activity) && cursor_guard_deny.is_none() {
+    let tool = if !is_subagent
+        && matches!(event, super::LifecycleEvent::Activity)
+        && cursor_guard_deny.is_none()
+    {
         extract_tool(stdin.as_ref())
     } else {
         None
     };
 
-    let poll_phase = if silent {
+    let poll_phase = if silent || is_subagent {
         None
     } else {
-        polls_for_interjection(
+        poll_phase_for_session(
             intended,
             event,
             stdin.as_ref().filter(|_| cursor_guard_deny.is_none()),
@@ -193,7 +212,7 @@ pub fn run(args: &[String]) {
     let handback_context = cursor_pre_tool_protection.then(|| (session_id.clone(), cwd.clone()));
     // A title that waits for Claude Code leaves in the answer to its next prompt or its next start.
     let title_context = super::native_title::ClaudeHook::answering(intended, event)
-        .filter(|_| !silent)
+        .filter(|_| !silent && !is_subagent)
         .map(|hook| (hook, session_id.clone(), transcript_path.clone()));
     let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     let msg = ClientMsg::AgentEvent {
@@ -210,10 +229,11 @@ pub fn run(args: &[String]) {
         tool,
         interject_poll: poll_phase.is_some(),
         failed,
-        observation: Some(Box::new(super::result::observation(
+        observation: Some(Box::new(super::result::observation_with_subagent(
             intended,
             event,
             stdin.as_ref(),
+            is_subagent,
         ))),
         stop_drain: false,
         stop_gate: false,
@@ -274,7 +294,6 @@ fn cursor_pre_tool_protection_applies(
     intended == AgentKind::Cursor
         && event == super::LifecycleEvent::Activity
         && stdin.and_then(detect_phase) == Some(ToolPhase::Pre)
-        && !stdin.is_some_and(|v| super::result::is_subagent_event(intended, v))
         && follow_up_suppressed()
 }
 
@@ -313,16 +332,27 @@ fn cursor_handback_answer_in(
 }
 
 /// Only the session's own tool calls may consume its queue.
+#[cfg(test)]
 fn polls_for_interjection(
     kind: AgentKind,
     event: super::LifecycleEvent,
     input: Option<&Value>,
 ) -> Option<ToolPhase> {
-    let input = input?;
-    if event != super::LifecycleEvent::Activity || super::result::is_subagent_event(kind, input) {
+    if input.is_some_and(|v| super::result::is_subagent_event(kind, v)) {
         return None;
     }
-    detect_phase(input).filter(|phase| match phase {
+    poll_phase_for_session(kind, event, input)
+}
+
+fn poll_phase_for_session(
+    kind: AgentKind,
+    event: super::LifecycleEvent,
+    input: Option<&Value>,
+) -> Option<ToolPhase> {
+    if event != super::LifecycleEvent::Activity {
+        return None;
+    }
+    detect_phase(input?).filter(|phase| match phase {
         ToolPhase::Pre => matches!(
             kind,
             AgentKind::Claude
@@ -902,6 +932,8 @@ struct HookInputSummary {
     subagent_type: Option<String>,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(default)]
+    agent_type: Option<String>,
     #[serde(default, alias = "errorDetails", alias = "reasonDetails")]
     error_details: Option<String>,
     #[serde(default)]
@@ -940,14 +972,18 @@ impl HookInputSummary {
     fn into_value(self) -> Value {
         let mut map = serde_json::Map::new();
 
+        let thread_id = self.thread_id.or(self.thread_id_camel);
         let session_id = self
             .session_id
             .or(self.session_id_camel)
             .or(self.conversation_id)
-            .or(self.conversation_id_camel)
-            .or(self.thread_id)
-            .or(self.thread_id_camel);
-        insert_summary_string(&mut map, "session_id", session_id);
+            .or(self.conversation_id_camel);
+        if session_id.is_some() {
+            insert_summary_string(&mut map, "session_id", session_id);
+            insert_summary_string(&mut map, "thread_id", thread_id);
+        } else {
+            insert_summary_string(&mut map, "session_id", thread_id);
+        }
         insert_summary_string(&mut map, "cwd", self.cwd);
         insert_summary_string(
             &mut map,
@@ -976,6 +1012,7 @@ impl HookInputSummary {
         insert_summary_string(&mut map, "cancelledBy", self.cancelled_by);
         insert_summary_string(&mut map, "subagentType", self.subagent_type);
         insert_summary_string(&mut map, "agent_id", self.agent_id);
+        insert_summary_string(&mut map, "agent_type", self.agent_type);
         insert_summary_string(&mut map, "error_details", self.error_details);
         insert_summary_string(&mut map, "control_operation_id", self.control_operation_id);
         insert_summary_string(
@@ -1346,6 +1383,78 @@ mod tests {
         let v = json!({"tool_name":"Read","tool_input":{"file_path":"/a/b.rs"},"tool_response":{"ok":true}});
         assert_eq!(detect_phase(&v), Some(ToolPhase::Post));
         assert_eq!(extract_tool(Some(&v)).unwrap().phase, ToolPhase::Post);
+    }
+
+    const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+    const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+
+    fn codex_post_tool_use() -> Value {
+        json!({"session_id": ROOT, "hook_event_name": "PostToolUse", "tool_name": "Shell", "tool_response": "ok"})
+    }
+
+    #[test]
+    fn codex_poll_phase_and_observation_reuse_the_hook_classification() {
+        use super::super::{result, LifecycleEvent::Activity};
+        let kind = AgentKind::Codex;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut input = codex_post_tool_use();
+        input["transcript_path"] = json!(path);
+        let subagent = result::is_subagent_event(kind, &input);
+        assert!(!subagent);
+
+        // A header appearing later must not change the decision halfway through the hook.
+        let meta = json!({"type": "session_meta", "payload": {"thread_source": "subagent"}});
+        std::fs::write(&path, format!("{meta}\n")).unwrap();
+        assert_eq!(
+            poll_phase_for_session(kind, Activity, Some(&input)),
+            Some(ToolPhase::Post)
+        );
+        let observed = result::observation_with_subagent(kind, Activity, Some(&input), subagent);
+        assert!(!observed.subagent);
+        assert!(polls_for_interjection(kind, Activity, Some(&input)).is_none());
+    }
+
+    #[test]
+    fn codex_subagent_post_tool_use_never_polls_for_interjection() {
+        use super::super::LifecycleEvent::Activity;
+        let poll = |input: &Value| polls_for_interjection(AgentKind::Codex, Activity, Some(input));
+        let root = codex_post_tool_use();
+        assert_eq!(poll(&root), Some(ToolPhase::Post));
+        for (key, value) in [
+            ("agent_id", json!(CHILD)),
+            ("agent_type", json!("worker")),
+            ("thread_id", json!(CHILD)),
+            (
+                "transcript_path",
+                json!(format!("/tmp/rollout-2026-12-26T10-00-00-{CHILD}.jsonl")),
+            ),
+        ] {
+            let mut input = root.clone();
+            input[key] = value;
+            assert_eq!(poll(&input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn oversized_codex_subagent_payload_retains_agent_type_and_distinct_thread_id() {
+        use super::super::LifecycleEvent::Activity;
+        let max_bytes = 1024;
+        for (key, value) in [("agent_type", "worker"), ("thread_id", CHILD)] {
+            let mut input = codex_post_tool_use();
+            input[key] = json!(value);
+            input["tool_response"] = json!("x".repeat(64 * max_bytes));
+            let bytes = serde_json::to_vec(&input).unwrap();
+            let summary = read_stdin_json_from(&mut bytes.as_slice(), max_bytes).unwrap();
+            assert_eq!(summary["session_id"], ROOT);
+            assert_eq!(summary["hook_event_name"], "PostToolUse");
+            assert_eq!(summary[key], value, "{summary}");
+            assert_eq!(
+                polls_for_interjection(AgentKind::Codex, Activity, Some(&summary)),
+                None,
+                "{summary}"
+            );
+        }
     }
 
     #[test]

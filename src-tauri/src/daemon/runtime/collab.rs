@@ -1238,8 +1238,8 @@ async fn send(
         return Ok(error("waitingHuman"));
     }
     let target = format!("{}:{id}", kind.as_str());
-    let plan = messenger.can_send(&sender);
     if dry_run {
+        let plan = agent_control::plan_send_dry_run(&messenger, &sender, id).await;
         let can_deliver = plan.is_ok();
         return Ok(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
@@ -1265,6 +1265,9 @@ async fn send(
         action: "send".into(),
         summary,
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     };
@@ -1275,7 +1278,7 @@ async fn send(
             .map_err(|e| e.to_string())?;
         return Ok(denied_error(None));
     }
-    if let Err(code) = plan {
+    if let Err(code) = messenger.can_send(&request.sender) {
         return Ok(error(code));
     }
     if let Err(e) =
@@ -1334,11 +1337,19 @@ async fn send(
         let gate = state.agent_controls.send_gate.lock().await;
         let outcome =
             agent_control::deliver_agent_message(&state, &request, messenger.state, gate).await;
+        let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
         let mut result = agent_control::console_receipt(outcome, lang);
         let accepted = result["status"] == "accepted";
         result["ok"] = json!(accepted);
         result["operationId"] = json!(audit.id);
-        audit.at = now_ms();
+        audit.at = if hook_queued {
+            state
+                .interject
+                .take_enqueued_at(&request.operation_id)
+                .unwrap_or_else(now_ms)
+        } else {
+            now_ms()
+        };
         audit.outcome = result["status"].as_str().unwrap().into();
         audit.transport = result["delivery"]["transport"]
             .as_str()
@@ -1350,13 +1361,13 @@ async fn send(
                     .activity_timeline
                     .message(k, sid, "sent", target, &audit.summary, audit.at);
             }
-            state.activity_timeline.message(
+            state.activity_timeline.message_received(
                 kind,
                 &request.session_id,
-                "received",
                 audit.from_label.clone(),
                 &audit.summary,
                 audit.at,
+                &request.operation_id,
             );
             state.watch.notify.notify_one();
         } else {
@@ -1610,6 +1621,9 @@ async fn spawn(
             task.chars().take(240).collect::<String>()
         ),
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     };
@@ -2534,6 +2548,9 @@ fn audit_entry(
         action: action.into(),
         summary: summary.chars().take(240).collect(),
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     }

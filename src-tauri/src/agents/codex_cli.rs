@@ -242,6 +242,52 @@ pub(crate) fn socket_available(home: &Path) -> bool {
         .exists()
 }
 
+#[cfg(not(unix))]
+pub(crate) async fn probe_send(_: &Path, _: &str, _: bool) -> Result<(), &'static str> {
+    Err("nativeUnavailable")
+}
+
+#[cfg(unix)]
+async fn connect_sender(home: &Path) -> Result<UnixStream, &'static str> {
+    let socket = home.join("app-server-control/app-server-control.sock");
+    tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(socket))
+        .await
+        .map_err(|_| "nativeUnavailable")?
+        .map_err(|_| "nativeUnavailable")
+}
+
+#[cfg(unix)]
+pub(crate) async fn probe_send(
+    home: &Path,
+    thread_id: &str,
+    steer: bool,
+) -> Result<(), &'static str> {
+    probe_send_on(connect_sender(home).await?, thread_id, steer).await
+}
+
+#[cfg(unix)]
+async fn probe_send_on(io: UnixStream, thread_id: &str, steer: bool) -> Result<(), &'static str> {
+    let (sender, turn) = Sender::prepare(io, thread_id).await?;
+    sender.close().await;
+    check_turn(&turn, steer).map(|_| ())
+}
+
+#[cfg(unix)]
+fn check_turn(turn: &Value, steer: bool) -> Result<Option<&str>, &'static str> {
+    let active = matches!(turn["status"].as_str(), Some("inProgress" | "in_progress"));
+    if active != steer || (!turn.is_null() && !turn["status"].is_string()) {
+        return Err("stateChanged");
+    }
+    if !steer {
+        return Ok(None);
+    }
+    let id = turn["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("stateChanged")?;
+    Ok(Some(id))
+}
+
 pub(crate) async fn steer_working(
     home: &Path,
     thread_id: &str,
@@ -270,35 +316,62 @@ async fn send(_: &Path, _: &str, _: &str, _: &str, _: &[FileAttachment], _: bool
 #[cfg(unix)]
 struct Sender {
     stream: WebSocketStream<UnixStream>,
+    peer_closed: bool,
 }
 
 #[cfg(unix)]
 impl Sender {
-    async fn prepare(io: UnixStream, thread: &str) -> Option<(Self, Value)> {
+    async fn close(mut self) {
+        let limit = Duration::from_millis(250);
+        if self.peer_closed {
+            // Tungstenite queued the reply when it read the peer's Close.
+            let _ = tokio::time::timeout(limit, self.stream.flush()).await;
+        } else {
+            let _ = tokio::time::timeout(limit, self.stream.close(None)).await;
+        }
+    }
+
+    async fn prepare(io: UnixStream, thread: &str) -> Result<(Self, Value), &'static str> {
+        use tokio::time::{timeout_at, Instant};
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
         let mut config = WebSocketConfig::default();
         config.max_message_size = Some(MAX_FRAME);
         config.max_frame_size = Some(MAX_FRAME);
-        let (stream, _) = tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(config))
-            .await
-            .ok()?;
-        let mut sender = Self { stream };
-        sender
-            .request(
-                1,
-                "initialize",
-                json!({
-                    "clientInfo":{"name":"askhuman_messenger","version":env!("CARGO_PKG_VERSION")},
-                    "capabilities":{"experimentalApi":true}
-                }),
-            )
-            .await?
-            .get("result")?;
-        sender
-            .stream
+        let handshake = tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(config));
+        let Ok(Ok((stream, _))) = timeout_at(deadline, handshake).await else {
+            eprintln!("[askhuman-daemon] codex_cli WebSocket handshake failed");
+            return Err("nativeUnavailable");
+        };
+        let mut sender = Self {
+            stream,
+            peer_closed: false,
+        };
+        match timeout_at(deadline, sender.latest_turn(thread)).await {
+            Ok(Ok(turn)) => return Ok((sender, turn)),
+            Ok(Err(reason)) => eprintln!("[askhuman-daemon] codex_cli {reason}"),
+            Err(_) => eprintln!("[askhuman-daemon] codex_cli preparation timed out"),
+        }
+        sender.close().await;
+        Err("nativeUnavailable")
+    }
+
+    async fn latest_turn(&mut self, thread: &str) -> Result<Value, String> {
+        self.request(
+            1,
+            "initialize",
+            json!({
+                "clientInfo":{"name":"askhuman_messenger","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":true}
+            }),
+        )
+        .await
+        .filter(|reply| reply.get("result").is_some())
+        .ok_or("initialize failed")?;
+        self.stream
             .send(Message::Text(r#"{"method":"initialized"}"#.into()))
             .await
-            .ok()?;
-        let response = sender
+            .map_err(|_| "initialized failed")?;
+        let response = self
             .request(
                 2,
                 "thread/turns/list",
@@ -306,9 +379,18 @@ impl Sender {
                     "threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"
                 }),
             )
-            .await?;
-        let turns = response["result"]["data"].as_array()?;
-        Some((sender, turns.first().cloned().unwrap_or(Value::Null)))
+            .await
+            .ok_or("thread/turns/list failed")?;
+        if let Some(error) = response.get("error") {
+            return Err(match error["code"].as_i64() {
+                Some(code) => format!("thread/turns/list RPC error code={code}"),
+                None => "thread/turns/list RPC error code=missing".into(),
+            });
+        }
+        let turns = response["result"]["data"]
+            .as_array()
+            .ok_or("unexpected thread/turns/list response shape")?;
+        Ok(turns.first().cloned().unwrap_or(Value::Null))
     }
 
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Option<Value> {
@@ -320,7 +402,10 @@ impl Sender {
         loop {
             let frame = self.stream.next().await?.ok()?;
             match frame {
-                Message::Close(_) => return None,
+                Message::Close(_) => {
+                    self.peer_closed = true;
+                    return None;
+                }
                 Message::Text(_) | Message::Binary(_) => {
                     let response: Value = serde_json::from_slice(&frame.into_data()).ok()?;
                     if response["id"] == id {
@@ -365,9 +450,7 @@ async fn send(
     files: &[FileAttachment],
     steer: bool,
 ) -> CodexCliSend {
-    let socket = home.join("app-server-control/app-server-control.sock");
-    let Ok(Ok(io)) = tokio::time::timeout(REQUEST_TIMEOUT, UnixStream::connect(socket)).await
-    else {
+    let Ok(io) = connect_sender(home).await else {
         return CodexCliSend::NotSent("nativeUnavailable");
     };
     send_on(io, thread, operation, text, files, steer).await
@@ -384,31 +467,45 @@ async fn send_on(
 ) -> CodexCliSend {
     use tokio::time::timeout;
     use CodexCliSend::*;
-    let Ok(Some((mut sender, turn))) = timeout(REQUEST_TIMEOUT, Sender::prepare(io, thread)).await
-    else {
-        return NotSent("nativeUnavailable");
+    let (mut sender, turn) = match Sender::prepare(io, thread).await {
+        Ok(prepared) => prepared,
+        Err(reason) => return NotSent(reason),
     };
-    let active = matches!(turn["status"].as_str(), Some("inProgress" | "in_progress"));
-    if active != steer || (!turn.is_null() && !turn["status"].is_string()) {
-        return NotSent("stateChanged");
-    }
+    let turn_id = match check_turn(&turn, steer) {
+        Ok(id) => id,
+        Err(reason) => {
+            sender.close().await;
+            return NotSent(reason);
+        }
+    };
     let mut params =
         json!({"threadId":thread,"clientUserMessageId":operation,"input":input_items(text,files)});
-    let method = if steer {
-        let Some(id) = turn["id"].as_str().filter(|id| !id.is_empty()) else {
-            return NotSent("stateChanged");
-        };
+    let method = if let Some(id) = turn_id {
         params["expectedTurnId"] = json!(id);
         "turn/steer"
     } else {
         "thread/queue/add"
     };
     // Once the write begins, a transport failure cannot rule out delivery.
-    let Ok(Some(response)) = timeout(REQUEST_TIMEOUT, sender.request(3, method, params)).await
-    else {
-        return Unknown;
+    let response = timeout(REQUEST_TIMEOUT, sender.request(3, method, params)).await;
+    sender.close().await;
+    let response = match response {
+        Ok(Some(response)) => response,
+        Ok(None) => {
+            eprintln!("[askhuman-daemon] codex_cli {method} response unavailable");
+            return Unknown;
+        }
+        Err(_) => {
+            eprintln!("[askhuman-daemon] codex_cli {method} timed out");
+            return Unknown;
+        }
     };
-    if let Some(code) = response["error"]["code"].as_i64() {
+    if let Some(error) = response.get("error") {
+        let Some(code) = error["code"].as_i64() else {
+            eprintln!("[askhuman-daemon] codex_cli {method} RPC error code=missing");
+            return Unknown;
+        };
+        eprintln!("[askhuman-daemon] codex_cli {method} RPC error code={code}");
         return NotSent(match code {
             -32600 => "stateChanged",
             -32602 => "refusedText",
@@ -426,7 +523,10 @@ async fn send_on(
         Some(id) => NativeQueued {
             queue_id: id.into(),
         },
-        None => Unknown,
+        None => {
+            eprintln!("[askhuman-daemon] codex_cli {method} missing ack id");
+            Unknown
+        }
     }
 }
 
@@ -603,6 +703,127 @@ mod sender_tests {
     use super::*;
     use CodexCliSend::*;
 
+    fn turns_reply(status: Option<&str>) -> Value {
+        match status {
+            Some(status) => json!({"id":2,"result":{"data":[{"id":"t","status":status}]}}),
+            None => json!({"id":2,"error":{"code":-32600,"message":"thread not loaded"}}),
+        }
+    }
+
+    async fn server_saw_close(io: UnixStream, turns: Value, steer: bool) -> bool {
+        let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+        for method in [
+            "initialize",
+            "initialized",
+            "thread/turns/list",
+            "turn/steer",
+        ] {
+            if method == "turn/steer" && !steer {
+                break;
+            }
+            let frame = ws.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+            assert_eq!(request["method"], method);
+            let reply = match method {
+                "initialize" => json!({"id":request["id"],"result":{}}),
+                "initialized" => continue,
+                "thread/turns/list" => turns.clone(),
+                _ => json!({"id":request["id"],"result":{"turnId":"t"}}),
+            };
+            ws.send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap();
+        }
+        matches!(ws.next().await, Some(Ok(Message::Close(_))))
+    }
+
+    #[tokio::test]
+    async fn sender_flushes_peer_initiated_close_reply() {
+        let (client, io) = UnixStream::pair().unwrap();
+        let server = tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(io).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+            assert_eq!(request["method"], "initialize");
+            ws.send(Message::Close(None)).await.unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+        });
+        assert_eq!(
+            probe_send_on(client, "s", true).await,
+            Err("nativeUnavailable")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_active_turn_without_a_nonempty_id() {
+        for turn in [
+            json!({"status":"inProgress"}),
+            json!({"status":"inProgress","id":""}),
+        ] {
+            let (client, io) = UnixStream::pair().unwrap();
+            let reply = json!({"id":2,"result":{"data":[turn]}});
+            let server = tokio::spawn(server_saw_close(io, reply, false));
+            assert_eq!(probe_send_on(client, "s", true).await, Err("stateChanged"));
+            assert!(server.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn sender_sends_websocket_close_frame_on_prepare_error_and_after_send() {
+        let mut closed = Vec::new();
+        for (status, expected) in [
+            (None, NotSent("nativeUnavailable")),
+            (
+                Some("inProgress"),
+                Delivered {
+                    turn_id: "t".into(),
+                },
+            ),
+        ] {
+            let (client, io) = UnixStream::pair().unwrap();
+            let server = tokio::spawn(server_saw_close(io, turns_reply(status), status.is_some()));
+            assert_eq!(
+                send_on(client, "s", "op", "hello", &[], true).await,
+                expected
+            );
+            closed.push(server.await.unwrap());
+        }
+        assert_eq!(closed, [true, true], "Close after prepare error and steer");
+    }
+
+    #[tokio::test]
+    async fn probe_send_reports_ok_state_changed_and_native_unavailable() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        assert_eq!(
+            probe_send(home.path(), "s", true).await,
+            Err("nativeUnavailable")
+        );
+        for (status, expected) in [
+            (Some("inProgress"), Ok(())),
+            (Some("completed"), Err("stateChanged")),
+            (None, Err("nativeUnavailable")),
+        ] {
+            let home = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = home.path().join("app-server-control");
+            std::fs::create_dir(&dir).unwrap();
+            let listener =
+                tokio::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap();
+            let server = tokio::spawn(async move {
+                let (io, _) = listener.accept().await.unwrap();
+                server_saw_close(io, turns_reply(status), false).await
+            });
+            assert_eq!(probe_send(home.path(), "s", true).await, expected);
+            assert!(
+                tokio::time::timeout(REQUEST_TIMEOUT, server)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                "expected Close after probing {status:?}"
+            );
+        }
+    }
+
     async fn exercise(steer: bool, turns: Value, reply: Value) -> (CodexCliSend, Option<Value>) {
         let (client, io) = UnixStream::pair().unwrap();
         let server = tokio::spawn(async move {
@@ -640,6 +861,9 @@ mod sender_tests {
                 .unwrap();
             }
             let frame = ws.next().await?.ok()?;
+            if matches!(frame, Message::Close(_)) {
+                return None;
+            }
             let request: Value = serde_json::from_slice(&frame.into_data()).unwrap();
             if !reply.is_null() {
                 let mut response = reply;

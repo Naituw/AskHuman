@@ -223,6 +223,9 @@ pub(super) trait NativeChat {
     fn codex_cli_available(&self, _sid: &str) -> bool {
         false
     }
+    async fn probe_codex_cli(&self, _sid: &str, _steer: bool) -> Result<(), &'static str> {
+        Ok(())
+    }
     async fn send_codex_cli(
         &self,
         _request: &MessageRequest,
@@ -392,6 +395,15 @@ impl NativeChat for LiveChats {
 
     fn codex_cli_available(&self, sid: &str) -> bool {
         codex_home(sid).is_some_and(|home| codex_cli::socket_available(&home))
+    }
+
+    async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
+        let home = codex_home(sid).ok_or("nativeUnavailable")?;
+        // Let the bounded probe close its socket even if the caller cancels the dry run.
+        let sid = sid.to_owned();
+        tokio::spawn(async move { codex_cli::probe_send(&home, &sid, steer).await })
+            .await
+            .unwrap_or(Err("nativeUnavailable"))
     }
 
     async fn send_codex_cli(
@@ -598,6 +610,41 @@ pub(super) fn messenger_for(
     chats: &impl NativeChat,
 ) -> Option<AgentMessenger> {
     resolve_messenger(state, rec, chats, &|kind, sid| chats.available(kind, sid))
+}
+
+pub(super) async fn plan_send_dry_run(
+    messenger: &AgentMessenger,
+    sender: &Sender,
+    sid: &str,
+) -> Result<Transport, &'static str> {
+    plan_send_dry_run_with(messenger, sender, sid, &LiveChats).await
+}
+
+pub(super) async fn plan_send_dry_run_with(
+    messenger: &AgentMessenger,
+    sender: &Sender,
+    sid: &str,
+    chats: &impl NativeChat,
+) -> Result<Transport, &'static str> {
+    let mut reason = None;
+    for adapter in messenger.plan(sender) {
+        if adapter != Transport::CodexCli {
+            return Ok(adapter);
+        }
+        match chats
+            .probe_codex_cli(sid, messenger.state == EffectiveState::Working)
+            .await
+        {
+            Ok(()) => return Ok(adapter),
+            Err("stateChanged") => return Err("stateChanged"),
+            Err(err) => reason = Some(err),
+        }
+    }
+    Err(reason.unwrap_or(if messenger.pending {
+        "controlStarting"
+    } else {
+        messenger.unavailable
+    }))
 }
 
 fn resolve_messenger(
@@ -1983,6 +2030,7 @@ mod tests {
         Pi(PiSendMode),
         Antigravity(DeliveryStrategy, SurfaceHint, Option<u32>),
         Codex(EffectiveState),
+        CodexProbe(bool),
         Grok(EffectiveState),
     }
 
@@ -2090,6 +2138,13 @@ mod tests {
         fn codex_cli_available(&self, _: &str) -> bool {
             self.native.is_some()
         }
+        async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
+            match self.record(Call::CodexProbe(steer), sid) {
+                NativeDelivery::NotSent(reason) => Err(reason),
+                NativeDelivery::Delivered => Ok(()),
+                _ => panic!("unexpected probe response"),
+            }
+        }
         async fn send_codex_cli(
             &self,
             _: &MessageRequest,
@@ -2196,6 +2251,44 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    async fn codex_dry_run(chat: &Chat) -> Result<Transport, &'static str> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "session";
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let messenger = messenger_for(&state, &record(&state, sid), chat).unwrap();
+        assert_eq!(messenger.state, EffectiveState::Working);
+        plan_send_dry_run_with(&messenger, &Sender::human("preview"), sid, chat).await
+    }
+
+    #[tokio::test]
+    async fn dry_run_falls_back_to_lossless_hook_when_codex_cli_probe_is_unavailable() {
+        let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let route = codex_dry_run(&chat).await.unwrap();
+        assert_eq!(json!(route.tier()), "losslessHook");
+        assert_eq!(route.name(), "losslessHook");
+    }
+
+    #[tokio::test]
+    async fn dry_run_reports_native_protocol_when_codex_cli_probe_succeeds() {
+        let chat = Chat::native(NativeDelivery::Delivered);
+        let route = codex_dry_run(&chat).await.unwrap();
+        assert_eq!(json!(route.tier()), "nativeProtocol");
+        assert_eq!(route.name(), "codexCli");
+        assert_eq!(
+            *chat.calls.lock().unwrap(),
+            [(Call::CodexProbe(true), "session".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_surfaces_state_changed_when_codex_cli_probe_reports_state_changed() {
+        let chat = Chat::native(NativeDelivery::NotSent("stateChanged"));
+        assert_eq!(codex_dry_run(&chat).await, Err("stateChanged"));
     }
 
     #[test]

@@ -157,6 +157,14 @@ impl InterjectDelivery {
         self.entries.len() != len
     }
 
+    pub fn operation_ids(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.id.is_empty())
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
     pub fn interjections(&self) -> Vec<Interjection> {
         self.entries
             .iter()
@@ -169,6 +177,12 @@ impl InterjectDelivery {
 pub(crate) struct SplitCommit {
     id: String,
     remainder: Option<String>,
+}
+
+impl SplitCommit {
+    pub(crate) fn has_remainder(&self) -> bool {
+        self.remainder.is_some()
+    }
 }
 
 pub enum PollOutcome {
@@ -266,6 +280,9 @@ struct Queues {
     sessions: HashMap<String, Entry>,
     // Keep revisions after draining a queue so refills cannot revive stale drafts.
     revisions: HashMap<String, u64>,
+    // Exact publication timestamps for hook-queued operations, bounded in memory.
+    enqueued_at: HashMap<String, u64>,
+    enqueued_order: std::collections::VecDeque<String>,
 }
 
 impl Queues {
@@ -277,6 +294,27 @@ impl Queues {
         self.next_revision += 1;
         self.revisions.insert(sid.to_owned(), self.next_revision);
     }
+
+    fn record_enqueued_at(&mut self, op_id: &str, at: u64) {
+        if op_id.is_empty() {
+            return;
+        }
+        if self.enqueued_at.insert(op_id.to_owned(), at).is_none() {
+            self.enqueued_order.push_back(op_id.to_owned());
+        }
+        if self.enqueued_order.len() > 128 {
+            if let Some(oldest) = self.enqueued_order.pop_front() {
+                self.enqueued_at.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug)]
@@ -574,6 +612,7 @@ impl InterjectStore {
         if request.queue_mode != QueueMode::Append {
             e.retain_uneditable(request.queue_mode);
         }
+        let published_at = now_ms();
         if !text.is_empty() || !attachments.is_empty() || request.reply_context.is_some() {
             e.entries.push(InterjectEntry {
                 id: request.operation_id.clone(),
@@ -610,7 +649,17 @@ impl InterjectStore {
                 return Err(EnqueueError::Io(error));
             }
         }
+        if !request.sender.is_notice() {
+            map.record_enqueued_at(&request.operation_id, published_at);
+        }
         Ok(count)
+    }
+
+    pub(crate) fn take_enqueued_at(&self, operation_id: &str) -> Option<u64> {
+        let mut map = self.inner.lock().unwrap();
+        let at = map.enqueued_at.remove(operation_id)?;
+        map.enqueued_order.retain(|id| id != operation_id);
+        Some(at)
     }
 
     /// Only update a pending hook message. A delivered pointer must not be sent again on cleanup.
@@ -1631,6 +1680,27 @@ mod tests {
         // 空提交＝清空。
         s.submit("s1", "  ", Vec::new());
         assert_eq!(s.pending_count("s1"), 0);
+    }
+
+    #[test]
+    fn delivery_exposes_consumed_operation_ids() {
+        let store = InterjectStore::new();
+        let ids = ["op-2", "op-1"];
+        for id in ids {
+            let mut request = MessageRequest::new(
+                crate::agents::AgentKind::Codex,
+                "session",
+                Sender::human("test"),
+                id,
+                vec![],
+            );
+            request.operation_id = id.into();
+            store.enqueue(&request).unwrap();
+        }
+        let PollOutcome::Message { delivery, .. } = store.poll("session") else {
+            panic!("expected queued messages");
+        };
+        assert_eq!(delivery.operation_ids(), ids);
     }
 
     #[test]

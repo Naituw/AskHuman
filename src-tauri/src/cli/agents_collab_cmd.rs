@@ -662,6 +662,36 @@ fn render(result: &Value, lang: Lang) -> String {
                 if !reason.is_empty() {
                     line.push_str(&format!("  [{}{reason}]", t(lang, "reason: ", "原因：")));
                 }
+                if row["consumedAt"].as_i64().is_some()
+                    || !field(row, "consumedHookEvent").is_empty()
+                    || !field(row, "consumedThreadId").is_empty()
+                {
+                    let mut details = Vec::new();
+                    let hook = field(row, "consumedHookEvent");
+                    if !hook.is_empty() {
+                        details.push(hook.to_owned());
+                    }
+                    let thread = field(row, "consumedThreadId");
+                    if !thread.is_empty() {
+                        details.push(format!("thread={thread}"));
+                    }
+                    if let Some(consumed_time) = row["consumedAt"]
+                        .as_i64()
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|at| {
+                            at.with_timezone(&chrono::Local)
+                                .format("%H:%M:%S")
+                                .to_string()
+                        })
+                    {
+                        details.push(consumed_time);
+                    }
+                    line.push_str(&format!(
+                        "  [{}{}]",
+                        t(lang, "consumed: ", "已消费："),
+                        details.join(" ")
+                    ));
+                }
                 line
             })
             .collect::<Vec<_>>()
@@ -1074,11 +1104,12 @@ mod tests {
             assert!(text.contains(part), "{text}");
         }
         let history = json!({"entries":[
-            {"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"accepted","summary":"ready"},
+            {"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"accepted","summary":"ready","consumedAt":1700000000000_i64,"consumedHookEvent":"PostToolUse","consumedThreadId":"def"},
             {"fromLabel":"pi:abc","toKind":"codex","toSessionId":"def","outcome":"denied","summary":"wake","reason":"finish current turn first"}
         ]});
         let rendered_history = render(&history, Lang::En);
         assert!(rendered_history.contains("pi:abc -> codex:def  [accepted] ready"));
+        assert!(rendered_history.contains("[consumed: PostToolUse thread=def "));
         assert!(rendered_history.contains("[reason: finish current turn first]"));
         assert!(render(
             &json!({"ok":false,"code":"policyDenied","reason":"do it in this session"}),

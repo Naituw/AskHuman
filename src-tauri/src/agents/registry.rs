@@ -849,8 +849,9 @@ impl AgentRegistry {
                 // working backstop (only while the session is working, they never wake it up).
                 // A DeepSeek Harness sub-agent works while its parent waits inside the delegating
                 // tool call, so its tool calls are the parent's only sign of life too.
+                // Codex Multi-Agent V2 workers also keep a waiting root alive.
                 // Grok sub-agent events stay entirely out of the session.
-                if matches!(kind, AgentKind::Claude | AgentKind::Dsh)
+                if matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Dsh)
                     && event == LifecycleEvent::Activity
                 {
                     if let Some(record) = inner.active.iter_mut().find(|r| {
@@ -3991,6 +3992,62 @@ mod tests {
             tool_started: true,
             ..Observation::default()
         }
+    }
+
+    #[test]
+    fn codex_subagent_activity_refreshes_working_backstop_without_touching_tool_or_waking_idle() {
+        use LifecycleEvent::{Activity, SessionEnd, TurnEnd, TurnStart};
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "00000000-0000-4000-8000-000000000001";
+        let unknown = "00000000-0000-4000-8000-000000000002";
+        r.apply_event(kind, TurnStart, sid, None, None, 1);
+        r.set_current_tool(kind, sid, None, "Shell".into(), Some("ls".into()));
+        let tool = r.snapshot()[0]["currentTool"].clone();
+        assert_eq!(tool["name"], "Shell");
+        let now = now_secs();
+        r.inner.lock().unwrap().active[0].last_activity = now - WORKING_BACKSTOP_SECS - 1;
+
+        let applied = r.apply_observed(
+            kind,
+            Activity,
+            sid,
+            None,
+            None,
+            now,
+            Some(&subagent_activity()),
+        );
+        assert!(!applied.accepted && !applied.changed);
+        assert_eq!(r.snapshot()[0]["lastActivity"], now);
+        assert_eq!(r.snapshot()[0]["currentTool"], tool);
+        assert!(!r.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        assert_eq!(r.working_count(), 1);
+
+        for event in [TurnEnd, SessionEnd] {
+            let applied = r.apply_observed(
+                kind,
+                event,
+                sid,
+                None,
+                None,
+                now,
+                Some(&subagent_activity()),
+            );
+            assert!(!applied.accepted && !applied.changed);
+            assert_eq!(r.working_count(), 1);
+            assert_eq!(r.snapshot()[0]["currentTool"], tool);
+        }
+
+        r.apply_event(kind, TurnEnd, sid, None, None, now + 1);
+        assert_eq!(r.idle_count(), 1);
+        subagent_event(&r, kind, sid, now + 2);
+        subagent_event(&r, kind, unknown, now + 2);
+        assert_eq!(r.working_count(), 0);
+        assert_eq!(r.idle_count(), 1);
+        let snapshot = r.snapshot();
+        assert_eq!(snapshot.as_array().unwrap().len(), 1);
+        assert_eq!(snapshot[0]["sessionId"], sid);
+        assert_eq!(snapshot[0]["lastActivity"], now + 1);
     }
 
     #[test]

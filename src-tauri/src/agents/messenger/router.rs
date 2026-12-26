@@ -179,7 +179,7 @@ pub(crate) struct AgentMessenger {
 }
 
 impl AgentMessenger {
-    fn plan(&self, sender: &Sender) -> impl Iterator<Item = Transport> + '_ {
+    pub(crate) fn plan(&self, sender: &Sender) -> impl Iterator<Item = Transport> + '_ {
         let hooks_only = sender.is_notice()
             || self.state == EffectiveState::WaitingHuman
             || (self.kind == AgentKind::Cursor && !self.state.wakes());

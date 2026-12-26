@@ -13,9 +13,22 @@ use tokio::sync::Notify;
 struct Timeline {
     revision: u64,
     entries: VecDeque<ActivityEntry>,
+    // Maps a `consumed` entry's unique seq to the operation IDs it delivered.
+    consumed_ops: HashMap<u64, Vec<String>>,
 }
 
 impl Timeline {
+    fn pop_if_full(&mut self) -> bool {
+        if self.entries.len() == 20 {
+            if let Some(evicted) = self.entries.pop_front() {
+                self.consumed_ops.remove(&evicted.seq);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     fn push(
         &mut self,
         at: u64,
@@ -25,9 +38,7 @@ impl Timeline {
         status: Status,
         brief: &str,
     ) {
-        if self.entries.len() == 20 {
-            self.entries.pop_front();
-        }
+        self.pop_if_full();
         self.entries.push_back(ActivityEntry {
             seq: self.revision,
             at,
@@ -134,6 +145,7 @@ impl ActivityTimelineStore {
         self.update(kind, id, |t| {
             if ev == LifecycleEvent::TurnStart {
                 t.entries.clear();
+                t.consumed_ops.clear();
                 t.push(
                     at,
                     Kind::Turn,
@@ -171,6 +183,68 @@ impl ActivityTimelineStore {
     ) {
         self.update(kind, id, |t| {
             t.push(at, Kind::Message, direction, Some(peer), Status::Ok, brief)
+        });
+    }
+
+    /// Records a `received` step, inserting before a concurrently recorded `consumed` step only
+    /// when that step actually delivered `operation_id`.
+    pub fn message_received(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        peer: String,
+        brief: &str,
+        at: u64,
+        operation_id: &str,
+    ) {
+        self.update(kind, id, |t| {
+            if !operation_id.is_empty() {
+                if let Some(mut pos) = t.entries.iter().position(|e| {
+                    e.kind == Kind::Message
+                        && e.name == "consumed"
+                        && t.consumed_ops
+                            .get(&e.seq)
+                            .is_some_and(|ops| ops.iter().any(|op| op == operation_id))
+                }) {
+                    if t.pop_if_full() {
+                        pos = pos.saturating_sub(1);
+                    }
+                    t.entries.insert(
+                        pos,
+                        ActivityEntry {
+                            seq: t.revision,
+                            at,
+                            kind: Kind::Message,
+                            name: "received".into(),
+                            target: Some(peer),
+                            status: Status::Ok,
+                            duration_ms: None,
+                            brief: brief.into(),
+                            count: 1,
+                        },
+                    );
+                    return;
+                }
+            }
+            t.push(at, Kind::Message, "received", Some(peer), Status::Ok, brief)
+        });
+    }
+
+    pub fn message_consumed(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        hook: String,
+        brief: &str,
+        at: u64,
+        operation_ids: &[String],
+    ) {
+        self.update(kind, id, |t| {
+            let seq = t.revision;
+            t.push(at, Kind::Message, "consumed", Some(hook), Status::Ok, brief);
+            if !operation_ids.is_empty() {
+                t.consumed_ops.insert(seq, operation_ids.to_vec());
+            }
         });
     }
 
@@ -314,5 +388,36 @@ mod tests {
             30,
         );
         assert_eq!(store.recent(AgentKind::Pi, "s", 10).len(), 1);
+    }
+
+    #[test]
+    fn received_reorders_only_before_its_own_consumed_operation() {
+        let store = ActivityTimelineStore::new(Arc::new(Notify::new()));
+        // Message A is consumed while message B is still in flight on native fallback.
+        store.message_consumed(
+            AgentKind::Codex,
+            "s",
+            "PostToolUse".into(),
+            "PostToolUse thread=s count=1",
+            200,
+            &["op-a".into()],
+        );
+        // Message B arrives later: must NOT jump ahead of unrelated message A's consumption.
+        store.message_received(AgentKind::Codex, "s", "peer".into(), "msg-b", 150, "op-b");
+        // Message A's own receipt arrives late: MUST sort right before op-a's consumption.
+        store.message_received(AgentKind::Codex, "s", "peer".into(), "msg-a", 100, "op-a");
+        let recent = store.recent(AgentKind::Codex, "s", 10);
+        let summary: Vec<(&str, &str)> = recent
+            .iter()
+            .map(|e| (e.name.as_str(), e.brief.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("received", "msg-a"),
+                ("consumed", "PostToolUse thread=s count=1"),
+                ("received", "msg-b"),
+            ]
+        );
     }
 }
