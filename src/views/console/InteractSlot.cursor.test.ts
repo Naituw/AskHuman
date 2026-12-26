@@ -146,6 +146,35 @@ describe("messaging a Cursor chat that is not working", () => {
     expect(textarea(wrapper).value).toBe("");
   });
 
+  it("keeps an unresolved direct send available for review when control starts", async () => {
+    const wrapper = slot(chat({ state: "idle", canInterject: { ok: true } }));
+    let finish!: () => void;
+    api.message.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ status: "unknown", message: "Check the chat" });
+    }));
+    await wrapper.get("textarea").setValue("hello");
+    await sendButton(wrapper).trigger("click");
+    await flushPromises();
+    expect(api.message).toHaveBeenCalledTimes(1);
+    await wrapper.setProps({
+      record: chat({ state: "idle", canMessage: false, canInterject: { ok: false, reason: "controlStarting" } }),
+    });
+    expect(textarea(wrapper).value).toBe("hello");
+    finish();
+    await flushPromises();
+    expect(textarea(wrapper).readOnly).toBe(true);
+    const checked = wrapper.get("button.pending-revoke");
+    expect(checked.text()).toBe(i18n.global.t("desktop.checked"));
+    await checked.trigger("click");
+    expect(textarea(wrapper).readOnly).toBe(false);
+    expect(textarea(wrapper).value).toBe("hello");
+    expect(sendButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[role="status"]').text()).toBe(i18n.global.t("console.controlStartingHint"));
+    await wrapper.get("textarea").setValue("");
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("will not send again until the user has checked a message that may have gone out", async () => {
     const wrapper = slot(chat());
     await wrapper.get("textarea").setValue("hello");

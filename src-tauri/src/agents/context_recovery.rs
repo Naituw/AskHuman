@@ -28,9 +28,34 @@ pub fn run(args: &[String]) {
         return;
     }
     let input = super::report::read_stdin_json();
+    if input
+        .as_ref()
+        .is_some_and(|v| super::result::is_subagent_event(kind, v))
+    {
+        return;
+    }
     let session_id = super::report::resolve_session_id(kind, &env, input.as_ref());
     if let Some(reason) = super::external_host::classify_and_record_hook(kind, &session_id) {
         super::external_host::log_suppressed(
+            "protocol_hook",
+            Some(kind.as_str()),
+            (!session_id.is_empty()).then_some(session_id.as_str()),
+            None,
+            reason,
+        );
+        return;
+    }
+    let silent_reason = match event {
+        "session-start" => super::silent::sync_session_start(
+            kind,
+            &session_id,
+            input.as_ref().is_some_and(is_compact_session_start),
+        ),
+        "pre-tool-use" => super::silent::classify_hook(kind, &session_id),
+        _ => None,
+    };
+    if let Some(reason) = silent_reason {
+        super::silent::log_suppressed(
             "protocol_hook",
             Some(kind.as_str()),
             (!session_id.is_empty()).then_some(session_id.as_str()),
@@ -161,7 +186,7 @@ fn audit_protocol_hook(action: &'static str, reason: &str, session_id: &str) {
 ///   it when the rollout carries the marker; `startup`, `clear`, and `compact` always inject
 ///   (compaction drops the earlier injection).
 fn codex_session_start(mode: Mode, input: &Value, env: &CodexEnv<'_>) -> Option<String> {
-    if mode == Mode::None {
+    if mode == Mode::None || super::result::is_subagent_event(AgentKind::Codex, input) {
         return None;
     }
     let source = delegated::session_start_source(input);
@@ -453,7 +478,7 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
         ],
         // The tool the handoff used to be, still callable (docs/specs/ask-call-shapes.md D13).
         "whats_next" => &["message", "options", "files", "escalate"],
-        "show_last" => &["count", "full"],
+        "show_last" => &["count", "full", "note_id"],
         "todo" => crate::mcp::todo::TODO_PARAM_KEYS,
         // `auto` is retired but still sent by sessions that learned the old tool.
         "todo_add" => &["text", "auto", "files"],
@@ -506,10 +531,19 @@ fn input_shape_matches(tool_name: &str, input: &Value) -> bool {
                         .is_some_and(|files| !files.is_empty()))
         }
         "show_last" => {
-            object.get("full").is_none_or(Value::is_boolean)
-                && object
-                    .get("count")
-                    .is_none_or(|count| count.as_u64().is_some_and(|v| (1..=10).contains(&v)))
+            let has_count = object.get("count").is_some_and(|v| !v.is_null());
+            let has_note_id = object.get("note_id").is_some_and(|v| !v.is_null());
+            !(has_count && has_note_id)
+                && object.get("full").is_none_or(Value::is_boolean)
+                && object.get("count").is_none_or(|count| {
+                    count.is_null() || count.as_u64().is_some_and(|v| (1..=10).contains(&v))
+                })
+                && object.get("note_id").is_none_or(|note_id| {
+                    note_id.is_null()
+                        || note_id
+                            .as_str()
+                            .is_some_and(|raw| crate::models::normalize_note_id(raw).is_some())
+                })
         }
         "whats_next" | "todo_list" => true,
         "todo" => serde_json::from_value::<crate::mcp::todo::TodoParams>(input.clone()).is_ok(),
@@ -534,24 +568,8 @@ fn session_id_from_hook(
     input: &Value,
     env: &HashMap<String, String>,
 ) -> Option<String> {
-    for key in [
-        "session_id",
-        "sessionId",
-        "conversation_id",
-        "conversationId",
-        "thread_id",
-        "threadId",
-    ] {
-        if let Some(value) = input
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return Some(value.to_string());
-        }
-    }
-    super::detect::session_id_from_env_map(kind, env)
+    let id = super::report::resolve_session_id(kind, env, Some(input));
+    (!id.is_empty()).then_some(id)
 }
 
 #[cfg(test)]
@@ -684,6 +702,10 @@ mod tests {
             json!({"full": false}),
             json!({"count": 3, "full": true}),
             json!({"count": 10, "full": false}),
+            json!({"note_id": "note-8632f77c"}),
+            json!({"note_id": "NOTE-8632F77C", "full": true}),
+            json!({"count": null, "note_id": "note-8632f77c"}),
+            json!({"count": 2, "note_id": null}),
         ] {
             assert!(input_shape_matches("show_last", &input), "{input}");
         }
@@ -693,6 +715,8 @@ mod tests {
             json!({"full": null}),
             json!({"count": 11, "full": true}),
             json!({"count": 0, "full": false}),
+            json!({"note_id": "bad"}),
+            json!({"count": 1, "note_id": "note-8632f77c"}),
         ] {
             assert!(!input_shape_matches("show_last", &input), "{input}");
         }
@@ -831,6 +855,7 @@ mod tests {
     #[test]
     fn session_id_prefers_hook_input_then_falls_back_to_agent_env() {
         let env = HashMap::from([
+            ("CODEX_THREAD_ID".into(), "outer".into()),
             ("CLAUDE_CODE_SESSION_ID".into(), "env-claude".into()),
             ("CURSOR_CONVERSATION_ID".into(), "env-cursor".into()),
         ]);
@@ -847,6 +872,13 @@ mod tests {
             session_id_from_hook(AgentKind::Cursor, &json!({}), &env).as_deref(),
             Some("env-cursor")
         );
+        assert!(session_id_from_hook(AgentKind::Codex, &json!({}), &env).is_none());
+        assert!(session_id_from_hook(
+            AgentKind::Cursor,
+            &json!({"conversationId": "empty-state-draft"}),
+            &env
+        )
+        .is_none());
         assert!(session_id_from_hook(AgentKind::Grok, &json!({}), &env).is_none());
     }
 
@@ -1017,6 +1049,25 @@ mod codex_flow_tests {
                 Some("PROTOCOL[mcp]"),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn codex_subagent_session_start_injects_no_protocol_and_writes_no_root_marker() {
+        const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+        const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+        for mut input in [
+            json!({"agent_id": CHILD, "transcript_path": null}),
+            json!({"agent_id": CHILD, "transcript_path": "/tmp/rollout.jsonl"}),
+            json!({"agent_type": "worker", "transcript_path": "/tmp/rollout.jsonl"}),
+        ] {
+            input["session_id"] = json!(ROOT);
+            input["hook_event_name"] = json!("SessionStart");
+            input["source"] = json!("startup");
+            let harness = Harness::default();
+            assert!(harness.run(Mode::Cli, input.clone()).is_none(), "{input}");
+            assert!(harness.probes.written.borrow().is_empty(), "{input}");
+            assert!(harness.probes.cleared.borrow().is_empty(), "{input}");
         }
     }
 

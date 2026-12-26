@@ -1,8 +1,7 @@
-//! GUI, tray, and Agent subscriptions plus Interject composer and hold connections.
+//! GUI, tray and agent subscriptions, legacy composer streams and Antigravity Stop gates.
 
 use super::*;
-use crate::agents::interject::{InterjectDelivery, WaitOutcome};
-use tokio::sync::oneshot;
+use crate::agents::messenger::{MessageRequest, QueueMode, Sender};
 
 /// What the tray lists for a request held on another Mac: the preview that Mac made of it, else the title of its
 /// session, cut as short as the preview of a request on this Mac, so one submenu does not mix two widths. A Mac that
@@ -30,36 +29,33 @@ pub(super) fn has_agent_subs(state: &Arc<ServerState>) -> bool {
 /// （spec gui-agent-console C7/R2）；IM /status 等其它 snapshot 消费方不注入。
 pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::Value {
     let mut snap = state.agents.snapshot();
-    let pending = state.interject.pending_sessions();
-    let waiting = state.registry.in_flight_agent_requests();
-    if !pending.is_empty() || !waiting.is_empty() {
-        if let Some(arr) = snap.as_array_mut() {
-            for rec in arr.iter_mut() {
-                let sid = rec
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if sid.is_empty() {
-                    continue;
-                }
-                if pending.iter().any(|p| p == &sid)
-                    && state
-                        .interject
-                        .pending_for(&sid, QueueScope::for_name(rec["kind"].as_str()))
-                        > 0
-                {
-                    if let Some(obj) = rec.as_object_mut() {
-                        obj.insert("pendingInterject".to_string(), serde_json::json!(true));
-                    }
-                }
-                if let Some((_, rid, preview)) = waiting.iter().find(|(s, _, _)| s == &sid) {
-                    if let Some(obj) = rec.as_object_mut() {
-                        obj.insert("waitingRequestId".to_string(), serde_json::json!(rid));
-                        if !preview.is_empty() {
-                            obj.insert("waitingPreview".to_string(), serde_json::json!(preview));
-                        }
-                    }
+    let waiting = state.registry.in_flight_human_agent_requests();
+    let supervised = state.registry.in_flight_supervised_agent_requests();
+    let counts = state.registry.pending_inbox_counts();
+    if let Some(arr) = snap.as_array_mut() {
+        for rec in arr {
+            let Some(sid) = rec["sessionId"].as_str() else {
+                continue;
+            };
+            let scope = QueueScope::for_name(rec["kind"].as_str());
+            let count = state.interject.pending_for(sid, scope);
+            let request = waiting.iter().find(|(s, _, _)| s == sid);
+            let pending = counts.get(sid).copied().unwrap_or_default();
+            let child = supervised.iter().find(|(s, ..)| s == sid);
+            if let Some((_, rid, preview, _, _)) = child {
+                rec["waitingSupervisor"] = true.into();
+                rec["waitingSupervisorRequestId"] = serde_json::json!(rid);
+                rec["waitingSupervisorPreview"] = serde_json::json!(preview);
+            }
+            if pending > 0 {
+                rec["pendingInboxCount"] = pending.into();
+            }
+            rec["pendingInterject"] = (count > 0).into();
+            rec["pendingInterjectCount"] = count.into();
+            if let Some((_, rid, preview)) = request {
+                rec["waitingRequestId"] = serde_json::json!(rid);
+                if !preview.is_empty() {
+                    rec["waitingPreview"] = serde_json::json!(preview);
                 }
             }
         }
@@ -265,23 +261,22 @@ fn fold_pending_rows(pending: &mut Vec<ipc::PendingRequestInfo>, rows: &[Vec<Str
 pub(super) fn build_tray_state(state: &Arc<ServerState>) -> ServerMsg {
     let u = { state.update.lock().unwrap().clone() };
     // Agent 子菜单摘要（spec agent-interject D7）：注册表活动会话 + 插话「待送达」标记。
-    let mut agents = state.agents.tray_agent_infos();
-    let pending_ij = state.interject.pending_sessions();
     // Away mode and mute: the picture for the icon, the menu group and each Agent's two toggles.
     let away_picture = away_snapshot(state);
-    for a in agents.iter_mut() {
-        if pending_ij.iter().any(|p| p == &a.session_id)
-            && state
-                .interject
-                .pending_for(&a.session_id, QueueScope::for_name(Some(&a.kind)))
-                > 0
-        {
-            a.pending_interject = true;
-        }
-        a.mode = away_picture
-            .session_mode(&crate::daemon::away::sid_key(&a.session_id))
-            .map(|mode| mode.as_str().to_string());
-    }
+    let agents = state
+        .agents
+        .tray_agent_entries()
+        .into_iter()
+        .map(|(mut a, rec)| {
+            a.can_send = Some(super::agent_control::can_send(state, &rec).ok);
+            let scope = QueueScope::for_name(Some(&a.kind));
+            a.pending_interject = state.interject.pending_for(&a.session_id, scope) > 0;
+            a.mode = away_picture
+                .session_mode(&crate::daemon::away::sid_key(&a.session_id))
+                .map(|mode| mode.as_str().to_string());
+            a
+        })
+        .collect();
     let mut pending_requests = state.registry.pending_infos();
     let mut mirrors = state.registry.mirrors();
     mirrors.sort_by_key(|e| e.sequence);
@@ -417,266 +412,192 @@ pub(super) async fn handle_tray_sub(mut reader: Reader, w: Writer, state: &Arc<S
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
-/// 插话提交的统一处理：覆盖队列（有等待 hook 时立即交付）→ 落盘 → 刷新徽标。
-pub(super) fn interject_submit(
-    state: &Arc<ServerState>,
-    session_id: &str,
-    scope: QueueScope,
-    text: &str,
-    attachments: Vec<crate::models::FileAttachment>,
-) {
-    state
-        .interject
-        .submit_for(session_id, scope, text, attachments);
-    state.interject.persist();
-    broadcast_agents_state(state);
+pub(super) fn interject_state(state: &ServerState, sid: &str, editable: bool) -> ServerMsg {
+    let scope = QueueScope::for_session_id(state, sid);
+    let (text, entries, attachments, revision) =
+        state.interject.view_with_revision_for(sid, scope, editable);
+    ServerMsg::InterjectState {
+        revision: Some(revision),
+        text,
+        entries,
+        attachments,
+    }
 }
 
-/// 插话追加的统一处理：保留既有队列，追加一条消息；若有等待 hook 则立即交付。
-pub(super) fn interject_append(
+pub(super) async fn submit_interjection(
     state: &Arc<ServerState>,
-    session_id: &str,
+    sid: &str,
     text: &str,
     attachments: Vec<crate::models::FileAttachment>,
-) {
-    state.interject.append(session_id, text, attachments, None);
-    state.interject.persist();
-    broadcast_agents_state(state);
+    mode: QueueMode,
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let snapshot = state.agents.snapshot();
+    let record = inbound::find_agent_by_session(&snapshot, sid).ok_or("notFound")?;
+    let kind = record["kind"]
+        .as_str()
+        .and_then(AgentKind::parse)
+        .ok_or("notFound")?;
+    let surface = if mode == QueueMode::Append {
+        "console"
+    } else {
+        "interject"
+    };
+    let mut request = MessageRequest::new(kind, sid, Sender::human(surface), text, attachments);
+    request.queue_mode = mode;
+    if let Some(id) = operation_id.filter(|id| !id.is_empty()) {
+        request.operation_id = agent_control::operation_id(surface, &id);
+    }
+    if expected_revision.is_some() {
+        request.expected_queue_revision = expected_revision;
+        request.allow_wake = false;
+    }
+    let verdict = agent_control::deliver(state, &request, &agent_control::LiveChats).await;
+    Ok(agent_control::console_receipt(verdict, Lang::current()))
 }
 
-/// 插话 composer 窗口连接（spec agent-interject D7）：登记「composer 打开」（此后到来的
-/// PreToolUse poll 挂起等待），同连接上处理提交/查询；**连接断开＝关闭**（放行所有等待 hook）。
-///
-/// **非保活**（同 `handle_tray_sub` 抵消法）：composer 可能开着放几个小时，不能借此续命 daemon。
+/// Pre-upgrade clients keep a stream open. No hook state is attached to it.
 pub(super) async fn handle_interject_composer(
     mut reader: Reader,
     mut w: Writer,
     state: &Arc<ServerState>,
-    session_id: String,
 ) {
     state.active.fetch_sub(1, Ordering::SeqCst);
-    state.interject.composer_opened(&session_id);
-
-    loop {
-        match ipc::read_msg::<_, ClientMsg>(&mut reader).await {
-            Ok(Some(ClientMsg::InterjectSubmit {
-                session_id: sid,
+    while let Ok(Some(request)) = ipc::read_msg::<_, ClientMsg>(&mut reader).await {
+        match request {
+            ClientMsg::InterjectSubmit {
+                session_id,
                 text,
                 attachments,
-            })) => {
-                interject_submit(
+                operation_id,
+                expected_revision,
+            } => {
+                match submit_interjection(
                     state,
-                    &sid,
-                    QueueScope::for_session_id(state, &sid),
+                    &session_id,
                     &text,
                     attachments,
-                );
-            }
-            Ok(Some(ClientMsg::InterjectClear { session_id: sid })) => {
-                if state
-                    .interject
-                    .clear_for(&sid, QueueScope::for_session_id(state, &sid))
+                    QueueMode::ReplaceOrdinary,
+                    operation_id,
+                    expected_revision,
+                )
+                .await
                 {
+                    Ok(receipt) if receipt["status"] == "accepted" => {}
+                    Ok(receipt) => log(&format!("legacy composer: {}", receipt["message"])),
+                    Err(error) => log(&format!("legacy composer: {error}")),
+                }
+            }
+            ClientMsg::InterjectClear { session_id } => {
+                let scope = QueueScope::for_session_id(state, &session_id);
+                if state.interject.clear_for(&session_id, scope) {
                     state.interject.persist();
                     broadcast_agents_state(state);
                 }
             }
-            Ok(Some(ClientMsg::InterjectQuery { session_id: sid })) => {
-                let scope = QueueScope::for_session_id(state, &sid);
-                let (entries, text) = state.interject.view(&sid, scope, true);
-                let _ = ipc::write_msg(
-                    &mut w,
-                    &ServerMsg::InterjectState {
-                        text,
-                        entries,
-                        attachments: state.interject.attachments(&sid),
-                    },
-                )
-                .await;
+            ClientMsg::InterjectQuery { session_id, .. } => {
+                if let Err(error) =
+                    ipc::write_msg(&mut w, &interject_state(state, &session_id, true)).await
+                {
+                    log(&format!("legacy composer query: {error}"));
+                    break;
+                }
             }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => break, // 关窗 / 取消 / 宿主崩溃：连接断开即关闭。
+            _ => {}
         }
     }
-
-    state.interject.composer_closed(&session_id);
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
-fn restore_held_interjection(
-    state: &Arc<ServerState>,
-    session_id: &str,
-    delivery: InterjectDelivery,
-    channels: Vec<String>,
-) {
-    state
-        .interject
-        .requeue_front(session_id, delivery, channels);
-    state.interject.persist();
-    broadcast_agents_state(state);
-}
-
-/// Stop new sends before checking whether a sender already transferred a batch.
-/// A Feishu notification owns no entries. Dropping it leaves the original queue intact.
-pub(super) fn close_interject_hold(
-    state: &Arc<ServerState>,
-    session_id: &str,
-    mut rx: oneshot::Receiver<WaitOutcome>,
-) {
-    rx.close();
-    if let Ok(WaitOutcome::Message(delivery)) = rx.try_recv() {
-        restore_held_interjection(state, session_id, delivery, Vec::new());
-    }
-}
-
-/// The first frame was Hold. Waiting for the second decision does not keep the daemon alive.
-pub(super) async fn handle_interject_hold(
+/// An Antigravity Stop waits only for its child tasks or the hook disconnecting.
+pub(super) async fn handle_stop_gate_hold(
     mut reader: Reader,
     mut w: Writer,
     state: &Arc<ServerState>,
-    session_id: String,
-    mut rx: oneshot::Receiver<WaitOutcome>,
+    rx: tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>,
 ) {
+    use crate::ipc::InterjectAction;
     state.active.fetch_sub(1, Ordering::SeqCst);
     tokio::select! {
-        // A hook that closed its write half may still be reading the decision.
-        biased;
-        outcome = &mut rx => {
-            answer_interject_hold(state, &session_id, &mut w, outcome.unwrap_or(WaitOutcome::Release)).await;
+        outcome = rx => {
+            let action = match outcome {
+                Ok(antigravity_tree::StopGateOutcome::Skip) => InterjectAction::Skip,
+                _ => InterjectAction::Release,
+            };
+            let _ = ipc::write_msg(&mut w, &ServerMsg::InterjectDecision {
+                control:None, action, text:String::new(), attachments:vec![], interjections:vec![]
+            }).await;
         }
-        _ = wait_cli_eof(&mut reader) => close_interject_hold(state, &session_id, rx),
+        _ = wait_cli_eof(&mut reader) => {}
     }
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
-async fn answer_interject_hold(
-    state: &Arc<ServerState>,
-    session_id: &str,
-    w: &mut Writer,
-    outcome: WaitOutcome,
-) {
-    use crate::ipc::InterjectAction;
-
-    let (mut action, mut delivery, written): (_, _, Option<oneshot::Sender<()>>) = match outcome {
-        WaitOutcome::Message(delivery) => (InterjectAction::Message, Some(delivery), None),
-        WaitOutcome::Skip => (InterjectAction::Skip, None, None),
-        WaitOutcome::Release => (InterjectAction::Release, None, None),
-        #[cfg(target_os = "macos")]
-        WaitOutcome::Feishu { id, turn, written } => {
-            let (delivery, _) = super::take_with_receipts(state, session_id, || {
-                state.interject.take_held_feishu(session_id, &id, turn)
-            });
-            match delivery {
-                Some(batch) => (InterjectAction::Message, Some(batch), Some(written)),
-                None => (InterjectAction::Release, None, None),
-            }
-        }
-    };
-    let restore = |batch| {
-        let channels = if written.is_some() {
-            vec!["feishu".into()]
-        } else {
-            Vec::new()
-        };
-        restore_held_interjection(state, session_id, batch, channels);
-    };
-    if let Some(batch) =
-        delivery.take_if(|batch| !state.interject.checkpoint_hook(session_id, batch))
-    {
-        restore(batch);
-        action = InterjectAction::Release;
-    }
-    let frame = ServerMsg::InterjectDecision {
-        control: None,
-        action,
-        text: delivery
-            .as_ref()
-            .map(|d| d.text.clone())
-            .unwrap_or_default(),
-        attachments: delivery
-            .as_ref()
-            .map(|d| d.attachments.clone())
-            .unwrap_or_default(),
-        interjections: delivery
-            .as_ref()
-            .map(InterjectDelivery::interjections)
-            .unwrap_or_default(),
-    };
-    let result = ipc::write_msg(w, &frame).await;
-    let Some(delivery) = delivery else { return };
-    if result.is_err() {
-        restore(delivery);
-    } else if let Some(written) = written {
-        // The sender reports immediate delivery. Only queued messages get a read receipt.
-        drop(delivery);
-        state.interject.persist();
-        broadcast_agents_state(state);
-        let _ = written.send(());
-    } else if delivery.has_note_reply() || delivery.has_numbered_feishu() {
-        drop(delivery);
-        state.interject.persist();
-    }
-}
-
-#[cfg(test)]
-mod hold_tests {
+#[cfg(all(test, target_os = "macos"))]
+mod numbered_tests {
     use super::*;
     use crate::agents::interject::{InterjectStore, PollOutcome};
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
     use tokio::io::duplex;
 
-    #[tokio::test]
-    async fn failed_hold_frame_closes_the_waiter_and_restores_an_in_flight_message() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_state(dir.path());
-        state.interject.composer_opened("s");
-        let (hook, daemon) = duplex(1);
-        let mut writer: Writer = Box::new(daemon);
-        let mut answer = Box::pin(answer_interject_poll(&state, &mut writer, "s"));
-        assert!(answer
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending());
-        // The waiter already owns the first message while its Hold frame is still blocked.
-        state.interject.submit("s", "first", vec![]);
-        assert_eq!(state.interject.pending_count("s"), 0);
-        state.interject.append("s", "next", vec![], None);
-        drop(hook);
-        assert!(matches!(answer.await, Some(Control::Closed)));
-        assert_eq!(state.interject.full_text("s"), "first\n\nnext");
-        let disk = InterjectStore::load_from(&dir.path().join("interject.json"));
-        assert_eq!(disk.snapshot("s"), state.interject.snapshot("s"));
+    async fn write_batch(
+        state: &Arc<ServerState>,
+        writer: &mut Writer,
+        sid: &str,
+        batch: (PollOutcome, PendingReceipts),
+    ) -> Option<Control> {
+        let kind = AgentKind::Codex;
+        let meta = HookConsumeMeta::from_poll(kind, None, sid, false, None);
+        answer_interject_batch(state, writer, kind, sid, &meta, batch, None).await
     }
 
-    #[tokio::test]
-    async fn eof_restores_a_message_sent_while_reading_the_disconnect() {
-        // Make the send win just before the EOF branch closes its receiver.
-        struct SubmitOnEof(Arc<ServerState>);
-        impl tokio::io::AsyncRead for SubmitOnEof {
-            fn poll_read(
-                self: std::pin::Pin<&mut Self>,
-                _: &mut Context<'_>,
-                _: &mut tokio::io::ReadBuf<'_>,
-            ) -> Poll<std::io::Result<()>> {
-                self.0.interject.submit("s", "original", vec![]);
-                Poll::Ready(Ok(()))
-            }
-        }
-
+    #[test]
+    fn numbered_queue_badges_follow_the_agent_kind_and_id_only_queries_require_a_unique_target() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
-        state.interject.composer_opened("s");
-        let PollOutcome::Hold(rx) = state.interject.poll("s") else {
-            panic!("expected a held hook")
+        let sid = "shared";
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        state.interject.append_feishu(sid, "original", "owner");
+        let inspect = |expected, expected_text: &str| {
+            let ServerMsg::InterjectState {
+                entries,
+                text,
+                attachments,
+                revision,
+            } = interject_state(&state, sid, false)
+            else {
+                panic!("expected queue state")
+            };
+            assert_eq!((entries, text.as_str()), (expected, expected_text));
+            assert!(attachments.is_empty());
+            assert!(revision.is_some());
         };
-        let reader = Box::new(BufReader::new(SubmitOnEof(state.clone())));
-        handle_interject_hold(reader, Box::new(tokio::io::sink()), &state, "s".into(), rx).await;
-        assert_eq!(state.interject.full_text("s"), "original");
-        assert_eq!(state.active.load(Ordering::SeqCst), 1);
+        inspect(1, "original");
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, sid, None, None);
+        inspect(0, "");
+
+        let ServerMsg::TrayState { agents, .. } = build_tray_state(&state) else {
+            panic!("expected tray state")
+        };
+        assert_eq!(agents.len(), 2);
+        for agent in agents {
+            assert_eq!(agent.pending_interject, agent.kind == "codex");
+        }
+        let rows = agents_snapshot_for_gui(&state);
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(
+                row["pendingInterjectCount"],
+                usize::from(row["kind"] == "codex")
+            );
+        }
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn evicted_numbered_input_survives_restart_before_the_first_tool_report() {
         use crate::agents::result::Observation;
@@ -690,8 +611,10 @@ mod hold_tests {
             };
             state
                 .agents
-                .with_codex_poll(sid, &report, |turn, _| {
-                    take_with_receipts(state, sid, || state.interject.poll_for_turn(sid, turn))
+                .with_codex_poll_for(sid, &report, false, |turn, _| {
+                    take_with_receipts(state, sid, || {
+                        state.interject.poll_for_turn(sid, turn, false)
+                    })
                 })
                 .unwrap()
         };
@@ -721,7 +644,7 @@ mod hold_tests {
                 None,
                 2,
             );
-            assert!(agents.ttl_sweep());
+            assert!(agents.ttl_sweep(&mut Vec::new()));
             for i in 0..10 {
                 agents.apply_event(
                     AgentKind::Claude,
@@ -739,17 +662,10 @@ mod hold_tests {
                 // Stop inside the first frame, before applying the activity to the registry.
                 let (_hook, daemon) = duplex(1);
                 let mut writer: Writer = Box::new(daemon);
-                let mut answer = std::pin::pin!(answer_interject_batch(
-                    &state,
-                    &mut writer,
-                    sid,
-                    poll(&state),
-                ));
-                assert!(answer
-                    .as_mut()
-                    .poll(&mut Context::from_waker(Waker::noop()))
-                    .is_pending());
-                assert_eq!(state.interject.pending_count(sid), 0);
+                let mut answer =
+                    std::pin::pin!(write_batch(&state, &mut writer, sid, poll(&state)));
+                assert!(futures_util::poll!(answer.as_mut()).is_pending());
+                assert_eq!(state.interject.pending_for(sid, QueueScope::Codex), 0);
                 state.interject.persist();
             }
             drop(state);
@@ -770,7 +686,7 @@ mod hold_tests {
             let mut writer: Writer = Box::new(daemon);
             let mut reader = BufReader::new(hook);
             let (_, frame) = tokio::join!(
-                answer_interject_batch(&restarted, &mut writer, sid, batch),
+                write_batch(&restarted, &mut writer, sid, batch),
                 ipc::read_msg(&mut reader)
             );
             let Some(ServerMsg::InterjectDecision { action, text, .. }) = frame.unwrap() else {
@@ -783,169 +699,70 @@ mod hold_tests {
             } else {
                 assert_eq!(text, "queued");
             }
-            assert_eq!(InterjectStore::load_from(&path).pending_count(sid), 0);
+            assert_eq!(
+                InterjectStore::load_from(&path).pending_for(sid, QueueScope::Codex),
+                0
+            );
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn ended_turn_releases_the_hook_without_consuming_its_feishu_notification() {
+    async fn failed_numbered_checkpoint_keeps_the_batch_without_acknowledging() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
-        state.interject.composer_opened("s");
-        let turn = Arc::new(());
-        let PollOutcome::Hold(rx) = state.interject.poll_for_turn("s", Arc::downgrade(&turn))
-        else {
-            panic!("expected a held hook")
-        };
-        let (_, written) = state.interject.append_feishu("s", "queued", "scope");
-        let original = state.interject.snapshot("s");
-        drop(turn);
+        let path = dir.path().join("interject.json");
+        std::fs::create_dir(&path).unwrap();
+        state.interject.append_feishu("s", "first", "owner");
+        let batch = take_with_receipts(&state, "s", || state.interject.poll_codex("s"));
         let (hook, daemon) = duplex(4096);
-        let (reader, writer) = tokio::io::split(daemon);
-        handle_interject_hold(
-            Box::new(BufReader::new(reader)),
-            Box::new(writer),
-            &state,
-            "s".into(),
-            rx,
-        )
-        .await;
+        let mut writer: Writer = Box::new(daemon);
+        assert!(write_batch(&state, &mut writer, "s", batch).await.is_none());
         assert!(matches!(
             ipc::read_msg(&mut BufReader::new(hook)).await.unwrap(),
-            Some(ServerMsg::InterjectDecision {
-                action: ipc::InterjectAction::Release,
-                ..
-            })
+            Some(ServerMsg::InterjectDecision { action: ipc::InterjectAction::None, text, interjections, .. })
+                if text.is_empty() && interjections.is_empty()
         ));
-        assert!(written.unwrap().await.is_err());
-        assert_eq!(state.interject.snapshot("s"), original);
         assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+        std::fs::remove_dir(&path).unwrap();
+        state.interject.persist();
+        let batch = InterjectStore::load_from(&path)
+            .take_idle_feishu("s", "owner")
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.text, "first");
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn failed_numbered_checkpoints_release_both_hooks_without_acknowledging() {
-        use crate::ipc::InterjectAction;
-        for held in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let state = test_state(dir.path());
-            let path = dir.path().join("interject.json");
-            std::fs::create_dir(&path).unwrap();
-            let (hook, daemon) = duplex(4096);
-            let mut writer: Writer = Box::new(daemon);
-            let expected = if held {
-                state.interject.composer_opened("s");
-                let turn_guard = Arc::new(());
-                let PollOutcome::Hold(mut rx) = state
-                    .interject
-                    .poll_for_turn("s", Arc::downgrade(&turn_guard))
-                else {
-                    panic!()
-                };
-                let (_, written) = state.interject.append_feishu("s", "first", "owner");
-                answer_interject_hold(&state, "s", &mut writer, rx.try_recv().unwrap()).await;
-                assert!(written.unwrap().await.is_err());
-                InterjectAction::Release
-            } else {
-                state.interject.append_feishu("s", "first", "owner");
-                let batch = take_with_receipts(&state, "s", || state.interject.poll_codex("s"));
-                assert!(answer_interject_batch(&state, &mut writer, "s", batch)
-                    .await
-                    .is_none());
-                InterjectAction::None
-            };
-            assert!(matches!(
-                ipc::read_msg(&mut BufReader::new(hook)).await.unwrap(),
-                Some(ServerMsg::InterjectDecision { action, text, interjections, .. })
-                    if action == expected && text.is_empty() && interjections.is_empty()
-            ));
-            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
-            std::fs::remove_dir(&path).unwrap();
-            state.interject.persist();
-            let batch = InterjectStore::load_from(&path)
-                .take_idle_feishu("s", "owner")
-                .unwrap()
-                .unwrap();
-            assert_eq!(batch.text, "first");
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn held_feishu_acknowledges_only_a_complete_second_frame() {
-        use crate::ipc::InterjectAction;
-        use tokio::io::AsyncWriteExt;
-        use tokio::sync::oneshot::error::TryRecvError;
-
-        for disconnect in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let state = test_state(dir.path());
-            state.interject.composer_opened("s");
-            let turn = Arc::new(());
-            let PollOutcome::Hold(rx) = state.interject.poll_for_turn("s", Arc::downgrade(&turn))
-            else {
-                panic!("expected a held hook")
-            };
-            let (_, written) = state.interject.append_feishu("s", "first", "scope");
-            let mut written = written.expect("the held hook must confirm its write");
-            let mut expected = state.interject.snapshot("s");
-            state.interject.persist();
-            let (mut hook, daemon) = duplex(1);
-            // A hook can finish sending its request and still read both decisions.
-            hook.shutdown().await.unwrap();
-            let (reader, writer) = tokio::io::split(daemon);
-            let mut serving = Box::pin(handle_interject_hold(
-                Box::new(BufReader::new(reader)),
-                Box::new(writer),
-                &state,
-                "s".into(),
-                rx,
-            ));
-            assert!(serving
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending());
-            assert_eq!(state.interject.pending_count("s"), 0);
-            let pending = InterjectStore::load_from(&dir.path().join("interject.json"));
-            assert!(pending
-                .queued_text("s")
-                .starts_with("first\n[AskHuman recovery]"));
-            assert_eq!(written.try_recv(), Err(TryRecvError::Empty));
-            if disconnect {
-                state.interject.append("s", "next", vec![], Some("slack"));
-                expected.extend(state.interject.snapshot("s"));
-                drop(hook);
-                serving.await;
-                assert_eq!(written.try_recv(), Err(TryRecvError::Closed));
-                assert_eq!(state.interject.full_text("s"), "first\n\nnext");
-            } else {
-                let mut hook = BufReader::new(hook);
-                let (_, frame) = tokio::join!(serving, ipc::read_msg(&mut hook));
-                assert!(matches!(
-                    frame.unwrap(),
-                    Some(ServerMsg::InterjectDecision {
-                        action: InterjectAction::Message, text, interjections, ..
-                    }) if text == "first" && interjections == [expected[0].1.clone()]
-                ));
-                assert_eq!(written.try_recv(), Ok(()));
-                expected.clear();
-            }
-            let disk = InterjectStore::load_from(&dir.path().join("interject.json"));
-            assert_eq!(disk.snapshot("s"), expected);
-            assert_eq!(state.interject.snapshot("s"), expected);
-            if disconnect {
-                let PollOutcome::Message {
-                    receipt_channels, ..
-                } = disk.poll_codex("s")
-                else {
-                    panic!("the next hook must receive both messages")
-                };
-                assert_eq!(receipt_channels, ["feishu", "slack"]);
-            }
-            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
-            assert_eq!(state.active.load(Ordering::SeqCst), 1);
-        }
+    async fn failed_hook_write_restores_numbered_input_before_later_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let path = dir.path().join("interject.json");
+        state.interject.append_feishu("s", "first", "owner");
+        state.interject.persist();
+        let mut expected = state.interject.snapshot("s");
+        let batch = take_with_receipts(&state, "s", || state.interject.poll_codex("s"));
+        let (hook, daemon) = duplex(1);
+        let mut writer: Writer = Box::new(daemon);
+        let mut response = std::pin::pin!(write_batch(&state, &mut writer, "s", batch));
+        assert!(futures_util::poll!(response.as_mut()).is_pending());
+        assert!(InterjectStore::load_from(&path)
+            .queued_text("s")
+            .starts_with("first\n[AskHuman recovery]"));
+        state.interject.append("s", "next", vec![], Some("slack"));
+        expected.extend(state.interject.snapshot("s"));
+        drop(hook);
+        assert!(matches!(response.await, Some(Control::Closed)));
+        assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+        assert_eq!(state.interject.snapshot("s"), expected);
+        let disk = InterjectStore::load_from(&path);
+        assert_eq!(disk.snapshot("s"), expected);
+        let PollOutcome::Message {
+            receipt_channels, ..
+        } = disk.poll_codex("s")
+        else {
+            panic!("expected the next hook to receive both messages")
+        };
+        assert_eq!(receipt_channels, ["feishu", "slack"]);
     }
 }
 
@@ -953,6 +770,73 @@ mod hold_tests {
 mod tests {
     use super::remote_tray_preview;
     use crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+
+    #[test]
+    fn tray_and_gui_hide_notices_and_claimed_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state
+            .agents
+            .upsert_working(crate::agents::AgentKind::Claude, "chat", None, None);
+        state
+            .interject
+            .upsert_tagged_notice("chat", "inbox", "notice");
+        let check = |pending: bool| {
+            let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+                panic!()
+            };
+            assert_eq!(agents[0].pending_interject, pending);
+            let rows = super::agents_snapshot_for_gui(&state);
+            assert_eq!(rows[0]["pendingInterject"], pending);
+            assert_eq!(rows[0]["pendingInterjectCount"], usize::from(pending));
+        };
+        check(false);
+        state.interject.append("chat", "hello", vec![], None);
+        check(true);
+        state.interject.claim_ids("chat", None);
+        check(false);
+    }
+
+    #[test]
+    fn tray_disables_sending_to_working_silent_cursor() {
+        use crate::agents::AgentKind::Cursor;
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state.agents.upsert_working(Cursor, "chat", None, None);
+        state.agents.set_silent(Cursor, "chat", true);
+        let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+            panic!("expected tray state");
+        };
+        assert_eq!(agents[0].state, "working");
+        assert_eq!(agents[0].can_send, Some(false));
+    }
+
+    #[test]
+    fn tray_reports_whether_idle_claude_can_receive_a_message() {
+        use crate::agents::{AgentKind, LifecycleEvent};
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let _rex = crate::integrations::rex_terminal::fake::install(None);
+        for (sid, pid) in [("rex", 4242), ("other", 4243)] {
+            state.agents.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionStart,
+                sid,
+                Some(pid),
+                None,
+                0,
+            );
+            state.agents.set_terminal_for_test(sid, sid);
+        }
+        let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+            panic!("expected tray state");
+        };
+        assert_eq!(agents.len(), 2);
+        for agent in agents {
+            assert_eq!(agent.state, "idle");
+            assert_eq!(agent.can_send, Some(agent.session_id == "rex"));
+        }
+    }
 
     #[test]
     fn a_request_on_another_mac_is_listed_as_short_as_one_on_this_mac() {

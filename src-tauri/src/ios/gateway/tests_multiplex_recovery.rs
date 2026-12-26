@@ -133,7 +133,7 @@ async fn missed_origin_will_and_a_lost_host_session_recover_in_both_directions()
             a.rt.remove(&key);
         })))
         .unwrap();
-    net.command("peer", "origin", &wire::TaskOptionsGet {})
+    net.command("peer", "origin", &wire::TaskOptionsGet::default())
         .await;
     net.settle_until(|| {
         p.host.remote_values("online").len() >= 2

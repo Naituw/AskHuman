@@ -618,6 +618,98 @@ describe("shared popup navigation", () => {
     expect((wrapper.element as HTMLElement).style.getPropertyValue("--inbox-main")).toContain("100vw");
     measure.mockRestore();
   });
+  it("reuses a responsive native canvas without toggling inbox-frozen on settled 2->3 arrivals", async () => {
+    const responsive = (revision: number) => ({
+      revision, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0, limited: false,
+      canvas: { left: 246, width: 806, height: 620, frozen: false }, frame: { width: 806, height: 620 },
+    });
+    let rev = 0;
+    mock.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "popup_inbox_init") return { requests: [request("a"), request("b")], recovered: false };
+      if (command === "popup_inbox_layout") {
+        const next = ++rev;
+        if (args?.reuseOnly) {
+          expect(wrapper.classes()).not.toContain("inbox-frozen");
+          return responsive(next);
+        }
+        return { ...responsive(next), canvas: { ...responsive(next).canvas, width: 4000, frozen: true } };
+      }
+      if (command === "popup_inbox_finish") return responsive(rev);
+    });
+    await start();
+    expect(wrapper.classes()).not.toContain("inbox-frozen");
+    const measure = vi.spyOn(wrapper.find(".inbox-body").element, "getBoundingClientRect");
+    mock.invoke.mockClear();
+    emit("popup-inbox-show", request("c")); await flushPromises();
+    expect(wrapper.classes()).not.toContain("inbox-frozen");
+    expect(measure).not.toHaveBeenCalled();
+    expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_layout")).toEqual([
+      ["popup_inbox_layout", { sidebar: true, sidebarWidth: null, preview: false, mainExtent: null, reuseOnly: true }],
+    ]);
+    expect(mock.invoke.mock.calls.some(([cmd]) => cmd === "popup_inbox_commit")).toBe(true);
+    expect(mock.invoke.mock.calls.some(([cmd]) => cmd === "popup_inbox_finish")).toBe(true);
+    measure.mockRestore();
+  });
+  it("pins and retries popup_inbox_layout without finish cleanup when native declines reuse with needsPin", async () => {
+    const responsive = (revision: number) => ({
+      revision, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0, limited: false,
+      canvas: { left: 246, width: 806, height: 620, frozen: false }, frame: { width: 806, height: 620 },
+    });
+    let rev = 0;
+    mock.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "popup_inbox_init") return { requests: [request("a"), request("b")], recovered: false };
+      if (command === "popup_inbox_layout") {
+        if (args?.reuseOnly) {
+          expect(wrapper.classes()).not.toContain("inbox-frozen");
+          return { ...responsive(rev), needsPin: true };
+        }
+        const next = ++rev;
+        if (next > 1) {
+          expect(wrapper.classes()).toContain("inbox-frozen");
+          expect((wrapper.element as HTMLElement).style.getPropertyValue("--inbox-body-width")).toBe("720px");
+        }
+        return { ...responsive(next), canvas: { ...responsive(next).canvas, width: 4000, frozen: true } };
+      }
+      if (command === "popup_inbox_finish") return responsive(rev);
+    });
+    await start();
+    const measure = vi.spyOn(wrapper.find(".inbox-body").element, "getBoundingClientRect");
+    measure.mockReturnValue({ width: 720 } as DOMRect);
+    mock.invoke.mockClear();
+    emit("popup-inbox-show", request("c")); await flushPromises();
+    expect(measure).toHaveBeenCalled();
+    expect(wrapper.classes()).not.toContain("inbox-frozen");
+    expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_layout")).toEqual([
+      ["popup_inbox_layout", { sidebar: true, sidebarWidth: null, preview: false, mainExtent: null, reuseOnly: true }],
+      ["popup_inbox_layout", { sidebar: true, sidebarWidth: null, preview: false, mainExtent: null }],
+    ]);
+    expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_finish")).toHaveLength(1);
+    measure.mockRestore();
+  });
+  it("restores the responsive allocation if a pinned retry rejects after needsPin", async () => {
+    const responsive = (revision: number) => ({
+      revision, sidebarWidth: 240, mainWidth: 560, mainHeight: 620, previewWidth: 0, limited: false,
+      canvas: { left: 246, width: 806, height: 620, frozen: false }, frame: { width: 806, height: 620 },
+    });
+    let rev = 0;
+    mock.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "popup_inbox_init") return { requests: [request("a"), request("b")], recovered: false };
+      if (command === "popup_inbox_layout") {
+        if (args?.reuseOnly) return { ...responsive(rev), needsPin: true };
+        if (rev >= 1) throw new Error("retry failed");
+        const next = ++rev;
+        return { ...responsive(next), canvas: { ...responsive(next).canvas, width: 4000, frozen: true } };
+      }
+      if (command === "popup_inbox_finish") return responsive(rev);
+    });
+    await start();
+    expect(wrapper.classes()).not.toContain("inbox-frozen");
+    mock.invoke.mockClear();
+    emit("popup-inbox-show", request("c")); await flushPromises();
+    expect(wrapper.classes()).not.toContain("inbox-frozen");
+    expect((wrapper.element as HTMLElement).style.getPropertyValue("--inbox-main")).toContain("100vw");
+    expect(mock.invoke.mock.calls.filter(([cmd]) => cmd === "popup_inbox_finish")).toHaveLength(0);
+  });
   it("rejects stale replay after a terminal and idles only when all requests ended", async () => {
     await start(); emit("popup-inbox-terminal", { requestId: "b", winner: "popup" }); await flushPromises();
     emit("popup-inbox-show", request("b")); await flushPromises();

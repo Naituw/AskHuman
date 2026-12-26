@@ -1,7 +1,9 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
+import { createCascade, styleBlock } from "./cssCascade.testkit";
 import InboxNotificationHint from "./InboxNotificationHint.vue";
+import hintSource from "./InboxNotificationHint.vue?raw";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -11,7 +13,7 @@ const read = "inbox_notification_status";
 const request = "inbox_notification_request_permission";
 const settings = "inbox_notification_open_settings";
 const result = (status: string) => ({ supported: true, status });
-let view: VueWrapper;
+let view!: VueWrapper;
 async function open(active = true) {
   view = mount(InboxNotificationHint, { props: { active }, global: { plugins: [i18n] } });
   await flushPromises();
@@ -26,7 +28,8 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
 });
 afterEach(() => {
-  view.unmount();
+  (view as VueWrapper | undefined)?.unmount();
+  view = undefined!;
   localStorage.removeItem("askhuman.inbox.notificationHintDismissed");
 });
 
@@ -99,4 +102,26 @@ it.each(["authorized", "provisional", "unknown"])("leaves the empty screen uncha
   invoke.mockResolvedValueOnce(result(status));
   await open();
   expect(view.find("button").exists()).toBe(false);
+});
+
+it("gives the dismiss button an explicit width and sizes the action pill to max-content so short labels stay on one line", () => {
+  const cascade = createCascade(styleBlock(hintSource));
+  try {
+    document.body.innerHTML = `
+      <div class="notification-hint">
+        <div class="notification-actions">
+          <button type="button">Enable system notifications</button>
+          <button type="button" class="dismiss"></button>
+        </div>
+      </div>`;
+    const actions = document.querySelector(".notification-actions")!;
+    const dismiss = document.querySelector(".notification-actions .dismiss")!;
+    expect(cascade(actions, "width")).toBe("max-content");
+    expect(cascade(actions, "max-width")).toBe("calc(100% + 28px)");
+    expect(cascade(actions, "align-items")).toBe("stretch");
+    expect(cascade(dismiss, "flex")).toBe("none");
+    expect(cascade(dismiss, "width")).toBe("30px");
+  } finally {
+    document.body.innerHTML = "";
+  }
 });

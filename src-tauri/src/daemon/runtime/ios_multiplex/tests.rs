@@ -22,7 +22,75 @@ fn waiting(state: &ServerState, host: &str, key: &str) -> Option<(String, u64)> 
         .unwrap()
         .task
         .get(&(host.to_owned(), key.to_owned()))
-        .cloned()
+        .map(|(op_id, generation, _)| (op_id.clone(), *generation))
+}
+
+#[tokio::test]
+async fn options_replies_match_their_request_or_the_latest_legacy_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state(dir.path());
+    let mut events = state.remote.events.subscribe();
+    let reply = |body| {
+        RemoteBridge::reply(
+            &state,
+            RemoteReply {
+                origin: "mac",
+                message_type: wire::t::TASK_OPTIONS,
+                body: &body,
+            },
+        )
+    };
+    let mut result = || {
+        let DesktopEvent::TargetTaskResult {
+            op_id, generation, ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!("expected task result");
+        };
+        (op_id, generation)
+    };
+    expect(&state, "mac", "task.options/", "read", 1);
+    expect(&state, "mac", "task.options/r2", "refresh", 2);
+    reply(json!({"reqId":"unknown"}));
+    reply(json!({"reqId":"r2"}));
+    assert_eq!(result(), ("refresh".into(), 2));
+
+    expect(&state, "other", "task.options/r9", "other", 9);
+    expect(&state, "mac", "task.options/r4", "earlier-high-gen", 5);
+    expect(&state, "mac", "task.options/r3", "reopened-gen-1", 1);
+    // An older Mac omitting reqId matches by daemon insertion order, so a reopened form whose
+    // frontend generation reset to 1 still beats an abandoned higher-generation waiter.
+    reply(json!({}));
+    assert_eq!(result(), ("reopened-gen-1".into(), 1));
+    reply(json!({}));
+    assert_eq!(result(), ("earlier-high-gen".into(), 5));
+    assert_eq!(
+        waiting(&state, "mac", "task.options/"),
+        Some(("read".into(), 1))
+    );
+    assert_eq!(
+        waiting(&state, "other", "task.options/r9"),
+        Some(("other".into(), 9))
+    );
+
+    // Abandoned options waiters for one host are evicted by daemon insertion order, never by
+    // frontend generation, so a newly opened form (generation 1) is never immediately evicted.
+    for n in 10..=20u64 {
+        expect(
+            &state,
+            "mac",
+            &format!("task.options/r{n}"),
+            &format!("op-{n}"),
+            n,
+        );
+    }
+    expect(&state, "mac", "task.options/reopened", "reopened-op", 1);
+    assert_eq!(waiting(&state, "mac", "task.options/"), None);
+    assert_eq!(waiting(&state, "mac", "task.options/r10"), None);
+    assert_eq!(
+        waiting(&state, "mac", "task.options/reopened"),
+        Some(("reopened-op".into(), 1))
+    );
 }
 
 fn launched(client_msg_id: &str) -> serde_json::Value {

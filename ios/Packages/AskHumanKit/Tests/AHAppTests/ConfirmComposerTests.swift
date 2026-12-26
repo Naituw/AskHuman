@@ -40,6 +40,31 @@ final class ConfirmComposerTests: XCTestCase {
         XCTAssertEqual(composer.visibleInput?.id, "reason")
     }
 
+    func testTheInputAppearsForAllConfiguredVisibleIndices() {
+        let view = ConfirmView(
+            title: "Allow?", context: [], detail: ConfirmDetailView(summary: "s", bodyMd: "b"),
+            choices: [
+                ConfirmChoiceView(wireIndex: 0, label: "Allow", description: "", role: "primary", recommended: false),
+                ConfirmChoiceView(wireIndex: 1, label: "Deny", description: "", role: "destructive", recommended: false),
+                ConfirmChoiceView(wireIndex: 2, label: "Always deny", description: "", role: "destructive", recommended: false),
+            ],
+            input: ConfirmInputView(
+                id: "reason", label: "Reason", placeholder: "", maxChars: 100,
+                visibleWhenIndex: 1, visibleWhenIndices: [1, 2], required: false
+            ),
+            dismissIndex: 1, submitLabel: "Submit", expiresAt: 4_102_444_800_000
+        )
+        let composer = ConfirmComposer(confirm: view)
+        composer.select(wireIndex: 0)
+        XCTAssertNil(composer.visibleInput)
+        composer.select(wireIndex: 1)
+        XCTAssertEqual(composer.visibleInput?.id, "reason")
+        composer.select(wireIndex: 2)
+        XCTAssertEqual(composer.visibleInput?.id, "reason")
+        composer.input = "handle locally"
+        XCTAssertEqual(composer.inputToSend, "handle locally")
+    }
+
     func testAnAlwaysVisibleInputShowsWithoutAChoice() {
         let field = ConfirmInputView(id: "note", label: "Note", placeholder: "", maxChars: 20)
         let composer = ConfirmComposer(confirm: confirm(input: field))

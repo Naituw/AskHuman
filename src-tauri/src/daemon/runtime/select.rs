@@ -97,6 +97,7 @@ fn msg_compose_payload(session_id: &str, recovered: bool) -> Option<String> {
 fn msg_compose_view(
     state: &ServerState,
     record: &serde_json::Value,
+    feishu_owner: Option<&str>,
     error: Option<String>,
     lang: Lang,
 ) -> crate::msg_card::MsgComposeView {
@@ -106,8 +107,44 @@ fn msg_compose_view(
     } else {
         QueueScope::Ordinary
     };
-    let (count, text) = state.interject.view(sid, scope, false);
+    let (text, count, _) = state.interject.view_im(sid, scope, feishu_owner);
     crate::msg_card::build_view(record, count, &text, error, lang)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn composer_hides_numbered_input_when_a_session_id_is_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let sid = "shared";
+    let record = serde_json::json!({"kind": "codex", "sessionId": sid});
+    state
+        .agents
+        .upsert_working(AgentKind::Codex, sid, None, None);
+    state.interject.append_feishu(sid, "original", "owner");
+    let visible = msg_compose_view(&state, &record, Some("owner"), None, Lang::En);
+    assert_eq!(visible.pending_preview.unwrap().text, "original");
+
+    state
+        .agents
+        .upsert_working(AgentKind::Claude, sid, None, None);
+    let hidden = msg_compose_view(
+        &state,
+        &record,
+        Some("owner"),
+        Some("invalid".into()),
+        Lang::En,
+    );
+    assert_eq!(hidden.pending_preview, None);
+    assert_eq!(
+        hidden.pending_label,
+        crate::i18n::tr(Lang::En, "msgCard.pendingNone")
+    );
+    assert_eq!(hidden.error.as_deref(), Some("invalid"));
+    state.interject.append(sid, "ordinary", vec![], None);
+    let mixed = msg_compose_view(&state, &record, Some("owner"), None, Lang::En);
+    assert_eq!(mixed.pending_preview.unwrap().text, "ordinary");
+    assert_eq!(mixed.pending_label, visible.pending_label);
 }
 
 /// 发送一张 `/msg` 一次性输入卡并登记最小恢复记录。
@@ -125,7 +162,11 @@ pub(super) async fn send_msg_compose_card(
     if !can_message_session(state, &snapshot, session_id) {
         return false;
     }
-    let view = msg_compose_view(state, rec, None, lang);
+    if !status_binding_current(state, channel_id, config) {
+        return false;
+    }
+    let owner = im_queue_owner(channel_id, config);
+    let view = msg_compose_view(state, rec, owner.as_deref(), None, lang);
     let message_id = match channel_id {
         "feishu" => {
             let Ok(client) = crate::feishu::client::FeishuClient::new(&config.channels.feishu)
@@ -898,6 +939,7 @@ fn install_select_route(
     let st = state.clone();
     let router_ref: WatchRouterRef = match &router {
         WatchChannelRouter::Feishu(r) => {
+            let app_id = r.app_id().to_owned();
             let mut routed = r.register();
             let cards = routed.card_routes();
             for mid in &mids {
@@ -909,7 +951,7 @@ fn install_select_route(
                         _ = stop2.notified() => break,
                         ev = routed.recv() => match ev {
                             Some(crate::feishu::router::FsInbound::Card { data, ack }) => {
-                                handle_select_card_action(&st, "feishu", &data, ack).await;
+                                handle_select_card_action(&st, "feishu", &app_id, &data, ack).await;
                             }
                             Some(_) => {} // 未认领聊天消息，不会到达；防御性忽略。
                             None => break, // Router 断开：下一拍 ensure 重建。
@@ -1233,11 +1275,16 @@ async fn feishu_status_pages_bind_while_another_channel_is_connecting() {
 pub(super) async fn handle_select_card_action(
     state: &Arc<ServerState>,
     channel_id: &str,
+    app_id: &str,
     data: &serde_json::Value,
     ack: crate::feishu::router::CardAck,
 ) {
     let config = state.config_snapshot();
-    if channel_id == "feishu" && !feishu_callback_authorized(data, &config) {
+    // A queued click can arrive from the previous app after the binding changes.
+    if channel_id == "feishu"
+        && (app_id != config.channels.feishu.app_id.trim()
+            || !feishu_callback_authorized(data, &config))
+    {
         let _ = ack.send(None);
         return;
     }
@@ -1253,7 +1300,7 @@ pub(super) async fn handle_select_card_action(
                 && picker.kind == PickerKind::MsgCompose
         });
         if is_msg_compose {
-            handle_fs_msg_compose_submit(state, channel_id, submit, ack).await;
+            handle_fs_msg_compose_submit(state, channel_id, &config, submit, ack).await;
             return;
         }
     }
@@ -1498,6 +1545,91 @@ fn feishu_click_config() -> AppConfig {
 
 #[cfg(all(test, target_os = "macos"))]
 #[tokio::test]
+async fn feishu_composer_callbacks_show_only_the_current_app_and_sender() {
+    use crate::feishu::router::CardAck;
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let config = feishu_click_config();
+    *state.config.lock().unwrap() = config.clone();
+    let sid = "working";
+    state
+        .agents
+        .upsert_working(AgentKind::Codex, sid, None, None);
+    for (app, recipient, text) in [
+        ("old-app", "owner", "other app"),
+        ("app", "owner", "own input"),
+        ("app", "old-owner", "other sender"),
+    ] {
+        let mut binding = config.clone();
+        binding.channels.feishu.app_id = app.into();
+        binding.channels.feishu.open_id = recipient.into();
+        let owner = im_queue_owner("feishu", &binding).unwrap();
+        state.interject.append_feishu(sid, text, &owner);
+    }
+    state.interject.append(sid, "ordinary", vec![], None);
+
+    // A different IM channel has no Feishu identity.
+    let record = serde_json::json!({"kind": "codex", "sessionId": sid});
+    let other = im_queue_owner("slack", &config);
+    let preview = msg_compose_view(&state, &record, other.as_deref(), None, Lang::En);
+    assert_eq!(preview.pending_preview.unwrap().text, "ordinary");
+
+    let check = |card: serde_json::Value| {
+        let text = card.to_string();
+        assert!(
+            text.contains("own input") && text.contains("ordinary"),
+            "{text}"
+        );
+        assert!(!text.contains("other app") && !text.contains("other sender"));
+    };
+
+    // Exercise the picker-to-composer preview without registering a recovery file.
+    let (ack, response) = CardAck::for_test();
+    fs_select_pick_msg_compose(
+        &state,
+        "feishu",
+        "unregistered",
+        sid,
+        &config,
+        Lang::En,
+        ack,
+    )
+    .await;
+    check(response.await.unwrap().unwrap());
+
+    let mut picker = feishu_status_page("compose");
+    picker.kind = PickerKind::MsgCompose;
+    picker.options.clear();
+    picker.payload = msg_compose_payload(sid, false);
+    *state.select.pickers.lock().unwrap() = vec![picker];
+    for (app, actor) in [("old-app", "owner"), ("app", "old-owner"), ("app", "owner")] {
+        let data = serde_json::json!({
+            "operator": {"open_id": actor},
+            "context": {"open_message_id": "compose"},
+            "action": {"form_value": {"user_input": ""}}
+        });
+        let (ack, response) = CardAck::for_test();
+        handle_select_card_action(&state, "feishu", app, &data, ack).await;
+        let update = response.await.unwrap();
+        if app == "app" && actor == "owner" {
+            // Empty input renders the preview again with an error.
+            check(update.unwrap());
+        } else {
+            assert_eq!(update, None);
+        }
+    }
+    assert!(state
+        .interject
+        .clear_im(sid, QueueScope::Codex, other.as_deref()));
+    assert_eq!(
+        state.interject.queued_text(sid),
+        "other app\n\nown input\n\nother sender"
+    );
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
 async fn feishu_status_click_acks_every_actor_and_guards_only_the_owner() {
     let dir = tempfile::tempdir().unwrap();
     let state = test_state(dir.path());
@@ -1514,7 +1646,9 @@ async fn feishu_status_click_acks_every_actor_and_guards_only_the_owner() {
             "action": {"value": {"select": 0}}
         });
         let (ack, mut response) = crate::feishu::router::CardAck::for_test();
-        let mut click = std::pin::pin!(handle_select_card_action(&state, "feishu", &data, ack));
+        let mut click = std::pin::pin!(handle_select_card_action(
+            &state, "feishu", "app", &data, ack
+        ));
         assert!(futures_util::poll!(click.as_mut()).is_ready());
         assert_eq!(response.try_recv().unwrap(), None);
         assert_eq!(state.active.load(Ordering::SeqCst), before + held);
@@ -1564,6 +1698,7 @@ async fn feishu_status_detail_rechecks_before_reply_and_activation() {
 async fn handle_fs_msg_compose_submit(
     state: &Arc<ServerState>,
     channel_id: &str,
+    config: &AppConfig,
     submit: crate::feishu::card::CardSubmit,
     ack: crate::feishu::router::CardAck,
 ) {
@@ -1588,7 +1723,10 @@ async fn handle_fs_msg_compose_submit(
         return;
     };
     let lang = Lang::current();
-    let config = state.config_snapshot();
+    if !status_binding_current(state, channel_id, config) {
+        let _ = ack.send(None);
+        return;
+    }
     if payload.recovered || now_secs() >= payload.expires_at {
         let label = msg_compose_expired_label(channel_id, lang);
         let card = crate::feishu::card::build_select_final_card(&picker.title, &label);
@@ -1618,7 +1756,8 @@ async fn handle_fs_msg_compose_submit(
     let content = match crate::msg_card::validate_input(submit.user_input.as_deref(), lang) {
         Ok(content) => content,
         Err(error) => {
-            let view = msg_compose_view(state, rec, Some(error), lang);
+            let owner = im_queue_owner(channel_id, config);
+            let view = msg_compose_view(state, rec, owner.as_deref(), Some(error), lang);
             let card =
                 crate::feishu::card::build_msg_compose_card(&view, submit.user_input.as_deref());
             let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
@@ -1635,7 +1774,7 @@ async fn handle_fs_msg_compose_submit(
     let card = crate::feishu::card::build_select_final_card(&picker.title, &label);
     let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
     state.select.route_refresh.notify_one();
-    activate_channel_on_action(state, channel_id, &config, lang).await;
+    activate_channel_on_action(state, channel_id, config, lang).await;
 }
 
 fn msg_compose_expired_label(channel_id: &str, lang: Lang) -> String {
@@ -1701,7 +1840,7 @@ async fn fs_select_pick_msg_compose(
     channel_id: &str,
     mid: &str,
     session_id: &str,
-    _config: &AppConfig,
+    config: &AppConfig,
     lang: Lang,
     ack: crate::feishu::router::CardAck,
 ) {
@@ -1724,7 +1863,12 @@ async fn fs_select_pick_msg_compose(
         remove_picker(state, channel_id, mid);
         return;
     }
-    let view = msg_compose_view(state, rec, None, lang);
+    if !status_binding_current(state, channel_id, config) {
+        let _ = ack.send(None);
+        return;
+    }
+    let owner = im_queue_owner(channel_id, config);
+    let view = msg_compose_view(state, rec, owner.as_deref(), None, lang);
     let card = crate::feishu::card::build_msg_compose_card(&view, None);
     let _ = ack.send(Some(crate::feishu::card::callback_update_card(card)));
     morph_picker_to_msg_compose(state, channel_id, mid, session_id, view.title);
@@ -1752,17 +1896,9 @@ pub(super) fn msg_pick_deliver(
     if delivered == crate::i18n::tr(lang, "autoChannel.msgSubmitting") {
         return crate::i18n::tr(lang, "select.msgSubmittingCard").replace("{id}", &seq.to_string());
     }
-    let note = if rec
-        .is_some_and(|r| crate::codex_desktop::is_desktop_session(r) || r["state"] != "working")
-        || delivered == crate::i18n::tr(lang, "autoChannel.msgDeliveredNow")
-    {
-        delivered
-    } else {
-        crate::i18n::tr(lang, "msgCard.queuedShort").to_string()
-    };
     crate::i18n::tr(lang, "select.msgSentCard")
         .replace("{id}", &seq.to_string())
-        .replace("{note}", &note)
+        .replace("{note}", &delivered)
 }
 
 /// 单选卡点选「watch」：就地把这张卡编辑成实时 watch 卡（经 oneshot 同步回卡）。
@@ -2230,7 +2366,7 @@ async fn handle_msg_compose_dd_submit(state: &Arc<ServerState>, data: &serde_jso
     let content = match crate::msg_card::validate_input(submit.user_input.as_deref(), lang) {
         Ok(content) => content,
         Err(error) => {
-            let view = msg_compose_view(state, rec, Some(error), lang);
+            let view = msg_compose_view(state, rec, None, Some(error), lang);
             let map = crate::dingtalk::card::build_card_param_map(
                 &view.title,
                 &crate::msg_card::escape_markdown(&view.plain_body()),
@@ -2713,7 +2849,7 @@ async fn handle_msg_compose_slack_submit(
     let content = match crate::msg_card::validate_input(submit.user_input.as_deref(), lang) {
         Ok(content) => content,
         Err(error) => {
-            let view = msg_compose_view(state, rec, Some(error), lang);
+            let view = msg_compose_view(state, rec, None, Some(error), lang);
             let nonce = uuid::Uuid::new_v4().to_string();
             let blocks = crate::slack::blockkit::build_msg_compose_card(
                 &view,
@@ -2934,7 +3070,7 @@ async fn slack_select_pick_msg_compose(
         remove_picker(state, "slack", mid);
         return;
     }
-    let view = msg_compose_view(state, rec, None, lang);
+    let view = msg_compose_view(state, rec, None, None, lang);
     let Ok(client) = crate::slack::client::SlackClient::new(&config.channels.slack) else {
         return;
     };

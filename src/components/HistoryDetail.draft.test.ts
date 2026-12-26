@@ -7,6 +7,7 @@ import HistoryDetail from "./HistoryDetail.vue";
 import { i18n } from "../i18n";
 import type { HistoryDraft, HistoryEntry } from "../lib/types";
 import { openPath } from "../lib/ipc";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { provideHistoryPreview, useHistoryPreview, type HistoryPreview } from "../views/history/useHistoryPreview";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -222,5 +223,44 @@ describe("the unsent content of a cancelled ask in the detail", () => {
     expect(wrapper.get(".draft-line-state").text()).toBe("已载入新提问");
     expect(wrapper.get(".draft-block .draft-tag").text()).toBe("草稿");
     expect(wrapper.get(".draft-line .copy-btn").text()).toBe("复制草稿");
+  });
+
+  it("supports drag-out, right-click menus, and preview actions for cancelled draft attachments", async () => {
+    const { wrapper, preview } = mountDetail(cancelled());
+    await flushPromises();
+
+    const draftThumb = wrapper.get(".draft-block .thumb");
+    const draftFile = wrapper.get(".draft-block .reply-file");
+    expect(draftThumb.attributes("draggable")).toBe("true");
+    expect(draftFile.attributes("draggable")).toBe("true");
+
+    // Opening the draft image in the preview panel exposes file actions (open/menu/reveal/drag) scoped to the draft.
+    click(wrapper.get(".draft-block .thumb-preview").element);
+    await flushPromises();
+    expect(preview.panel.replyPreviewFileActions?.available.value).toBe(true);
+    preview.panel.replyPreviewFileActions?.showMenu();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("popup_preview_menu", {
+      requestId: "history:reply:draft:image:0::gone",
+      index: 0,
+    });
+
+    await draftThumb.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[0][0].item).toEqual(["/tmp/askhuman/gone/shot.png"]);
+
+    await draftFile.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[1][0].item).toEqual(["/tmp/dir/report.txt"]);
+
+    await draftThumb.trigger("contextmenu");
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:draft:image:0::gone",
+      index: 0,
+    });
+    await draftFile.trigger("contextmenu");
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:draft:file:0::gone",
+      index: 0,
+    });
   });
 });

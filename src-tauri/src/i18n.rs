@@ -218,11 +218,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "title.agents" => pick(lang, "AskHuman Agents", "AskHuman Agent 状态"),
         "title.interject" => pick(lang, "Message to Agent", "给 Agent 发消息"),
         "title.todos" => pick(lang, "AskHuman Todos", "AskHuman 待办"),
-        "title.newTask" => pick(lang, "New Agent Task", "新建 Agent 任务"),
         "title.forkTask" => pick(lang, "Fork Agent Session", "Fork Agent 会话"),
         "title.setup" => pick(lang, "AskHuman Setup", "AskHuman 设置向导"),
 
         // —— macOS 附件右键菜单 ——
+        "menu.download" => pick(lang, "Download", "下载"),
+        "menu.saveAs" => pick(lang, "Save As…", "存储为…"),
         "menu.open" => pick(lang, "Open", "打开"),
         "menu.openBrowser" => pick(lang, "Open in browser", "浏览器打开"),
         "menu.openOriginal" => pick(lang, "Open original file", "打开原文件"),
@@ -777,12 +778,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.activityRead" => pick(lang, "Read", "读取文件"),
         "autoChannel.activityWrite" => pick(lang, "Edit", "写入文件"),
 
-        // —— /msg 插话（spec agent-interject D9）。编号复用 /status 的稳定 seq。 ——
-        // 用法提示（编号缺省 / 非数字时）。
+        // —— /msg messaging (stable seq from /status). ——
+        // Usage hint when the target number is omitted or invalid.
         "autoChannel.msgUsage" => pick(
             lang,
-            "Usage: {p}msg <n> <text> — queue a message for Agent n (delivered at its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
-            "用法：{p}msg <编号> <内容> — 给该 Agent 排队一条插话（其下一次工具调用时送达）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
+            "Usage: {p}msg <n> <text> — send a message to Agent n (delivered directly when supported, otherwise queued for its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
+            "用法：{p}msg <编号> <内容> — 给该 Agent 发消息（支持直连时直接送达或唤醒，否则排队到下次工具调用）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
         ),
         // 追加成功回执（{n} = 当前待送达条数）。
         "autoChannel.msgQueued" => pick(
@@ -790,11 +791,20 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Queued — {n} message(s) pending delivery to this Agent.",
             "已排队，该 Agent 共 {n} 条待送达。",
         ),
-        // 追加时恰有 hook 挂起等待 → 立即送达（待送达清零）。
+        "autoChannel.msgTerminalSent" => pick(
+            lang,
+            "Sent to the agent via terminal.",
+            "已通过终端发送给 Agent。",
+        ),
+        "autoChannel.msgNativeQueued" => pick(
+            lang,
+            "The message is queued by the agent.",
+            "消息已加入 Agent 的队列。",
+        ),
         "autoChannel.msgDeliveredNow" => pick(
             lang,
-            "Delivered — the Agent was waiting and received it immediately.",
-            "已送达 — 该 Agent 正在等待，消息已立即转交。",
+            "Delivered to the Agent.",
+            "已送达给 Agent。",
         ),
         // /msg <编号> 回显头（{n} = 条数；正文换行接在后面）。
         "autoChannel.msgEchoHeader" => pick(
@@ -846,7 +856,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "输入要发送给 Agent 的消息（最多 3000 字）",
         ),
         "msgCard.send" => pick(lang, "Send", "发送"),
-        "msgCard.queuedShort" => pick(lang, "Queued", "已排队"),
         "msgCard.inputRequired" => pick(lang, "Enter a message before sending.", "请输入消息后再发送。"),
         "msgCard.inputTooLong" => pick(
             lang,
@@ -862,18 +871,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             lang,
             "Could not open the message card. Use {p}msg {id} <text> instead.",
             "无法打开消息卡，请改用 {p}msg {id} <内容>。",
-        ),
-        // grok 不支持插话（无可靠传话通道，spec agent-interject D1）。
-        "autoChannel.msgGrokUnsupported" => pick(
-            lang,
-            "This Agent (Grok) does not support interjection.",
-            "该 Agent（Grok）不支持插话。",
-        ),
-        // 会话已结束：无处送达。
-        "autoChannel.msgEnded" => pick(
-            lang,
-            "This Agent session has ended; nothing to deliver to.",
-            "该 Agent 会话已结束，无法插话。",
         ),
 
         // —— Dynamic guidance / /help (spec im-help-rich-text). ——
@@ -920,8 +917,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "autoChannel.helpDescMsg" => pick(
             lang,
-            "Queue a message for the Agent's next tool call",
-            "排队插话，下次工具调用时送达",
+            "Send a message to an Agent (or queue for its next tool call)",
+            "给 Agent 发消息（支持直连或唤醒，否则排队插话）",
         ),
         "autoChannel.helpDescMsgClear" => pick(
             lang,
@@ -1698,6 +1695,11 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "This Agent is no longer working or available. No message was sent.",
             "该 Agent 已不在工作中或暂时不可用，未发送消息。",
         ),
+        "tray.agentCannotMessage" => pick(
+            lang,
+            "This session cannot accept messages right now. No message was sent.",
+            "该会话当前无法发送消息，未发送。",
+        ),
         "tray.agentFocusTerminal" => pick(lang, "Focus Terminal", "聚焦终端"),
         "tray.rexRemoteControlRequired" => pick(
             lang,
@@ -1806,6 +1808,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "tray.startDaemon" => pick(lang, "Start Background Service", "启动后台服务"),
         "tray.restartDaemon" => pick(lang, "Restart Background Service", "重启后台服务"),
+        "tray.restartDaemonDeferred" => pick(
+            lang,
+            "Background service update is deferred while legacy requests finish ({e}). New questions remain available.",
+            "后台服务将在旧版请求完成后自动切换更新（{e}），期间新提问不受影响。",
+        ),
+        "tray.restartDaemonFailed" => pick(
+            lang,
+            "Could not restart the background service: {e}",
+            "无法重启后台服务：{e}",
+        ),
         "tray.stopDaemon" => pick(lang, "Stop Background Service", "停止后台服务"),
         // 有「工作中」agent 时隐藏「停止」项（停了也会被 hook/下次 ask 立即拉起），代以本行灰色说明。
         "tray.stopDaemonBlocked" => pick(

@@ -11,13 +11,16 @@ import { attachmentPanelReady, preloadAttachmentPanel } from "./popup/useAttachm
 import PopupRegions from "./popup/PopupRegions.vue";
 import PopupHostNotice, { type HostNoticeKind } from "./popup/PopupHostNotice.vue";
 import type { PopupMemberEntry } from "./popup/context";
+import { usePopupAgentStatus } from "./popup/usePopupAgentStatus";
 import InboxSidebar, { type DeviceAction, type MacFilterOption } from "./popup/InboxSidebar.vue";
 import InboxArrivalNotice from "./popup/InboxArrivalNotice.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
 import { arrivalTiming, type ArrivalEnd, type ArrivalGeometry } from "./popup/inboxArrival";
 import type { DropAim, DropReceiver, PopupScope, InboxLayout } from "./popup/usePopupCore";
-import type { DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
-import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openPath, openSettings, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
+import { copyToClipboard } from "../lib/clipboard";
+import { isOtherMac } from "../lib/sessionMarkStore";
+import type { AgentRecord, DraftSave, DropLogEntry, DropLogTarget, PopupInboxRequest, ReloadCardSnapshot, ReloadSnapshotInput } from "../lib/types";
+import { cancelPopup, iosOp, openAgentConsole, openConsoleTarget, openHistory, openHistoryAsLeft, openHistorySession, openNewTask, openPath, openSettings, openTerminalPath, openTodos, openTodosAsLeft, popupDropLog, popupInboxDraft, popupInboxIdle, popupInboxInit, popupInboxReload, popupInboxReloadCommit, popupOpenTerminal, popupRemoteSeen, submitPopup } from "../lib/ipc";
 import { isMac, primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { compareInboxRequests, inboxGroups, inboxKind, inboxTitle, nextInboxRequest, originHostKey } from "./popup/inboxQueue";
 import { supersededActivation, useInboxPresentation } from "./popup/useInboxPresentation";
@@ -42,6 +45,7 @@ import { inboxVisibleLeft } from "./popup/inboxCoordinates";
 import { bodyWidthOf, previewLayoutOf, usedWidths } from "./popup/inboxPreviewLayout";
 import { useInboxDrop, type DropDestination } from "./popup/useInboxDrop";
 import { type Delivery, compactList, workspace, workspaceKey, workspaceTitleDrag } from "./popup/inboxWorkspace";
+import { underlyingPopupOwnerId } from "./popup/usePopupSessionHistory";
 import "./popup/workspace.css";
 
 const { t } = useI18n();
@@ -70,9 +74,16 @@ const groupOrder = ref<string[]>([]);
 const persistent = ref(false);
 const raiseOnAsk = ref(false);
 const systemNotifications = ref(false);
+const newTaskSupported = ref(false);
 provide(workspaceKey, persistent);
 const mainOpen = ref(false);
 const minimized = ref(false);
+const agentStatusActive = computed(() => persistent.value && mainOpen.value && !minimized.value);
+const agentStatus = usePopupAgentStatus(agentStatusActive);
+const inboxSidebar = ref<InstanceType<typeof InboxSidebar> | null>(null);
+watch(agentStatusActive, active => {
+  if (!active) inboxSidebar.value?.closeAgentPopover();
+});
 const tucked = ref(false);
 const drawer = ref(false);
 const sidebar = ref(false);
@@ -549,6 +560,7 @@ function setWorkspace(enabled: boolean) {
   drawer.value = false;
   sidebarWidth.value = 0;
   allocation.value = null;
+  lastLayoutRequest = null;
 }
 function toggleSidebar() {
   if (drawer.value) { drawer.value = false; return; }
@@ -625,6 +637,21 @@ async function closeWorkspace() {
   mainOpen.value = false;
   drawer.value = false;
 }
+async function openAgentFromPopover(hostId: string, sessionId: string) {
+  drawer.value = false;
+  await nextTick();
+  return openConsoleTarget(hostId, sessionId);
+}
+async function openAgentsWindowNeutral() {
+  drawer.value = false;
+  await nextTick();
+  return openConsoleTarget();
+}
+async function openNewTaskFromPopover() {
+  drawer.value = false;
+  await nextTick();
+  return openNewTask();
+}
 async function openWorkspaceTool(tool: "agents" | "todos" | "history" | "settings") {
   const id = active.value;
   const ctx = id ? members.get(id)?.contexts.ctx : null;
@@ -666,6 +693,30 @@ async function onDeviceAction(action: DeviceAction, hostId: string, label: strin
 const ROW_TOOL_FAILURE: Partial<Record<SessionTool, string>> = {
   terminal: "sourceInfo.terminalFailed", folder: "popup.sessionTools.folderFailed", copyId: "popup.sessionTools.copyFailed",
 };
+async function openAgentRowTool(tool: SessionTool, record: AgentRecord) {
+  const sessionId = record.sessionId.trim();
+  const cwd = record.cwd?.trim();
+  if (tool !== "copyId") {
+    drawer.value = false;
+    await nextTick();
+  }
+  try {
+    if (tool === "console") await openConsoleTarget(record.hostId ?? "local", sessionId);
+    else if (tool === "history") await openHistorySession(record.kind, sessionId);
+    else if (tool === "copyId") {
+      const ok = await copyToClipboard(sessionId);
+      say(t(ok ? "popup.sessionTools.copied" : "popup.sessionTools.copyFailed"), ok ? "info" : "warn");
+    } else if (cwd && !isOtherMac(record.hostId)) {
+      if (tool === "todos") await openTodos(cwd);
+      else if (tool === "folder") await openPath(cwd);
+      else await openTerminalPath(cwd);
+    }
+  } catch (cause) {
+    console.warn("agent session tool failed", tool, cause);
+    const failure = ROW_TOOL_FAILURE[tool];
+    if (failure) say(t(failure), "warn");
+  }
+}
 // The general actions of a list row's right-click menu (docs/specs/persistent-popup-inbox.md). Each one is addressed by the
 // request the row shows, so the row need not be the open one; the menu offers only what that request can do (sessionTools.ts).
 async function openRowTool(tool: SessionTool, id: string) {
@@ -775,10 +826,10 @@ function rowCenter(id: string) {
   const scroller = row?.closest<HTMLElement>(".inbox-navigation");
   const nav = scroller && navigationViewport(scroller);
   const dot = (row?.querySelector(".inbox-avatar") ?? row?.querySelector(".inbox-dot"))?.getBoundingClientRect();
-  if (!nav || !dot?.width) return null;
+  if (!row || !nav || !dot?.width) return null;
   const x = dot.left + dot.width / 2, y = dot.top + dot.height / 2;
   if (x - 5 < nav.left || x + 5 > nav.right || y - 5 < nav.top || y + 5 > nav.bottom) return null;
-  return { x, y };
+  return { x, y, row, nav };
 }
 function revealArrivalRow(id: string) {
   const row = arrivalRow(id), nav = row?.closest<HTMLElement>(".inbox-navigation");
@@ -790,7 +841,7 @@ function revealArrivalRow(id: string) {
 }
 function workspaceLanding(id: string) {
   const settings = document.querySelector(".inbox-settings .settings-arrivals button");
-  const row = !settings && rowCenter(id);
+  const row = !settingsTarget.value && !settings && (renderedSidebar.value || drawer.value) && rowCenter(id);
   if (row) return row;
   const entry = settings ?? root.value?.querySelector(".workspace-counts, .workspace-toggle")
     ?? root.value?.querySelector(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .workspace-back`);
@@ -806,11 +857,26 @@ async function aimWorkspace(ids: string[]) {
     arriving.value.add(id);
     shownArrivals.add(id);
   }
+  const left = inboxVisibleLeft(allocation.value);
+  const preview = root.value?.querySelector(".attachment-preview.drawer:not(.drawer-card-leave-active)")?.getBoundingClientRect();
   const targets = live.flatMap(id => {
     const target = workspaceLanding(id);
     if (!target) { cancelArrival(id); return []; }
-    // The flight surface is positioned from the native window, not the offscreen WebView canvas.
-    return [{ id, x: target.x - inboxVisibleLeft(allocation.value), y: target.y }];
+    // The native window excludes the offscreen WebView canvas reserve.
+    const point = { id, x: target.x - left, y: target.y };
+    if ("row" in target) {
+      const box = target.row.getBoundingClientRect();
+      const top = Math.max(box.top, target.nav.top);
+      const height = Math.min(box.bottom, target.nav.bottom) - top;
+      const right = preview?.width ? Math.min(box.right, preview.left) : box.right;
+      const width = right - box.left;
+      if (width >= 20 && height >= 20) {
+        // Keep the avatar in place when the top of a scrolled row is clipped.
+        const clipTop = top - box.top;
+        return [{ ...point, row: { x: box.left - left, y: top, width, height }, ...(clipTop && { clipTop }) }];
+      }
+    }
+    return [point];
   });
   if (targets.length) await workspace({ kind: "fly", targets });
 }
@@ -1007,7 +1073,10 @@ const dispatchNativePreview: NativePreviewDispatch = (requestId, prepare) => {
     if (!update) return;
     if (update.index === null) {
       if (nativeSurfaceId !== requestId) return;
-    } else if (!mayShow || nativePaused || disposed || presentedPreviewOwner() !== requestId) return;
+    } else {
+      const presented = presentedPreviewOwner();
+      if (!mayShow || nativePaused || disposed || presented === null || underlyingPopupOwnerId(requestId) !== presented) return;
+    }
     nativeSurfaceId = update.index === null ? null : requestId;
     await invoke("popup_preview_native", { ...update });
   };
@@ -1191,22 +1260,25 @@ interface Form {
   started?: () => void;
   avoidInWindowPreview?: boolean;
 }
+let lastLayoutRequest: { sidebar: boolean; preview: boolean; collapsed: boolean } | null = null;
+async function pinCurrentCanvas(current: InboxLayout): Promise<InboxLayout | null> {
+  if (!current.canvas || frozenCanvas.value) return null;
+  // Pin the currently used widths before native expands the offscreen viewport. The
+  // main canvas origin remains identical in both layouts, including the handoff frame.
+  const main = root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`);
+  const body = root.value?.querySelector<HTMLElement>(".inbox-body");
+  allocation.value = { ...current,
+    ...usedWidths(current, { body: body?.getBoundingClientRect().width, main: main?.getBoundingClientRect().width }),
+    canvas: { ...current.canvas, frozen: true } };
+  await nextTick();
+  // Force the pin to be applied before the native command changes WebKit's viewport.
+  body?.getBoundingClientRect();
+  return current;
+}
 async function geometry(arrival = false, form: Form = {}) {
   let prepared: InboxLayout | undefined;
+  let pinnedFrom: InboxLayout | null = null;
   try {
-    const current = allocation.value;
-    if (current?.canvas && !frozenCanvas.value) {
-      // Pin the currently used widths before native expands the offscreen viewport. The
-      // main canvas origin remains identical in both layouts, including the handoff frame.
-      const main = root.value?.querySelector<HTMLElement>(`[data-inbox-request="${CSS.escape(active.value ?? "")}"] .popup-main`);
-      const body = root.value?.querySelector<HTMLElement>(".inbox-body");
-      allocation.value = { ...current,
-        ...usedWidths(current, { body: body?.getBoundingClientRect().width, main: main?.getBoundingClientRect().width }),
-        canvas: { ...current.canvas, frozen: true } };
-      await nextTick();
-      // Force the pin to be applied before the native command changes WebKit's viewport.
-      body?.getBoundingClientRect();
-    }
     const claim = claimReadyRepresentative();
     if (claim) await claim;
     const representative = active.value;
@@ -1214,16 +1286,41 @@ async function geometry(arrival = false, form: Form = {}) {
     const wantsPreview = previewWanted();
     const initialOwner = previewOwnerOf(visit);
     const avoidInWindow = persistent.value && !!form.avoidInWindowPreview && wantsPreview;
-    prepared = await invoke<InboxLayout>("popup_inbox_layout", {
+    const wantSidebar = sidebar.value || view.value === "collapsed";
+    const wantCollapsed = view.value === "collapsed";
+    const current = allocation.value;
+    const canTryReuse = Boolean(
+      current?.canvas &&
+      !frozenCanvas.value &&
+      !layoutInvalidated &&
+      !wantCollapsed &&
+      !form.collapsed &&
+      !form.animation &&
+      (!avoidInWindow || (current.previewWidth > 0 && !current.overlay)) &&
+      lastLayoutRequest &&
+      lastLayoutRequest.sidebar === wantSidebar &&
+      lastLayoutRequest.preview === wantsPreview &&
+      !lastLayoutRequest.collapsed,
+    );
+    const layoutArgs = {
       // The small window is always a list column, even for a single request that has no Sidebar when expanded.
-      sidebar: sidebar.value || view.value === "collapsed", sidebarWidth: null, preview: wantsPreview, mainExtent: null,
+      sidebar: wantSidebar, sidebarWidth: null, preview: wantsPreview, mainExtent: null,
       // The page states the window form every time; native treats a missing size as the expanded window.
-      ...(view.value === "collapsed" ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
+      ...(wantCollapsed ? { collapsed: form.collapsed ?? { width: mini.value.width, height: mini.value.height } } : {}),
       // Native holds a window change back while the primary button is down (an edge drag in progress). Files dragged over the
       // window hold it on purpose, so a change they set off must not wait for the button to come up.
       ...(drop.dragging.value || carrying ? { dragging: true } : {}),
       ...(avoidInWindow ? { avoidInWindowPreview: true } : {}),
-    });
+    };
+    if (!canTryReuse && current) pinnedFrom = await pinCurrentCanvas(current);
+    prepared = await invoke<InboxLayout>("popup_inbox_layout", canTryReuse ? { ...layoutArgs, reuseOnly: true } : layoutArgs);
+    if (prepared.needsPin) {
+      // Native found a live frame/screen difference and installed no pending transaction; pin before retrying.
+      prepared = undefined;
+      const latest = allocation.value ?? current;
+      if (latest) pinnedFrom = await pinCurrentCanvas(latest);
+      prepared = await invoke<InboxLayout>("popup_inbox_layout", layoutArgs);
+    }
     let expectedWants = wantsPreview;
     if (avoidInWindow && prepared.previewWidth <= 0
       && representative === active.value && visit === presentedVisit() && previewOwnerOf(visit) === initialOwner) {
@@ -1252,10 +1349,15 @@ async function geometry(arrival = false, form: Form = {}) {
     }
     const finished = await invoke<InboxLayout | undefined>("popup_inbox_finish", { revision: prepared.revision, arrival });
     if (finished) allocation.value = finished;
+    lastLayoutRequest = { sidebar: wantSidebar, preview: expectedWants, collapsed: wantCollapsed };
     layoutInvalidated = false;
   } catch (e) {
     if (String(e) === "preview geometry changed") layoutInvalidated = true;
-    if (prepared) await invoke("popup_inbox_finish", { revision: prepared.revision, arrival: false }).catch(() => {});
+    if (prepared) {
+      await invoke("popup_inbox_finish", { revision: prepared.revision, arrival: false }).catch(() => {});
+    } else if (pinnedFrom && allocation.value?.revision === pinnedFrom.revision && allocation.value.canvas?.frozen) {
+      allocation.value = pinnedFrom;
+    }
     throw e;
   }
   if (deferredArrivals.size) {
@@ -1874,7 +1976,8 @@ async function finishRound() {
   groupOrder.value = [];
   drawer.value = false;
   reloadFailure.value = null; showReloaded.value = false;
-  recovered.value = false; hostOutdated.value = false; outdatedDismissed.value = false; modeSwitchDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
+  // hostOutdated is a process-lifetime fact; persistent workspace rounds keep this process alive.
+  recovered.value = false; modeSwitchDismissed.value = false; reloading.value = false; reloadBusy.value = false; reloadedFromHandoff.value = false; modal.value = null; error.value = ""; notice.value = ""; endedHint.value = null;
   pin.value = persistent.value ? false : null;
   // R9: the next round starts expanded and unmarked; native resets the window position (C30).
   secondary.value.clear(); silentTerminals.clear(); view.value = "expanded"; look.value = "expanded"; shifting.value = false;
@@ -2539,6 +2642,7 @@ function dismissSnapshot(items: PopupInboxRequest[], animateCurrent = false) {
   }
 }
 function keydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && inboxSidebar.value?.agentPopoverOpen) return;
   if (settingsTarget.value) {
     if (!event.isComposing && primaryModifierPressed(event) && event.key.toLowerCase() === "w") {
       event.preventDefault();
@@ -2629,9 +2733,10 @@ onMounted(async () => {
   // A popup can be shown without activating the app, so the starting state is asked of native; an event that arrives
   // before the answer is newer than it.
   let activityHeard = false;
+  let newTaskSupportedUpdated = false;
   // Register all inbox Tauri event listeners concurrently before fetching the initial snapshot.
   const registered = await Promise.all([
-    listen<{ inboxRaiseOnAsk?: boolean; inboxSystemNotifications?: boolean; alwaysOnTop?: boolean }>("settings-updated", ({ payload }) => {
+    listen<{ inboxRaiseOnAsk?: boolean; inboxSystemNotifications?: boolean; alwaysOnTop?: boolean; newTaskSupported?: boolean }>("settings-updated", ({ payload }) => {
       if (payload.alwaysOnTop !== undefined && payload.alwaysOnTop !== pinPreference) {
         pinPreference = payload.alwaysOnTop;
         deferredPin = false;
@@ -2639,6 +2744,10 @@ onMounted(async () => {
       }
       if (payload.inboxRaiseOnAsk !== undefined) raiseOnAsk.value = payload.inboxRaiseOnAsk;
       if (payload.inboxSystemNotifications !== undefined) systemNotifications.value = payload.inboxSystemNotifications;
+      if (payload.newTaskSupported !== undefined) {
+        newTaskSupportedUpdated = true;
+        newTaskSupported.value = payload.newTaskSupported;
+      }
     }),
     listen<string[]>("popup-flight-targets", ({ payload }) => { void enqueue(() => aimWorkspace(payload)); }),
     listen<[string, boolean]>("popup-flight-settled", ({ payload: [id, landed] }) => {
@@ -2797,6 +2906,7 @@ onMounted(async () => {
   const snapshot = await popupInboxInit();
   raiseOnAsk.value = snapshot.raiseOnAsk ?? false;
   systemNotifications.value = snapshot.systemNotifications ?? false;
+  if (!newTaskSupportedUpdated) newTaskSupported.value = snapshot.newTaskSupported ?? false;
   pinPreference = snapshot.pinPreference ?? false;
   preferredPersistent.value = snapshot.preferredPersistent ?? !!snapshot.persistent;
   if (snapshot.persistent) {
@@ -2921,7 +3031,11 @@ onBeforeUnmount(() => {
     @scroll.capture="($event.target as Element).classList.contains('inbox-navigation') && retargetWorkspace()"
     @pointerdown="persistent && titleDrag($event)">
     <button v-if="drawer" class="workspace-scrim" type="button" :aria-label="t('popup.workspace.toggle')" @click="drawer = false"></button>
-    <InboxSidebar v-if="renderedSidebar || drawer" :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
+    <InboxSidebar v-if="renderedSidebar || drawer" ref="inboxSidebar"
+      :agent-hosts="agentStatus.hosts.value" @agent-row-tool="openAgentRowTool"
+      :agent-status="persistent ? agentStatus.summary.value : null" :agent-now-ms="agentStatus.nowMs.value" :agent-anchors="agentStatus.anchors.value" :new-task-supported="newTaskSupported"
+      @agent-popover-toggle="agentStatus.setClockRunning" @open-agent="openAgentFromPopover" @open-agents-window="openAgentsWindowNeutral" @open-new-task="openNewTaskFromPopover"
+      :persistent="persistent" :filter-dots="filterDots" @tool="openWorkspaceTool" :projects="visibleProjects" :selected-id="look === 'collapsed' ? null : selectedId" :arriving="arriving" :flashed="flashed" :blocked="blocked" :motion="motion" :collapsing-group="collapsingGroup"
       :list-empty-phase="listEmptyPhase" :arriving-group="arrivingGroup"
       :droppable="droppableRows" :drop-target="drop.aim.value?.hit.kind === 'row' ? drop.aim.value.hit.id : null" :dwell="drop.dwell.value"
       :mac-filters="macFilters" :mac-filter="macFilter" :mac-receive-paused="macReceivePaused"

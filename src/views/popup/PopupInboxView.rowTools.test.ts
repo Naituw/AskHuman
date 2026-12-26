@@ -23,6 +23,8 @@ vi.mock("./PopupMember.vue", () => ({ default: fakePopupMember((scope) => onMoun
 vi.mock("./PopupRegions.vue", () => ({ default: fakePopupRegions() }));
 
 import { fakePopupMember, fakePopupRegions } from "./PopupInboxView.testkit";
+import InboxSidebar from "./InboxSidebar.vue";
+import type { SessionTool } from "./sessionTools";
 import PopupInboxView from "../PopupInboxView.vue";
 
 const STUDIO: RemoteOrigin = { kind: "remote", hostId: "mac2", hostName: "Studio", originRequestId: "r1", originProjectKey: "/work/app", displayProject: "App", popupKind: "ask", bodyState: "ready" };
@@ -78,6 +80,54 @@ describe("the general actions of a row's right-click menu", () => {
     await flushPromises();
     return mock.invoke.mock.calls.map(([command, args]) => [command, args]);
   }
+
+  describe("Agent popover tools", () => {
+    const cwd = "/Users/me/sample-app";
+    async function dispatch(tool: SessionTool, hostId?: string) {
+      mock.invoke.mockClear();
+      wrapper.getComponent(InboxSidebar).vm.$emit("agentRowTool", tool, {
+        hostId, cwd, kind: "codex", sessionId: " session-1 ", state: "working", startedAt: 60, lastActivity: 120,
+      });
+      await flushPromises();
+      return mock.invoke.mock.calls.filter(([command]) => command.startsWith("open_"));
+    }
+
+    it.each(["local", "mac2"])("opens and copies the selected session on %s", async hostId => {
+      await open([request("a")]);
+      expect(await dispatch("console", hostId)).toEqual([["open_console_target", { targetHost: hostId, session: "session-1" }]]);
+      expect(await dispatch("history", hostId)).toEqual([["open_history_session", { agentKind: "codex", sessionId: "session-1" }]]);
+      expect(await dispatch("copyId", hostId)).toEqual([]);
+      expect(mock.writeText).toHaveBeenCalledWith("session-1");
+      expect(wrapper.get(".inbox-notice").text()).toBe("Session ID copied");
+    });
+
+    it("opens local project tools only on the owning Mac", async () => {
+      await open([request("a")]);
+      expect(await dispatch("todos")).toEqual([["open_todos", { dir: cwd }]]);
+      expect(await dispatch("folder")).toEqual([["open_path", { path: cwd }]]);
+      expect(await dispatch("terminal")).toEqual([["open_terminal_path", { path: cwd }]]);
+      for (const tool of ["todos", "folder", "terminal"] as const) expect(await dispatch(tool, "mac2")).toEqual([]);
+    });
+
+    it("reports folder, terminal and clipboard failures", async () => {
+      await open([request("a")]);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        mock.invoke.mockRejectedValueOnce(new Error("missing folder"));
+        await dispatch("folder");
+        expect(wrapper.get(".inbox-notice").text()).toBe("Could not open this folder.");
+        mock.invoke.mockRejectedValueOnce(new Error("missing terminal"));
+        await dispatch("terminal");
+        expect(wrapper.get(".inbox-notice").text()).toBe("Could not open this directory in a terminal.");
+        expect(warn).toHaveBeenCalledTimes(2);
+        mock.writeText.mockRejectedValueOnce(new Error("denied"));
+        await dispatch("copyId", "mac2");
+        expect(wrapper.get(".inbox-notice").text()).toBe("Could not copy the session ID");
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
 
   it("opens the windows of the row's own session, though another row is the open one", async () => {
     await open([request("a"), request("b", { project: "/work/other" })], "a");

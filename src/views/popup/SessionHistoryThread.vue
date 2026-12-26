@@ -28,7 +28,14 @@ const emit = defineEmits<{
   "far-above-change": [farAbove: boolean];
 }>();
 
-const { t, locale } = useI18n();
+const { t, te, locale } = useI18n();
+const localeRevision = ref(0);
+const widenSettled = ref(false);
+const catalogReady = computed(() => {
+  void localeRevision.value;
+  void locale.value;
+  return te("history.copy") && te("history.note") && te("history.channel.popup");
+});
 const threadEl = ref<HTMLElement | null>(null);
 const dividerEl = ref<HTMLElement | null>(null);
 const turnRefs = new Map<string, InstanceType<typeof SessionHistoryTurn>>();
@@ -136,14 +143,26 @@ const elapsedBeforeCurrent = computed<string | null>(() => {
   return formatElapsedLabel(curMs - refMs);
 });
 
+let widenSeq = 0;
 watch(
   () => [props.history.open.value, locale.value] as const,
   ([isOpen, lang]) => {
-    if (isOpen) {
-      // Popup routes boot with the slim "popup" locale chunk; widen when inline history opens so
-      // history.copy / history.channel.* / history.note always resolve to localized copy.
-      void widenLocaleToFull(lang === "zh" ? "zh" : "en");
+    if (!isOpen) return;
+    if (catalogReady.value) {
+      widenSettled.value = true;
+      return;
     }
+    widenSettled.value = false;
+    const seq = ++widenSeq;
+    // Popup routes boot with the slim "popup" locale chunk; widen when inline history opens so
+    // history.copy / history.channel.* / history.note always resolve to localized copy.
+    void widenLocaleToFull(lang === "zh" ? "zh" : "en")
+      .catch(() => {})
+      .finally(() => {
+        if (seq !== widenSeq) return;
+        localeRevision.value++;
+        widenSettled.value = true;
+      });
   },
   { immediate: true },
 );
@@ -1159,7 +1178,7 @@ defineExpose({ scrollToCurrent, updateFarAbove, loadOlder: handleLoadOlder });
       </div>
     </div>
 
-    <div v-if="history.turns.value.length > 0" class="sh-list">
+    <div v-if="history.turns.value.length > 0 && (catalogReady || widenSettled)" class="sh-list">
       <template v-for="(turn, index) in history.turns.value" :key="turn.id">
         <SessionHistoryTurn
           :ref="(el) => setTurnRef(turn.id, el)"

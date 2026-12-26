@@ -1,9 +1,21 @@
 // Popup attachments and reply images: activation, keyboard focus and preview routing.
 import { computed, reactive, ref, shallowReactive, shallowRef, watch, type ComputedRef, type Ref } from "vue";
 import type { InlineBlockPayload } from "../../lib/wideBlocks";
-import { attachmentsExist, fileIconDataUrl, openPath } from "../../lib/ipc";
+import {
+  attachmentsExist,
+  fileIconDataUrl,
+  openPath,
+  popupRemoteAttachmentDownload,
+  popupRemoteAttachmentFetch,
+  popupRemoteAttachmentOpen,
+  popupRemoteAttachmentRevealSaved,
+  popupRemoteAttachmentSaveAs,
+  popupRemoteAttachmentStates,
+  type RemoteSavedInfo,
+} from "../../lib/ipc";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import type { FileAttachment, ImageAttachment } from "../../lib/types";
+import type { FileAttachment, ImageAttachment, RemoteAttachmentRef } from "../../lib/types";
+import { cachedRemoteImageUrl } from "../../lib/markdownImages";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isMac, primaryModifierPressed } from "../../lib/platform";
@@ -14,6 +26,7 @@ import { useReplyImagePreview } from "./useReplyImagePreview";
 import fallbackDragIcon from "../../../src-tauri/icons/32x32.png?inline";
 
 export type PanelContent = PreviewContent | { kind: "inlineBlock"; block: InlineBlockPayload };
+export type RemoteAttachmentVisualState = "remote" | "loading" | "ready" | "tooLarge" | "gone";
 
 // The native drag plugin requires PNG even when the attached image is another format.
 const FALLBACK_ICON = fallbackDragIcon;
@@ -21,11 +34,11 @@ const FALLBACK_ICON = fallbackDragIcon;
 // Drag images never participate in chip rendering. Share a bounded cache across visits in this window.
 const dragIcons = new Map<string, string>();
 const loadingIcons = new Set<string>();
-async function prepareDragIcon(path: string) {
+export async function prepareDragIcon(path: string, requestId?: string) {
   if (!isMac || dragIcons.has(path) || loadingIcons.has(path)) return;
   loadingIcons.add(path);
   try {
-    const icon = await fileIconDataUrl(path);
+    const icon = requestId ? await fileIconDataUrl(path, requestId) : await fileIconDataUrl(path);
     if (dragIcons.size >= 64) dragIcons.delete(dragIcons.keys().next().value!);
     dragIcons.set(path, icon);
   } catch {
@@ -33,11 +46,76 @@ async function prepareDragIcon(path: string) {
   } finally { loadingIcons.delete(path); }
 }
 
+export function cachedDragIcon(path: string): string {
+  return dragIcons.get(path) || FALLBACK_ICON;
+}
+
+export function classifyRemoteError(err: unknown): string {
+  const msg = String(err ?? "").toLowerCase();
+  if (
+    msg.includes("toolarge") ||
+    msg.includes("too_large") ||
+    msg.includes("transfer limit") ||
+    msg.includes("size limit")
+  ) {
+    return "tooLarge";
+  }
+  if (
+    msg.includes("no longer available") ||
+    msg.includes("no longer exists") ||
+    msg.includes("not found") ||
+    msg.includes("notfound") ||
+    msg.includes("not_found") ||
+    msg.includes("does not exist") ||
+    msg.trim() === "gone"
+  ) {
+    return "missing";
+  }
+  return "downloadFailed";
+}
+
+function parseRemoteHistoryOwner(ownerId: string): { parentRequestId: string; assetId: string } | null {
+  const prefix = "popup-remote-history:";
+  if (!ownerId.startsWith(prefix)) return null;
+  const rest = ownerId.slice(prefix.length);
+  const sep = rest.indexOf("::");
+  if (sep <= 0 || sep + 2 >= rest.length) return null;
+  return { parentRequestId: rest.slice(0, sep), assetId: rest.slice(sep + 2) };
+}
+
+export function attachmentRows(files: readonly FileAttachment[]) {
+  const items = files.map((file, index) => ({ file, index }));
+  const imageAttachments = items.filter(({ file }) => file.isImage);
+  const fileAttachments = items.filter(({ file }) => !file.isImage);
+  return [
+    { images: true, items: imageAttachments },
+    { images: false, items: fileAttachments },
+  ].filter(row => row.items.length);
+}
+
+export function visualAttachmentIndices(files: readonly FileAttachment[]) {
+  return attachmentRows(files).flatMap(row => row.items.map(entry => entry.index));
+}
+
 export function useAttachments(deps: {
   attachments: ComputedRef<FileAttachment[]>;
+  /** Optional override when attachments are rendered across multiple sections (e.g. note + note reply). */
+  attachmentOrder?: ComputedRef<number[]>;
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   requestId: ComputedRef<string>;
   remote?: Readonly<Ref<boolean>>;
+  /** Explicit attachments followed by unique inline assets in wire order. */
+  remoteAttachments?: Readonly<Ref<readonly RemoteAttachmentRef[]>>;
+  /** Optional listeners for remote session history events sharing this window's subscription. */
+  onRemoteHistoryAssetReady?: (parentRequestId: string, assetId: string, exportPath: string) => void;
+  onRemoteHistoryQuickLook?: (parentRequestId: string, assetId: string) => void;
+  onRemoteHistorySaved?: (parentRequestId: string, assetId: string, info: RemoteSavedInfo, exportPath: string) => void;
+  onRemoteHistoryActionFailed?: (parentRequestId: string, assetId: string, reason: string) => void;
+  /** Optional fallback listeners for other owner ids sharing this window (e.g. history reply items or inactive local turns). */
+  onOwnerQuickLook?: (ownerId: string, index: number) => void;
+  onOwnerCopyPath?: (ownerId: string, index: number) => void;
+  onOwnerOpenBrowser?: (ownerId: string, index: number) => void;
+  onOwnerActionFailed?: (ownerId: string, index: number) => void;
   active?: Readonly<Ref<boolean>>;
   layout?: PreviewDelegate;
   mayCancelRead?: () => boolean;
@@ -83,6 +161,8 @@ export function useAttachments(deps: {
       linked.forgetReply();
       if (isReplyPreview.value) stopPreview();
     }, deps.replyResolve);
+  const attachmentVisualOrder = computed(() =>
+    deps.attachmentOrder ? deps.attachmentOrder.value : visualAttachmentIndices(attachments.value));
   const previewIndex = computed(() => isReplyPreview.value ? reply.index.value : selectedFile.value);
   function activateBlock(block: InlineBlockPayload, opener?: HTMLButtonElement) {
     if (block.id === activeBlockId.value && blockItem.value) {
@@ -107,11 +187,312 @@ export function useAttachments(deps: {
   const browserErrorIndex = ref<number | null>(null);
   const browserOpening = ref(false);
   let browserToken = 0;
-  const stopErrorWatch = watch([deps.requestId, selectedFile], () => {
-    previewActionError.value = false; browserActionError.value = null; browserErrorIndex.value = null;
+
+  // Remote Mac-to-Mac attachment state: materialized local export paths (for deterministic 0ms drag),
+  // active silent/explicit fetches, per-index download busy/error state, and saved files.
+  const remoteReadyPaths = shallowRef<Readonly<Record<number, string>>>({});
+  const remoteFetching = shallowRef<ReadonlySet<number>>(new Set());
+  const remoteSaved = shallowRef<Readonly<Record<number, RemoteSavedInfo>>>({});
+  const remoteSavedBannerIndex = ref<number | null>(null);
+  const remoteDownloadingIndices = shallowRef<ReadonlySet<number>>(new Set());
+  const remoteErrors = shallowRef<Readonly<Record<number, string>>>({});
+  const remoteErrorBannerIndex = ref<number | null>(null);
+  const remoteDownloading = computed(() =>
+    selectedFile.value !== null && remoteDownloadingIndices.value.has(selectedFile.value),
+  );
+  const remoteDownloadError = computed(() =>
+    selectedFile.value !== null ? (remoteErrors.value[selectedFile.value] ?? null) : null,
+  );
+  let remoteStatesToken = 0;
+  let remoteOpGen = 0;
+
+  function setRemoteError(index: number, reason: string) {
+    remoteErrors.value = { ...remoteErrors.value, [index]: reason };
+    remoteErrorBannerIndex.value = index;
+  }
+
+  function clearRemoteError(index: number) {
+    if (index in remoteErrors.value) {
+      const next = { ...remoteErrors.value };
+      delete next[index];
+      remoteErrors.value = next;
+    }
+    if (remoteErrorBannerIndex.value === index) {
+      remoteErrorBannerIndex.value = null;
+    }
+  }
+
+  function setRemoteDownloading(index: number, busy: boolean, gen?: number) {
+    if (busy) {
+      if (!remoteDownloadingIndices.value.has(index)) {
+        const next = new Set(remoteDownloadingIndices.value);
+        next.add(index);
+        remoteDownloadingIndices.value = next;
+      }
+      return;
+    }
+    if (disposed || (gen !== undefined && gen !== remoteOpGen)) return;
+    if (remoteDownloadingIndices.value.has(index)) {
+      const next = new Set(remoteDownloadingIndices.value);
+      next.delete(index);
+      remoteDownloadingIndices.value = next;
+    }
+  }
+
+  function isRemoteDownloading(index: number): boolean {
+    return remoteDownloadingIndices.value.has(index);
+  }
+
+  function markRemoteReady(index: number, exportPath: string) {
+    if (remoteReadyPaths.value[index] !== exportPath) {
+      remoteReadyPaths.value = { ...remoteReadyPaths.value, [index]: exportPath };
+    }
+    if (remoteFetching.value.has(index)) {
+      const next = new Set(remoteFetching.value);
+      next.delete(index);
+      remoteFetching.value = next;
+    }
+    clearRemoteError(index);
+  }
+
+  function markRemoteSaved(index: number, info: RemoteSavedInfo, exportPath?: string) {
+    if (exportPath) markRemoteReady(index, exportPath);
+    remoteSaved.value = { ...remoteSaved.value, [index]: info };
+    remoteSavedBannerIndex.value = index;
+    clearRemoteError(index);
+  }
+
+  async function refreshRemoteStates() {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id) {
+      remoteReadyPaths.value = {};
+      remoteSaved.value = {};
+      remoteFetching.value = new Set();
+      return;
+    }
+    const token = ++remoteStatesToken;
+    try {
+      const states = await popupRemoteAttachmentStates(id);
+      if (disposed || token !== remoteStatesToken || id !== deps.requestId.value) return;
+      if (states && typeof states === "object") {
+        // Replace rather than merge so deleted/pruned exports are reconciled immediately.
+        remoteReadyPaths.value = states.readyPaths ? { ...states.readyPaths } : {};
+        remoteSaved.value = states.savedFiles ? { ...states.savedFiles } : {};
+      }
+    } catch {
+      /* Ignore transient state queries before the remote request is active. */
+    }
+  }
+
+  const remoteCachedImageUrls = shallowRef<Record<string, string>>({});
+  const fetchingUrls = new Set<number>();
+  const assetIndices = computed(() => {
+    const indices = new Map<string, number>();
+    deps.remoteAttachments?.value.forEach(({ assetId }, index) => indices.set(assetId, index));
+    for (const [index, file] of linked.files.value) indices.set(file.path, index);
+    return indices;
   });
+  const activeLinkPaths = computed(() => {
+    const index = selectedFile.value;
+    const assetId = index === null ? undefined : deps.remoteAttachments?.value[index]?.assetId;
+    return assetId ? new Set([...linked.activePaths.value, assetId]) : linked.activePaths.value;
+  });
+  function remoteAssetStateById(assetId: string) {
+    const index = assetIndices.value.get(assetId);
+    return index === undefined ? null : remoteAttachmentState(index);
+  }
+
+  const stopRemoteStatesWatch = watch(
+    [deps.requestId, () => !!deps.remote?.value, () => deps.active?.value ?? true],
+    ([id, isRemote, visible], [oldId]) => {
+      if (id !== oldId || !isRemote) {
+        remoteStatesToken++;
+        remoteOpGen++;
+        fetchingUrls.clear();
+        remoteCachedImageUrls.value = {};
+        remoteReadyPaths.value = {};
+        remoteFetching.value = new Set();
+        remoteSaved.value = {};
+        remoteSavedBannerIndex.value = null;
+        remoteDownloadingIndices.value = new Set();
+        remoteErrors.value = {};
+        remoteErrorBannerIndex.value = null;
+      }
+      if (isRemote && visible && id) void refreshRemoteStates();
+    },
+    { immediate: true },
+  );
+
+  // Sync materialized export state when preview finishes loading (covers environments where the
+  // ready event races or is omitted by mocks).
+  const stopPreviewReadyWatch = watch(
+    [() => content.previewLoading.value, () => content.previewContent.value, selectedFile],
+    ([loading, previewVal, idx]) => {
+      if (!deps.remote?.value || loading || idx === null || !previewVal) return;
+      if (previewVal.kind === "unavailable" && (previewVal.reason === "tooLarge" || previewVal.reason === "missing" || previewVal.reason === "readFailed")) {
+        return;
+      }
+      if (!remoteReadyPaths.value[idx]) void refreshRemoteStates();
+    },
+  );
+
+  function remoteAttachmentState(index: number): RemoteAttachmentVisualState {
+    if (!deps.remote?.value) return "ready";
+    const meta = deps.remoteAttachments?.value?.[index];
+    if (meta?.gone) return "gone";
+    if (meta?.tooLarge) return "tooLarge";
+    if (remoteReadyPaths.value[index]) return "ready";
+    if (remoteFetching.value.has(index) || (selectedFile.value === index && content.previewLoading.value)) {
+      return "loading";
+    }
+    return "remote";
+  }
+
+  async function fetchRemoteAttachment(index: number) {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id || disposed) return;
+    const state = remoteAttachmentState(index);
+    if (state === "ready" || state === "loading" || state === "tooLarge" || state === "gone") return;
+    const opGen = remoteOpGen;
+    clearRemoteError(index);
+    const next = new Set(remoteFetching.value);
+    next.add(index);
+    remoteFetching.value = next;
+    try {
+      const res = await popupRemoteAttachmentFetch(id, index);
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value && res?.exportPath) {
+        markRemoteReady(index, res.exportPath);
+      }
+    } catch (error) {
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value) {
+        setRemoteError(index, classifyRemoteError(error));
+      }
+    } finally {
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value && remoteFetching.value.has(index)) {
+        const cleaned = new Set(remoteFetching.value);
+        cleaned.delete(index);
+        remoteFetching.value = cleaned;
+      }
+    }
+  }
+
+  async function downloadRemoteAttachment(index = selectedFile.value) {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id || index === null || disposed || remoteDownloadingIndices.value.has(index)) return;
+    const opGen = remoteOpGen;
+    setRemoteDownloading(index, true);
+    clearRemoteError(index);
+    try {
+      const res = await popupRemoteAttachmentDownload(id, index);
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value && res) {
+        markRemoteSaved(index, { path: res.path, fileName: res.fileName }, res.exportPath);
+      }
+    } catch (error) {
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value) {
+        setRemoteError(index, classifyRemoteError(error));
+      }
+    } finally {
+      setRemoteDownloading(index, false, opGen);
+    }
+  }
+
+  async function saveRemoteAttachmentAs(index = selectedFile.value) {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id || index === null || disposed || remoteDownloadingIndices.value.has(index)) return;
+    const opGen = remoteOpGen;
+    setRemoteDownloading(index, true);
+    clearRemoteError(index);
+    try {
+      const res = await popupRemoteAttachmentSaveAs(id, index);
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value && res) {
+        markRemoteSaved(index, { path: res.path, fileName: res.fileName }, res.exportPath);
+      }
+    } catch (error) {
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value) {
+        setRemoteError(index, classifyRemoteError(error));
+      }
+    } finally {
+      setRemoteDownloading(index, false, opGen);
+    }
+  }
+
+  async function openRemoteAttachment(index = selectedFile.value) {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id || index === null || disposed) return;
+    const opGen = remoteOpGen;
+    try {
+      const res = await popupRemoteAttachmentOpen(id, index);
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value && res?.exportPath) {
+        markRemoteReady(index, res.exportPath);
+      }
+    } catch (error) {
+      if (!disposed && opGen === remoteOpGen && id === deps.requestId.value) {
+        setRemoteError(index, classifyRemoteError(error));
+      }
+    }
+  }
+
+  async function revealRemoteSaved(index = selectedFile.value) {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || !id || index === null) return;
+    try {
+      return await popupRemoteAttachmentRevealSaved(id, index);
+    } catch (error) {
+      if (!disposed && id === deps.requestId.value) {
+        if (index in remoteSaved.value) {
+          const next = { ...remoteSaved.value };
+          delete next[index];
+          remoteSaved.value = next;
+        }
+        if (remoteSavedBannerIndex.value === index) remoteSavedBannerIndex.value = null;
+        setRemoteError(index, classifyRemoteError(error));
+      }
+    }
+  }
+
+  function dismissRemoteSavedNotice() {
+    remoteSavedBannerIndex.value = null;
+  }
+
+  function dismissRemoteErrorNotice() {
+    if (remoteErrorBannerIndex.value !== null) {
+      clearRemoteError(remoteErrorBannerIndex.value);
+    }
+  }
+
+  const stopErrorWatch = watch(
+    [deps.requestId, selectedFile, reply.questionIndex, reply.index],
+    ([nextId, nextIdx], [prevId]) => {
+      previewActionError.value = false; browserActionError.value = null; browserErrorIndex.value = null;
+      if (nextId !== prevId) {
+        remoteSavedBannerIndex.value = null;
+        remoteErrorBannerIndex.value = null;
+      } else if (nextIdx !== null && remoteSavedBannerIndex.value !== null && remoteSavedBannerIndex.value !== nextIdx) {
+        // Switching to another file in preview clears a previously viewed preview saved banner.
+        remoteSavedBannerIndex.value = null;
+      }
+    },
+  );
   const stopBrowserWatch = watch(deps.requestId, () => { browserToken++; browserOpening.value = false; }, { flush: "sync" });
   const thumbs = ref<Record<string, string>>({});
+  const stopImageWatch = watch([remoteReadyPaths, assetIndices], ([paths, indices]) => {
+    const id = deps.requestId.value;
+    if (!deps.remote?.value || parseRemoteHistoryOwner(id)) return;
+    const generation = remoteOpGen;
+    for (const [assetId, index] of indices) {
+      if (!paths[index] || fetchingUrls.has(index) || remoteCachedImageUrls.value[assetId]) continue;
+      if (!(deps.remoteAttachments?.value[index] ?? fileAt(index))?.isImage) continue;
+      fetchingUrls.add(index);
+      void cachedRemoteImageUrl(id, index).then(url => {
+        if (!url || disposed || generation !== remoteOpGen || id !== deps.requestId.value) return;
+        remoteCachedImageUrls.value = { ...remoteCachedImageUrls.value, [assetId]: url };
+        const file = attachments.value[index];
+        if (file) thumbs.value[file.path] = url;
+      }).catch(() => { /* Keep the wire thumbnail. */ }).finally(() => {
+        if (generation === remoteOpGen) fetchingUrls.delete(index);
+      });
+    }
+  });
   const attRefs = ref<HTMLElement[]>([]);
   const draggingOut = ref(false);
   let suppressClickUntil = 0;
@@ -194,7 +575,7 @@ export function useAttachments(deps: {
     }
   }
   function openLinkedFile(path: string) {
-    linked.activate(path, { detail: 1, metaKey: false, ctrlKey: false }, false);
+    linked.activate(path, { detail: 1, metaKey: false, ctrlKey: false }, false, false);
   }
   function openReplyImage(qIndex: number, index: number) {
     if (reply.select(qIndex, index)) showDirect("reply");
@@ -268,6 +649,10 @@ export function useAttachments(deps: {
     const item = target?.closest(".attachment");
     const toolbar = target?.closest(".attachment-preview-toolbar");
     if (!item && !toolbar) return false;
+    // Let a focused inner cloud-download button handle Enter/Space natively without opening preview.
+    if (item && target?.closest("button.att-icon-action") && (e.key === "Enter" || e.key === " ")) {
+      return false;
+    }
     const i = item ? Number((item as HTMLElement).dataset.attachmentIndex) : previewIndex.value;
     const count = item || !isReplyPreview.value ? attachments.value.length : reply.items.value.length;
     if (i === null || !Number.isInteger(i) || i < 0 || i >= count) return false;
@@ -277,12 +662,11 @@ export function useAttachments(deps: {
       else openFile(attachments.value[i]);
     }
     else if (item && e.key === " ") selectFile(i);
-    else if (e.key === "ArrowRight" || (item && e.key === "ArrowDown")) {
-      const next = Math.min(i + 1, count - 1);
-      if (item) { focusedFile.value = next; attRefs.value[next]?.focus(); }
-      if (item) showQuestionPreview(next); else showPreview(next);
-    } else if (e.key === "ArrowLeft" || (item && e.key === "ArrowUp")) {
-      const next = Math.max(i - 1, 0);
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft" || (item && (e.key === "ArrowDown" || e.key === "ArrowUp"))) {
+      const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+      const order = !item && isReplyPreview.value ? reply.items.value.map((_, index) => index)
+        : attachmentVisualOrder.value;
+      const next = order[order.indexOf(i) + step] ?? i;
       if (item) { focusedFile.value = next; attRefs.value[next]?.focus(); }
       if (item) showQuestionPreview(next); else showPreview(next);
     } else return false;
@@ -294,6 +678,7 @@ export function useAttachments(deps: {
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
   async function loadThumbs() {
+    const requestId = deps.requestId.value;
     let budget = 0;
     const pending = attachments.value
       .map((file, index) => ({ file, index }))
@@ -308,9 +693,9 @@ export function useAttachments(deps: {
         const { file, index } = pending[cursor++];
         if (thumbs.value[file.path]) continue;
         try {
-          const url = await invoke<string | null>("popup_preview_thumbnail", { requestId: deps.requestId.value, index });
-          if (disposed) return;
-          if (url && budget + url.length * 2 <= 8 * 1024 * 1024) {
+          const url = await invoke<string | null>("popup_preview_thumbnail", { requestId, index });
+          if (disposed || requestId !== deps.requestId.value) return;
+          if (url && !thumbs.value[file.path] && budget + url.length * 2 <= 8 * 1024 * 1024) {
             thumbs.value[file.path] = url;
             budget += url.length * 2;
           }
@@ -320,46 +705,124 @@ export function useAttachments(deps: {
     await Promise.all(Array.from({ length: concurrency }, worker));
   }
   function onAttachmentPointerDown(event: PointerEvent) {
-    if (deps.remote?.value) return;
     const chip = (event.target as Element).closest<HTMLElement>(".attachment[data-attachment-index]");
     if (!chip) return;
-    const file = attachments.value[Number(chip.dataset.attachmentIndex)];
-    if (!missing.value.has(file.path)) void prepareDragIcon(file.path);
+    const idx = Number(chip.dataset.attachmentIndex);
+    if (deps.remote?.value) {
+      const exportPath = remoteReadyPaths.value[idx];
+      if (exportPath) void prepareDragIcon(exportPath);
+      return;
+    }
+    const file = attachments.value[idx];
+    if (file && !missing.value.has(file.path)) void prepareDragIcon(file.path);
   }
   function onAttachmentContextMenu(_file: FileAttachment, i: number, e: MouseEvent) {
     e.preventDefault();
-    if (deps.remote?.value) return;
     focusedFile.value = i;
     showPreviewMenu(i);
   }
   function showPreviewMenu(index = selectedFile.value) {
-    if (deps.remote?.value) return;
     if (index !== null) invoke("popup_preview_menu", { requestId: deps.requestId.value, index }).catch(error => console.error("Attachment menu failed", error));
   }
   function revealFile(index = selectedFile.value) {
-    if (deps.remote?.value) return;
+    if (deps.remote?.value) return revealRemoteSaved(index);
     if (index !== null) return invoke<void>("popup_preview_reveal", { requestId: deps.requestId.value, index });
   }
   async function initAttachmentPreviewListeners() {
-    const [, off, copyOff, errorOff, browserOff] = await Promise.all([
+    const [, off, copyOff, errorOff, browserOff, remoteReadyOff, remoteSavedOff] = await Promise.all([
       preview.initPreviewLayout(),
       listen<{ requestId: string; index: number }>("popup-preview-show", e => {
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) showQuestionPreview(e.payload.index);
+        if (disposed) return;
+        if ((deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) {
+          showQuestionPreview(e.payload.index);
+          return;
+        }
+        if (deps.onRemoteHistoryQuickLook) {
+          const parsed = parseRemoteHistoryOwner(e.payload.requestId);
+          if (parsed) {
+            deps.onRemoteHistoryQuickLook(parsed.parentRequestId, parsed.assetId);
+            return;
+          }
+        }
+        deps.onOwnerQuickLook?.(e.payload.requestId, e.payload.index);
       }),
       listen<{ requestId: string; index: number }>("popup-preview-copy-path", e => {
-        const file = fileAt(e.payload.index);
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && file)
-          void navigator.clipboard.writeText(file.path).catch(() => {});
+        if (disposed) return;
+        if ((deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) {
+          const file = fileAt(e.payload.index);
+          if (file) void navigator.clipboard.writeText(file.path).catch(() => {});
+          return;
+        }
+        deps.onOwnerCopyPath?.(e.payload.requestId, e.payload.index);
       }),
-      listen<{ requestId: string; index: number }>("popup-preview-action-failed", e => {
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value && e.payload.index === selectedFile.value)
+      listen<{ requestId: string; index: number; reason?: string }>("popup-preview-action-failed", e => {
+        if (disposed) return;
+        if (deps.onRemoteHistoryActionFailed) {
+          const parsed = parseRemoteHistoryOwner(e.payload.requestId);
+          if (parsed) {
+            deps.onRemoteHistoryActionFailed(
+              parsed.parentRequestId,
+              parsed.assetId,
+              classifyRemoteError(e.payload.reason),
+            );
+          }
+        }
+        if (e.payload.requestId !== deps.requestId.value) {
+          deps.onOwnerActionFailed?.(e.payload.requestId, e.payload.index);
+          return;
+        }
+        if (deps.remote?.value) {
+          setRemoteError(e.payload.index, classifyRemoteError(e.payload.reason));
+        } else if ((deps.active?.value ?? true) && e.payload.index === selectedFile.value) {
           previewActionError.value = true;
+        }
       }),
       listen<{ requestId: string; index: number }>("popup-preview-open-browser", e => {
-        if (!disposed && (deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) void openBrowser(e.payload.index);
+        if (disposed) return;
+        if ((deps.active?.value ?? true) && e.payload.requestId === deps.requestId.value) {
+          void openBrowser(e.payload.index);
+          return;
+        }
+        deps.onOwnerOpenBrowser?.(e.payload.requestId, e.payload.index);
+      }),
+      listen<{
+        requestId: string;
+        parentRequestId?: string;
+        assetId?: string;
+        index: number;
+        exportPath: string;
+      }>("popup-remote-attachment-ready", e => {
+        if (disposed || !e.payload.exportPath) return;
+        if (e.payload.requestId === deps.requestId.value) {
+          markRemoteReady(e.payload.index, e.payload.exportPath);
+        }
+        if (e.payload.parentRequestId && e.payload.assetId) {
+          deps.onRemoteHistoryAssetReady?.(e.payload.parentRequestId, e.payload.assetId, e.payload.exportPath);
+        }
+      }),
+      listen<{ requestId: string; index: number; path: string; fileName: string; exportPath: string }>("popup-remote-attachment-saved", e => {
+        if (disposed) return;
+        if (e.payload.requestId === deps.requestId.value) {
+          markRemoteSaved(
+            e.payload.index,
+            { path: e.payload.path, fileName: e.payload.fileName },
+            e.payload.exportPath,
+          );
+        }
+        if (deps.onRemoteHistorySaved) {
+          const parsed = parseRemoteHistoryOwner(e.payload.requestId);
+          if (parsed) {
+            deps.onRemoteHistorySaved(
+              parsed.parentRequestId,
+              parsed.assetId,
+              { path: e.payload.path, fileName: e.payload.fileName },
+              e.payload.exportPath,
+            );
+          }
+        }
       }),
     ]);
-    const offs = [off, copyOff, errorOff, browserOff];
+    const offs = [off, copyOff, errorOff, browserOff, remoteReadyOff, remoteSavedOff];
     if (disposed) {
       offs.forEach(fn => fn());
     } else {
@@ -375,13 +838,31 @@ export function useAttachments(deps: {
     reply.reset();
   }, { flush: "sync" });
   function disposeAttachments() {
-    disposed = true; browserToken++; missingToken++; clearTimeout(refusedTimer); stopMissingWatch();
+    disposed = true; browserToken++; missingToken++; remoteStatesToken++; clearTimeout(refusedTimer); stopMissingWatch();
+    stopImageWatch(); stopRemoteStatesWatch(); stopPreviewReadyWatch();
     stopRequest(); reply.dispose(); stopBrowserWatch(); stopErrorWatch(); menuListener?.(); linked.disposeLinked();
     content.disposeContent(); preview.disposePreview();
   }
-  async function onAttachmentDragStart(file: FileAttachment, e: DragEvent) {
+  async function onAttachmentDragStart(file: FileAttachment, e: DragEvent, explicitIndex?: number) {
     e.preventDefault();
-    if (deps.remote?.value) return;
+    if (deps.remote?.value) {
+      const elIdx = (e.currentTarget as HTMLElement | null)?.dataset?.attachmentIndex;
+      const idx = explicitIndex ?? (elIdx !== undefined ? Number(elIdx) : selectedFile.value);
+      const exportPath = idx !== null && Number.isInteger(idx) && idx >= 0 ? remoteReadyPaths.value[idx] : undefined;
+      if (!exportPath) return;
+      suppressClickUntil = Date.now() + 500;
+      draggingOut.value = true;
+      void prepareDragIcon(exportPath);
+      startDrag({ item: [exportPath], icon: cachedDragIcon(exportPath) }, () => {
+        suppressClickUntil = Date.now() + 300;
+        setTimeout(() => (draggingOut.value = false), 300);
+      }).catch(error => {
+        draggingOut.value = false;
+        console.error("Remote attachment drag failed", error);
+        void refreshRemoteStates();
+      });
+      return;
+    }
     suppressClickUntil = Date.now() + 500;
     // A file marked gone is refused at once; any other is looked at again, since it may have gone after the list was checked.
     if (!missing.value.has(file.path)) {
@@ -392,7 +873,7 @@ export function useAttachments(deps: {
     draggingOut.value = true;
     // A preview drag can start without a chip press. Never hold the drag for Finder.
     void prepareDragIcon(file.path);
-    startDrag({ item: [file.path], icon: dragIcons.get(file.path) || FALLBACK_ICON }, () => {
+    startDrag({ item: [file.path], icon: cachedDragIcon(file.path) }, () => {
       suppressClickUntil = Date.now() + 300;
       setTimeout(() => (draggingOut.value = false), 300);
     }).catch(error => { draggingOut.value = false; console.error("Attachment drag failed", error); });
@@ -400,9 +881,14 @@ export function useAttachments(deps: {
   const previewFile = computed(() => selectedFile.value === null ? null : fileAt(selectedFile.value));
   const browserErrorFile = computed(() => browserErrorIndex.value === null ? null : fileAt(browserErrorIndex.value));
   return {
-    ...preview, ...content, previewIndex, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, activeTodoId, activateTodo, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    ...preview, ...content, previewIndex, attachmentVisualOrder, activateBlock, activeBlock, activeBlockId, blockMode, isInlineBlockPreview, activeTodoId, activateTodo, showPreview, stopPreview, showPreviewMenu, revealFile, selectedFile, focusedFile, previewFile, previewActionError,
+    remoteCachedImageUrls, remoteAssetStateById, visitRemoteDocumentImage: linked.visitRemoteDocumentImage,
+    remoteReadyPaths, remoteFetching, remoteSaved, remoteSavedBannerIndex,
+    remoteDownloading, remoteDownloadingIndices, isRemoteDownloading,
+    remoteDownloadError, remoteErrors, remoteErrorBannerIndex,
+    remoteAttachmentState, fetchRemoteAttachment, downloadRemoteAttachment, saveRemoteAttachmentAs, openRemoteAttachment, revealRemoteSaved, dismissRemoteSavedNotice, dismissRemoteErrorNotice,
     fileAt, isLinkedPreview: linked.isLinkedPreview, canGoBack: linked.canGoBack, goBack: linked.goBack,
-    activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths: linked.activePaths,
+    activateLink: linked.activate, showLinkMenu: linked.showLinkMenu, activeLinkPaths,
     isReplyPreview, selectReplyImage, openAttachment, openLinkedFile, openReplyImage, replyPreviewQuestion: reply.questionIndex,
     selectedReplyImage: computed(() => isReplyPreview.value && preview.previewOpen.value ? reply.index.value : null),
     previewName: computed(() => activeBlock.value?.title ?? (isReplyPreview.value ? reply.image.value?.filename : previewFile.value?.name)),

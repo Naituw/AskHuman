@@ -92,7 +92,32 @@ fn queue_unmute_notice(state: &Arc<ServerState>, session_key: &str) {
     let Some(session_id) = session_key.strip_prefix("sid:") else {
         return;
     };
-    interject_append(state, session_id, away::UNMUTE_NOTICE, Vec::new());
+    use crate::agents::messenger::{MessageRequest, Sender};
+    let snapshot = state.agents.snapshot();
+    let Some(record) = inbound::find_agent_by_session(&snapshot, session_id) else {
+        return;
+    };
+    let Some(messenger) = agent_control::messenger(state, record, &|_, _| false) else {
+        return;
+    };
+    let sender = Sender::SystemNotice {
+        code: "unmute".into(),
+    };
+    if let Ok(adapter) = messenger.can_send(&sender) {
+        let request = MessageRequest::new(
+            messenger.kind,
+            session_id,
+            sender,
+            away::UNMUTE_NOTICE,
+            vec![],
+        );
+        match adapter.send_hook(&request, &state.interject) {
+            Some(crate::agents::messenger::DeliveryOutcome::Rejected { reason }) => {
+                log(&format!("cannot queue unmute notice: {reason}"))
+            }
+            _ => broadcast_agents_state(state),
+        }
+    }
 }
 
 /// The user asked this session to ask them (tray "Ask Me Now"): its next question is delivered
@@ -221,6 +246,7 @@ fn auto_reply_history_entry(
         attachment_annotations: Vec::new(),
         draft: None,
         r#async: task.r#async,
+        note_id: task.note_id.clone(),
         away_report: false,
         note_reply: None,
         remote: None,
@@ -257,14 +283,9 @@ pub(super) fn finish_with_directive(
         away::DirectiveKind::Away => "away",
         away::DirectiveKind::Mute => "mute",
     };
-    let append = |stdout: &str| {
-        output::append_status(
-            stdout,
-            &text,
-            request.output_format == crate::models::OutputFormat::Json,
-            Some(kind),
-        )
-    };
+    let json =
+        crate::app::answer_uses_json(request, entry.coordinator.winner_channel_id().as_deref());
+    let append = |stdout: &str| output::append_status(stdout, &text, json, Some(kind));
     if let Some(context) = &request.recovery {
         context.update_answer_without_queue(|stdout| *stdout = append(stdout));
     }
@@ -480,6 +501,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_human_handoff_keeps_its_text_guidance_even_with_the_json_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut task = quiet_task();
+        task.whats_next = true;
+        task.project.clear();
+        task.output_format = crate::models::OutputFormat::Json;
+        task.questions[0]
+            .predefined_options
+            .push(crate::models::OptionItem::new("End", false));
+        let (entry, mut rx) = state.registry.create(task, None);
+        entry.set_directive(Some(Directive {
+            kind: DirectiveKind::Mute,
+            scope: Scope::Session,
+            note: None,
+        }));
+        entry.coordinator.submit(answer("End"));
+        let out = finish_with_directive(&state, &entry, rx.recv().await.unwrap());
+        assert!(out
+            .stdout
+            .starts_with("[selected_options]\nEnd\n\n[status]\n"));
+        assert!(out.stdout.contains("turned AskHuman off"));
+    }
+
+    #[tokio::test]
     async fn json_answers_get_the_guidance_in_status_and_name_the_directive() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
@@ -528,6 +574,14 @@ mod tests {
     fn leaving_mute_queues_the_unmute_notice_for_a_registered_session_only() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "abc",
+            None,
+            None,
+            0,
+        );
         let mute = |key: &str, setting| AwayOp::Session {
             session_key: key.to_string(),
             setting,
@@ -538,8 +592,14 @@ mod tests {
         assert_eq!(state.interject.pending_count("abc"), 0);
         apply_away_op(&state, &mute("sid:abc", away::SessionSetting::Follow));
         apply_away_op(&state, &mute("mcp:inst", away::SessionSetting::Follow));
-        assert_eq!(state.interject.full_text("abc"), away::UNMUTE_NOTICE);
-        assert_eq!(state.interject.pending_sessions(), vec!["abc".to_string()]);
+        assert_eq!(state.interject.full_text("abc"), "");
+        assert!(state.interject.snapshot("abc").is_empty());
+        assert!(matches!(
+            state.interject.poll_for_stop("abc"),
+            crate::agents::interject::PollOutcome::None
+        ));
+        assert!(state.interject.pending_sessions().is_empty());
+        assert_eq!(state.interject.queued_sessions(), vec!["abc".to_string()]);
     }
 
     #[test]

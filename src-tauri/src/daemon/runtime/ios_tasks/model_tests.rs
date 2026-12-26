@@ -160,6 +160,70 @@ fn catalog_sources(probes: &AgentProbes) -> Vec<CatalogSource> {
 
 // ---------------------------------------------------------------- what the phone is offered
 
+#[tokio::test]
+async fn explicit_refresh_relaxes_only_selected_ready_agents() {
+    fn lookup(kind: AgentKind, target: LaunchTarget) -> Option<CatalogSource> {
+        source::catalog_source(kind, target, Some("/opt/bin/sample"), None)
+    }
+    let probes = probes_of(
+        vec![
+            readiness(AgentKind::Antigravity, true, None),
+            readiness(AgentKind::Grok, true, Some("/opt/bin/sample")),
+            readiness(AgentKind::Pi, false, None),
+        ],
+        None,
+    );
+    let routes = catalog_routes(&probes);
+    assert_eq!(routes.len(), 2);
+    for (agent_kind, antigravity, grok) in [
+        (Some("antigravity"), "new", "cached"),
+        (None, "new", "new"),
+        (Some("unknown"), "cached", "cached"),
+    ] {
+        let cache = CatalogCache::new(CATALOG_TTL, FAILURE_RETRY);
+        for &(kind, target) in &routes {
+            let key = lookup(kind, target).unwrap().cache_key();
+            cache
+                .get(&key, OPTIONS_CATALOG_WAIT, || {
+                    Ok(catalog(vec![entry("cached", &[], None)]))
+                })
+                .await
+                .unwrap();
+        }
+        let request = wire::TaskOptionsGet {
+            req_id: None,
+            force_reload: Some(true),
+            agent_kind: agent_kind.map(str::to_owned),
+        };
+        let catalogs =
+            fetch_catalogs_with(routes.clone(), &request, &cache, lookup, |_, timeout| {
+                assert_eq!(timeout, Duration::from_secs(20));
+                Ok(catalog(vec![entry("new", &[], None)]))
+            })
+            .await;
+        assert_eq!(catalogs[&AgentKind::Antigravity].models[0].id, antigravity);
+        assert_eq!(catalogs[&AgentKind::Grok].models[0].id, grok);
+    }
+
+    static GROK_LOADS: AtomicUsize = AtomicUsize::new(0);
+    let cache = CatalogCache::new(CATALOG_TTL, FAILURE_RETRY);
+    let request = wire::TaskOptionsGet {
+        force_reload: Some(true),
+        agent_kind: Some("antigravity".into()),
+        ..Default::default()
+    };
+    let catalogs = fetch_catalogs_with(routes, &request, &cache, lookup, |source, _| {
+        if source.kind == AgentKind::Grok {
+            GROK_LOADS.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(catalog(vec![entry("new", &[], None)]))
+    })
+    .await;
+    assert_eq!(GROK_LOADS.load(Ordering::SeqCst), 0);
+    assert!(!catalogs.contains_key(&AgentKind::Grok));
+    assert_eq!(catalogs[&AgentKind::Antigravity].models[0].id, "new");
+}
+
 #[cfg(unix)]
 #[test]
 fn custom_launch_without_a_native_cli_keeps_default_tasks_available_on_both_pickers() {
@@ -228,7 +292,7 @@ fn check_custom_pi_pickers(test: &str, shadows_native: bool) {
         .build()
         .unwrap()
         .block_on(async {
-            let desktop = task_options::options(kind).await.unwrap();
+            let desktop = task_options::options(kind, false).await.unwrap();
             assert!(!desktop.listed && desktop.models.is_empty());
             let choice = task_options::validate(
                 kind,
@@ -238,7 +302,8 @@ fn check_custom_pi_pickers(test: &str, shadows_native: bool) {
             )
             .await
             .unwrap();
-            let catalogs = fetch_catalogs(catalog_routes(&probes)).await;
+            let catalogs =
+                fetch_catalogs(catalog_routes(&probes), &wire::TaskOptionsGet::default()).await;
             let phone = agent_options(&probes, "ask", Lang::En, &catalogs);
             assert!(phone[0].ready && phone[0].models.is_none());
             let choice = resolve_pick(kind, None, &choice).await.unwrap();
@@ -650,6 +715,7 @@ fn the_options_message_stays_far_below_the_wire_limit_for_the_largest_lists() {
         .collect();
     let probes = probes_of(readiness, Some(LaunchTarget::Terminal));
     let options = TaskOptions {
+        req_id: None,
         attachments_supported: None,
         enabled: true,
         blocked: None,

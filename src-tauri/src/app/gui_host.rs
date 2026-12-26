@@ -34,7 +34,7 @@ const QUICK_ASK_INTERJECT: &str = crate::daemon::away::QUICK_ASK_TEXT;
 pub fn is_hosted_label(label: &str) -> bool {
     matches!(
         label,
-        "settings" | "history" | "agents" | "todos" | "newtask" | "fork-task" | "setup"
+        "settings" | "history" | "agents" | "todos" | "fork-task" | "setup"
     ) || label.starts_with("interject-")
 }
 
@@ -494,7 +494,7 @@ impl HostState {
         }
     }
 
-    fn config(&self) -> Arc<AppConfig> {
+    pub(super) fn config(&self) -> Arc<AppConfig> {
         self.config.lock().unwrap().clone()
     }
     pub(crate) fn mode(&self) -> MenuBarIconMode {
@@ -873,6 +873,14 @@ fn create_tray(
                 }
             });
         })?;
+        tray.with_inner_tray_icon(|inner| {
+            if let Some(item) = inner.ns_status_item() {
+                // SAFETY: called on the main thread while the NSStatusItem is live.
+                unsafe {
+                    ah_tray_status_register(objc2::rc::Retained::as_ptr(&item).cast());
+                }
+            }
+        })?;
     }
     Ok((tray, tray_menu))
 }
@@ -1041,7 +1049,7 @@ fn menu_signature(
         .iter()
         .map(|a| {
             format!(
-                "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
                 a.session_id,
                 a.seq,
                 a.kind,
@@ -1049,6 +1057,7 @@ fn menu_signature(
                 a.forked_from_seq.unwrap_or_default(),
                 a.project_name,
                 a.state,
+                tray_allows_send(a) as u8,
                 a.pending_interject as u8,
                 a.focusable as u8,
                 a.forkable as u8,
@@ -1489,14 +1498,14 @@ fn build_specs(
                         true,
                     ));
                 }
-                // 「发送消息」：grok 无可靠传话通道（首期排除，spec agent-interject D1），且仅「工作中」
-                // 才显示——插话在 agent 下一次工具调用时送达，对空闲无意义（用户定案）。
-                if tray_allows_interject(a) {
+                if tray_allows_ask_now(a) {
                     sub.push(Node::item(
                         format!("ijask:{}", a.session_id),
                         i18n::tr(lang, "tray.agentAskNow").to_string(),
                         true,
                     ));
+                }
+                if tray_allows_send(a) {
                     let text = if a.pending_interject {
                         i18n::tr(lang, "tray.agentSendMessagePending").to_string()
                     } else {
@@ -1534,7 +1543,6 @@ fn build_specs(
                     true,
                 ));
                 if sub.is_empty() {
-                    // 无任何可用动作（grok 且终端不可聚焦）：列为只读行，仅供感知。
                     children.push(Node::item(format!("agent:{}", a.session_id), title, false));
                 } else {
                     children.push(Node::submenu(
@@ -1903,8 +1911,12 @@ fn agent_state_label(state: &str, lang: Lang) -> &'static str {
     }
 }
 
-fn tray_allows_interject(agent: &ipc::TrayAgentInfo) -> bool {
-    agent.kind != "grok" && agent.state == "working"
+fn tray_allows_send(agent: &ipc::TrayAgentInfo) -> bool {
+    agent.can_send.unwrap_or_else(|| agent.state == "working")
+}
+
+fn tray_allows_ask_now(agent: &ipc::TrayAgentInfo) -> bool {
+    agent.state == "working" && tray_allows_send(agent)
 }
 
 /// Agent 子菜单条目里会话标题的截断长度（与「待答」预览同 24 字符口径）。
@@ -1966,6 +1978,11 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         .split_once(':')
         .filter(|(action, _)| matches!(*action, "ij" | "ijask"))
     {
+        let (allowed, refusal): (fn(&ipc::TrayAgentInfo) -> bool, _) = if action == "ij" {
+            (tray_allows_send, "tray.agentCannotMessage")
+        } else {
+            (tray_allows_ask_now, "tray.agentNoLongerWorking")
+        };
         // The visible menu may still show an action from before the latest daemon snapshot.
         let info = app.try_state::<HostState>().and_then(|s| {
             if !s.daemon_up.load(Ordering::SeqCst) {
@@ -1976,14 +1993,14 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
                 .unwrap()
                 .agents
                 .iter()
-                .find(|a| a.session_id == session_id && tray_allows_interject(a))
+                .find(|a| a.session_id == session_id && allowed(a))
                 .cloned()
         });
         let Some(a) = info else {
             use tauri_plugin_dialog::DialogExt;
             let lang = app.state::<HostState>().lang();
             app.dialog()
-                .message(i18n::tr(lang, "tray.agentNoLongerWorking"))
+                .message(i18n::tr(lang, refusal))
                 .title("AskHuman")
                 .show(|_| {});
             return;
@@ -2005,17 +2022,19 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         } else {
             // Ask Me Now appends to the queue without opening a composer.
             tauri::async_runtime::spawn(async move {
-                if let Ok(stream) = crate::client::connect_stream().await {
-                    let (_r, mut w) = stream.into_split();
-                    let _ = ipc::write_msg(
-                        &mut w,
-                        &ClientMsg::InterjectAppend {
-                            session_id: a.session_id,
-                            text: QUICK_ASK_INTERJECT.to_string(),
-                            attachments: Vec::new(),
-                        },
-                    )
-                    .await;
+                match crate::client::interject_append(
+                    a.session_id,
+                    QUICK_ASK_INTERJECT.to_string(),
+                    vec![],
+                    None,
+                )
+                .await
+                {
+                    Ok(receipt) if receipt["status"] == "accepted" => {}
+                    Ok(receipt) => {
+                        eprintln!("askhuman: cannot send Ask Me Now: {}", receipt["message"])
+                    }
+                    Err(error) => eprintln!("askhuman: cannot send Ask Me Now: {error}"),
                 }
             });
         }
@@ -2365,10 +2384,25 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
             });
         }
         "restart_daemon" => {
-            tauri::async_runtime::spawn(async {
-                let _ = crate::client::request_stop(false).await;
-                crate::client::wait_until_down(Duration::from_secs(5)).await;
-                let _ = crate::client::ensure_running().await;
+            let handle = app.clone();
+            hold_while(async move {
+                use crate::client::DaemonRestartOutcome;
+                use tauri_plugin_dialog::DialogExt;
+                let (key, reason) = match crate::client::restart_daemon_graceful().await {
+                    DaemonRestartOutcome::Restarted => return,
+                    DaemonRestartOutcome::Deferred { reason, .. } => {
+                        ("tray.restartDaemonDeferred", reason)
+                    }
+                    DaemonRestartOutcome::Blocked { reason, .. } => {
+                        ("tray.restartDaemonFailed", reason)
+                    }
+                };
+                let lang = handle.state::<HostState>().lang();
+                handle
+                    .dialog()
+                    .message(i18n::tr(lang, key).replace("{e}", &reason))
+                    .title("AskHuman")
+                    .show(|_| {});
             });
         }
         "stop_daemon" => {
@@ -2613,7 +2647,7 @@ pub(crate) fn open_window_as(
         WindowKind::Agents => crate::app::create_agents_window(
             app,
             &cfg,
-            target.as_ref().map(|t| t.session.as_str()),
+            crate::app::AgentsOpenTarget::Session(target.as_ref().map(|t| t.session.as_str())),
             None,
             pin_above_popup,
         ),
@@ -2629,12 +2663,14 @@ pub(crate) fn open_window_as(
             todo.as_deref(),
             pin_above_popup,
         ),
-        // `param` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
-        WindowKind::NewTask => crate::app::create_new_task_window(
+        // Route NewTask openings directly into the Agents window's embedded New Task pane.
+        WindowKind::NewTask => crate::app::create_agents_window(
             app,
             &cfg,
-            param.as_deref(),
-            todo.as_deref(),
+            crate::app::AgentsOpenTarget::NewTask {
+                project: param.as_deref(),
+                todo: todo.as_deref(),
+            },
             None,
             pin_above_popup,
         ),
@@ -2651,9 +2687,8 @@ pub(crate) fn open_window_as(
         let label = match kind {
             WindowKind::Settings => "settings".to_string(),
             WindowKind::History => "history".to_string(),
-            WindowKind::Agents => "agents".to_string(),
+            WindowKind::Agents | WindowKind::NewTask => "agents".to_string(),
             WindowKind::Todos => "todos".to_string(),
-            WindowKind::NewTask => "newtask".to_string(),
             WindowKind::ForkTask => "fork-task".to_string(),
             WindowKind::Setup => "setup".to_string(),
             WindowKind::Interject => target
@@ -2736,6 +2771,7 @@ pub fn restart_agents_subscription(app: &AppHandle) {
 
 /// 停掉 agent 状态订阅（agent 窗口关闭时调用）。
 pub fn stop_agents_subscription(app: &AppHandle) {
+    crate::app::reset_agents_goto_state();
     if let Some(state) = app.try_state::<HostState>() {
         if let Some(old) = state.agents_sub.lock().unwrap().take() {
             old.notify_one();
@@ -2887,6 +2923,43 @@ fn start_ipc_listener(app: AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn ah_tray_status_register(status_item: *const std::ffi::c_void);
+    fn ah_tray_status_rect(out_rect: *mut f64) -> bool;
+}
+
+#[cfg(target_os = "macos")]
+async fn query_tray_rect(app: &AppHandle) -> Option<crate::gui_host::TrayIconRect> {
+    use crate::gui_host::TrayIconRect;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if app
+        .run_on_main_thread(move || {
+            let mut values = [0.0; 8];
+            // SAFETY: executed on the main thread with an eight-double output buffer.
+            let rect = unsafe { ah_tray_status_rect(values.as_mut_ptr()) }.then(|| {
+                let [x, y, width, height, screen_x, screen_y, screen_width, screen_height] = values;
+                TrayIconRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    screen_x,
+                    screen_y,
+                    screen_width,
+                    screen_height,
+                }
+            });
+            let _ = tx.send(rect);
+        })
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok().flatten()
+}
+
 async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
     let (r, mut w) = stream.into_split();
     let mut reader = BufReader::new(r);
@@ -2910,22 +2983,26 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                                 crate::app::create_agents_window(
                                     &app2,
                                     &cfg,
-                                    target.session.as_deref(),
+                                    crate::app::AgentsOpenTarget::Session(
+                                        target.session.as_deref(),
+                                    ),
                                     host,
                                     pin_above_popup,
                                 ),
                                 "agents".to_string(),
                             ),
                             WindowKind::NewTask => (
-                                crate::app::create_new_task_window(
+                                crate::app::create_agents_window(
                                     &app2,
                                     &cfg,
-                                    target.project.as_deref(),
-                                    target.todo.as_deref(),
+                                    crate::app::AgentsOpenTarget::NewTask {
+                                        project: target.project.as_deref(),
+                                        todo: target.todo.as_deref(),
+                                    },
                                     host,
                                     pin_above_popup,
                                 ),
-                                "newtask".to_string(),
+                                "agents".to_string(),
                             ),
                             WindowKind::Interject => {
                                 let Some(session) = target.session else {
@@ -3023,6 +3100,14 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
                 let probe = serde_json::json!({"type":"ping", "systemFixture":crate::development::routing::fixture().ok().flatten()});
                 let _ = ipc::write_msg(&mut w, &probe).await;
             }
+            HostMsg::QueryTrayRect => {
+                #[cfg(target_os = "macos")]
+                let rect = query_tray_rect(&app).await;
+                #[cfg(not(target_os = "macos"))]
+                let rect = None;
+                let _ = ipc::write_msg(&mut w, &HostMsg::TrayRect { rect }).await;
+            }
+            HostMsg::TrayRect { .. } => return,
             HostMsg::ReloadConfig => {
                 let _ = ipc::write_msg(&mut w, &HostMsg::Ping).await;
                 let app2 = app.clone();
@@ -3387,6 +3472,9 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
         return;
     };
     let old = state.config();
+    if !old.channels.popup.remember_size && cfg.channels.popup.remember_size {
+        super::popup_size::discard_pending_geometry();
+    }
     let old_mode = old.general.menu_bar_icon;
     let new_mode = cfg.general.menu_bar_icon;
     if new_mode != old_mode {
@@ -3408,6 +3496,9 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
         use tauri::Emitter;
         if let Err(error) = app.emit("settings-updated", &cfg.general) {
             eprintln!("[gui-host] emit settings update: {error}");
+        }
+        if let Err(error) = app.emit("agent-collaboration-updated", &cfg.agent_collaboration) {
+            eprintln!("[gui-host] emit agent collaboration update: {error}");
         }
     }
     let persistent = cfg.general.new_window_design;
@@ -3450,6 +3541,11 @@ fn apply_config(app: &AppHandle, cfg: AppConfig, solid_bg: Option<tauri::window:
     if new_mode == MenuBarIconMode::Off && new_mode != old_mode {
         let menu = state.tray_menu.lock().unwrap().take();
         *state.menu_sig.lock().unwrap() = None;
+        #[cfg(target_os = "macos")]
+        // SAFETY: config changes run on the main thread when tearing down the tray icon.
+        unsafe {
+            ah_tray_status_register(std::ptr::null());
+        }
         drop(app.remove_tray_by_id(TRAY_ID));
         drop(menu);
         crate::app::away_capsule::sync(app);
@@ -3874,6 +3970,7 @@ mod tests {
                     project_name: "HumanInLoop".to_string(),
                     cwd: Some("/tmp/HumanInLoop".to_string()),
                     state: "working".to_string(),
+                    can_send: None,
                     pending_interject: false,
                     focusable: true,
                     forkable: true,
@@ -4241,6 +4338,7 @@ mod tests {
                 project_name: "App".into(),
                 cwd: None,
                 state: "idle".into(),
+                can_send: None,
                 pending_interject: false,
                 focusable: false,
                 forkable: false,
@@ -4615,8 +4713,23 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_gets_the_two_session_switches_with_a_mark_when_on() {
-        let agent = |mode: Option<&str>| ipc::TrayAgentInfo {
+    fn tray_message_actions_follow_capability_and_legacy_state() {
+        for (state, can_send, send, ask) in [
+            ("idle", Some(true), true, false),
+            ("working", Some(true), true, true),
+            ("working", Some(false), false, false),
+            ("working", None, true, true),
+            ("idle", None, false, false),
+        ] {
+            let nodes = menu_for(&tray_message_data(state, can_send));
+            let children = agent_submenu(&nodes);
+            assert_eq!(has_item(children, "ij:s1"), send, "{state} {can_send:?}");
+            assert_eq!(has_item(children, "ijask:s1"), ask, "{state} {can_send:?}");
+        }
+    }
+
+    fn tray_test_agent() -> ipc::TrayAgentInfo {
+        ipc::TrayAgentInfo {
             session_id: "s1".to_string(),
             seq: 1,
             kind: "claude".to_string(),
@@ -4625,28 +4738,64 @@ mod tests {
             project_name: "p".to_string(),
             cwd: None,
             state: "idle".to_string(),
+            can_send: None,
             pending_interject: false,
             focusable: false,
             forkable: false,
             pid: None,
             launch_id: None,
+            mode: None,
+        }
+    }
+
+    fn agent_submenu(nodes: &[Node]) -> &[Node] {
+        nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Submenu { key, children, .. } if key == "agents_menu" => {
+                    children.iter().find_map(|child| match child {
+                        Node::Submenu { key, children, .. } if key == "agent:s1" => Some(children),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("agent submenu")
+    }
+
+    fn tray_message_data(state: &str, can_send: Option<bool>) -> TrayData {
+        TrayData {
+            agents: vec![ipc::TrayAgentInfo {
+                state: state.into(),
+                can_send,
+                ..tray_test_agent()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn menu_signature_tracks_idle_send_capability() {
+        let sig = |can| {
+            menu_signature(
+                TrayStatus::Running,
+                Lang::En,
+                &tray_message_data("idle", Some(can)),
+                &TrayHostSnapshot::default(),
+                &UpdateActionState::Idle,
+            )
+        };
+        assert_ne!(sig(false), sig(true));
+    }
+
+    #[test]
+    fn each_agent_gets_the_two_session_switches_with_a_mark_when_on() {
+        let agent = |mode: Option<&str>| ipc::TrayAgentInfo {
             mode: mode.map(str::to_string),
+            ..tray_test_agent()
         };
         let submenu_items = |nodes: &[Node]| -> Vec<(String, String)> {
-            nodes
-                .iter()
-                .find_map(|node| match node {
-                    Node::Submenu { key, children, .. } if key == "agents_menu" => {
-                        children.iter().find_map(|child| match child {
-                            Node::Submenu { key, children, .. } if key == "agent:s1" => {
-                                Some(children)
-                            }
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                })
-                .expect("agent submenu")
+            agent_submenu(nodes)
                 .iter()
                 .filter_map(|node| match node {
                     Node::Item { key, text, .. } if key.starts_with("awayset:") => {
@@ -4767,6 +4916,7 @@ mod tests {
             project_name: String::new(),
             cwd: None,
             state: "idle".to_string(),
+            can_send: None,
             pending_interject: false,
             focusable: false,
             forkable: false,
@@ -5063,7 +5213,6 @@ mod tests {
             "history",
             "agents",
             "todos",
-            "newtask",
             "fork-task",
             "setup",
             "interject-0123456789abcdef",

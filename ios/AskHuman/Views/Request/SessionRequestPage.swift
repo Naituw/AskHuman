@@ -40,6 +40,13 @@ struct SessionRequestPage: View {
 
     private var cards: [InboxItem] { visit.isEmpty ? [visit.lastReadable] : visit.members }
     private var representative: InboxItem { cards.last! }
+    // Keep the failed card and its retry in the same layout when the rest of a note group settles.
+    private var failedGroupRemainder: Bool {
+        guard visit.isLast, visit.admittedIDs.count > 1, visit.questionID == nil,
+              case .failed = representative.state else { return false }
+        return true
+    }
+    private var groupedNotes: Bool { visit.isGroup || failedGroupRemainder }
     private var question: InboxItem? { cards.last(where: { !$0.view!.ask!.isNote }) }
     private var finished: FinishedRequest? { store.endedNotice(for: visit.id) }
     private var ended: Bool { finished != nil }
@@ -208,11 +215,11 @@ struct SessionRequestPage: View {
     private func content(_ picker: RequestTodoPicker?) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if representative.view!.ask!.isNote {
-                if !visit.isGroup, case .failed = representative.state, representative.noteReplyRejection == nil {
+                if !groupedNotes, case .failed = representative.state, representative.noteReplyRejection == nil {
                     FailedSubmissionNotice(item: representative)
                 }
                 if store.isEscalated(representative), !ended { EscalationNotice(item: representative) }
-                RequestHeader(item: representative, showsDate: !visit.isGroup)
+                RequestHeader(item: representative, showsDate: !groupedNotes)
             } else if visit.isGroup {
                 RequestHeader(item: representative, showsDate: false)
             }
@@ -263,7 +270,7 @@ struct SessionRequestPage: View {
         } else {
             NoteVisitCard(
                 item: item, ask: ask, composer: composer, host: host,
-                grouped: visit.isGroup, escalated: question != nil && store.isEscalated(item),
+                grouped: groupedNotes, escalated: question != nil && store.isEscalated(item),
                 expanded: visit.expandedID == item.id, allowsWeb: allowsWeb(item),
                 ended: ended, pageBusy: store.notePageBusy,
                 failure: failure(for: item), cancelFailed: cancelFailures.contains { $0.id == item.id }, focus: noteFocus(for: item.id),
@@ -334,7 +341,7 @@ struct SessionRequestPage: View {
             NoteActionBar(
                 annotationCount: count, uploadProgress: visit.isGroup ? plan.uploadProgress : composer.uploadProgress,
                 isPreparingAttachments: visit.isGroup ? plan.isPreparingAttachments : composer.isPreparingAttachments,
-                finishesReply: mode == .finishReply, isAll: plan.isAll,
+                finishesReply: mode == .finishReply, isAll: plan.isAll || failedGroupRemainder,
                 action: visit.isEmpty ? composer.noteAction(mode: owner.noteMode, allowsAnnotations: allows) : plan.action,
                 allowsAnnotations: canList, busy: busy, ended: ended, connection: connection,
                 onPress: primaryAction, onAnnotations: showAnnotations

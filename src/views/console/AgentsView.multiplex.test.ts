@@ -8,6 +8,8 @@ import InteractSlot from "./InteractSlot.vue";
 import { connectDesktopV7 } from "../../lib/desktopV7";
 import { listen } from "@tauri-apps/api/event";
 import InterjectView from "../InterjectView.vue";
+import { prepareWindow } from "../../SecondaryApp.vue";
+import { i18n } from "../../i18n";
 import SidebarHead from "./SidebarHead.vue";
 import NewTaskForm from "../newtask/NewTaskForm.vue";
 
@@ -254,17 +256,18 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     const group = w.get(".group");
     expect(group.get(".proj-name").text()).toBe(name);
+    const detailHeader = w.get(".ws-head").element;
     await group.get(".plus-btn").trigger("click");
-    const header = w.get(".ws-head").element;
-    expect(w.get(".ntp-proj").text()).toBe(name);
-    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
     await vi.dynamicImportSettled();
     await flushPromises();
-    expect(w.get(".ws-head").element).toBe(header);
+    // Full-window Sheet keeps the underlying detail header intact while showing the locked target in the Sheet.
+    expect(w.get(".ws-head").element).toBe(detailHeader);
+    expect(w.find('[data-testid="new-task-close"]').exists()).toBe(true);
     expect(w.get(".nt-locked-project").element.firstChild?.textContent?.trim()).toBe(name);
     expect(w.get(".nt-locked-path").text()).toBe(displayPath);
     await w.get(".nt-agent").trigger("click");
-    await w.get(".nt-choice").trigger("click");
+    await w.get('[data-testid="nt-perm-pill"]').trigger("click");
+    await w.get('[data-permission="agent-default"]').trigger("click");
     await w.get("#nt-input").setValue("Check the project");
     await flushPromises();
     await w.get(".nt-btn-launch").trigger("click");
@@ -296,7 +299,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await w.get("button.send").trigger("click");
       await flushPromises();
       expect(mocks.invoke).toHaveBeenCalledWith("interject_append", {
-        sessionId: "first", text: "check logs", filePaths: [], pastedImages: [],
+        sessionId: "first", text: "check logs", filePaths: [], pastedImages: [], operationId: expect.any(String),
       });
       expect(w.get('.interact [role="alert"]').text()).toBe("IPC write failed");
       await vi.advanceTimersByTimeAsync(200);
@@ -306,10 +309,12 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await w.get("textarea").setValue("other draft");
       await select("first");
       expect(w.get("textarea").element.value).toBe("check logs");
+      expect(w.get("textarea").element.readOnly).toBe(true);
       let finish!: () => void;
-      append.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      append.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: "accepted" }); }));
       await w.get("button.send").trigger("click");
       expect(w.get("textarea").element.readOnly).toBe(true);
+      expect(calls("interject_append")[1]).toEqual(calls("interject_append")[0]);
       await select("second");
       expect(w.get("textarea").element.readOnly).toBe(false);
       const beforeSuccess = peeks().length;
@@ -322,6 +327,13 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(w.get("textarea").element.value).toBe("");
       await select("second");
       expect(w.get("textarea").element.value).toBe("other draft");
+      append.mockResolvedValueOnce({
+        status: "accepted", delivery: { status: "nativeQueued", tier: "rexTerminal", transport: "rexTerminal" },
+      });
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(w.get('.interact [role="status"]').text()).toBe("Sent via terminal.");
+      expect(w.find(".ij-pending").exists()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -400,7 +412,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.text()).not.toMatch(/No Agents|No sessions|Disconnected/i);
     mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
     await flushPromises();
-    expect(w.get(".ws-head-title").text()).toBe("Studio work");
+    expect(w.get(".ws-head-title").text()).toBe("Laptop work");
   });
 
   it("keeps a requested remote session in loading until the initial local snapshot", async () => {
@@ -489,12 +501,34 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     }
   });
 
+  it("refreshes the preview when another message joins a pending queue", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const messages = ["first"];
+    mocks.invoke.mockImplementation(async (cmd: string) => cmd === "interject_peek"
+      ? { text: messages.join(" "), entries: messages.length, attachments: [] }
+      : invoke(cmd));
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const session = { ...localSession, pendingInterject: true };
+    mocks.emitTauri("agents-updated", [{ ...session, pendingInterjectCount: 1 }]);
+    await flushPromises();
+    expect(w.get(".pending-text").text()).toBe("first");
+
+    mocks.invoke.mockClear();
+    messages.push("second");
+    mocks.emitTauri("agents-updated", [{ ...session, pendingInterjectCount: 2 }]);
+    await flushPromises();
+    expect(calls("interject_peek")).toHaveLength(1);
+    expect(w.get(".pending-text").text()).toBe("first second");
+  });
+
   it("keeps unchanged records stable and issues one peek even when switching changes pending state", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
     await flushPromises();
     const first = { ...localSession, currentTool: { name: "read", at: 2 } };
-    const second = { ...localSession, sessionId: "b", title: "Other", pendingInterject: true, lastActivity: 1 };
+    const second = { ...localSession, sessionId: "b", title: "Other", pendingInterject: true, startedAt: 2, lastActivity: 1 };
     mocks.emitTauri("agents-updated", [first, second]);
     await flushPromises();
     const record = () => w.getComponent(InteractSlot).props("record");
@@ -642,6 +676,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     await w.get('[data-testid="new-task-button"]').trigger("click");
     await vi.dynamicImportSettled();
+    await flushPromises();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
     await flushPromises();
     await w.get("#nt-input").setValue("Keep this draft");
     await w.get('[data-testid="sidebar-toggle"]').trigger("click");
@@ -865,7 +901,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       wrappers.push(w);
       await flushPromises();
       const query = mocks.v7Sent.find((op) => op.op === "consoleInterject")!;
-      expect(query.operation).toEqual({ kind: "query" });
+      expect(query.operation).toEqual({ kind: "query", editable: true });
       mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: query.opId as string, body: { pending: 0 } });
       await flushPromises();
       return w;
@@ -901,15 +937,28 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       });
     }
 
-    it("retries the same upload and operation after the console's acknowledgement timer expires", async () => {
+    it("keeps the composer editable if the upload fails before dispatch", async () => {
       const w = await consoleComposer();
+      await paste(w);
+      mocks.uploadFiles.mockReset().mockRejectedValueOnce(new Error("Upload failed"));
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(w.get('[role="alert"]').text()).toContain("Upload failed");
+      expect(w.get("textarea").element.readOnly).toBe(false);
+      expect(w.get("button.send").attributes("disabled")).toBeUndefined();
+      expect(w.find(".thumb").exists()).toBe(true);
+    });
+
+    it.each(["Agents", "Interject"])("reuses the same upload and operation after the %s acknowledgement timer expires", async (view) => {
+      const w = view === "Agents" ? await consoleComposer() : await interjectComposer();
+      const button = view === "Agents" ? "button.send" : ".ij-footer .btn-primary";
       await paste(w);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const first = await send(w);
+        const first = await send(w, button);
         await vi.advanceTimersByTimeAsync(15_000);
         expect(w.get('[role="alert"]').text()).toContain("timed out");
-        expect(await send(w)).toEqual(first);
+        expect(await send(w, button)).toEqual(first);
         expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
@@ -927,7 +976,6 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await flushPromises();
       expect(await send(w, button)).toEqual(first);
       expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
-
       mocks.emitV7(timeout);
       await flushPromises();
       await w.get(".thumb .remove").trigger("click");
@@ -939,23 +987,123 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(next.operation).toEqual({ kind: "send", text: "check logs", files: ["upload-2"] });
     });
 
-    it.each(["timeout", "controlUnknown", "desktopUnknown"])(
-      "keeps an unresolved %s operation until a terminal response",
+    it("keeps a timed-out console operation ID across a subsequent offline admission error", async () => {
+      const w = await consoleComposer();
+      await w.get("textarea").setValue("check logs");
+      await paste(w);
+      const first = await send(w);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });
+      await flushPromises();
+      const second = await send(w);
+      expect(second.opId).toBe(first.opId);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "host offline" });
+      await flushPromises();
+      const third = await send(w);
+      expect(third.opId).toBe(first.opId);
+      expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks pending queue withdrawal while a timed-out remote send retains its operation ID", async () => {
+      const w = await consoleComposer("claude", "working");
+      const hosts = sampleHosts({
+        key: "claude:s-same",
+        kind: "claude",
+        kindLabel: "claude",
+        state: "working",
+        pendingInterject: 1,
+        canInterject: { ok: true },
+      });
+      mocks.emitV7({ event: "consoleState", hosts });
+      await flushPromises();
+      const query = mocks.v7Sent
+        .filter((op) => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === "query")
+        .pop()!;
+      mocks.emitV7({
+        event: "interjectResult",
+        hostId: "mac-a",
+        opId: query.opId as string,
+        body: { pending: 1, text: "queued earlier" },
+      });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+
+      await w.get("textarea").setValue("check logs");
+      const first = await send(w);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeDefined();
+
+      const beforeClick = mocks.v7Sent.length;
+      await w.get(".ij-pending .pending-revoke").trigger("click");
+      await flushPromises();
+      expect(
+        mocks.v7Sent
+          .slice(beforeClick)
+          .some((op) => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === "clear"),
+      ).toBe(false);
+
+      const retried = await send(w);
+      expect(retried.opId).toBe(first.opId);
+      mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: retried.opId, body: { status: "queued" } });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+    });
+
+    it.each(["local", "remote"])("restores %s terminalLeftover review when returning to the session", async (source) => {
+      const w = await consoleComposer();
+      mocks.emitTauri("agents-updated", [
+        { kind: "claude", sessionId: "first", state: "working", startedAt: 1, lastActivity: 2, cwd: "/work/app" },
+      ]);
+      const select = async (local: boolean) => {
+        mocks.emitTauri("agents-goto", local ? { session: "first" } : { session: "s-same", targetHost: "mac-a" });
+        await flushPromises();
+      };
+      const local = source === "local";
+      await select(local);
+      await w.get("textarea").setValue("keep this");
+      if (local) {
+        const invoke = mocks.invoke.getMockImplementation()!;
+        mocks.invoke.mockImplementation(async (cmd: string) => cmd === "interject_append"
+          ? { status: "unknown", reason: "terminalLeftover", message: "Check terminal" } : invoke(cmd));
+        await w.get("button.send").trigger("click");
+      } else {
+        await paste(w);
+        const { opId } = await send(w);
+        mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId, body: { status: "unknown", reason: "terminalLeftover" } });
+      }
+      await flushPromises();
+      const alert = w.get('.interact [role="alert"]').text();
+      expect(alert).toContain(local ? "Check terminal" : "terminalLeftover");
+      await select(!local);
+      expect(w.get("textarea").element.readOnly).toBe(false);
+      expect(w.get("textarea").element.value).toBe("");
+      await select(local);
+      expect(w.get("textarea").element.value).toBe("keep this");
+      expect(w.get("textarea").element.readOnly).toBe(true);
+      expect(w.get("button.send").attributes("disabled")).toBeDefined();
+      expect(w.get('.interact [role="alert"]').text()).toBe(alert);
+      if (!local) expect(w.find(".thumb").exists()).toBe(true);
+      await w.get(".composer-stack .pending-revoke").trigger("click");
+      expect(w.get("button.send").attributes("disabled")).toBeUndefined();
+    });
+
+    it.each(["controlUnknown", "desktopUnknown", "interrupted", "conflict", "terminalLeftover"])(
+      "retains the %s operation ID until review",
       async (reason) => {
         const w = await consoleComposer();
         await paste(w);
         const first = await send(w);
         const target = { hostId: "mac-a", opId: first.opId };
-        if (reason === "timeout") {
-          mocks.emitV7({ ...target, event: "operationError", error: "timeout" });
-        } else {
-          mocks.emitV7({ ...target, event: "interjectResult", body: { status: "rejected", reason } });
-        }
+        mocks.emitV7({ ...target, event: "interjectResult", body: { status: "rejected", reason } });
         await flushPromises();
-        expect(await send(w)).toEqual(first);
-        mocks.emitV7({ ...target, event: "interjectResult", body: { status: "delivered" } });
+        expect(w.get("button.send").attributes("disabled")).toBeDefined();
+        // Exercise the parent callback independently of the locked composer.
+        const retry = w.getComponent(InteractSlot).props("remoteSend")!("", [], [image]);
         await flushPromises();
-        await paste(w);
+        expect(mocks.v7Sent[mocks.v7Sent.length - 1]).toEqual(first);
+        mocks.emitV7({ ...target, event: "operationError", error: reason });
+        expect(await retry).toMatchObject({ unresolved: true });
+        await w.get(".composer-stack .pending-revoke").trigger("click");
         const next = await send(w);
         expect(next.opId).not.toBe(first.opId);
         expect(next.operation).toEqual({ kind: "send", text: "", files: ["upload-2"] });
@@ -967,7 +1115,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
   it("shows a local Interject submission error and leaves the draft editable", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "interject_init") return { theme: "light", lang: "en", text: "", entries: 0, attachments: [] };
-      if (cmd === "interject_submit") throw new Error("Missing attachment");
+      if (cmd === "interject_append") return { status: "rejected", message: "Missing attachment" };
     });
     const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
@@ -978,6 +1126,71 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.get('[role="alert"]').text()).toBe("Missing attachment");
     expect(w.get("textarea").element.disabled).toBe(false);
     expect(w.get("textarea").element.value).toBe("check logs");
+
+    await w.get(".ij-footer .btn:not(.btn-primary)").trigger("click");
+    await flushPromises();
+    expect(calls("interject_cancel")).toHaveLength(1);
+    expect(calls("interject_append")).toHaveLength(1);
+    expect(calls("interject_submit")).toHaveLength(0);
+    expect(calls("interject_clear")).toHaveLength(0);
+  });
+
+  it("preserves startup live settings across remote Interject mount and query completion", async () => {
+    const url = window.location.href;
+    const queryStr = "?view=interject&targetHost=mac-a&session=s-same&kind=codex&theme=dark";
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+    prepareWindow("interject", new URLSearchParams(queryStr));
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(true);
+
+    // A live theme switch arriving before InterjectView finishes loading must not be overwritten on mount.
+    mocks.emitTauri("settings-updated", { theme: "light" });
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+
+    window.history.replaceState(null, "", queryStr);
+    const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
+    window.history.replaceState(null, "", url);
+    wrappers.push(w);
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+
+    const query = mocks.v7Sent.find((op) => op.op === "consoleInterject")!;
+    mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: query.opId as string, body: { pending: 0 } });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+  });
+
+  it("does not let a late local interject_init overwrite live theme or language updates", async () => {
+    let resolveInit!: (value: { theme: "dark"; lang: "zh"; text: string; entries: number; attachments: [] }) => void;
+    const initPromise = new Promise<{ theme: "dark"; lang: "zh"; text: string; entries: number; attachments: [] }>((resolve) => {
+      resolveInit = resolve;
+    });
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "interject_init") return initPromise;
+    });
+
+    document.documentElement.classList.remove("theme-light", "theme-dark");
+    prepareWindow("interject", new URLSearchParams("view=interject&session=s-local&theme=dark"));
+    const w = mount(InterjectView, { global: { plugins: [i18n] } });
+    wrappers.push(w);
+    await flushPromises();
+
+    mocks.emitTauri("settings-updated", { theme: "light", language: "en" });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(i18n.global.locale.value).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+
+    resolveInit({ theme: "dark", lang: "zh", text: "draft", entries: 1, attachments: [] });
+    await flushPromises();
+    expect(document.documentElement.classList.contains("theme-light")).toBe(true);
+    expect(document.documentElement.classList.contains("theme-dark")).toBe(false);
+    expect(i18n.global.locale.value).toBe("en");
+    expect(document.documentElement.lang).toBe("en");
+    expect(w.get("textarea").element.value).toBe("draft");
+    document.documentElement.classList.remove("theme-light", "theme-dark");
   });
 
   describe("away banner for other Macs", () => {
@@ -1096,14 +1309,17 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     const textarea = w.get("textarea");
     await textarea.setValue("Investigate memory spike");
 
-    // Switch target Mac to Studio Mac (mac-a).
-    const hostSelect = w.get('[data-testid="nt-target-host"]');
-    await hostSelect.setValue("mac-a");
+    // Switch target Mac to Studio Mac (mac-a) via ProjectPalette.
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
     await flushPromises();
 
-    // Respond to Studio Mac's task.options, task.todos, and task.skills.
+    // Respond to Studio Mac's task.options (browsing another Mac MUST NOT send a skills RPC with local path!).
     const optsOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "options")!;
     expect(optsOp).toBeDefined();
+    expect(
+      mocks.v7Sent.filter((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills"),
+    ).toHaveLength(0);
     mocks.emitV7({
       event: "targetTaskResult",
       hostId: "mac-a",
@@ -1112,14 +1328,17 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       body: {
         enabled: true,
         permissionMode: "agentDefault",
-        workspaces: [{ id: "ws-studio", label: "studio-repo", pinned: false }],
+        workspaces: [{ id: "ws-studio", label: "studio-repo", path: "/Users/me/studio-repo", pinned: false }],
         agents: [{ kind: "claude", label: "Claude Code", ready: true }],
       },
     });
     await flushPromises();
+    await w.get('[data-project-path="ws-studio"]').trigger("click");
+    await flushPromises();
 
     // Typed task text MUST be preserved across target Mac switch!
     expect((w.get("textarea").element as HTMLTextAreaElement).value).toBe("Investigate memory spike");
+    expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/Users/me/studio-repo");
 
     const todosOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "todos");
     if (todosOp) {
@@ -1131,8 +1350,10 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
         body: { workspaceId: "ws-studio", todos: [], overflow: 0 },
       });
     }
-    const skillsOp = mocks.v7Sent.find((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills");
-    expect(skillsOp).toBeDefined();
+    const skillsOps = mocks.v7Sent.filter((op) => op.op === "targetTask" && op.targetHost === "mac-a" && (op.operation as { kind: string }).kind === "skills");
+    expect(skillsOps).toHaveLength(1);
+    expect((skillsOps[0].operation as { body: { workspaceId: string } }).body.workspaceId).toBe("ws-studio");
+    const skillsOp = skillsOps[0];
     mocks.emitV7({
       event: "targetTaskResult",
       hostId: "mac-a",
@@ -1173,14 +1394,16 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       body: { clientMsgId: msgId2, stage: "launched", agentKey: "claude:new-sess" },
     });
     await flushPromises();
-    expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", msgId2]]);
+    expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", msgId2, "/Users/me/studio-repo"]]);
 
-    // Switching from remote YOLO Mac back to local Mac resets permissionPrompt back to local "ask"
-    // so remote YOLO NEVER leaks into a local launch!
-    await hostSelect.setValue("local");
-    await hostSelect.trigger("change");
+    // Switching from remote Mac back to local Mac resets permissionPrompt back to local "ask"
+    // so remote permission settings NEVER leak into a local launch!
+    await w.get('[data-testid="nt-change-project"]').trigger("click");
+    await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
     await flushPromises();
-    expect(w.find(".lp-group").exists() || w.text()).toBeTruthy();
+    await w.get('[data-project-path="/work/app"]').trigger("click");
+    await flushPromises();
+    expect(w.get('[data-testid="nt-perm-pill"]').classes()).toContain("needs-choice");
   });
 
   describe("a create on another Mac whose answer does not come", () => {
@@ -1218,7 +1441,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       wrappers.push(w);
       await flushPromises();
       await w.get("textarea").setValue(text);
-      await w.get('[data-testid="nt-target-host"]').setValue("mac-a");
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
       await flushPromises();
       answer("options", {
         enabled: true,
@@ -1226,6 +1450,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
         workspaces: [{ id: "ws-studio", label: "studio-repo", pinned: false }],
         agents: [{ kind: "claude", label: "Claude Code", ready: true }],
       });
+      await flushPromises();
+      await w.get('[data-project-path="ws-studio"]').trigger("click");
       await flushPromises();
       answer("todos", { workspaceId: "ws-studio", todos: [], overflow: 0 });
       answer("skills", { reqId: "r", workspaceId: "ws-studio", agentKind: "claude", status: "ok", deliveryMode: "nativeMulti", skills: [] });
@@ -1335,7 +1561,194 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await flushPromises();
 
       expect(unknownNotice(w).exists()).toBe(false);
-      expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", retry.clientMsgId]]);
+      expect(w.emitted("launched")).toEqual([["mac-a", "claude:new-sess", retry.clientMsgId, "ws-studio"]]);
+    });
+
+    it("preserves unanswered remote retry identity and draft when browsing another Mac and cancelling", async () => {
+      const w = await remoteForm("Keep retry intact");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+      expect(unknownNotice(w).exists()).toBe(true);
+
+      // Browse local Mac in ProjectPalette and cancel: committed remote state & retry receipt stay untouched.
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
+      await flushPromises();
+      await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+      await flushPromises();
+
+      expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Keep retry intact");
+      expect(unknownNotice(w).exists()).toBe(true);
+      await launch(w);
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1].clientMsgId).toBe(creates()[0].clientMsgId);
+    });
+
+    it("requires explicit workspace pick on the locked Mac when a locked remote path is missing", async () => {
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a", lockProject: "/work/missing-repo" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      answer("options", {
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [
+          { id: "ws-other-1", label: "other-1", path: "/Users/me/other-1", pinned: false },
+          { id: "ws-other-2", label: "other-2", path: "/Users/me/other-2", pinned: false },
+        ],
+        agents: [{ kind: "claude", label: "Claude Code", ready: true }],
+      });
+      await flushPromises();
+
+      // Palette opens automatically, stays locked to mac-a (no host bar), and does NOT auto-select ws-other-1.
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+      expect(w.find('[data-testid="nt-target-host"]').exists()).toBe(false);
+      expect(w.get('[data-testid="nt-project-name"]').text()).toBe("No project selected");
+      expect(w.get("button.nt-btn-launch").attributes("disabled")).toBeDefined();
+
+      // Picking an explicit valid workspace unlocks launch for that workspace.
+      await w.get('[data-project-path="ws-other-2"]').trigger("click");
+      await flushPromises();
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(false);
+      expect(w.get('[data-testid="nt-project-path"]').text()).toBe("/Users/me/other-2");
+      expect(w.emitted("targetMeta")).toEqual([[{ label: "other-2", path: "/Users/me/other-2" }]]);
+    });
+
+    it("refreshes expired remote catalogs in place, coalesces concurrent options fetches, and surfaces remote blocked reasons", async () => {
+      // 1. Coalesce rapid A -> Local -> A palette browsing into a single in-flight options RPC.
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts() },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      await w.get('[data-testid="nt-change-project"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="local"]').trigger("click");
+      await w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').trigger("click");
+      await flushPromises();
+      const optsOps = () => mocks.v7Sent.filter((o) => o.op === "targetTask" && o.targetHost === "mac-a" && (o.operation as { kind: string }).kind === "options");
+      expect(optsOps()).toHaveLength(1);
+
+      // 2. Remote enabled:false blocked reason surfaces clearly instead of local "No workspace is available".
+      answer("options", {
+        enabled: false,
+        blocked: "noAgent",
+        permissionMode: "ask",
+        workspaces: [],
+        agents: [],
+      });
+      await flushPromises();
+      expect(w.get(".ntc-palette-state .nt-error").text()).toContain("No launchable Agent is ready on Studio Mac");
+      w.unmount();
+
+      // 3. workspaceExpired on launch refreshes remote options in place while preserving draft & resolving new workspace ID.
+      const w2 = await remoteForm("Recover expired workspace");
+      const beforeOpts = optsOps().length;
+      await launch(w2);
+      answer("create", { clientMsgId: creates()[0].clientMsgId, stage: "failed", reason: "workspaceExpired" });
+      await flushPromises();
+      expect(optsOps()).toHaveLength(beforeOpts + 1);
+      answer("options", {
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: "ws-studio-fresh", label: "studio-repo", path: "ws-studio", pinned: false }],
+        agents: [{ kind: "claude", label: "Claude Code", ready: true }],
+      });
+      await flushPromises();
+      expect(w2.get<HTMLTextAreaElement>("textarea").element.value).toBe("Recover expired workspace");
+      await launch(w2);
+      const latestCreate = mocks.v7Sent
+        .filter((o) => o.op === "targetTask" && (o.operation as { kind: string }).kind === "create")
+        .pop()!;
+      expect((latestCreate.operation as { body: { workspaceId: string } }).body.workspaceId).toBe("ws-studio-fresh");
+    });
+
+    it("preserves model selection and unanswered retry identity across same-host remote refreshes and surfaces blocked errors on explicit opens", async () => {
+      // 1. Explicit remote open with enabled:false shows remote blocked message instead of local workspace hint.
+      const blockedW = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a", initialProject: "/Users/me/studio-repo" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(blockedW);
+      await flushPromises();
+      answer("options", {
+        enabled: false,
+        blocked: "noAgent",
+        permissionMode: "ask",
+        workspaces: [],
+        agents: [],
+      });
+      await flushPromises();
+      expect(blockedW.get('[data-testid="nt-remote-error-empty"] .nt-error').text()).toContain("No launchable Agent is ready on Studio Mac");
+      expect(blockedW.find(".nt-empty-hint").exists()).toBe(false);
+      blockedW.unmount();
+
+      // 2. Refresh preserves chosen model and timed-out create's clientMsgId; cancelling workspace recovery keeps draft.
+      const w = mount(NewTaskForm, {
+        props: { hosts: sampleHosts(), initialHost: "mac-a" },
+        global: { plugins: [createTestI18n()] },
+      });
+      wrappers.push(w);
+      await flushPromises();
+      const optsWithModels = (wsId: string) => ({
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: wsId, label: "studio-repo", path: "/Users/me/studio-repo", pinned: false }],
+        agents: [{
+          kind: "claude",
+          label: "Claude Code",
+          ready: true,
+          models: [
+            { id: "m-fast", label: "Model Fast", efforts: [] },
+            { id: "m-pro", label: "Model Pro", efforts: [] },
+          ],
+          defaultModel: { label: "Model Fast", efforts: [] },
+        }],
+      });
+      answer("options", optsWithModels("ws-1"));
+      await flushPromises();
+      answer("todos", { workspaceId: "ws-1", todos: [], overflow: 0 });
+      answer("skills", { reqId: "r", workspaceId: "ws-1", agentKind: "claude", status: "ok", deliveryMode: "nativeMulti", skills: [] });
+      await flushPromises();
+      await w.get("textarea").setValue("Keep model and retry");
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get('[data-testid="nt-model-list"] [data-model-id="m-pro"]').trigger("click");
+      await launch(w);
+      timeout(creates()[0].opId);
+      await flushPromises();
+
+      // Refresh options on the same host with identical workspace ID: model & retry ID must stay intact!
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get(".nt-refresh-options").trigger("click");
+      await flushPromises();
+      answer("options", optsWithModels("ws-1"));
+      await flushPromises();
+      expect(w.get('[data-testid="nt-model-list"] .selected').attributes("data-model-id")).toBe("m-pro");
+      await launch(w);
+      expect(creates()).toHaveLength(2);
+      expect(creates()[1].clientMsgId).toBe(creates()[0].clientMsgId);
+      expect((mocks.v7Sent.filter((o) => o.op === "targetTask" && (o.operation as { kind: string }).kind === "create")[1].operation as { body: { model: string } }).body.model).toBe("m-pro");
+      timeout(creates()[1].opId);
+      await flushPromises();
+
+      // Refresh where workspace vanishes opens recovery palette; cancelling MUST NOT emit cancel or discard draft.
+      await w.get('[data-testid="nt-model-pill"]').trigger("click");
+      await w.get(".nt-refresh-options").trigger("click");
+      await flushPromises();
+      answer("options", {
+        ...optsWithModels("ws-different"),
+        workspaces: [{ id: "ws-different", label: "other", path: "/Users/me/other", pinned: false }],
+      });
+      await flushPromises();
+      expect(w.find('[data-testid="nt-project-palette"]').exists()).toBe(true);
+      await w.get('[data-testid="nt-palette-cancel"]').trigger("click");
+      await flushPromises();
+      expect(w.emitted("cancel")).toBeUndefined();
+      expect(w.get<HTMLTextAreaElement>("textarea").element.value).toBe("Keep model and retry");
     });
   });
 });

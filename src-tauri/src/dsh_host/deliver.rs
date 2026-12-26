@@ -6,29 +6,20 @@
 //! the session first and then the others: a host that does not hold the session says so, and
 //! nothing has been sent.
 
-use super::{Command, LinkInfo, Manager, RunError};
+use super::{Command, LinkInfo, Manager, RunError, SteerAgentSender, SteerFile};
+use crate::models::FileAttachment;
 use std::time::Duration;
 
-/// How a message to a session went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Delivery {
-    /// The host's plugin put the message into the session. That is delivery, not a turn: the
-    /// session's own `turn-start` report names the operation and proves the start, or nothing does.
-    Delivered,
-    /// Nothing was sent. The reason is the word the control journal records.
-    NotSent(&'static str),
-    /// It may have been sent.
-    Unknown,
-}
+pub(crate) use crate::agents::messenger::NativeDelivery as Delivery;
 
 /// The connected hosts that can put a message into a session: the host that reported the session
 /// first, then the others, the oldest connection first.
-fn carriers(manager: &Manager, owner_pid: Option<u32>) -> Vec<LinkInfo> {
-    let mut hosts: Vec<LinkInfo> = manager
-        .online()
-        .into_iter()
-        .filter(|host| host.abilities.send)
-        .collect();
+fn carriers(
+    manager: &Manager,
+    owner_pid: Option<u32>,
+    capable: impl Fn(&LinkInfo) -> bool,
+) -> Vec<LinkInfo> {
+    let mut hosts: Vec<LinkInfo> = manager.online().into_iter().filter(capable).collect();
     // `false` sorts before `true` and the sort keeps the order it was given.
     hosts.sort_by_key(|host| Some(host.pid) != owner_pid);
     hosts
@@ -36,7 +27,40 @@ fn carriers(manager: &Manager, owner_pid: Option<u32>) -> Vec<LinkInfo> {
 
 /// Whether any connected host can put a message into a session.
 pub fn can_deliver(manager: &Manager) -> bool {
-    !carriers(manager, None).is_empty()
+    manager.online().iter().any(|host| host.abilities.send)
+}
+
+pub fn can_steer(manager: &Manager) -> bool {
+    manager.online().iter().any(|host| host.abilities.steer)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn steer(
+    manager: &Manager,
+    session_id: &str,
+    operation_id: &str,
+    text: &str,
+    files: &[FileAttachment],
+    sender_agent: Option<SteerAgentSender>,
+    owner_pid: Option<u32>,
+    timeout: Duration,
+) -> Delivery {
+    let hosts = carriers(manager, owner_pid, |host| host.abilities.steer);
+    let command = Command::Steer {
+        session_id: session_id.into(),
+        operation_id: operation_id.into(),
+        text: text.into(),
+        files: files
+            .iter()
+            .map(|file| SteerFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+                is_image: file.is_image,
+            })
+            .collect(),
+        sender_agent,
+    };
+    dispatch(manager, hosts, command, timeout).await
 }
 
 /// Puts `text` into the session `session_id` (an idle one answers it, one that is not live is
@@ -49,19 +73,37 @@ pub async fn deliver(
     owner_pid: Option<u32>,
     timeout: Duration,
 ) -> Delivery {
-    for host in carriers(manager, owner_pid) {
-        let command = Command::Send {
-            session_id: session_id.into(),
-            operation_id: operation_id.into(),
-            text: text.into(),
-        };
-        match manager.run(&host.id, command, timeout).await {
+    let hosts = carriers(manager, owner_pid, |host| host.abilities.send);
+    let command = Command::Send {
+        session_id: session_id.into(),
+        operation_id: operation_id.into(),
+        text: text.into(),
+    };
+    dispatch(manager, hosts, command, timeout).await
+}
+
+async fn dispatch(
+    manager: &Manager,
+    hosts: Vec<LinkInfo>,
+    command: Command,
+    timeout: Duration,
+) -> Delivery {
+    for host in hosts {
+        match manager.run(&host.id, command.clone(), timeout).await {
+            Ok(reply)
+                if reply.ok
+                    && matches!(command, Command::Steer { .. })
+                    && reply.data["accepted"] == true =>
+            {
+                return Delivery::Accepted
+            }
             Ok(reply) if reply.ok => return Delivery::Delivered,
             Ok(reply) => match reply.code.as_deref() {
                 // This host does not hold the session; a host of another home may.
                 Some("sessionNotFound") => {}
                 // The session started a turn of its own: it is not idle any more.
                 Some("busy") => return Delivery::NotSent("stateChanged"),
+                Some("unknown") => return Delivery::Unknown,
                 _ => return Delivery::NotSent("nativeUnavailable"),
             },
             // The host went away before it was told, so the next one may still take it.
@@ -92,6 +134,7 @@ mod tests {
             launch_id: None,
             abilities: Abilities {
                 send,
+                steer: !send,
                 ..Abilities::default()
             },
         }
@@ -141,6 +184,99 @@ mod tests {
 
     fn ok() -> Outcome {
         Outcome::success(serde_json::Value::Null)
+    }
+
+    #[tokio::test]
+    async fn steer_prefers_the_live_headless_owner_and_skips_send_only_hosts() {
+        let manager = Arc::new(Manager::new());
+        let older = host(&manager, "older", 100, false, ok(), 1);
+        assert!(can_steer(&manager) && !can_deliver(&manager));
+        let owner = host(&manager, "owner", 200, false, ok(), 2);
+        let legacy = host(&manager, "legacy", 300, true, ok(), 3);
+        assert_eq!(steer_to(&manager, 200).await, Delivery::Delivered);
+        assert!(older.lock().unwrap().is_empty());
+        assert!(matches!(
+            owner.lock().unwrap().as_slice(),
+            [Command::Steer { .. }]
+        ));
+        let missing = host(
+            &manager,
+            "missing",
+            400,
+            false,
+            Outcome::failure("sessionNotFound", "not here"),
+            4,
+        );
+        assert_eq!(steer_to(&manager, 400).await, Delivery::Delivered);
+        assert_eq!(missing.lock().unwrap().len(), 1);
+        assert_eq!(older.lock().unwrap().len(), 1);
+        assert_eq!(steer_to(&manager, 300).await, Delivery::Delivered);
+        assert!(legacy.lock().unwrap().is_empty());
+    }
+
+    async fn steer_to(manager: &Manager, pid: u32) -> Delivery {
+        steer(
+            manager,
+            "s1",
+            "op1",
+            "continue",
+            &[],
+            None,
+            Some(pid),
+            Duration::from_secs(5),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_steer_admission_or_uncertain_reply_never_moves_on() {
+        for (reply, expected) in [
+            (
+                Outcome::success(serde_json::json!({"accepted":true})),
+                Delivery::Accepted,
+            ),
+            (
+                Outcome::failure("unknown", "prompt timed out"),
+                Delivery::Unknown,
+            ),
+        ] {
+            let manager = Arc::new(Manager::new());
+            let _owner = host(&manager, "owner", 100, false, reply, 1);
+            let other = host(&manager, "other", 200, false, ok(), 2);
+            assert_eq!(steer_to(&manager, 100).await, expected);
+            assert!(other.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn steer_moves_on_if_the_owner_disconnected_before_write() {
+        let manager = Arc::new(Manager::new());
+        let (_, receiver) = manager.attach(&check_in("owner", 100, false), 1).unwrap();
+        drop(receiver);
+        let other = host(&manager, "other", 200, false, ok(), 2);
+        assert_eq!(steer_to(&manager, 100).await, Delivery::Delivered);
+        assert_eq!(other.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn steer_never_retries_a_written_command_without_an_answer() {
+        let manager = Arc::new(Manager::new());
+        let (generation, mut receiver) = manager.attach(&check_in("owner", 100, false), 1).unwrap();
+        let connection = manager.clone();
+        tokio::spawn(async move {
+            receiver
+                .recv()
+                .await
+                .unwrap()
+                .written
+                .unwrap()
+                .send(true)
+                .unwrap();
+            connection.detach("owner", generation);
+        });
+        let other = host(&manager, "other", 200, false, ok(), 2);
+        assert_eq!(steer_to(&manager, 100).await, Delivery::Unknown);
+        assert!(other.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

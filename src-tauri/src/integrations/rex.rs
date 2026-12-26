@@ -430,9 +430,14 @@ pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
 #[cfg(target_os = "macos")]
 fn run_rex(rex_bin: &Path, args: &[&str], action: &str) -> Result<Vec<u8>> {
     let mut cmd = Command::new(rex_bin);
+    cmd.args(args);
+    run_rex_command(cmd, action)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>> {
     crate::development::routing::scrub_external_command_env(&mut cmd);
     let out = cmd
-        .args(args)
         .output()
         .with_context(|| format!("failed to invoke rex {action}"))?;
     if !out.status.success() {
@@ -576,12 +581,35 @@ fn apply_binding(
     }
 }
 
+/// How Rex should focus a newly created task tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RexLaunchFocus {
+    /// Remote or headless launches (iOS / IM / Dev): leave Rex's active tab and app untouched.
+    Background,
+    /// Local Mac GUI New Task / Fork launches: select the new tab inside Rex (and silently select
+    /// the session when Rex Remote Control is enabled), without activating Rex.app over AskHuman.
+    SelectInPlace,
+    /// Explicit terminal test launches: select the new tab and bring Rex.app to the front.
+    ActivateApp,
+}
+
+impl RexLaunchFocus {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn window_focus_flag(self) -> &'static str {
+        match self {
+            Self::Background => "--focus=false",
+            Self::SelectInPlace | Self::ActivateApp => "--focus=true",
+        }
+    }
+}
+
 /// Open a CLI Agent launch record in Rex.
-///
-/// Remote launches (`focus == false`) create the tab silently (`--focus=false`) without activating
-/// Rex.app. Local Mac launches (`focus == true`) focus the new tab and bring Rex.app to the front.
 #[cfg(target_os = "macos")]
-pub fn open_task_terminal(record: &LaunchRecord, mode: RexSessionMode, focus: bool) -> Result<()> {
+pub fn open_task_terminal(
+    record: &LaunchRecord,
+    mode: RexSessionMode,
+    focus: RexLaunchFocus,
+) -> Result<()> {
     let rex_bin = resolve_binary()
         .ok_or_else(|| anyhow!("Rex CLI is unavailable. Install or open Rex.app first."))?;
     let cwd = Path::new(&record.cwd);
@@ -602,11 +630,7 @@ pub fn open_task_terminal(record: &LaunchRecord, mode: RexSessionMode, focus: bo
         &live,
     );
 
-    let focus_flag = if focus {
-        "--focus=true"
-    } else {
-        "--focus=false"
-    };
+    let focus_flag = focus.window_focus_flag();
 
     let (session_id, window_id) = match plan {
         SessionPlan::Reuse(sid) => {
@@ -710,15 +734,27 @@ pub fn open_task_terminal(record: &LaunchRecord, mode: RexSessionMode, focus: bo
         }
     };
 
-    if focus {
-        let _ = crate::integrations::terminal_focus::focus_rex_session(
-            &rex_bin,
-            None,
-            &session_id,
-            window_id.as_deref(),
-            None,
-            false,
-        );
+    match focus {
+        RexLaunchFocus::Background => {}
+        RexLaunchFocus::SelectInPlace => {
+            crate::integrations::terminal_focus::select_rex_session_in_background(
+                &rex_bin,
+                None,
+                &session_id,
+                window_id.as_deref(),
+                None,
+            );
+        }
+        RexLaunchFocus::ActivateApp => {
+            let _ = crate::integrations::terminal_focus::focus_rex_session(
+                &rex_bin,
+                None,
+                &session_id,
+                window_id.as_deref(),
+                None,
+                false,
+            );
+        }
     }
     Ok(())
 }
@@ -967,7 +1003,7 @@ pub fn test_terminal() -> Result<()> {
 pub fn open_task_terminal(
     _record: &LaunchRecord,
     _mode: RexSessionMode,
-    _focus: bool,
+    _focus: RexLaunchFocus,
 ) -> Result<()> {
     Err(anyhow!("Rex terminal launch is only supported on macOS"))
 }
@@ -1232,5 +1268,21 @@ mod tests {
         assert!(!is_rex_gui_app_binary(Path::new(
             "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
         )));
+    }
+
+    #[test]
+    fn launch_focus_maps_to_expected_rex_window_flag() {
+        assert_eq!(
+            RexLaunchFocus::Background.window_focus_flag(),
+            "--focus=false"
+        );
+        assert_eq!(
+            RexLaunchFocus::SelectInPlace.window_focus_flag(),
+            "--focus=true"
+        );
+        assert_eq!(
+            RexLaunchFocus::ActivateApp.window_focus_flag(),
+            "--focus=true"
+        );
     }
 }

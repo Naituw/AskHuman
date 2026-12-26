@@ -1,0 +1,131 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { ref } from "vue";
+import { beforeEach, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n";
+import { saveAgentCollaborationSettings } from "../../lib/ipc";
+import type { AgentCollaborationConfig } from "../../lib/types";
+import AgentCollaborationCard from "./AgentCollaborationCard.vue";
+
+const useSettingsContext = vi.hoisted(() => vi.fn());
+vi.mock("./context", () => ({ useSettingsContext }));
+vi.mock("./TodoSyncCard.vue", () => ({ default: { template: "<div data-testid='todo-sync' />" } }));
+vi.mock("../../lib/ipc", () => ({ saveAgentCollaborationSettings: vi.fn() }));
+
+const save = vi.mocked(saveAgentCollaborationSettings);
+
+function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCollaborationConfig {
+  return {
+    enabled: true,
+    defaultPolicy: "ask",
+    adoptPolicy: "ask",
+    targets: {},
+    pairs: {},
+    maxDepth: 4,
+    maxChildrenPerParent: 16,
+    allowYoloSpawn: false,
+    rexPlacement: "auto",
+    ...overrides,
+  };
+}
+
+function mountCard(overrides: Partial<AgentCollaborationConfig> = {}, isMac = true) {
+  const agentCollaboration = makeConfig(overrides);
+  const config = ref({ agentCollaboration });
+  useSettingsContext.mockReturnValue({ config, isMac });
+  const wrapper = mount(AgentCollaborationCard, { global: { plugins: [i18n] } });
+  return { wrapper, config };
+}
+
+beforeEach(() => {
+  i18n.global.locale.value = "en";
+  save.mockReset().mockImplementation(async (settings) => settings);
+});
+
+it.each(["en", "zh"] as const)("renders a compact Labs card without selects, numeric limits, or emoji in %s", (locale) => {
+  i18n.global.locale.value = locale;
+  const { wrapper } = mountCard();
+  expect(wrapper.get("h2").text()).toContain(locale === "en" ? "Agent Collaboration" : "Agent 协作");
+  expect(wrapper.get("h2 .sx-badge").text()).toBe(i18n.global.t("settings.ui.common.experimental"));
+  expect(wrapper.text()).not.toMatch(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u20E3/u);
+  expect(wrapper.text()).not.toContain("settings.agentCollaboration.");
+  // No raw selects, numeric guardrail inputs, target dump, or manual pair builder in Labs.
+  expect(wrapper.findAll("select")).toHaveLength(0);
+  expect(wrapper.findAll('input[type="number"]')).toHaveLength(0);
+  expect(wrapper.find('[data-testid="pairs-manage"]').exists()).toBe(false);
+  expect(wrapper.get('[data-testid="defaultPolicy-ask"]').attributes("aria-pressed")).toBe("true");
+  // Advanced options stay folded by default.
+  expect(wrapper.get('[data-testid="advanced-toggle"]').attributes("aria-expanded")).toBe("false");
+});
+
+it("hides all collaboration controls when disabled by default", () => {
+  const { wrapper } = mountCard({ enabled: false });
+  expect(wrapper.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
+  expect(wrapper.find('[data-testid="defaultPolicy-ask"]').exists()).toBe(false);
+  expect(wrapper.find('[data-testid="advanced-toggle"]').exists()).toBe(false);
+});
+
+it("lives in Labs and appears when experimental features are listed", async () => {
+  const { default: LabsPage } = await import("./pages/LabsPage.vue");
+  const config = ref({
+    experimental: { enabled: false },
+    agentCollaboration: makeConfig({ enabled: false }),
+  });
+  useSettingsContext.mockReturnValue({ config, isMac: true, persist: vi.fn(), jumpElement: ref("") });
+  const hidden = mount(LabsPage, { global: { plugins: [i18n] } });
+  expect(hidden.find("#agent-collaboration").exists()).toBe(false);
+  config.value.experimental.enabled = true;
+  const shown = mount(LabsPage, { global: { plugins: [i18n] } });
+  expect(shown.find("#agent-collaboration").exists()).toBe(true);
+  expect(shown.get<HTMLInputElement>('[data-testid="collaboration-enabled"]').element.checked).toBe(false);
+});
+
+it("hides controls immediately and rolls back a failed save inline", async () => {
+  let reject!: (reason: Error) => void;
+  save.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  const { wrapper } = mountCard();
+  const toggle = () => wrapper.get<HTMLInputElement>('[data-testid="collaboration-enabled"]');
+  await toggle().setValue(false);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }), expect.objectContaining({ enabled: true }));
+  expect(wrapper.find('[data-testid="defaultPolicy-ask"]').exists()).toBe(false);
+  expect(toggle().element.disabled).toBe(true);
+  reject(new Error("Cannot write settings"));
+  await flushPromises();
+  expect(toggle().element.checked).toBe(true);
+  expect(wrapper.get('[role="alert"]').text()).toContain("Cannot write settings");
+});
+
+it("saves default policy, folded advanced toggles, and Rex layout switch (macOS only)", async () => {
+  const { wrapper, config } = mountCard();
+  await wrapper.get('[data-testid="defaultPolicy-allow"]').trigger("click");
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  await wrapper.get('[data-testid="adoptPolicy-deny"]').trigger("click");
+  await wrapper.get<HTMLInputElement>('[data-testid="allowYoloSpawn"]').setValue(true);
+  await wrapper.get<HTMLInputElement>('[data-testid="rex-optimize"]').setValue(false);
+  expect(config.value.agentCollaboration).toMatchObject({
+    defaultPolicy: "allow",
+    adoptPolicy: "deny",
+    allowYoloSpawn: true,
+    rexPlacement: "tab",
+  });
+  await wrapper.get<HTMLInputElement>('[data-testid="rex-optimize"]').setValue(true);
+  expect(config.value.agentCollaboration.rexPlacement).toBe("auto");
+
+  const nonMac = mountCard({}, false).wrapper;
+  await nonMac.get('[data-testid="advanced-toggle"]').trigger("click");
+  expect(nonMac.find('[data-testid="rex-optimize"]').exists()).toBe(false);
+});
+
+it("shows remembered pair rules only when present and lets users inspect or clear them in a sheet", async () => {
+  const { wrapper, config } = mountCard({
+    pairs: { "claude->codex": "allow", "pi->dsh": "deny" },
+  });
+  await wrapper.get('[data-testid="pairs-manage"]').trigger("click");
+  expect(wrapper.get('[role="dialog"]').text()).toContain("Claude Code to Codex");
+  expect(wrapper.get('[role="dialog"]').text()).toContain("Pi to DeepSeek Harness");
+  await wrapper.findAll('[data-testid="pair-remove"]')[0].trigger("click");
+  expect(config.value.agentCollaboration.pairs).toEqual({ "pi->dsh": "deny" });
+  await wrapper.get('[data-testid="pair-remove"]').trigger("click");
+  expect(config.value.agentCollaboration.pairs).toEqual({});
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  expect(wrapper.find('[data-testid="pairs-manage"]').exists()).toBe(false);
+});

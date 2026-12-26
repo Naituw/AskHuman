@@ -1,0 +1,24 @@
+[?1000h[?1002h[?1003h[?1004h[?1006h[?1007l[?1049h[?2004h[?2031h 
+  [0m[38;2;99;168;248m>_ [0m[1mOpenAI Codex[0m[2m (v0.177.3)[0m
+     [0m[2m/Users/me/workspace/projects/sample-repo/…/examples/codex-cli-demo/sandbox[0m
+[0m[2m  permissions: [0m[1m[38;5;5mYOLO mode[0m
+ 
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                [0m
+[0m[1m[2m[38;2;238;238;238m[48;2;68;68;68m› [0m[38;2;238;238;238m[48;2;68;68;68mRun exactly this one shell command: sleep 20 && echo STEP1_DONE. Wait for it  [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m  to finish before replying. Do not use AskHuman.                               [0m
+[0m[38;2;238;238;238m[48;2;68;68;68m                                                                                [0m
+ 
+[0m[2m• [0mI’ll[1Crun[1Cthe[1Ccommand[1Cexactly[1Cas[1Cwritten[1Cand[1Cwait[1Cfor[1Cit[1Cto[1Cfinish.
+ 
+[0m[2m    ▸ Running sleep 20 && echo STEP1_DONE                                       [0m
+ 
+ 
+[0m[1m[38;2;128;128;128m•[1C[0m[2mWorking[1C(6s • [0m[1mesc[0m[2m to interrupt) · 1 background terminal running · /ps to view…[0m
+ 
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[1m›[0m hello
+[0m[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────[0m
+  [0m[38;2;246;226;183mGPT-6.3-Astra default[0m · [0m[38;2;171;223;167m/Users/me/workspace/projects/sample-repo/00000000-00-[0m
+  [0m[38;2;171;223;167m0000-4000-8000-000000000001/examples/codex-cli-demo/work[0m · [0m[38;2;203;166;247mRun command and[0m
+  [0m[38;2;203;166;247mwait[0m
+ [1C[0m[1mtab[0m to queue[1Cmessage[19;8H

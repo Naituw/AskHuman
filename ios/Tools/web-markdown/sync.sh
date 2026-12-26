@@ -30,10 +30,13 @@ copy markdown-it dist/markdown-it.min.js
 copy mermaid dist/mermaid.min.js
 cp "$root/node_modules/markdown-it/LICENSE" "$dest/LICENSE-markdown-it.txt"
 cp "$root/node_modules/mermaid/LICENSE" "$dest/LICENSE-mermaid.txt"
+cp "$root/node_modules/@pierre/highlights/LICENSE.md" "$dest/LICENSE-pierre.txt"
+(cd "$root" && node ios/Tools/web-markdown/build-code-highlight.mjs)
 
 {
   echo "markdown-it $(field markdown-it version) ($(field markdown-it license))  node_modules/markdown-it/dist/markdown-it.min.js"
   echo "mermaid $(field mermaid version) ($(field mermaid license))  node_modules/mermaid/dist/mermaid.min.js"
+  echo "@pierre/highlights $(field @pierre/highlights version) ($(field @pierre/highlights license))  ios/Tools/web-markdown/build-code-highlight.mjs"
   echo "Written by ios/Tools/web-markdown/sync.sh; do not edit by hand."
 } > "$dest/VERSIONS.txt"
 

@@ -30,17 +30,23 @@ export function rowSessionTools(request: Pick<PopupInboxRequest, "project" | "ag
  * The general tools for a session row in the Agent Console sidebar (omitting `console`, which is
  * already this window). Remote sessions omit local project actions (todos, folder, terminal).
  */
-export function consoleSessionTools(opts: {
+export function consoleSessionTools(opts: AgentToolOptions): SessionTool[] {
+  return agentPopoverSessionTools(opts).filter(tool => tool !== "console");
+}
+
+interface AgentToolOptions {
   sessionId?: string | null;
   cwd?: string | null;
   isRemote: boolean;
   unknownProjectKey?: string;
-}): SessionTool[] {
+}
+
+export function agentPopoverSessionTools(opts: AgentToolOptions): SessionTool[] {
   const sessionId = opts.sessionId?.trim() ?? "";
   const cwd = opts.cwd?.trim() ?? "";
   const hasLocalProject = !opts.isRemote && !!cwd && cwd !== opts.unknownProjectKey;
   const tools: SessionTool[] = [];
-  if (sessionId) tools.push("history");
+  if (sessionId) tools.push("console", "history");
   if (hasLocalProject) tools.push("todos", "folder", "terminal");
   if (sessionId) tools.push("copyId");
   return tools;

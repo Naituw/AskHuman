@@ -49,7 +49,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         let result = await store.receiveAll(original)
         XCTAssertEqual(result, .paused)
         XCTAssertEqual(picker.addText, "Finish writing this todo")
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testArmedDirectiveAloneMarksTheQuestionRowAsADraft() async throws {
@@ -78,8 +78,8 @@ final class RequestPageBatchTests: RequestPageTestCase {
         }
         let result = await onTap.value
         XCTAssertEqual(result, .finished)
-        let sent = await backend.submissions
-        XCTAssertEqual(sent.map(\.requestId), [a.requestId, b.requestId])
+        await assertNoteBatches([[a.requestId, b.requestId]])
+        await assertSent([])
         XCTAssertEqual(store.noteVisit?.members.map(\.id), [arrival.id])
         XCTAssertNil(store.receipt)
     }
@@ -112,7 +112,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             XCTAssertEqual(store.pageSendBlock(batch), .paused, busy)
             let result = await store.sendPage(batch)
             XCTAssertEqual(result, .paused, busy)
-            await assertSent([])
+            await assertNothingSent()
             XCTAssertEqual(form(b).answers[0].text, "draft", busy)
             XCTAssertNil(store.receipt)
             form(b).isSending = false
@@ -136,13 +136,14 @@ final class RequestPageBatchTests: RequestPageTestCase {
         XCTAssertTrue(store.finished.isEmpty)
         await accepted(b)
         await sending(q)
-        XCTAssertEqual(store.sentTick, 1)
+        XCTAssertEqual(store.sentTick, 0)
         await accepted(q)
         await check(task, .finished)
-        await assertSent(["n1", "n2", "q"])
+        await assertNoteBatches([["n1", "n2"]])
+        await assertSent(["q"])
         XCTAssertEqual(store.receipt?.from, b.id)
         XCTAssertEqual(store.receipt?.summary, q.summary)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 1)
     }
 
     func testQuestionLostDuringFirstNoteStopsSuffix() async {
@@ -170,6 +171,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
     func testQuestionGoneFromSnapshotStopsSuffixBeforeItsFinishEvent() async {
         let a = note(1), b = note(2), q = questionCard()
         await open([a, b, q])
+        form(a).setText("First reply", question: 0)
         form(q).setText("answer", question: 0)
         let task = send()
         await sending(a)
@@ -261,7 +263,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             XCTAssertNil(store.receipt)
             XCTAssertTrue(store.finished.isEmpty)
             XCTAssertFalse(store.monitorsEndedNotice(a.id))
-            XCTAssertEqual(store.sentTick, 1)
+            XCTAssertEqual(store.sentTick, 0)
             let outcome: HistoryOutcome
             switch end {
             case "lost": outcome = .answeredElsewhere
@@ -277,24 +279,26 @@ final class RequestPageBatchTests: RequestPageTestCase {
             XCTAssertEqual(store.finished[a.id]?.by, by)
             XCTAssertEqual(store.receipt?.from, end == "accepted" ? a.id : nil)
             XCTAssertEqual(store.receipt?.summary, end == "accepted" ? q.summary : nil)
-            XCTAssertEqual(store.sentTick, end == "accepted" ? 2 : 1)
+            XCTAssertEqual(store.sentTick, 1)
             XCTAssertEqual(store.monitorsEndedNotice(a.id), end != "accepted")
         }
     }
 
-    func testInboxSwipeStopsAfterTheOnlyPrefixNoteIsAcknowledgedDuringASplit() async throws {
-        let first = note(1), q = questionCard(), late = note(11), last = note(12)
+    func testInboxSwipeStopsAfterThePrefixChunkIsAcknowledgedDuringASplit() async throws {
+        let prefix = firstChunk, q = questionCard(), late = note(11), last = note(12)
+        let first = prefix[0]
         var summary = q
         summary.view = nil
-        await open([first, summary, late, last])
+        await open(prefix + [summary, late, last])
         store.inboxPath = []
         let row = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[first.id])
         let swipe = Task { await store.receiveAll(row) }
         await sending(first)
-        await snapshot([store.item(id: first.id)!, q, late, last])
-        await accepted(first)
+        await snapshot(store.state.inbox.map { $0.id == q.id ? q : $0 })
+        try await acceptChunk(prefix)
         await check(swipe, .paused)
-        await assertSent([first.requestId])
+        await assertNoteBatches([prefix.map(\.requestId)])
+        await assertSent([])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late, last])
         XCTAssertEqual(store.item(id: q.id), q)
         XCTAssertNil(store.receipt)
@@ -322,7 +326,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             gate.finish()
             if let task { await check(task, .paused) }
             else { XCTAssertEqual(store.pageSendBlock(batch), .paused) }
-            await assertSent([])
+            await assertNothingSent()
             XCTAssertEqual(f.answers[0].attachments.count, 1)
             XCTAssertEqual(store.item(id: n.id), n)
             XCTAssertNil(store.receipt)
@@ -378,7 +382,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         XCTAssertEqual(store.banner?.subtitle, BackendError.macOffline.localizedDescription)
         XCTAssertNil(store.requestErrors[store.requestPageErrorOwner(for: late.id)], "The prefix detail has no error to present")
         XCTAssertNotNil(store.requestErrors[late.id])
-        await assertSent([])
+        await assertNothingSent()
         XCTAssertEqual(store.noteVisit?.members, [first, q])
     }
 
@@ -501,7 +505,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         gate.finish()
         await check(task, .finished)
         XCTAssertEqual(store.receipt?.summary, q.summary)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 1)
     }
 
     func testQuestionEndsBeforeItsTurnAndLastNoteCannotClaimItsReceipt() async {
@@ -530,9 +534,9 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await eventually { self.store.consumed[noteEnd] != nil }
         XCTAssertTrue(store.finished.isEmpty)
         XCTAssertNil(store.receipt)
-        XCTAssertEqual(store.sentTick, 1)
         XCTAssertFalse(store.monitorsEndedNotice(a.id))
         await check(task, .paused)
+        XCTAssertEqual(store.sentTick, 1)
         let qEnd = await backend.finishEvent(q, .answeredElsewhere, by: "Mac")
         await eventually { self.store.consumed[qEnd] != nil }
         XCTAssertEqual(store.endedNotice(for: a.id)?.by, "Mac")
@@ -662,7 +666,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await backend.simulateFinishedElsewhere(requestId: q.requestId)
         await eventually { self.store.endedNotice(for: q.id) != nil }
         XCTAssertEqual(store.pageSendBlock(capture()), .paused)
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testNoteOnlyBusyMemberBlocksEarlierAcknowledgement() async {
@@ -701,6 +705,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
     func testClosedVisitStillObservesAnUnstartedNotesOrderedTerminal() async {
         let a = note(1), b = note(2), q = questionCard()
         await open([a, b, q])
+        form(a).setText("First reply", question: 0)
         form(q).setText("answer", question: 0)
         let task = send()
         await sending(a)
@@ -743,7 +748,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         form(c).uploadProgress = 0.3
         let result = await store.sendPage(capture())
         XCTAssertEqual(result, .paused)
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testBackgroundBeforeTapPausesWithoutSending() async {
@@ -754,7 +759,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await eventually { !self.store.state.foreground }
         let result = await store.sendPage(capture())
         XCTAssertEqual(result, .paused)
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testQuestionAlreadyEndedWhenTheCaptureResumesStopsBeforeTheFirstNote() async {
@@ -766,7 +771,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await eventually { self.store.consumed[barrier] != nil }
         let result = await store.sendPage(batch)
         XCTAssertEqual(result, .paused)
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testAbsentCapturedNoteWithMatchingHistoryAfterPopIsSatisfied() async {
@@ -822,7 +827,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
                 await assertSent(["q"])
             } else {
                 await check(task, .paused)
-                await assertSent([])
+                await assertNothingSent()
                 XCTAssertEqual(f.attachmentCount, 2)
             }
             let uploaded = await backend.uploads.map(\.name)
@@ -934,7 +939,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         for item in [a, b, q] { form(item).setText("reply", question: 0) }
         let result = await store.sendPage(capture())
         XCTAssertEqual(result, .stopped(id: a.id, reason: "needsWake"))
-        await assertSent([])
+        await assertNothingSent()
     }
 
     func testInboxSwipeOnTheOpenRowSettlesItsActualVisit() async throws {
@@ -943,7 +948,8 @@ final class RequestPageBatchTests: RequestPageTestCase {
         let row = try XCTUnwrap(store.requestPages(store.state.inbox).rowByMemberID[a.id])
         let result = await store.receiveAll(row)
         XCTAssertEqual(result, .finished)
-        await assertSent(["n1", "n2"])
+        await assertNoteBatches([["n1", "n2"]])
+        await assertSent([])
         XCTAssertEqual(store.receipt?.from, b.id)
     }
 
@@ -1010,7 +1016,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await check(task, .finished)
         XCTAssertEqual(store.receipt?.from, a.id)
         XCTAssertEqual(store.receipt?.summary, q.summary)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 1)
     }
 
     func testQuestionBodyAnnotationAloneSendsAfterTheNoteReceipt() async throws {
@@ -1190,7 +1196,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
             await accepted(q)
             try await retry.value
             XCTAssertEqual(store.receipt?.summary, q.summary)
-            XCTAssertEqual(store.sentTick, 2)
+            XCTAssertEqual(store.sentTick, 1)
         }
     }
 
@@ -1215,6 +1221,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
     func testChangingTheNextNoteToBusyPausesAtItsCard() async {
         let a = note(1), b = note(2), q = questionCard()
         await open([a, b, q])
+        form(a).setText("First reply", question: 0)
         form(q).setText("answer", question: 0)
         let task = send()
         await sending(a)
@@ -1238,7 +1245,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await eventually { self.store.noteVisit?.terminalIDs.contains(q.id) == true }
         gate.finish()
         await check(task, .paused)
-        await assertSent([])
+        await assertNothingSent()
         XCTAssertEqual(f.attachmentCount, 1)
         XCTAssertEqual(store.item(id: a.id)?.state, .pending)
         XCTAssertNil(store.receipt)
@@ -1258,7 +1265,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         await snapshot([changed, q])
         gate.finish()
         await check(task, .paused)
-        await assertSent([])
+        await assertNothingSent()
         XCTAssertEqual(f.attachmentCount, 1)
     }
 
@@ -1287,7 +1294,7 @@ final class RequestPageBatchTests: RequestPageTestCase {
         _ = try f.addAttachment(name: "file.txt", mime: "text/plain", data: Data([1]), isImage: false, question: 0)
         await backend.setUnreachable([mac])
         await check(send(), .stopped(id: a.id, reason: BackendError.macOffline.localizedDescription))
-        await assertSent([])
+        await assertNothingSent()
         XCTAssertEqual(f.attachmentCount, 1)
         XCTAssertEqual(form(q).answers[0].text, "answer")
         XCTAssertNil(store.receipt)
@@ -1467,7 +1474,7 @@ extension RequestPageBatchTests {
             saved.discardDraft()
             store.projectDraftDidEnd(in: current.id)
             XCTAssertTrue(store.projectDrafts(for: current).isEmpty)
-            await assertSent([])
+            await assertNothingSent()
         }
     }
 

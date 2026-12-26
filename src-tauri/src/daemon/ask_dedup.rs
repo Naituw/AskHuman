@@ -231,6 +231,11 @@ pub fn mark_replayed(
     let stdout = if json {
         match serde_json::from_str::<serde_json::Value>(&outcome.stdout) {
             Ok(serde_json::Value::Object(mut map)) => {
+                // A directive or a supervisor inbox notice can already occupy this field.
+                let note = match map.get("status").and_then(serde_json::Value::as_str) {
+                    Some(status) if !status.trim().is_empty() => format!("{status}\n{note}"),
+                    _ => note,
+                };
                 map.insert("status".into(), serde_json::Value::String(note));
                 serde_json::to_string(&serde_json::Value::Object(map))
                     .unwrap_or_else(|_| outcome.stdout.clone())
@@ -309,6 +314,7 @@ mod tests {
             from_mcp: false,
             whats_next: false,
             r#async: false,
+            note_id: None,
             ask_user_question: false,
             escalate: false,
             escalation_reason: None,
@@ -704,6 +710,20 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&marked.stdout).expect("valid json");
         assert_eq!(value["action"], "answer");
         assert!(value["status"].as_str().unwrap().contains("3s ago"));
+    }
+
+    #[test]
+    fn a_json_replay_keeps_directive_and_inbox_guidance() {
+        let answer = outcome(
+            r#"{"answered_by":"supervisor","status":"directive\ninbox","directive":"mute"}"#,
+        );
+        let marked = mark_replayed(&answer, Duration::from_secs(3), true, Lang::En);
+        let value: serde_json::Value = serde_json::from_str(&marked.stdout).unwrap();
+        assert_eq!(value["answered_by"], "supervisor");
+        assert_eq!(value["directive"], "mute");
+        let status = value["status"].as_str().unwrap();
+        assert!(status.starts_with("directive\ninbox\n"));
+        assert!(status.contains("3s ago"));
     }
 
     #[test]

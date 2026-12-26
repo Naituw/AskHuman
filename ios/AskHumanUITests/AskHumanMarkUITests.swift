@@ -113,7 +113,10 @@ final class AskHumanMarkUITests: XCTestCase {
     }
 
     private func openEditorFromTheAgentPage() {
-        requireElement("agent-mark-button").tap()
+        requireElement("agent-mark-avatar").tap()
+        let edit = app.buttons[localized("Edit Mark and Title…", "编辑标记与标题…")].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "tapping the Agent avatar opens the mark menu")
+        edit.tap()
         requireElement("mark-editor")
     }
 
@@ -153,11 +156,86 @@ final class AskHumanMarkUITests: XCTestCase {
         shot("history-detail-with-mark")
     }
 
-    func testTheAgentPageShowsTheMarkAndItsButton() throws {
+    func testTheAgentPageShowsTheMarkOnItsTappableAvatarWithoutATopLevelButton() throws {
         launch(open: workingAgent)
-        requireElement("agent-mark-button")
+        requireElement("agent-mark-avatar")
         XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(element("agent-mark-button").exists, "the top-level tag toolbar button is removed")
         shot("agent-page-with-mark")
+        requireElement("agent-mark-avatar").tap()
+        let edit = app.buttons[localized("Edit Mark and Title…", "编辑标记与标题…")].firstMatch
+        let clear = app.buttons[localized("Clear Mark", "清除标记")].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), "the avatar menu offers editing")
+        XCTAssertTrue(clear.exists, "a marked session offers clearing from the avatar menu")
+        shot("agent-avatar-menu")
+    }
+
+    func testSessionInfoSheetOffersMarkEditingFromAvatarAndActionRow() throws {
+        launch(extra: ["-AHOpen", "req-permission"])
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet")
+        requireElement("session-info-mark-avatar")
+        shot("session-info-with-mark")
+
+        // Opening the editor from the 40pt avatar menu inside SessionInfoSheet dismisses the sheet cleanly first.
+        requireElement("session-info-mark-avatar").tap()
+        let clear = app.buttons[localized("Clear Mark", "清除标记")].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 10), "the avatar menu (not the bottom row) opened")
+        let edit = app.buttons[localized("Edit Mark and Title…", "编辑标记与标题…")].firstMatch
+        XCTAssertTrue(edit.exists, "the SessionInfoSheet avatar menu offers editing")
+        shot("session-info-avatar-menu")
+        edit.tap()
+        requireElement("mark-editor")
+        XCTAssertTrue(gone("session-info-sheet"), "SessionInfoSheet dismissed before presenting the editor")
+        // Starts from the live Agent's current title rather than the request's older snapshot title.
+        XCTAssertEqual(requireElement("mark-editor-title").value as? String, "Fix flaky popup tests")
+        app.buttons[localized("Cancel", "取消")].firstMatch.tap()
+        XCTAssertTrue(gone("mark-editor"))
+
+        // Reopen SessionInfoSheet and open the editor via the bottom action row beside View Live Agent.
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet")
+        let row = requireElement("session-info-edit-mark")
+        row.tap()
+        requireElement("mark-editor")
+        XCTAssertTrue(gone("session-info-sheet"))
+    }
+
+    func testSessionInfoSheetClearMarkFailureShowsInSheetAlert() throws {
+        launch(extra: ["-AHOpen", "req-permission", "-AHFailSessionEdit", "session locked"])
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet")
+        requireElement("session-info-mark-avatar").tap()
+        let clear = app.buttons[localized("Clear Mark", "清除标记")].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 10))
+        clear.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 15), "clear failure shows an alert on top of SessionInfoSheet")
+        XCTAssertTrue(
+            alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "session locked")).count > 0,
+            "the Mac's refusal is shown: \(alert.debugDescription)"
+        )
+        alert.buttons.firstMatch.tap()
+        XCTAssertTrue(element("session-info-sheet").exists, "SessionInfoSheet stays open after dismissing the alert")
+    }
+
+    func testTheAgentAvatarMenuShowsDisabledReasonOnOlderMac() throws {
+        launch(scenario: "demo", open: workingAgent)
+        requireElement("agent-mark-avatar").tap()
+        let reason = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", localized("Update the Mac", "升级这台 Mac"))).firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 10), "older Mac explains why in the avatar menu")
+        XCTAssertFalse(reason.isEnabled)
+    }
+
+    func testSessionInfoSheetAvatarExplainsWhenRequestHasNoSession() throws {
+        launch(scenario: "demo", extra: ["-AHOpen", "req-permission"])
+        requireElement("request-title").tap()
+        requireElement("session-info-sheet")
+        XCTAssertFalse(element("session-info-edit-mark").exists, "a request without an Agent session omits the bottom edit row")
+        requireElement("session-info-mark-avatar").tap()
+        let reason = app.buttons[localized("This request has no Agent session to mark", "这条请求没有可标记的 Agent 会话")].firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 10), "the avatar menu explains why a sessionless request cannot be marked")
+        XCTAssertFalse(reason.isEnabled)
     }
 
     func testAMacThatDoesNotMarkShowsNoLabels() throws {
@@ -194,7 +272,8 @@ final class AskHumanMarkUITests: XCTestCase {
         XCTAssertTrue(gone("mark-editor"), "the sheet closed")
 
         XCTAssertTrue(app.navigationBars["Docs polish"].waitForExistence(timeout: 20), "the page carries the new title")
-        XCTAssertTrue(text("Beta").waitForExistence(timeout: 20), "the new label is on the page's row")
+        let pill = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Beta")).firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 20), "the new label is on the page's row")
         shot("editor-done")
     }
 

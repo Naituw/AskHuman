@@ -76,12 +76,18 @@ export function useAttachmentContent(requestId: ComputedRef<string>, index: Ref<
   }
   const stopWatch = watch([requestId, index, () => active?.value ?? true], async ([id, i, visible], [oldId]) => {
     const token = ++generation;
-    if (id !== oldId) { states.clear(); evictRequest(oldId); }
+    if (id !== oldId) {
+      states.clear(); evictRequest(oldId);
+      // Cancel an outgoing remote history asset transfer when switching assets or collapsing.
+      if (oldId?.startsWith("popup-remote-history:") && (!mayCancelRead || mayCancelRead())) {
+        void invoke("popup_preview_cancel_read", { requestId: oldId, generation: token }).catch(() => {});
+      }
+    }
     setContent(null);
     previewLoading.value = visible && i !== null;
     // Invalidate queued backend work even when closing without another file read.
     if (!visible || i === null) {
-      if (!mayCancelRead || mayCancelRead()) void invoke("popup_preview_cancel_read", { requestId: id, generation: token }).catch(() => {});
+      if (id && (!mayCancelRead || mayCancelRead())) void invoke("popup_preview_cancel_read", { requestId: id, generation: token }).catch(() => {});
       return;
     }
     const key = `${id}:${i}`;

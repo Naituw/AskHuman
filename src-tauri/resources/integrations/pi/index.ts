@@ -1,5 +1,7 @@
 // Generated and managed by AskHuman. Changes inside this file will be replaced.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import { readFileSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
@@ -18,11 +20,14 @@ type RunningCommand = {
 let generation = 0;
 let recoveryPending = false;
 let controlGeneration = randomUUID();
-let controlTimer: ReturnType<typeof setTimeout> | undefined;
-let controlPoll: RunningCommand | undefined;
+let bridge: ChildProcessWithoutNullStreams | undefined;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+const pendingOperations = new Map<string, {
+  text: string; images: string; timestamp: number; custom: boolean; idle: boolean; delivered: boolean;
+}>();
 let pendingControlId: string | undefined;
 let activeReportTurnId: string | undefined;
-let pendingContinuationTurnId: string | undefined;
+let pendingContinuation: { turnId: string; text: string } | undefined;
 let lastRun:
   | { generation: number; stopReason?: string; message?: string; errorDetails?: string }
   | undefined;
@@ -32,8 +37,10 @@ let pendingStop:
 
 function sessionPayload(ctx: ExtensionContext, extra: JsonObject = {}): JsonObject {
   const manager = ctx.sessionManager;
-  const sessionId = process.env.PI_SESSION_ID || manager.getSessionId();
-  const sessionFile = process.env.PI_SESSION_FILE || manager.getSessionFile();
+  const managerId = manager.getSessionId();
+  const sessionId = managerId || process.env.PI_SESSION_ID;
+  const sameAsEnv = !managerId || managerId === process.env.PI_SESSION_ID;
+  const sessionFile = manager.getSessionFile() || (sameAsEnv ? process.env.PI_SESSION_FILE : undefined);
   return {
     session_id: sessionId,
     transcript_path: sessionFile ?? null,
@@ -137,82 +144,204 @@ function isExternallyControlled(): boolean {
   return false;
 }
 
-function stopControlPolling(): void {
-  if (controlTimer) clearTimeout(controlTimer);
-  controlTimer = undefined;
-  controlPoll?.child.kill();
-  controlPoll = undefined;
+type PiFile = { path: string; name: string; isImage: boolean };
+type PiAgentSender = { kind: string; sessionId: string; title?: string };
+type SendCommand = {
+  kind: "send"; sessionId: string; operationId: string; text: string; files: PiFile[];
+  mode: "steer" | "idle"; noWake?: boolean; senderAgent?: PiAgentSender;
+};
+type RenameCommand = { kind: "rename"; sessionId: string; title: string; previous?: string };
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+};
+
+function isIdle(ctx: ExtensionContext): boolean {
+  return ctx.isIdle() && !ctx.hasPendingMessages();
+}
+
+function imageSignature(parts?: readonly { type?: string; mimeType?: string; data?: string }[]): string {
+  if (!Array.isArray(parts) || !parts.length) return "";
+  return parts
+    .filter((part) => !part.type || part.type === "image")
+    .map((part) => `${part.mimeType ?? ""}:${typeof part.data === "string" ? part.data : ""}`)
+    .join("\0");
+}
+
+function messageContent(command: SendCommand) {
+  let text = command.text.trim() ? command.text : "";
+  const { senderAgent } = command;
+  if (senderAgent) {
+    const { kind, sessionId, title } = senderAgent;
+    const header = `[Message from Agent ${kind}:${sessionId.slice(0, 8)}${title ? ` (${title.trim()})` : ""}]`;
+    if (!text.startsWith(header)) text = text ? `${header}\n${text}` : header;
+  }
+  const images: ImageContent[] = [], paths: string[] = [];
+  for (const file of command.files) {
+    const extension = /\.(png|jpe?g|webp|gif)$/i.exec(file.path)?.[1].toLowerCase();
+    if (file.isImage && extension) {
+      images.push({ type: "image", data: readFileSync(file.path, "base64"), mimeType: IMAGE_TYPES[extension] });
+    } else {
+      paths.push(`- ${file.name}: ${file.path}`);
+    }
+  }
+  if (paths.length) {
+    const label = senderAgent ? "Agent attachments" : "User attachments";
+    const block = `${label} (read the files as needed):\n${paths.join("\n")}`;
+    text = text ? `${text}\n\n${block}` : block;
+  }
+  const parts: (TextContent | ImageContent)[] = [];
+  if (text) parts.push({ type: "text", text });
+  parts.push(...images);
+  return { text, images: imageSignature(images), content: images.length ? parts : text };
+}
+
+function writeBridge(frame: JsonObject): void {
+  bridge?.stdin.write(`${JSON.stringify(frame)}\n`);
+}
+
+function hostEvent(ctx: ExtensionContext, operationId: string, status: "delivered" | "started"): void {
+  writeBridge({ type: "event", sessionId: sessionPayload(ctx).session_id, operationId, status });
+}
+
+function matchingUser(text: string, timestamp: number, input = false, images?: string): string | undefined {
+  for (const [id, op] of pendingOperations) {
+    if (op.custom || op.text !== text || timestamp < op.timestamp || (input && op.delivered)) continue;
+    if (images !== undefined) {
+      if (op.images !== images) continue;
+    } else if (!text && op.images) {
+      continue;
+    }
+    return id;
+  }
+}
+
+function customOperation(details: unknown): string | undefined {
+  const id = (details as JsonObject | undefined)?.operationId;
+  if (typeof id === "string" && pendingOperations.get(id)?.custom) return id;
+}
+
+function observeDelivery(ctx: ExtensionContext, id: string, ended: boolean): void {
+  const op = pendingOperations.get(id)!;
+  if (!op.delivered) hostEvent(ctx, id, "delivered");
+  op.delivered = true;
+  if (op.idle) pendingControlId = id;
+  else if (ended) pendingOperations.delete(id);
+}
+
+function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, command: SendCommand | RenameCommand): JsonObject {
+  if (command.sessionId !== sessionPayload(ctx).session_id) {
+    return { ok: false, code: "sessionNotFound", message: "Pi switched sessions" };
+  }
+  if (command.kind === "rename") {
+    const current = pi.getSessionName();
+    if (current && current !== command.previous) {
+      return { ok: true, data: { status: "protected", name: current } };
+    }
+    if (current !== command.title) pi.setSessionName(command.title);
+    if (pi.getSessionName() !== command.title) throw new Error("Pi did not apply the title");
+    return { ok: true, data: { status: "applied" } };
+  }
+  if (command.kind !== "send") return { ok: false, code: "unsupported", message: "Unknown Pi command" };
+  if (!command.text.trim() && !command.files.length) {
+    return { ok: false, code: "invalid", message: "Empty Pi message" };
+  }
+  const { operationId, senderAgent } = command;
+  const sessionIdle = ctx.isIdle();
+  if (command.mode === "steer" && sessionIdle) {
+    return { ok: false, code: "notWorking", message: "Pi session is idle" };
+  }
+  const idle = sessionIdle && !ctx.hasPendingMessages();
+  const custom = !!senderAgent || (command.mode === "steer" && command.noWake === true);
+  const { text, images, content } = messageContent(command);
+  // Both Pi calls return void. Record the operation before invoking them, including when
+  // input fires synchronously, and keep it for the later native delivery or turn event.
+  pendingOperations.set(operationId, { text, images, timestamp: Date.now(), custom, idle, delivered: false });
+  if (idle) pendingControlId ??= operationId;
+  try {
+    if (custom) {
+      // Pi steers synchronously only when triggerTurn is omitted. False defers the message.
+      pi.sendMessage({
+        customType: senderAgent ? "askhuman-agent-message" : "askhuman-interject",
+        content, display: true,
+        details: senderAgent ? { sender: senderAgent, operationId } : { operationId },
+      }, command.mode === "idle" ? { triggerTurn: true, deliverAs: "steer" } : { deliverAs: "steer" });
+    } else {
+      pi.sendUserMessage(content, idle ? undefined : { deliverAs: "steer" });
+    }
+    return { ok: true, data: { accepted: true } };
+  } catch (error) {
+    pendingOperations.delete(operationId);
+    if (pendingControlId === operationId) pendingControlId = undefined;
+    return { ok: false, code: "unknown", message: String(error) };
+  }
+}
+
+function stopBridge(): void {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  const child = bridge;
+  bridge = undefined;
+  child?.kill();
+  pendingOperations.clear();
   pendingControlId = undefined;
 }
 
-function startControlPolling(pi: ExtensionAPI, ctx: ExtensionContext): void {
-  stopControlPolling();
-  // Never poll __agent-control or inject background user messages when Pi is driven by an
-  // external RPC host (spec agent-profiles-and-host-guards D5).
-  if (isExternallyControlled()) return;
-  if (!CONFIG.lifecycle && !CONFIG.stop) return;
+function startBridge(pi: ExtensionAPI, ctx: ExtensionContext): void {
+  if ((!CONFIG.lifecycle && !CONFIG.stop) || isExternallyControlled() || ctx.mode === "rpc") return;
   const lease = controlGeneration;
-  const signal = (extra: JsonObject = {}) => sessionPayload(ctx, {
-    generation: lease, pid: process.pid, idle: ctx.isIdle() && !ctx.hasPendingMessages(), ...extra,
-  });
-  const tick = async () => {
+  let delay = 1000;
+  function reconnect() {
+    reconnectTimer = setTimeout(connect, delay);
+    reconnectTimer.unref?.();
+    delay = Math.min(delay * 2, 10000);
+  }
+  function connect() {
     if (lease !== controlGeneration) return;
+    reconnectTimer = undefined;
+    let child: ChildProcessWithoutNullStreams;
     try {
-      controlPoll = spawnJson(["__agent-control"], signal({ rename: { status: "ready" } }), ctx, 4000);
-      const reply = await controlPoll.result;
-      controlPoll = undefined;
-      if (lease !== controlGeneration) return;
-      const rename = reply?.rename as JsonObject | undefined;
-      if (rename && typeof rename.title === "string") {
-        // A title is independent of phone messages. Check the live name after
-        // delivery, including when the user renamed while the reply was in flight.
-        try {
-          const title = rename.title;
-          const current = pi.getSessionName();
-          if (current && current !== rename.previous) {
-            await spawnJson(["__agent-control"], signal({ rename: { status: "protected", title, name: current } }), ctx, 4000).result;
-          } else {
-            if (current !== title) pi.setSessionName(title);
-            if (pi.getSessionName() === title) {
-              await spawnJson(["__agent-control"], signal({ rename: { status: "applied", title } }), ctx, 4000).result;
-            }
-          }
-        } catch {
-          // Leave a failed rename unconfirmed and still deliver any message.
-        }
-        if (lease !== controlGeneration) return;
-      }
-      const operation = reply?.operation as JsonObject | undefined;
-      if (operation && typeof operation.id === "string" && typeof operation.text === "string") {
-        const id = operation.id;
-        let status = "rejected";
-        if (ctx.isIdle() && !ctx.hasPendingMessages()) {
-          pendingControlId = id;
-          const files = Array.isArray(operation.files) ? operation.files as JsonObject[] : [];
-          const attachments = files.filter(file => typeof file.path === "string")
-            .map(file => `- ${String(file.name ?? "attachment")}: ${String(file.path)}`).join("\n");
-          const text = operation.text + (attachments ? `\n\nUser attachments (read the files as needed):\n${attachments}` : "");
-          try {
-            await pi.sendUserMessage(text);
-            status = "accepted";
-            if (pendingControlId === id) pendingControlId = undefined;
-          } catch {
-            // The native call might have crossed its acceptance boundary before rejecting.
-            status = "unknown";
-            if (pendingControlId === id) pendingControlId = undefined;
-          }
-        }
-        if (lease === controlGeneration) {
-          await spawnJson(["__agent-control"], signal({ operationId: id, status }), ctx, 4000).result;
-        }
-      }
+      child = spawn(CONFIG.executable, ["__pi-host"], {
+        cwd: ctx.cwd, env: commandEnv(ctx), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+      });
     } catch {
-      // A disconnected daemon or disposed session must not affect the native agent.
-    } finally {
-      if (lease === controlGeneration) controlTimer = setTimeout(() => { void tick(); }, 1500);
+      return reconnect();
     }
-  };
-  controlTimer = setTimeout(() => { void tick(); }, 250);
+    bridge = child;
+    let buffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.resume();
+    child.stdin.on("error", () => {});
+    child.on("error", () => {}); // A failed spawn also emits close.
+    child.on("close", () => {
+      if (bridge !== child) return;
+      bridge = undefined;
+      reconnect();
+    });
+    child.stdout.on("data", (chunk: string) => {
+      if (bridge !== child) return;
+      buffer += chunk;
+      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        let frame;
+        try { frame = JSON.parse(line); } catch { continue; }
+        if (frame?.type === "welcome") delay = 1000;
+        if (frame?.type !== "run" || typeof frame.commandId !== "string") continue;
+        let outcome;
+        try {
+          outcome = runCommand(pi, ctx, frame.command);
+        } catch (error) {
+          outcome = { ok: false, code: "failed", message: String(error) };
+        }
+        writeBridge({ type: "done", commandId: frame.commandId, outcome });
+      }
+    });
+    writeBridge({
+      type: "hello", id: randomUUID(), pid: process.pid, generation: lease,
+      sessionId: sessionPayload(ctx).session_id, idle: isIdle(ctx), strictSteer: true,
+    });
+  }
+  connect();
 }
 
 function shellTokens(segment: string): string[] {
@@ -291,20 +420,67 @@ export default function askHumanExtension(pi: ExtensionAPI) {
   pi.on("model_select", async (_event, ctx) => { await reportNative(pi, ctx); });
   pi.on("thinking_level_select", async (_event, ctx) => { await reportNative(pi, ctx); });
   pi.on("session_start", async (_event, ctx) => {
-    stopControlPolling();
+    stopBridge();
     controlGeneration = randomUUID();
+    const lease = controlGeneration;
     activeReportTurnId = undefined;
-    pendingContinuationTurnId = undefined;
+    pendingContinuation = undefined;
     generation += 1;
     recoveryPending = false;
     lastRun = undefined;
     cancelPendingStop();
     await reportNative(pi, ctx);
+    if (lease !== controlGeneration) return;
     if (CONFIG.lifecycle || CONFIG.stop) report(ctx, "session-start");
-    startControlPolling(pi, ctx);
+    startBridge(pi, ctx);
+  });
+
+  pi.on("input", (event, ctx) => {
+    const eventImages = event.images === undefined ? undefined : imageSignature(event.images);
+    if (event.source && event.source !== "extension") {
+      // A manual retry can have exactly the text of an extension prompt that never ran.
+      const pending = pendingControlId ? pendingOperations.get(pendingControlId) : undefined;
+      if (
+        pending &&
+        pending.text === event.text &&
+        (eventImages === undefined ? !pending.images : pending.images === eventImages)
+      ) {
+        pendingOperations.delete(pendingControlId!);
+      }
+      pendingControlId = undefined;
+      pendingContinuation = undefined;
+      return;
+    }
+    const id = matchingUser(event.text, Date.now(), true, eventImages);
+    if (id) observeDelivery(ctx, id, false);
+    else if (!event.streamingBehavior) pendingControlId = undefined;
+  });
+
+  pi.on("message_end", ({ message }, ctx) => {
+    if (!pendingOperations.size) return;
+    let id;
+    if (message.role === "custom" && (message.customType === "askhuman-agent-message" || message.customType === "askhuman-interject")) {
+      id = customOperation(message.details);
+    } else if (message.role === "user") {
+      const text = typeof message.content === "string" ? message.content
+        : message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+      const images = Array.isArray(message.content) ? imageSignature(message.content) : "";
+      id = matchingUser(text, message.timestamp ?? Date.now(), false, images);
+    }
+    if (id) observeDelivery(ctx, id, true);
   });
 
   pi.on("before_agent_start", async (event) => {
+    // Unlike agent_start, this event identifies the actual prompt that won the idle turn.
+    if (event.messageType === "user") {
+      const eventImages = (event as { images?: readonly { type?: string; mimeType?: string; data?: string }[] }).images;
+      const images = eventImages === undefined ? undefined : imageSignature(eventImages);
+      if (pendingControlId) pendingControlId = matchingUser(event.prompt, Date.now(), false, images);
+      if (event.prompt !== pendingContinuation?.text) pendingContinuation = undefined;
+    } else if (event.messageType === "custom") {
+      pendingControlId = customOperation(event.message.details);
+      pendingContinuation = undefined;
+    }
     if (!CONFIG.cli || !recoveryPending) return;
     recoveryPending = false;
     return { systemPrompt: `${event.systemPrompt}\n\n${RECOVERY_PROMPT}` };
@@ -317,10 +493,15 @@ export default function askHumanExtension(pi: ExtensionAPI) {
 
   pi.on("agent_start", async (_event, ctx) => {
     generation += 1;
-    activeReportTurnId = pendingContinuationTurnId ?? `${controlGeneration}:${generation}`;
-    pendingContinuationTurnId = undefined;
+    activeReportTurnId = pendingContinuation?.turnId ?? `${controlGeneration}:${generation}`;
+    pendingContinuation = undefined;
     const token = generation, operationId = pendingControlId;
     pendingControlId = undefined;
+    if (operationId) {
+      hostEvent(ctx, operationId, "started");
+      pendingOperations.delete(operationId);
+    }
+    writeBridge({ type: "state", sessionId: sessionPayload(ctx).session_id, idle: false });
     lastRun = undefined;
     cancelPendingStop();
     await reportNative(pi, ctx);
@@ -371,11 +552,15 @@ export default function askHumanExtension(pi: ExtensionAPI) {
 
   pi.on("agent_settled", async (_event, ctx) => {
     const settledGeneration = generation, run = lastRun;
+    writeBridge({ type: "state", sessionId: sessionPayload(ctx).session_id, idle: isIdle(ctx) });
+    pendingOperations.clear();
+    pendingControlId = undefined;
     await reportNative(pi, ctx);
     if (settledGeneration !== generation) return;
     if (
       !CONFIG.stop ||
       isExternallyControlled() ||
+      ctx.mode === "rpc" ||
       !run ||
       run.generation !== generation ||
       run.stopReason !== "stop"
@@ -399,7 +584,7 @@ export default function askHumanExtension(pi: ExtensionAPI) {
       ASK_TIMEOUT_MS,
     );
     pendingStop = { generation: token, child: command.child };
-    void command.result.then(async (decision) => {
+    void command.result.then((decision) => {
       if (
         !pendingStop ||
         pendingStop.child !== command.child ||
@@ -410,21 +595,15 @@ export default function askHumanExtension(pi: ExtensionAPI) {
       }
       pendingStop = undefined;
       const prompt = decision?.followup_message;
-      if (
-        typeof prompt === "string" &&
-        prompt.trim() &&
-        ctx.isIdle() &&
-        !ctx.hasPendingMessages()
-      ) {
+      if (typeof prompt === "string" && prompt.trim() && isIdle(ctx)) {
         try {
           // A managed Stop continuation is still the same unreported logical round.
           // Ordinary later user messages always receive a fresh identity in agent_start.
-          pendingContinuationTurnId = logicalTurnId;
-          await pi.sendUserMessage(prompt);
-          if (pendingContinuationTurnId === logicalTurnId) pendingContinuationTurnId = undefined;
+          if (logicalTurnId) pendingContinuation = { turnId: logicalTurnId, text: prompt };
+          pi.sendUserMessage(prompt);
           return;
         } catch {
-          pendingContinuationTurnId = undefined;
+          pendingContinuation = undefined;
           // Fail open and report the settled turn below.
         }
       }
@@ -433,7 +612,7 @@ export default function askHumanExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    stopControlPolling();
+    stopBridge();
     controlGeneration = randomUUID();
     generation += 1;
     lastRun = undefined;

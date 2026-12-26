@@ -204,6 +204,7 @@ fn card_task(question: &OpenQuestion, lang: Lang) -> TaskRequest {
         perf_autodismiss: false,
         whats_next: false,
         r#async: false,
+        note_id: None,
         ask_user_question: false,
         escalate: false,
         escalation_reason: None,

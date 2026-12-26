@@ -128,6 +128,10 @@ pub struct RemoteRecord {
     /// The device that answered instead of this Mac (`AnsweredElsewhere`), as the origin named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_assets: Vec<crate::ios::wire::InlineAssetRef>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub attachment_thumbs: std::collections::HashMap<String, String>,
 }
 
 /// One recorded reply (one per request: the winning terminal result).
@@ -192,6 +196,9 @@ pub struct HistoryEntry {
     /// A non-blocking note that the user has handled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Canonical short note ID (`note-<8hex>`) assigned to this note for Agent lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The note was an Agent's away report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub away_report: bool,
@@ -429,12 +436,37 @@ pub fn count() -> usize {
     count_at(&paths::history_file())
 }
 
+/// Reply attachment bucket within a recorded history entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyAttachmentScope {
+    Answer,
+    Draft,
+}
+
+/// Reply attachment list kind within one history answer or draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyAttachmentKind {
+    Image,
+    File,
+}
+
 /// Message attachments recorded for one entry. `None` means the entry does not exist; an entry
 /// without attachments yields an empty list. The history window's preview commands use this to
 /// decide which files a window may read, so it sits on the command hot path: the parsed index is
 /// reused until the file's fingerprint changes and a repeat call costs one `stat`.
 pub fn attachment_files(id: &str) -> Option<Vec<FileAttachment>> {
     attachment_files_at(&paths::history_file(), id)
+}
+
+/// Reply or draft attachments recorded for one question of an entry. `None` means the entry does
+/// not exist; a missing draft or out-of-range question yields an empty list.
+pub fn reply_attachment_files(
+    id: &str,
+    scope: ReplyAttachmentScope,
+    kind: ReplyAttachmentKind,
+    question_index: usize,
+) -> Option<Vec<FileAttachment>> {
+    reply_attachment_files_at(&paths::history_file(), id, scope, kind, question_index)
 }
 
 /// Trim to the most recent `limit` entries (`limit == 0` clears all). Returns the remaining entry
@@ -564,6 +596,55 @@ fn attachment_files_at(path: &Path, id: &str) -> Option<Vec<FileAttachment>> {
     snapshot_for_window(path).attachments.get(id).cloned()
 }
 
+fn reply_attachment_files_at(
+    path: &Path,
+    id: &str,
+    scope: ReplyAttachmentScope,
+    kind: ReplyAttachmentKind,
+    question_index: usize,
+) -> Option<Vec<FileAttachment>> {
+    let snapshot = snapshot_for_window(path);
+    let entry = snapshot.entry(id)?;
+    if entry.remote.is_some() {
+        return Some(Vec::new());
+    }
+    let answers = match scope {
+        ReplyAttachmentScope::Answer => entry.answers.as_slice(),
+        ReplyAttachmentScope::Draft => entry
+            .draft
+            .as_ref()
+            .map(|draft| draft.answers.as_slice())
+            .unwrap_or(&[]),
+    };
+    let paths = answers
+        .get(question_index)
+        .map(|answer| match kind {
+            ReplyAttachmentKind::Image => answer.images.as_slice(),
+            ReplyAttachmentKind::File => answer.files.as_slice(),
+        })
+        .unwrap_or(&[]);
+    Some(
+        paths
+            .iter()
+            .map(|raw_path| {
+                let name = raw_path
+                    .rsplit(['/', '\\'])
+                    .find(|segment| !segment.is_empty())
+                    .unwrap_or(raw_path.as_str())
+                    .to_string();
+                let is_image = matches!(kind, ReplyAttachmentKind::Image)
+                    || crate::cli::file_attachment::is_image_ext(raw_path);
+                FileAttachment {
+                    path: raw_path.clone(),
+                    name,
+                    size: 0,
+                    is_image,
+                }
+            })
+            .collect(),
+    )
+}
+
 fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
     let snapshot = snapshot_for_window(path);
     if all {
@@ -576,6 +657,23 @@ fn load_at(path: &Path, project: Option<&str>, all: bool) -> Vec<HistoryEntry> {
         .filter(|entry| entry.project == key)
         .cloned()
         .collect()
+}
+
+fn find_note_at(
+    path: &Path,
+    note_id: &str,
+    predicate: impl Fn(&HistoryEntry) -> bool,
+) -> Option<HistoryEntry> {
+    snapshot_for_window(path)
+        .entries
+        .iter()
+        .find(|entry| {
+            is_own(entry)
+                && entry.r#async
+                && entry.note_id.as_deref() == Some(note_id)
+                && predicate(entry)
+        })
+        .cloned()
 }
 
 fn recent_sends_at(
@@ -592,6 +690,26 @@ fn recent_sends_at(
     RecentSends { entries, total }
 }
 
+pub fn find_note_for_session(
+    agent_kind: &str,
+    session_id: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_for_session_at(&paths::history_file(), agent_kind, session_id, note_id)
+}
+
+pub(crate) fn find_note_for_session_at(
+    path: &Path,
+    agent_kind: &str,
+    session_id: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| {
+        entry.agent_kind.as_deref() == Some(agent_kind)
+            && entry.agent_session_id.as_deref() == Some(session_id)
+    })
+}
+
 fn recent_sends_for_session_at(
     path: &Path,
     agent_kind: &str,
@@ -601,6 +719,27 @@ fn recent_sends_for_session_at(
     recent_sends_at(path, n, |entry| {
         entry.agent_kind.as_deref() == Some(agent_kind)
             && entry.agent_session_id.as_deref() == Some(session_id)
+    })
+}
+
+pub fn find_note_for_mcp_instance(
+    mcp_instance_id: &str,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_for_mcp_instance_at(&paths::history_file(), mcp_instance_id, project, note_id)
+}
+
+pub(crate) fn find_note_for_mcp_instance_at(
+    path: &Path,
+    mcp_instance_id: &str,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| {
+        entry.agent_session_id.is_none()
+            && entry.mcp_instance_id.as_deref() == Some(mcp_instance_id)
+            && entry.project == project
     })
 }
 
@@ -667,6 +806,18 @@ fn sends_before_at(
         entries: matching.into_iter().take(limit).cloned().collect(),
         more,
     }
+}
+
+pub fn find_note_for_project(project: &str, note_id: &str) -> Option<HistoryEntry> {
+    find_note_for_project_at(&paths::history_file(), project, note_id)
+}
+
+pub(crate) fn find_note_for_project_at(
+    path: &Path,
+    project: &str,
+    note_id: &str,
+) -> Option<HistoryEntry> {
+    find_note_at(path, note_id, |entry| entry.project == project)
 }
 
 fn recent_sends_for_project_at(path: &Path, project: &str, n: usize) -> RecentSends {
@@ -1057,6 +1208,7 @@ mod tests {
             attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
+            note_id: None,
             away_report: false,
             note_reply: None,
             remote: None,
@@ -1113,6 +1265,83 @@ mod tests {
         assert_eq!(marked["awayReport"], true);
         let read: HistoryEntry = serde_json::from_value(marked).unwrap();
         assert!(read.away_report);
+    }
+
+    #[test]
+    fn note_ids_round_trip_and_only_local_async_notes_match_the_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let id = "note-8632f77c";
+        let mut note = entry("local", "/p", 1);
+        assert!(serde_json::to_value(&note).unwrap().get("noteId").is_none());
+        note.r#async = true;
+        note.note_id = Some(id.into());
+        note.agent_kind = Some("codex".into());
+        note.agent_session_id = Some("s".into());
+        note.mcp_instance_id = Some("m".into());
+        let json = serde_json::to_value(&note).unwrap();
+        assert_eq!(json["noteId"], id);
+        let back: HistoryEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(back.note_id.as_deref(), Some(id));
+        record_at(&path, note.clone(), 10);
+        record_at(
+            &path,
+            HistoryEntry {
+                id: "sync".into(),
+                timestamp_ms: 2,
+                r#async: false,
+                ..note.clone()
+            },
+            10,
+        );
+        record_at(
+            &path,
+            HistoryEntry {
+                id: "remote".into(),
+                timestamp_ms: 3,
+                remote: Some(RemoteRecord {
+                    host_id: "other".into(),
+                    host_name: "Other".into(),
+                    host_icon: None,
+                    outcome: RemoteOutcome::Answered,
+                    by: None,
+                    inline_assets: Vec::new(),
+                    attachment_thumbs: Default::default(),
+                }),
+                ..note
+            },
+            10,
+        );
+        assert_eq!(
+            find_note_for_session_at(&path, "codex", "s", id)
+                .unwrap()
+                .id,
+            "local"
+        );
+        // Unbound MCP-instance lookups must never cross into a session-bound note.
+        assert!(find_note_for_mcp_instance_at(&path, "m", "/p", id).is_none());
+        let unbound_id = "note-11223344";
+        let mut unbound = entry("unbound", "/p", 4);
+        unbound.r#async = true;
+        unbound.note_id = Some(unbound_id.into());
+        unbound.mcp_instance_id = Some("m".into());
+        record_at(&path, unbound, 10);
+        assert_eq!(
+            find_note_for_mcp_instance_at(&path, "m", "/p", unbound_id)
+                .unwrap()
+                .id,
+            "unbound"
+        );
+        assert_eq!(
+            find_note_for_project_at(&path, "/p", id).unwrap().id,
+            "local"
+        );
+        assert!(find_note_for_session_at(&path, "cursor", "s", id).is_none());
+        assert!(find_note_for_session_at(&path, "codex", "other", id).is_none());
+        assert!(find_note_for_mcp_instance_at(&path, "other", "/p", unbound_id).is_none());
+        assert!(find_note_for_mcp_instance_at(&path, "m", "/other", unbound_id).is_none());
+        assert!(find_note_for_project_at(&path, "/other", id).is_none());
+        assert!(find_note_for_project_at(&path, "/p", "note-00000000").is_none());
     }
 
     #[test]
@@ -1654,6 +1883,8 @@ mod tests {
             host_icon: None,
             outcome: RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
         });
         record_at(&path, remote, 200);
         assert!(!has_agent_origin_at(&path));
@@ -2132,6 +2363,8 @@ mod tests {
             host_icon: None,
             outcome: RemoteOutcome::Answered,
             by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
         });
         record_at(&path, remote, 200);
         record_at(
@@ -2155,5 +2388,133 @@ mod tests {
         let ids2: Vec<&str> = page2.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids2, vec!["e2", "e1"]);
         assert!(!page2.more);
+    }
+
+    #[test]
+    fn reply_attachment_files_resolve_answers_and_drafts_by_coordinates() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut answered = entry("answered", "/work/app", 10);
+        answered.answers = vec![HistoryAnswer {
+            selected_options: vec![],
+            user_input: Some("see files".into()),
+            images: vec!["/tmp/shot.png".into()],
+            files: vec!["/tmp/notes.md".into(), "/tmp/docs/".into()],
+        }];
+        record_at(&path, answered, 200);
+
+        let mut cancelled = entry("cancelled", "/work/app", 20);
+        cancelled.action = ChannelAction::Cancel;
+        cancelled.draft = Some(HistoryDraft {
+            key: None,
+            answers: vec![HistoryAnswer {
+                selected_options: vec![],
+                user_input: None,
+                images: vec!["/tmp/draft.webp".into()],
+                files: vec!["/tmp/plan.txt".into()],
+            }],
+            annotations: vec![],
+            attachment_annotations: vec![],
+            claimed_by: None,
+        });
+        record_at(&path, cancelled, 200);
+
+        let mut remote = entry("mac:studio:r1", "/work/app", 30);
+        remote.remote = Some(RemoteRecord {
+            host_id: "studio".into(),
+            host_name: "Studio".into(),
+            host_icon: None,
+            outcome: RemoteOutcome::Answered,
+            by: None,
+            inline_assets: Vec::new(),
+            attachment_thumbs: Default::default(),
+        });
+        remote.answers = vec![HistoryAnswer {
+            selected_options: vec![],
+            user_input: None,
+            images: vec!["/tmp/should-not-expose.png".into()],
+            files: vec![],
+        }];
+        record_at(&path, remote, 200);
+
+        let imgs = reply_attachment_files_at(
+            &path,
+            "answered",
+            ReplyAttachmentScope::Answer,
+            ReplyAttachmentKind::Image,
+            0,
+        )
+        .unwrap();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].path, "/tmp/shot.png");
+        assert_eq!(imgs[0].name, "shot.png");
+        assert!(imgs[0].is_image);
+
+        let files = reply_attachment_files_at(
+            &path,
+            "answered",
+            ReplyAttachmentScope::Answer,
+            ReplyAttachmentKind::File,
+            0,
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "notes.md");
+        assert!(!files[0].is_image);
+        assert_eq!(files[1].path, "/tmp/docs/");
+        assert_eq!(files[1].name, "docs");
+
+        let draft_imgs = reply_attachment_files_at(
+            &path,
+            "cancelled",
+            ReplyAttachmentScope::Draft,
+            ReplyAttachmentKind::Image,
+            0,
+        )
+        .unwrap();
+        assert_eq!(draft_imgs.len(), 1);
+        assert_eq!(draft_imgs[0].path, "/tmp/draft.webp");
+
+        let draft_files = reply_attachment_files_at(
+            &path,
+            "cancelled",
+            ReplyAttachmentScope::Draft,
+            ReplyAttachmentKind::File,
+            0,
+        )
+        .unwrap();
+        assert_eq!(draft_files.len(), 1);
+        assert_eq!(draft_files[0].path, "/tmp/plan.txt");
+
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "answered",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                9,
+            ),
+            Some(vec![])
+        );
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "missing",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                0,
+            ),
+            None
+        );
+        assert_eq!(
+            reply_attachment_files_at(
+                &path,
+                "mac:studio:r1",
+                ReplyAttachmentScope::Answer,
+                ReplyAttachmentKind::Image,
+                0,
+            ),
+            Some(vec![])
+        );
     }
 }

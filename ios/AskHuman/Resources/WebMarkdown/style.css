@@ -127,6 +127,30 @@ pre code {
   font-size: .84em;
   white-space: pre;
 }
+.ah-hl { color: var(--hl-l, inherit); }
+pre code::highlight(ah-find),
+pre code *::highlight(ah-find) {
+  background-color: rgba(255, 214, 10, 0.72);
+  color: #111114;
+}
+pre code::highlight(ah-find-current),
+pre code *::highlight(ah-find-current) {
+  background-color: rgba(255, 159, 10, 0.9);
+  color: #111114;
+}
+@media (prefers-color-scheme: dark) {
+  .ah-hl { color: var(--hl-d, inherit); }
+  pre code::highlight(ah-find),
+  pre code *::highlight(ah-find) {
+    background-color: rgba(255, 214, 10, 0.78);
+    color: #111114;
+  }
+  pre code::highlight(ah-find-current),
+  pre code *::highlight(ah-find-current) {
+    background-color: rgba(255, 159, 10, 0.92);
+    color: #111114;
+  }
+}
 .code-copy {
   position: absolute;
   top: 6px;

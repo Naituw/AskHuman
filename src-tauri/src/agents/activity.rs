@@ -161,7 +161,7 @@ fn file_mtime_secs(path: &Path) -> Option<u64> {
 }
 
 /// 读文件尾部至多 `max_bytes` 字节，按行返回；若从中间切入则丢弃首个可能不完整的行。
-fn read_tail(path: &Path, max_bytes: u64) -> Vec<String> {
+pub(super) fn read_tail(path: &Path, max_bytes: u64) -> Vec<String> {
     let Ok(mut f) = fs::File::open(path) else {
         return Vec::new();
     };

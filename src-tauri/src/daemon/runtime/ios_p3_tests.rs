@@ -837,21 +837,23 @@ fn create_task(op_id: &str, client_msg_id: &str, origin: &str) -> DesktopOp {
         target_host: origin.into(),
         op_id: op_id.into(),
         generation: 1,
-        operation: crate::ipc::TaskOp::Create(Box::new(wire::TaskCreate {
-            files: vec![],
-            skills: vec![],
-            speed: None,
-            allow_max: false,
-            client_msg_id: client_msg_id.into(),
-            workspace_id: "workspace".into(),
-            agent_kind: "claude".into(),
-            permission: "default".into(),
-            todo_id: None,
-            text: "do it".into(),
-            model: None,
-            effort: None,
-            mark: None,
-        })),
+        operation: crate::ipc::TaskOp::Create {
+            body: Box::new(wire::TaskCreate {
+                files: vec![],
+                skills: vec![],
+                speed: None,
+                allow_max: false,
+                client_msg_id: client_msg_id.into(),
+                workspace_id: "workspace".into(),
+                agent_kind: "claude".into(),
+                permission: "default".into(),
+                todo_id: None,
+                text: "do it".into(),
+                model: None,
+                effort: None,
+                mark: None,
+            }),
+        },
     }
 }
 

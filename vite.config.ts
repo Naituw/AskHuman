@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, type PluginOption } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { visualizer } from "rollup-plugin-visualizer";
 import { preserveMarkedLookbehindDetection } from "./scripts/vite-mermaid";
+import { inlineWasmDataUrl } from "./scripts/vite-inline-wasm.mjs";
 
 // Tauri 期望固定端口；前端构建产物输出到 dist/（tauri.conf.json 的 frontendDist）
 const host = process.env.TAURI_DEV_HOST;
@@ -27,12 +29,48 @@ const splitSandboxBridges: PluginOption = {
   },
 };
 
+// Emit Apache-2.0 and MIT license notices for bundled third-party code (@pierre/highlights,
+// GitHub Default Primer themes, and T3 Code link-icon palette) into dist/ so Desktop
+// distributions ship the required license texts.
+const emitThirdPartyNotices: PluginOption = {
+  name: "emit-third-party-notices",
+  apply: "build",
+  generateBundle() {
+    const pierre = readFileSync(resolve("ios/AskHuman/Resources/WebMarkdown/LICENSE-pierre.txt"), "utf8").trim();
+    const t3 = readFileSync(resolve("ios/AskHuman/Resources/WebMarkdown/LICENSE-t3.txt"), "utf8").trim();
+    const mitBody = t3.replace(/^MIT License[\s\S]*?(?=Permission is hereby granted)/, "");
+    const source = [
+      "AskHuman Desktop Third-Party Notices",
+      "====================================",
+      "",
+      "1. @pierre/highlights & Pierre Trees file icons (Apache-2.0)",
+      "------------------------------------------------------------",
+      pierre,
+      "",
+      "2. GitHub Default Syntax Themes (MIT)",
+      "-------------------------------------",
+      "MIT License",
+      "",
+      "Copyright (c) 2020 Primer",
+      "Zed port Copyright (c) 2025 Pyae Sone Aung",
+      "",
+      mitBody,
+      "",
+      "3. T3 Code file icon palette (MIT)",
+      "----------------------------------",
+      t3,
+      "",
+    ].join("\n");
+    this.emitFile({ type: "asset", fileName: "THIRD-PARTY-NOTICES.txt", source });
+  },
+};
+
 // Marked (pulled in by Mermaid) detects regexp lookbehind at runtime, but the
 // bundler can constant-fold `new RegExp("(?<=…)")` using the build machine and
 // emit an unconditional lookbehind for Safari 13. Keep the pattern dynamic so
 // Catalina falls back to Marked's non-lookbehind rule as intended.
 export default defineConfig({
-  plugins: [preserveMarkedLookbehindDetection, splitSandboxBridges, vue(), ...analyze],
+  plugins: [preserveMarkedLookbehindDetection, inlineWasmDataUrl, splitSandboxBridges, emitThirdPartyNotices, vue(), ...analyze],
   // 前端源码与入口 index.html 都在 src/，故以 src 为 Vite 根目录。
   root: "src",
   // Tauri CLI 通过 env 注入，避免 vite 清屏吞掉 Rust 日志

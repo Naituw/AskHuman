@@ -59,7 +59,10 @@ function start() {
 </script>
 
 <template>
-  <main class="dev-workbench">
+  <div class="dev-shell">
+    <header class="dev-titlebar" data-tauri-drag-region />
+    <div class="dev-scroll">
+      <main class="dev-workbench">
   <div class="card development-intro">
     <div class="dev-heading"><p class="card-title">{{ t("development.title") }}</p><button type="button" :disabled="busy" @click="run(refresh)">{{ t("development.refresh") }}</button></div>
     <p class="card-desc">{{ t("development.description") }}</p>
@@ -95,15 +98,22 @@ function start() {
     <div class="dev-actions"><button type="button" :disabled="busy || !worktree.build || !support?.supported" @click="prepare">{{ t("development.prepare") }}</button><button type="button" :disabled="busy || !worktree.build || !support?.supported || support.terminalAvailable === false" @click="start">{{ t("development.start") }}</button></div>
   </div>
   </main>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.dev-workbench { max-width: 820px; margin: 0 auto; padding: 36px 24px 24px; height: 100vh; overflow-y: auto; box-sizing: border-box; }
-.card { padding: 18px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px; background: var(--bg-card); }
+.dev-shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+.dev-titlebar { display: none; }
+.macos .dev-titlebar { display: block; flex: 0 0 36px; }
+.dev-scroll { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.dev-workbench { max-width: 820px; margin: 0 auto; padding: 24px; box-sizing: border-box; }
+.macos .dev-workbench { padding-top: 0; }
+.card { padding: 18px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px; background: var(--card-bg); }
 .card-title { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
 .card-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
 .dev-root { overflow-wrap: anywhere; user-select: text; font-size: 13px; }
-button { border: 1px solid var(--border); background: var(--bg-input, transparent); color: var(--text-primary); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
+button { border: 1px solid var(--control-border); background: var(--control-bg); color: var(--text-primary); border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
 button:disabled { opacity: .45; cursor: default; }
 .dev-diagnostics ul { padding-inline-start: 18px; font-size: 12px; overflow-wrap: anywhere; }
 .dev-heading, .dev-add, .dev-actions { display: flex; align-items: center; gap: 10px; }
@@ -112,7 +122,7 @@ button:disabled { opacity: .45; cursor: default; }
 .dev-add { margin: 12px 0; }
 .dev-add input { flex: 1; min-width: 0; }
 .dev-label { display: grid; gap: 6px; margin: 14px 0; font-size: 13px; }
-input, select, textarea { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; background: var(--bg-input, transparent); color: var(--text-primary); font: inherit; min-width: 0; width: 100%; box-sizing: border-box; }
+input, select, textarea { border: 1px solid var(--control-border); border-radius: 6px; padding: 7px 9px; background: var(--control-bg); color: var(--text-primary); font: inherit; min-width: 0; width: 100%; box-sizing: border-box; }
 textarea { resize: vertical; }
 .dev-actions { flex-wrap: wrap; margin-top: 12px; }
 .dev-feedback { font-size: 13px; overflow-wrap: anywhere; }

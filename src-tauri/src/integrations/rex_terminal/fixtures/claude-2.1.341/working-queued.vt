@@ -1,0 +1,24 @@
+[?25l[?1000h[?1002h[?1003h[?1004h[?1006h[?1049h[?2004h[?2031h
+[0m[38;2;153;153;153m [1C[0mRunning[1Cstep1.sh[1Cscript[0m[38;2;153;153;153m · 2s[0m
+[0m[38;2;153;153;153m  ⎿  $ bash step1.sh (3s)[0m
+
+[0m[38;2;255;193;7m∷[1C[0m[3m[38;2;153;153;153mAuto mode can't check actions in this session. Its safety check runs [0m
+  [0m[3m[38;2;153;153;153mon the server, and your requests go through 127.0.0.1:8080, which [0m
+[2C[0m[3m[38;2;153;153;153mdoesn't pass it through. Actions that need the check now ask for your [0m
+ [1C[0m[3m[38;2;153;153;153mapproval. To work without these prompts, use another permission mode [0m
+ [1C[0m[3m[38;2;153;153;153m(shift+tab to switch). To use auto mode, use a Claude model and ask [0m
+  [0m[3m[38;2;153;153;153mwhoever runs 127.0.0.1:8080 to pass Claude Code's server-side safety [0m
+  [0m[3m[38;2;153;153;153mcheck through: https://code.claude.com/docs/en/llm-gateway-protocol#fe[0m
+[1C [0m[3m[38;2;153;153;153mature-pass-through[0m
+     [0m[38;2;153;153;153m(ctrl+b to run in background)[0m
+     
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ After step 1, immediately reply STEER_CLAUDE_OK[0m[48;2;55;55;55m                               [0m
+[0m[38;2;153;153;153m  ⎿  Queued · ctrl+enter to send now[0m
+
+[0m[38;2;215;119;87m✶[0m [0m[38;2;235;159;127mKerfuffling…[0m[38;2;215;119;87m [0m[38;2;153;153;153m(9s · ↓[0m [0m[38;2;153;153;153m514 tokens)[0m
+[0m[38;2;153;153;153m  ⎿  Tip: Use /memory to view and manage Claude memory[0m
+[64C[0m[38;2;153;153;153mdraft restored[0m
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;153;153;153m❯ [0mmy working draft[0m[7m [0m
+[0m[38;2;136;136;136m────────────────────────────────────────────────────────────────────────────────[0m
+[1C [0m[38;2;255;193;7m⏵⏵ auto mode on[0m[38;2;153;153;153m (shift+tab to cycle)[0m[22;19H

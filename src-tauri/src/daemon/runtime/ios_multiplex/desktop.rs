@@ -132,7 +132,7 @@ async fn desktop_op(
     let writing = matches!(
         &op,
         DesktopOp::TargetTask {
-            operation: ipc::TaskOp::Create(_),
+            operation: ipc::TaskOp::Create { .. },
             ..
         } | DesktopOp::ConsoleInterject {
             operation: ipc::InterjectOp::Clear
@@ -154,8 +154,7 @@ async fn desktop_op(
             None => None,
         };
         let intent = state.exit_intent.lock().unwrap();
-        if *intent != crate::daemon::handoff::Intent::Exit || state.draining.load(Ordering::SeqCst)
-        {
+        if !accepts_writes(state, *intent) {
             return Err("daemon is draining".into());
         }
         state.remote.inner.lock().unwrap().active_control_writes += 1;
@@ -301,39 +300,50 @@ async fn desktop_op(
             }
             let g = gateway()?;
             match operation {
-                ipc::InterjectOp::Query => {
-                    state
-                        .remote
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .interject
-                        .insert((target_host.clone(), agent_key.clone()), op_id);
-                    g.remote_send(&target_host, &wire::InterjectQuery { agent_key })
+                ipc::InterjectOp::Query { .. } | ipc::InterjectOp::Clear => {
+                    let key = (target_host.clone(), agent_key.clone());
+                    state.remote.inner.lock().unwrap().push_interject(
+                        key.clone(),
+                        op_id.clone(),
+                        std::time::Instant::now(),
+                    );
+                    let result = if let ipc::InterjectOp::Query { editable } = operation {
+                        g.remote_send(
+                            &target_host,
+                            &wire::InterjectQuery {
+                                client_msg_id: Some(op_id.clone()),
+                                agent_key,
+                                editable,
+                                take: false,
+                            },
+                        )
                         .await
-                }
-                ipc::InterjectOp::Clear => {
-                    state
-                        .remote
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .interject
-                        .insert((target_host.clone(), agent_key.clone()), op_id.clone());
-                    g.remote_send(
-                        &target_host,
-                        &wire::InterjectClear {
-                            client_msg_id: op_id,
-                            agent_key,
-                        },
-                    )
-                    .await
+                    } else {
+                        g.remote_send(
+                            &target_host,
+                            &wire::InterjectClear {
+                                client_msg_id: op_id.clone(),
+                                agent_key,
+                            },
+                        )
+                        .await
+                    };
+                    if result.is_err() {
+                        state
+                            .remote
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .finish_interject(key, op_id);
+                    }
+                    result
                 }
                 ipc::InterjectOp::Append { text, files } => {
                     g.remote_queue_edit(
                         &target_host,
                         crate::ios::gateway::QueueEdit::Append,
                         wire::InterjectSend {
+                            expected_revision: None,
                             agent_key,
                             client_msg_id: op_id,
                             text,
@@ -346,6 +356,7 @@ async fn desktop_op(
                     g.remote_send(
                         &target_host,
                         &wire::InterjectSend {
+                            expected_revision: None,
                             agent_key,
                             client_msg_id: op_id,
                             text,
@@ -354,7 +365,11 @@ async fn desktop_op(
                     )
                     .await
                 }
-                ipc::InterjectOp::Replace { text } => {
+                ipc::InterjectOp::Replace {
+                    text,
+                    files,
+                    expected_revision,
+                } => {
                     g.remote_queue_edit(
                         &target_host,
                         crate::ios::gateway::QueueEdit::Replace,
@@ -362,7 +377,8 @@ async fn desktop_op(
                             agent_key,
                             client_msg_id: op_id,
                             text,
-                            files: vec![],
+                            files,
+                            expected_revision,
                         },
                     )
                     .await
@@ -380,10 +396,12 @@ async fn desktop_op(
             }
             let g = gateway()?;
             let key = match &operation {
-                ipc::TaskOp::Options => format!("{}/", wire::t::TASK_OPTIONS),
-                ipc::TaskOp::Todos(t) => format!("{}/{}", wire::t::TASK_TODOS, t.workspace_id),
-                ipc::TaskOp::Skills(t) => t.req_id.clone(),
-                ipc::TaskOp::Create(t) => t.client_msg_id.clone(),
+                ipc::TaskOp::Options(req) => options_key(req.req_id.as_deref()),
+                ipc::TaskOp::Todos { body: t } => {
+                    format!("{}/{}", wire::t::TASK_TODOS, t.workspace_id)
+                }
+                ipc::TaskOp::Skills { body: t } => t.req_id.clone(),
+                ipc::TaskOp::Create { body: t } => t.client_msg_id.clone(),
             };
             // A create that asks again under a `clientMsgId` that is still waiting is the retry of
             // one whose answer never came: the peer outbox holds that create once, and answers it
@@ -395,10 +413,10 @@ async fn desktop_op(
                 generation,
             );
             let sent = match operation {
-                ipc::TaskOp::Options => g.remote_send(&target_host, &wire::TaskOptionsGet {}).await,
-                ipc::TaskOp::Todos(t) => g.remote_send(&target_host, &t).await,
-                ipc::TaskOp::Skills(t) => g.remote_send(&target_host, &t).await,
-                ipc::TaskOp::Create(t) => g.remote_send(&target_host, &*t).await,
+                ipc::TaskOp::Options(req) => g.remote_send(&target_host, &req).await,
+                ipc::TaskOp::Todos { body: t } => g.remote_send(&target_host, &t).await,
+                ipc::TaskOp::Skills { body: t } => g.remote_send(&target_host, &t).await,
+                ipc::TaskOp::Create { body: t } => g.remote_send(&target_host, &*t).await,
             };
             if sent.is_err() {
                 state
@@ -544,16 +562,24 @@ async fn local_interject(
     op: ipc::InterjectOp,
 ) -> Result<(), String> {
     ios_agents::split_key(&key).ok_or("unknown agent key")?;
+    let editable = matches!(op, ipc::InterjectOp::Query { editable: true });
     let status = match op {
-        ipc::InterjectOp::Query => "ok",
-        ipc::InterjectOp::Replace { text } => {
+        ipc::InterjectOp::Query { .. } => "ok",
+        ipc::InterjectOp::Replace {
+            text,
+            files,
+            expected_revision,
+        } => {
             let result = ios_agents::edit_queue(
                 state,
                 crate::ios::gateway::QueueEdit::Replace,
                 &key,
                 &text,
-                vec![],
-            );
+                local_files(files).await?,
+                &op_id,
+                expected_revision,
+            )
+            .await;
             if let Some(reason) = result.reason {
                 return Err(reason);
             }
@@ -566,7 +592,10 @@ async fn local_interject(
                 &key,
                 &text,
                 local_files(files).await?,
-            );
+                &op_id,
+                None,
+            )
+            .await;
             if let Some(reason) = result.reason {
                 return Err(reason);
             }
@@ -592,13 +621,14 @@ async fn local_interject(
             result.status
         }
     };
-    let (pending, text) = ios_agents::interject_state(state, &key);
+    let mut body = json!(ios_agents::interject_query(state, &key, editable, false));
+    body["status"] = json!(status);
     write_event(
         writer,
         DesktopEvent::InterjectResult {
             host_id: "local".into(),
             op_id,
-            body: json!({"agentKey":key,"status":status,"pending":pending,"text":text}),
+            body,
         },
     )
     .await
@@ -610,7 +640,14 @@ async fn local_task(
     generation: u64,
     op: ipc::TaskOp,
 ) -> Result<(), String> {
-    let choices = ios_tasks::choices(state).await;
+    let choices = match &op {
+        ipc::TaskOp::Options(req) => {
+            let mut choices = ios_tasks::choices_with(state, req.clone()).await;
+            choices.options.req_id = req.req_id.clone();
+            choices
+        }
+        _ => ios_tasks::choices(state).await,
+    };
     let workspace = |id: &str| {
         choices
             .workspaces
@@ -619,8 +656,8 @@ async fn local_task(
             .ok_or("unknown task workspace".to_owned())
     };
     let body = match op {
-        ipc::TaskOp::Options => json!(choices.options),
-        ipc::TaskOp::Todos(t) => {
+        ipc::TaskOp::Options(_) => json!(choices.options),
+        ipc::TaskOp::Todos { body: t } => {
             let project = workspace(&t.workspace_id)?;
             let todos = tokio::task::spawn_blocking(move || ios_tasks::todos(&project))
                 .await
@@ -631,7 +668,7 @@ async fn local_task(
                 overflow: todos.overflow
             })
         }
-        ipc::TaskOp::Skills(t) => {
+        ipc::TaskOp::Skills { body: t } => {
             let skills = ios_tasks::skills(
                 &workspace(&t.workspace_id)?,
                 &t.agent_kind,
@@ -648,7 +685,7 @@ async fn local_task(
                 skills: skills.skills
             })
         }
-        ipc::TaskOp::Create(t) => {
+        ipc::TaskOp::Create { body: t } => {
             let files = local_files(t.files).await?;
             ios_tasks::create(
                 state,

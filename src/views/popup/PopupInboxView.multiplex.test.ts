@@ -613,12 +613,14 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("popup_remote_todos_get", { requestId: "remote/ask-todo" });
     expect(mocks.invoke).not.toHaveBeenCalledWith("todos_list", expect.anything());
 
-    // Attachment chip is not draggable and never exposes local open_path / menu / reveal.
+    // Uncached remote attachment chip is not draggable yet, never opens receiver-local paths,
+    // and exposes the remote native menu on contextmenu.
     const chip = w.get(".attachment");
     expect(chip.attributes("draggable")).toBe("false");
     expect(chip.attributes("title")).toBe("report.pdf");
     await chip.trigger("contextmenu");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("popup_preview_menu", expect.anything());
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", { requestId: "remote/ask-todo", index: 0 });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("open_path", expect.anything());
 
     // End away mode is not limited to the Mac the question came from: it ends every Mac that has it on.
     await w.get(".qr-banner-action").trigger("click");

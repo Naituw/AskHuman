@@ -30,7 +30,9 @@ extension MockBackend {
             taskTasks[task.id] = nil
         }
         state.tasks.removeAll { $0.macId == macId }
+        taskOptionsRequests[macId] = nil
         state.taskOptions[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
         state.taskSkills = state.taskSkills.filter { $0.key.macId != macId }
         taskSkillsRequests = taskSkillsRequests.filter { $0.key.macId != macId }
     }
@@ -145,7 +147,8 @@ extension MockBackend {
         guard let index = agentIndex(macId, agentKey), state.agents[index].view.canInterject.ok else {
             throw BackendError.rejected("notWorking")
         }
-        interjects.append(InterjectRecord(macId: macId, agentKey: agentKey, text: trimmed, files: files.count))
+        let record = InterjectRecord(macId: macId, agentKey: agentKey, text: trimmed, files: files.count)
+        interjects.append(record)
         if state.agents[index].view.state == "idle" {
             // The message starts a new round, which the Mac follows unless its list is full.
             let registered = state.agents.filter { $0.macId == macId && $0.view.followed }.count < followLimit || state.agents[index].view.followed
@@ -158,10 +161,9 @@ extension MockBackend {
         }
 
         let key = AgentItem.key(macId, agentKey)
-        interjectQueues[key, default: []].append(trimmed)
-        let pending = interjectQueues[key]?.count ?? 1
-        state.agents[index].view.pendingInterject = UInt64(pending)
-        publish()
+        interjectQueues[key, default: []].append(record)
+        let pending = interjectQueues[key, default: []].count
+        publishQueue(macId, agentKey)
         if let delay = interjectConsumeDelay {
             let seconds = delay * latency
             Task { [weak self] in
@@ -177,37 +179,72 @@ extension MockBackend {
         let key = AgentItem.key(macId, agentKey)
         guard let queue = interjectQueues[key], !queue.isEmpty else { return }
         interjectQueues[key] = nil
-        if let index = agentIndex(macId, agentKey) { state.agents[index].view.pendingInterject = 0 }
-        publish()
+        publishQueue(macId, agentKey)
         eventOut.yield(.interjectConsumed(macId: macId, agentKey: agentKey))
     }
 
     public func clearInterject(macId: String, agentKey: String) async throws -> Int {
         try requireOnline(macId)
         interjectQueues[AgentItem.key(macId, agentKey)] = nil
-        if let index = agentIndex(macId, agentKey) { state.agents[index].view.pendingInterject = 0 }
-        publish()
+        publishQueue(macId, agentKey)
         return 0
     }
 
-    public func queryInterject(macId: String, agentKey: String) async throws -> InterjectInfo {
+    public func queryInterject(macId: String, agentKey: String, editable: Bool, take: Bool, clientMsgId: String? = nil) async throws -> InterjectInfo {
         try requireOnline(macId)
+        let key = AgentItem.key(macId, agentKey)
+        if take, let clientMsgId, let previous = recallJournal[key]?[clientMsgId] { return previous }
+        let queue = interjectQueues[key] ?? []
+        let plain = queue.filter { $0.files == 0 }
+        let text = (editable || take ? plain : queue).map(\.text).joined(separator: "\n\n")
+        if take {
+            interjectQueues[key]?.removeAll { $0.files == 0 }
+            publishQueue(macId, agentKey)
+            let result = InterjectInfo(pending: queue.count - plain.count, text: text, editable: 0, recalled: plain.count)
+            if let clientMsgId { recallJournal[key, default: [:]][clientMsgId] = result }
+            return result
+        }
+        return InterjectInfo(pending: queue.count, text: text, editable: plain.count)
+    }
+
+    private func publishQueue(_ macId: String, _ agentKey: String) {
+        guard let index = agentIndex(macId, agentKey) else { return }
         let queue = interjectQueues[AgentItem.key(macId, agentKey)] ?? []
-        return InterjectInfo(pending: queue.count, text: queue.joined(separator: "\n\n"))
+        state.agents[index].view.pendingInterject = UInt64(queue.count)
+        state.agents[index].view.editableInterject = UInt64(queue.filter { $0.files == 0 }.count)
+        publish()
     }
 
     // MARK: tasks
 
-    public func loadTaskOptions(macId: String) async {
-        guard state.macs.first(where: { $0.id == macId })?.link == .online, !unreachable.contains(macId) else {
-            state.taskOptions[macId] = .failed("offline")
-            publish()
-            return
+    func interruptTaskOptions(_ macId: String) {
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
+        if state.taskOptions[macId] == .loading { state.taskOptions[macId] = .failed("offline") }
+    }
+
+    public func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
+        let online = state.macs.first(where: { $0.id == macId })?.link == .online && !unreachable.contains(macId)
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
+        if forceReload, case .ready = state.taskOptions[macId] {
+            if online { state.refreshingTaskOptions.insert(macId) }
+        } else {
+            state.taskOptions[macId] = online ? .loading : .failed("offline")
         }
-        state.taskOptions[macId] = .loading
         publish()
+        guard online else { return }
+        let reqId = Bytes.newMsgId()
+        taskOptionsRequests[macId] = reqId
+        lastTaskOptionsRequest = TaskOptionsGet(
+            reqId: reqId, forceReload: forceReload ? true : nil, agentKind: forceReload ? agentKind : nil
+        )
         await pause(0.5)
+        guard taskOptionsRequests[macId] == reqId else { return }
+        taskOptionsRequests[macId] = nil
+        state.refreshingTaskOptions.remove(macId)
         var options = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl)
+        options.reqId = reqId
         if state.macs.first(where: { $0.id == macId })?.caps.sessionMarks == true {
             // A Mac that draws marks arms one for a task that runs in a terminal: not for the Codex App.
             options.agents = options.agents.map { agent in

@@ -167,6 +167,7 @@ onBeforeUnmount(() => {
       <template #title>
         <span class="dsh-host-name">{{ host.profile ?? "dsh" }}</span>
         <SPill :tone="host.send ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.send") }}</SPill>
+        <SPill :tone="host.steer ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.steer") }}</SPill>
         <SPill :tone="host.create ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.create") }}</SPill>
         <SPill :tone="host.catalog ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.catalog") }}</SPill>
         <SPill :tone="host.title ? 'ok' : 'muted'" flat>{{ t("dshHost.hosts.sessionTitle") }}</SPill>

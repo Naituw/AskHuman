@@ -27,15 +27,26 @@ pub(super) fn saved_receipt(
     let Some(context) = context else {
         return Ok(None);
     };
-    if !context
+    let Some(record) = context
         .store
-        .owned_exists(&format!("{PREFIX}{}", context.id))?
-    {
+        .owned_call(&format!("{PREFIX}{}", context.id))?
+    else {
         return Ok(None);
-    }
+    };
+    let note_id = match record.task {
+        Some(Task::Ask(card)) => card.note_id,
+        Some(Task::Confirm(_)) => None,
+        None => crate::config::AppConfig::agent_notes_enabled()
+            .then(|| crate::models::note_id_from_submission(&context.id)),
+    };
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
-        text: receipt(Lang::resolve(&task.lang), &context.id, offer_for(task)),
+        text: receipt(
+            Lang::resolve(&task.lang),
+            &context.id,
+            note_id.as_deref(),
+            offer_for(task),
+        ),
     }))
 }
 
@@ -66,14 +77,18 @@ pub(super) async fn intercept(
     // submits it independently, including after a crash between this commit and presentation.
     // A note only while the Agent-notes switch is on (docs/specs/agent-notes.md D24); off keeps
     // the "Unread report" card this feature always had.
-    let report = saved_report(config.experimental.agent_notes, task, &key);
+    let note_id = config
+        .experimental
+        .agent_notes
+        .then(|| crate::models::note_id_from_submission(&id));
+    let report = saved_report(note_id.as_deref(), task, &key);
     let sequence = state.registry.reserve_sequence();
     runtime
         .store
         .owned(&key, &Task::Ask(Box::new(report)), Some(sequence))?;
     Ok(Some(AutoReply {
         kind: AutoKind::Away,
-        text: receipt(lang, &id, offer_for(task)),
+        text: receipt(lang, &id, note_id.as_deref(), offer_for(task)),
     }))
 }
 
@@ -88,7 +103,12 @@ fn offer_for(task: &TaskRequest) -> Option<crate::todos::Offer> {
 /// When the project has todos an Agent may claim it prefers taking one and ends the turn only when
 /// none is left, because the user is away and an Agent that is done tends to stop rather than
 /// look for more work. Either way the user's authorization to end stands.
-fn receipt(lang: Lang, id: &str, offer: Option<crate::todos::Offer>) -> String {
+fn receipt(
+    lang: Lang,
+    id: &str,
+    note_id: Option<&str>,
+    offer: Option<crate::todos::Offer>,
+) -> String {
     let text = match crate::daemon::away::todo_hint(offer, Lang::En) {
         // Only the Agent reads the receipt, so the variant that offers todos is written once, in
         // English, whatever the user's language is.
@@ -101,24 +121,29 @@ fn receipt(lang: Lang, id: &str, offer: Option<crate::todos::Offer>) -> String {
         }
         .to_string(),
     };
+    let header = match note_id {
+        Some(note_id) => format!("{RECEIPT}\nnote_id: {note_id}"),
+        None => format!("{RECEIPT}\n{id}"),
+    };
     format!(
-        "{RECEIPT}\n{id}\n\n{text}\n{}",
+        "{header}\n\n{text}\n{}",
         crate::prompts::USER_CONFIRMED_END_TURN_MARKER
     )
 }
 
 /// The task a saved report is stored and presented as: a note while the Agent-notes switch is on,
 /// the card it was before notes existed while it is off (docs/specs/agent-notes.md D24).
-fn saved_report(notes: bool, original: &TaskRequest, key: &str) -> TaskRequest {
-    if notes {
-        report_task(original, key)
+fn saved_report(note_id: Option<&str>, original: &TaskRequest, key: &str) -> TaskRequest {
+    if let Some(note_id) = note_id {
+        report_task(original, key, note_id)
     } else {
         legacy_report_task(original, key)
     }
 }
 
-fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
+fn report_task(original: &TaskRequest, key: &str, note_id: &str) -> TaskRequest {
     let mut task = original.clone();
+    task.note_id = Some(note_id.into());
     let mut blocks = vec![std::mem::take(&mut task.message.text)];
     for question in &original.questions {
         blocks.push(question.message.clone());
@@ -142,6 +167,7 @@ fn report_task(original: &TaskRequest, key: &str) -> TaskRequest {
 /// the escalation reason and offers one "Read" choice. Used while the Agent-notes switch is off.
 fn legacy_report_task(original: &TaskRequest, key: &str) -> TaskRequest {
     let mut task = original.clone();
+    task.note_id = None;
     let (title, hint, reason, question, read) = match Lang::resolve(&task.lang) {
         Lang::Zh => (
             "待阅汇报",
@@ -360,6 +386,53 @@ mod tests {
     }
 
     #[test]
+    fn saved_report_replays_the_stored_note_or_legacy_header() {
+        sandboxed(|| {
+            block_on(async {
+                for enabled in [true, false] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let state = reporting_state(directory.path());
+                    state.config.lock().unwrap().experimental.agent_notes = enabled;
+                    let store = state.recovery.as_ref().unwrap().store.clone();
+                    let id = "8632f77c-0000-4000-8000-000000000000";
+                    let context = RequestContext::new(store.clone(), id.into(), false);
+                    let original = task();
+                    let reply = intercept(
+                        &state,
+                        &original,
+                        Some(EscalationReason::Asked),
+                        Some(&context),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    let record = store.owned_call(&format!("{PREFIX}{id}")).unwrap().unwrap();
+                    let Some(Task::Ask(card)) = record.task else {
+                        panic!("expected a saved report")
+                    };
+                    let expected = enabled.then_some("note-8632f77c");
+                    assert_eq!(card.note_id.as_deref(), expected);
+                    assert_eq!(reply.text, receipt(Lang::En, id, expected, None));
+                    if enabled {
+                        assert!(reply
+                            .text
+                            .starts_with("[cursor_away_report_saved]\nnote_id: note-8632f77c\n\n"));
+                    } else {
+                        assert!(reply.text.starts_with(&format!("{RECEIPT}\n{id}\n\n")));
+                    }
+                    assert_eq!(
+                        saved_receipt(&original, Some(&context))
+                            .unwrap()
+                            .unwrap()
+                            .text,
+                        reply.text
+                    );
+                }
+            })
+        });
+    }
+
+    #[test]
     fn an_away_report_reserves_its_sequence_before_returning_the_receipt() {
         sandboxed(|| {
             block_on(async {
@@ -400,14 +473,19 @@ mod tests {
         // Only the Agent reads it, so the user's language does not change a word of it, and the
         // number of todos is for `todo list` to say.
         for lang in [Lang::En, Lang::Zh] {
-            assert_eq!(receipt(lang, "one", offer), OFFERING_RECEIPT);
+            assert_eq!(receipt(lang, "one", None, offer), OFFERING_RECEIPT);
         }
         assert!(OFFERING_RECEIPT.ends_with(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
         // Nothing to claim is the receipt that has always ended the turn.
         for lang in [Lang::En, Lang::Zh] {
             assert_eq!(
-                receipt(lang, "one", Some(crate::todos::Offer { claimable: 0 })),
-                receipt(lang, "one", None)
+                receipt(
+                    lang,
+                    "one",
+                    None,
+                    Some(crate::todos::Offer { claimable: 0 })
+                ),
+                receipt(lang, "one", None, None)
             );
         }
     }
@@ -492,14 +570,17 @@ mod tests {
             store
                 .owned(
                     &key,
-                    &Task::Ask(Box::new(report_task(&original, &key))),
+                    &Task::Ask(Box::new(report_task(&original, &key, "note-01020304"))),
                     Some(1),
                 )
                 .unwrap();
             let context = RequestContext::new(store, "replay".into(), true);
 
             let before = saved_receipt(&original, Some(&context)).unwrap().unwrap();
-            assert_eq!(before.text, receipt(Lang::En, "replay", None));
+            assert_eq!(
+                before.text,
+                receipt(Lang::En, "replay", Some("note-01020304"), None)
+            );
             crate::todos::add(&original.project, "zebra migration").unwrap();
             let after = saved_receipt(&original, Some(&context)).unwrap().unwrap();
             assert_eq!(
@@ -507,6 +588,7 @@ mod tests {
                 receipt(
                     Lang::En,
                     "replay",
+                    Some("note-01020304"),
                     Some(crate::todos::Offer { claimable: 1 })
                 )
             );
@@ -517,16 +599,17 @@ mod tests {
     fn with_notes_off_the_report_is_the_card_it_was_before_notes() {
         // docs/specs/agent-notes.md D24: the same task the old builder produced, which is also the
         // stored form an old report has, so presenting it is the path the test above proves.
-        let off = saved_report(false, &task(), "cursor-away-report/one");
+        let off = saved_report(None, &task(), "cursor-away-report/one");
         assert_eq!(
             serde_json::to_value(&off).unwrap(),
             serde_json::from_str::<serde_json::Value>(LEGACY_REPORT).unwrap(),
         );
         assert!(!off.r#async);
+        assert_eq!(off.note_id, None);
 
         let mut zh = task();
         zh.lang = "zh".into();
-        let off = saved_report(false, &zh, "cursor-away-report/one");
+        let off = saved_report(None, &zh, "cursor-away-report/one");
         assert_eq!(off.questions[0].message, "待阅汇报");
         assert_eq!(off.questions[0].predefined_options[0].text, "已阅");
         assert_eq!(off.source, "Cursor · 待阅汇报");
@@ -537,8 +620,9 @@ mod tests {
             .contains("升级理由\nThe objective is complete"));
 
         // With the switch on it is the note, and the two differ in exactly what the switch owns.
-        let on = saved_report(true, &task(), "cursor-away-report/one");
+        let on = saved_report(Some("note-01020304"), &task(), "cursor-away-report/one");
         assert!(on.r#async);
+        assert_eq!(on.note_id.as_deref(), Some("note-01020304"));
         assert_eq!(on.message.text, "Done\n\nDeploy?\n\n- Deploy");
         assert_eq!(on.questions[0].predefined_options[0].text, "Received");
     }
@@ -575,7 +659,7 @@ mod tests {
             original.agent_pid = Some(42);
             original.perf_id = "profile".into();
             original.perf_autodismiss = true;
-            let report = report_task(&original, "cursor-away-report/one");
+            let report = report_task(&original, "cursor-away-report/one", "note-01020304");
 
             assert_eq!(report.message.text, "Done\n\nDeploy?\n\n- Deploy");
             assert_eq!(report.message.files, original.message.files);
@@ -616,7 +700,7 @@ mod tests {
         original
             .questions
             .push(Question::new("Any concerns?".into(), Vec::new()));
-        let report = report_task(&original, "cursor-away-report/one");
+        let report = report_task(&original, "cursor-away-report/one", "note-01020304");
 
         assert_eq!(
             report.message.text,
@@ -637,7 +721,7 @@ mod tests {
             None,
             0,
         );
-        let report = report_task(&task(), "cursor-away-report/one");
+        let report = report_task(&task(), "cursor-away-report/one", "note-01020304");
         assert!(!crate::daemon::away::is_agent_ask(&report));
         assert!(crate::daemon::ask_dedup::session_key(&report).is_none());
         let (entry, _) = state.registry.create(report, None);
@@ -658,7 +742,7 @@ mod tests {
     #[test]
     fn end_receipt_authorizes_both_tool_entries() {
         for lang in [Lang::Zh, Lang::En] {
-            let text = receipt(lang, "one", None);
+            let text = receipt(lang, "one", None, None);
             assert!(text.contains(RECEIPT));
             assert!(text.ends_with(crate::prompts::USER_CONFIRMED_END_TURN_MARKER));
             assert!(text.contains("whats_next"));
@@ -684,7 +768,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                format!("{:x}", Sha256::digest(receipt(lang, "one", None))),
+                format!("{:x}", Sha256::digest(receipt(lang, "one", None, None))),
                 expected
             );
         }
@@ -701,7 +785,7 @@ mod tests {
         let path = directory.path().join("requests.sqlite3");
         let original = task();
         let key = format!("{PREFIX}original");
-        let report = Task::Ask(Box::new(report_task(&original, &key)));
+        let report = Task::Ask(Box::new(report_task(&original, &key, "note-01020304")));
         let first = {
             let store = Store::open(&path).unwrap();
             let first = store.owned(&key, &report, Some(17)).unwrap();
@@ -718,7 +802,10 @@ mod tests {
         let store = Arc::new(Store::open(&path).unwrap());
         let context = RequestContext::new(store.clone(), "original".into(), true);
         let reply = saved_receipt(&original, Some(&context)).unwrap().unwrap();
-        assert_eq!(reply.text, receipt(Lang::En, "original", None));
+        assert_eq!(
+            reply.text,
+            receipt(Lang::En, "original", Some("note-01020304"), None)
+        );
         let restored = store.owned(&key, &report, first.sequence).unwrap();
         assert_ne!(restored.call.id, first.call.id);
         assert_eq!(

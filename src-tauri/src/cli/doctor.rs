@@ -479,11 +479,12 @@ fn render_text(
     ));
     for host in &dsh.hosts {
         out.push_str(&format!(
-            "  host: pid={} profile={} version={} send={} create={} models={} title={}\n",
+            "  host: pid={} profile={} version={} send={} steer={} create={} models={} title={}\n",
             host.pid,
             host.profile.as_deref().unwrap_or("-"),
             host.dsh_version.as_deref().unwrap_or("-"),
             yn(host.send),
+            yn(host.steer),
             yn(host.create),
             yn(host.catalog),
             yn(host.title),

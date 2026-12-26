@@ -5,6 +5,7 @@ import { useWorkspace } from "./inboxWorkspace";
 import { desktopPlatform, primaryModifierPressed } from "../../lib/platform";
 import { openPath } from "../../lib/ipc";
 import { directoryOf, handleMarkdownLinkClick, localFileTarget, resolveMarkdownLink } from "../../lib/markdownLinks";
+import { attachCodeHighlightUpgrade, highlightCodeHtml, isEligibleHighlightLanguage } from "../../lib/markdown";
 import * as annotationsEngine from "../../lib/annotations";
 import {
   computeRawLineRange,
@@ -21,6 +22,7 @@ import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
 import InlineBlockMermaidPreview from "./InlineBlockMermaidPreview.vue";
 import InlineBlockTable from "./InlineBlockTable.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
+import type { RemoteDocumentImages } from "../../lib/markdownImages";
 import AttachmentMarkdownContent from "../../components/AttachmentMarkdownContent.vue";
 import TodoRefPanel from "./TodoRefPanel.vue";
 import HtmlAnnotationSurface from "../../components/HtmlAnnotationSurface.vue";
@@ -36,11 +38,24 @@ const { t } = useI18n();
 const persistent = useWorkspace();
 // The host (Popup or History window) decides which owner the panel reads and whether find is wired.
 const { previewFile, previewIndex, previewName, previewCount, previewKey, isReplyPreview, replyPreviewQuestion, selectedReplyImage, showPreview, stopPreview, openFile, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, showPreviewMenu, revealFile,
-  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, previewOriginLabel, remote, previewList, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
+  remoteReadyPaths, remoteSaved, remoteSavedBannerIndex, remoteDownloading, remoteDownloadError, downloadRemoteAttachment, saveRemoteAttachmentAs, revealRemoteSaved, dismissRemoteSavedNotice,
+  ownerProject, popupActive, panelContent: previewContent, panelLoading: previewLoading, panelReadingState: currentReadingState, onAttachmentDragStart, previewActionError, ownerId, previewOriginLabel, remote, previewList, attachmentVisualOrder, nativePreviewBlocked, previewTransition, previewLayout, submitWithBareEnter, registerNativePreviewSync, dispatchNativePreview,
   findSupported, findActive, findScope, openFind, refreshFind, registerAttachmentFind,
   activeBlock, blockMode, isInlineBlockPreview, activeTodoId, isLinkedPreview, canGoBack, goBack, activateLink, showLinkMenu,
-  attachmentAnnotations } = useAttachmentPanelContext();
-const isRemoteAttachment = computed(() => !!remote?.value);
+  remoteReadOnly, visitRemoteDocumentImage, remoteCachedImageUrls,
+  attachmentAnnotations, replyPreviewFileActions } = useAttachmentPanelContext();
+const isRemoteAttachment = computed(() => !!remote?.value || !!remoteReadOnly?.value);
+const remoteActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && isRemoteAttachment.value);
+const remoteUnavailableReason = computed(() => reason.value === "tooLarge" || reason.value === "missing");
+const currentRemoteReady = computed(() => {
+  const idx = previewIndex.value;
+  return idx !== null && Boolean(remoteReadyPaths.value[idx]);
+});
+const currentRemoteSavedNotice = computed(() => {
+  const idx = previewIndex.value;
+  if (!remoteActions.value || idx === null || remoteSavedBannerIndex.value !== idx) return null;
+  return remoteSaved.value[idx] ?? null;
+});
 const nativeBody = ref<HTMLElement | null>(null);
 // The panel's own element: as a drawer's card it is rounded, and rounds the corner a native view shares with it.
 const panel = ref<HTMLElement | null>(null);
@@ -72,9 +87,53 @@ const blockModeLabel = computed(() => {
     case "html": return t(blockMode.value ? "common.htmlPreview.showPreview" : "common.htmlPreview.showSource");
   }
 });
-const fileActions = computed(() => !isReplyPreview.value && !isInlineBlockPreview.value && !isRemoteAttachment.value);
+// Keep wrap toggling (`blockMode` on `kind === "code"`) out of this computed so toggling wrap
+// does not replace `v-html` and clear active in-panel Find marks.
+const expandedCodeLanguage = computed(() => {
+  const block = activeBlock.value;
+  if (!block) return null;
+  if (block.kind === "code") return block.language && isEligibleHighlightLanguage(block.language) ? block.language : null;
+  if (block.kind === "html" && blockMode.value) return "html";
+  return null;
+});
+const expandedCodeHtml = computed(() => {
+  const block = activeBlock.value;
+  const language = expandedCodeLanguage.value;
+  if (!block || !language) return null;
+  return highlightCodeHtml(block.text, language);
+});
+let disposeExpandedHighlight: (() => void) | null = null;
+watch(
+  [body, activeBlock, expandedCodeLanguage, expandedCodeHtml],
+  ([container, _block, language, html]) => {
+    disposeExpandedHighlight?.();
+    disposeExpandedHighlight = null;
+    if (!container || !language || html !== null) return;
+    disposeExpandedHighlight = attachCodeHighlightUpgrade(container, (el) => {
+      const code = el.querySelector<HTMLElement>(".inline-block-code > code");
+      return code && code.dataset.ahHighlighted !== "1" && !code.querySelector(".ah-hl")
+        ? [{ code, language }]
+        : [];
+    });
+  },
+  { flush: "post", immediate: true },
+);
+onBeforeUnmount(() => {
+  disposeExpandedHighlight?.();
+  disposeExpandedHighlight = null;
+});
+const hasReplyFileActions = computed(() => isReplyPreview.value && Boolean(replyPreviewFileActions?.available.value));
+const fileActions = computed(() => (!isReplyPreview.value || hasReplyFileActions.value) && !isInlineBlockPreview.value && !isRemoteAttachment.value);
 // With more than one attachment the file name in the header is where another one is picked: a drawer's scrim hides the answer's own
 // list, and the arrows only step. A file the text links to, a reply image and a block stand alone.
+const previewOrder = computed(() => !isReplyPreview.value && attachmentVisualOrder
+  ? attachmentVisualOrder.value
+  : Array.from({ length: previewCount.value }, (_, index) => index));
+const previewPosition = computed(() => previewOrder.value.indexOf(previewIndex.value ?? 0));
+const pickerEntries = computed(() => {
+  const list = previewList?.value;
+  return list ? previewOrder.value.map(index => ({ index, file: list[index] })) : [];
+});
 const pickable = computed(() => persistent.value && !isLinkedPreview.value && !isInlineBlockPreview.value && !isReplyPreview.value && (previewList?.value.length ?? 0) > 1);
 function togglePicker(event: Event, open?: boolean) {
   const anchor = event.currentTarget as HTMLElement;
@@ -171,7 +230,13 @@ watch(previewContent, () => {
 watch([body, previewContent], () => { if (popupActive.value) void restoreScroll(); }, { flush: "post" });
 watch(popupActive, value => { if (value) void restoreScroll(); else saveScroll(); }, { flush: "sync" });
 onBeforeUnmount(() => { saveScroll(); restoreVersion++; });
-async function reveal() { actionError.value = false; try { await revealFile(); } catch { actionError.value = true; } }
+async function reveal() {
+  actionError.value = false;
+  try {
+    if (hasReplyFileActions.value) await replyPreviewFileActions!.reveal();
+    else await revealFile();
+  } catch { actionError.value = true; }
+}
 
 // ===== Attachment & image annotations (docs/specs/attachment-annotations.md) =====
 const currentTarget = computed<AttachmentAnnotationTarget | null>(() => {
@@ -776,6 +841,14 @@ function onPanelKeydown(event: KeyboardEvent) {
 watch([previewKey, raw], () => {
   docReadonlyNote.value = null;
 });
+const remoteDocumentImages = computed<RemoteDocumentImages | undefined>(() => {
+  if (!isRemoteAttachment.value || activeBlock.value || !previewFile.value || previewIndex.value === null || remoteReadOnly?.value) return;
+  return {
+    requestId: ownerId.value, parentIndex: previewIndex.value,
+    openImage: (index, file) => visitRemoteDocumentImage?.(index, file),
+    cachedUrls: remoteCachedImageUrls,
+  };
+});
 const documentImages = computed(() => {
   if (isRemoteAttachment.value || activeBlock.value || !previewFile.value || !ownerProject?.value) return;
   return { directory: directoryOf(previewFile.value.path), project: ownerProject.value, requestId: ownerId.value };
@@ -791,7 +864,7 @@ function markdownClick(event: MouseEvent) {
   const anchor = (event.target as Element)?.closest("a"); if (!anchor) return;
   event.preventDefault(); const href = anchor.getAttribute("href") ?? "";
   if (activeBlock.value && !anchor.hasAttribute("data-local-file")) {
-    handleMarkdownLinkClick(event);
+    handleMarkdownLinkClick(event, "", !isRemoteAttachment.value);
     return;
   }
   if (href.startsWith('#')) {
@@ -814,6 +887,13 @@ function markdownContextMenu(event: MouseEvent) {
   const path = anchor ? localLinkPath(anchor) : null;
   if (!path) return;
   event.preventDefault(); showLinkMenu(path);
+}
+function onImagePreviewContextMenu(event: MouseEvent) {
+  if (!fileActions.value && !remoteActions.value) return;
+  if ((event.target as Element | null)?.closest?.(".attachment-image-controls, button, input, textarea")) return;
+  event.preventDefault();
+  if (hasReplyFileActions.value) replyPreviewFileActions!.showMenu();
+  else showPreviewMenu();
 }
 </script>
 <template>
@@ -855,9 +935,9 @@ function markdownContextMenu(event: MouseEvent) {
       <div class="attachment-preview-actions" data-tauri-drag-region>
         <!-- A file the text links to is shown on its own: there is nothing to step through. -->
         <template v-if="!isLinkedPreview && !isInlineBlockPreview && (!persistent || previewCount > 1)">
-          <span class="attachment-preview-count" data-tauri-drag-region>{{ (previewIndex ?? 0) + 1 }} / {{ previewCount }}</span>
-          <button type="button" :disabled="previewIndex === 0" :aria-label="t('popup.prev')" @click="showPreview((previewIndex ?? 0) - 1)">‹</button>
-          <button type="button" :disabled="previewIndex === previewCount - 1" :aria-label="t('popup.next')" @click="showPreview((previewIndex ?? 0) + 1)">›</button>
+          <span class="attachment-preview-count" data-tauri-drag-region>{{ previewPosition + 1 }} / {{ previewCount }}</span>
+          <button type="button" :disabled="previewPosition === 0" :aria-label="t('popup.prev')" @click="showPreview(previewOrder[previewPosition - 1])">‹</button>
+          <button type="button" :disabled="previewPosition === previewCount - 1" :aria-label="t('popup.next')" @click="showPreview(previewOrder[previewPosition + 1])">›</button>
         </template>
         <button v-if="findSupported && !isReplyPreview && (activeBlock?.kind !== 'mermaid' || blockMode)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
@@ -866,14 +946,23 @@ function markdownContextMenu(event: MouseEvent) {
           <button v-if="activeBlock.kind !== 'table' || (activeBlock.rows !== 0 && !activeBlock.gridOnly)" type="button" class="block-mode" :aria-pressed="blockMode" @click="blockMode = !blockMode">{{ blockModeLabel }}</button>
           <button type="button" class="block-copy" @click="copyBlock">{{ blockCopyLabel || t('common.wideBlock.copy') }}</button>
         </template>
-        <button v-if="fileActions" type="button" class="attachment-preview-open" :disabled="previewLoading || (primaryBrowser && browserOpening)" :aria-busy="primaryBrowser && browserOpening" @click="openPreviewFile()">{{ t(primaryBrowser ? 'popup.preview.openBrowser' : 'popup.preview.open') }}</button>
-        <button v-if="fileActions" type="button" :aria-label="t('popup.preview.more')" @click="showPreviewMenu()">⋯</button>
+        <button v-if="fileActions" type="button" class="attachment-preview-open" :disabled="previewLoading || (!hasReplyFileActions && primaryBrowser && browserOpening)" :aria-busy="!hasReplyFileActions && primaryBrowser && browserOpening" @click="hasReplyFileActions ? replyPreviewFileActions!.open() : openPreviewFile()">{{ t(!hasReplyFileActions && primaryBrowser ? 'popup.preview.openBrowser' : 'popup.preview.open') }}</button>
+        <button v-if="fileActions" type="button" :aria-label="t('popup.preview.more')" @click="hasReplyFileActions ? replyPreviewFileActions!.showMenu() : showPreviewMenu()">⋯</button>
+        <button
+          v-if="remoteActions && !remoteUnavailableReason"
+          type="button"
+          class="attachment-preview-open"
+          :disabled="previewLoading || remoteDownloading"
+          :aria-busy="remoteDownloading"
+          @click="downloadRemoteAttachment()"
+        >{{ t(remoteDownloading ? 'popup.preview.downloading' : 'popup.preview.download') }}</button>
+        <button v-if="remoteActions" type="button" :aria-label="t('popup.preview.more')" @click="showPreviewMenu()">⋯</button>
         <button type="button" :aria-label="t('popup.preview.close')" @click="stopPreview()">×</button>
       </div>
     </header>
     <InboxRowMenu v-if="picker && pickable && previewList" v-bind="picker" align-start modal persistent :row-actions="false" menu-class="ws-menu attachment-picker" @close="picker = null">
       <div class="irm-title">{{ t("popup.attachments", { n: previewList.length }) }}</div>
-      <button v-for="(file, i) in previewList" :key="i" type="button" role="menuitemradio" class="irm-item"
+      <button v-for="{ file, index: i } in pickerEntries" :key="i" type="button" role="menuitemradio" class="irm-item"
         :aria-checked="i === previewIndex" :class="{ missing: file.missing }" :data-attachment-index="i" @click="pick(i)">
         <svg class="irm-check" viewBox="0 0 16 16" aria-hidden="true"><path v-if="i === previewIndex" d="M2.5 8.5 6 12 13.5 4.5" /></svg>
         <span class="att-icon" :class="{ 'is-image': file.thumb }">
@@ -892,6 +981,12 @@ function markdownContextMenu(event: MouseEvent) {
       :open-original="!isRemoteAttachment && previewFile ? () => openFile(previewFile!) : undefined" />
     <p v-if="fileActions && previewActionError" class="attachment-preview-notice" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     <p v-if="fileActions && browserActionError && browserErrorIndex === previewIndex" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${browserActionError}`) }} <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.openOriginal') }}</button></p>
+    <p v-if="currentRemoteSavedNotice" class="attachment-preview-notice attachment-preview-saved-notice" role="status">
+      <span>{{ t('popup.preview.savedTo', { name: currentRemoteSavedNotice.fileName }) }}</span>
+      <button type="button" @click="revealRemoteSaved()">{{ t(`popup.preview.reveal.${desktopPlatform}`) }}</button>
+      <button type="button" class="notice-dismiss" :aria-label="t('popup.preview.close')" @click="dismissRemoteSavedNotice()">×</button>
+    </p>
+    <p v-if="remoteActions && remoteDownloadError" class="attachment-preview-notice" role="alert">{{ t(`popup.preview.${remoteDownloadError}`) }}</p>
     <template v-if="activeBlock">
       <InlineBlockMermaidPreview v-if="activeBlock.kind === 'mermaid' && currentReadingState" :view="currentReadingState.image" v-show="!blockMode" :key="`diagram-${activeBlock.id}`" :source="activeBlock.text" @failed="blockMode = true" />
       <HtmlAnnotationSurface
@@ -918,15 +1013,19 @@ function markdownContextMenu(event: MouseEvent) {
       <div v-if="(activeBlock.kind !== 'mermaid' && activeBlock.kind !== 'html') || blockMode" :key="activeBlock.id" ref="body" class="attachment-preview-body" tabindex="0" @scroll.passive="saveScroll()">
         <InlineBlockTable v-if="activeBlock.kind === 'table'" :html="activeBlock.html" :card="blockMode"
           @click="markdownClick" @contextmenu="markdownContextMenu" />
-        <pre v-else class="attachment-preview-text inline-block-code" :class="{ 'is-wrapped': activeBlock.kind === 'code' && blockMode }">{{ activeBlock.text }}</pre>
+        <pre v-else class="attachment-preview-text inline-block-code" :class="{ 'is-wrapped': activeBlock.kind === 'code' && blockMode }"><code v-if="expandedCodeHtml !== null" v-html="expandedCodeHtml" /><code v-else>{{ activeBlock.text }}</code></pre>
       </div>
     </template>
     <div v-else-if="previewLoading" class="attachment-preview-status" role="status" data-tauri-drag-region>{{ t('common.loading') }}</div>
     <div v-else-if="reason" class="attachment-preview-status" role="status" data-tauri-drag-region>
       <strong>{{ previewName || t('popup.replyImage') }}</strong><p>{{ t(`popup.preview.${reason}`) }}</p>
-      <div v-if="!isReplyPreview && !isRemoteAttachment" class="attachment-preview-file-actions" data-tauri-drag-region>
-        <button type="button" @click="previewFile && openFile(previewFile)">{{ t('popup.preview.open') }}</button>
+      <div v-if="(!isReplyPreview || hasReplyFileActions) && !isRemoteAttachment" class="attachment-preview-file-actions" data-tauri-drag-region>
+        <button type="button" @click="hasReplyFileActions ? replyPreviewFileActions!.open() : (previewFile && openFile(previewFile))">{{ t('popup.preview.open') }}</button>
         <button type="button" @click="reveal()">{{ t(`popup.preview.reveal.${desktopPlatform}`) }}</button>
+      </div>
+      <div v-else-if="!isReplyPreview && isRemoteAttachment && !remoteUnavailableReason" class="attachment-preview-file-actions" data-tauri-drag-region>
+        <button type="button" :disabled="remoteDownloading" @click="downloadRemoteAttachment()">{{ t(remoteDownloading ? 'popup.preview.downloading' : 'popup.preview.download') }}</button>
+        <button type="button" :disabled="remoteDownloading" @click="saveRemoteAttachmentAs()">{{ t('popup.preview.saveAs') }}</button>
       </div>
       <p v-if="actionError" role="alert">{{ t('popup.preview.actionFailed') }}</p>
     </div>
@@ -936,7 +1035,7 @@ function markdownContextMenu(event: MouseEvent) {
       v-bind="previewContent"
       :name="previewName || t('popup.replyImage')"
       :state="currentReadingState.image"
-      :draggable="!isReplyPreview && !isRemoteAttachment"
+      :draggable="(!isReplyPreview || hasReplyFileActions) && (!isRemoteAttachment || currentRemoteReady)"
       :annotatable="canAnnotateAttachment"
       :readonly-annotations="attachmentAnnotations?.readonly ?? false"
       :marks="currentImageMarks"
@@ -952,7 +1051,8 @@ function markdownContextMenu(event: MouseEvent) {
       @delete-mark="(id) => attachmentAnnotations && currentTarget && attachmentAnnotations.removeImageMark(currentTarget, id)"
       @select-mark="(id) => attachmentAnnotations && (attachmentAnnotations.activeMarkId.value = id)"
       @undo="() => attachmentAnnotations && currentTarget && attachmentAnnotations.undoImageMark(currentTarget)"
-      @drag="!isRemoteAttachment && previewFile && onAttachmentDragStart(previewFile, $event)"
+      @drag="hasReplyFileActions ? replyPreviewFileActions!.onDragStart($event) : (previewFile && onAttachmentDragStart(previewFile, $event))"
+      @contextmenu="onImagePreviewContextMenu"
       @error="imageFailed = true"
     />
     <template v-else-if="previewContent?.kind === 'native'">
@@ -992,7 +1092,7 @@ function markdownContextMenu(event: MouseEvent) {
     >
       <p v-if="previewContent?.kind === 'text' && previewContent.degraded" class="attachment-preview-notice" data-testid="attachment-degraded-notice">{{ t('popup.preview.degraded') }}</p>
       <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
-      <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" :document-images="documentImages" :local-link-path="localLinkPath" />
+      <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" :document-images="documentImages" :remote-document-images="remoteDocumentImages" :local-link-path="localLinkPath" />
       <template v-else-if="previewContent?.kind === 'diff'">
         <p v-if="previewContent.parsed.notice" class="attachment-preview-notice">{{ t('popup.preview.diffPlain') }}</p>
         <AttachmentDiffPreview

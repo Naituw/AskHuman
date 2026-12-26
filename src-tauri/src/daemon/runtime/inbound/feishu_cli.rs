@@ -1,6 +1,8 @@
 //! A numbered Feishu command can reach the local CLI, but no generic composer can.
+use super::super::agent_control::numbered::{self, Working};
 use super::*;
 use crate::agents::codex_cli::{self, SubmitOutcome, ThreadState};
+use crate::agents::messenger::{MessageRequest, Sender};
 use crate::development::session;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -244,9 +246,13 @@ async fn lookup(state: &ServerState, groups: Candidates) -> Observations {
     idle
 }
 
-fn marker(root: &Path, app: &str, sender: &str, id: &str) -> PathBuf {
+fn operation_id(app: &str, sender: &str, id: &str) -> String {
     let scope = format!("feishu:{app}:{sender}");
-    root.join(super::super::agent_control::operation_id(&scope, id))
+    super::super::agent_control::operation_id(&scope, id)
+}
+
+fn marker(root: &Path, app: &str, sender: &str, id: &str) -> PathBuf {
+    root.join(operation_id(app, sender, id))
 }
 
 // An event can be redelivered to another listener after a reconnect or a state
@@ -394,49 +400,84 @@ async fn dispatch_in(
         return Handled::Reply(text.to_owned(), None);
     }
 
-    let working = |observed: Option<(u64, String)>| async move {
+    let command = |allow_wake| {
+        let mut request = MessageRequest::new(
+            AgentKind::Codex,
+            sid,
+            Sender::Human {
+                surface: "im:feishu".into(),
+                receipt_channel: Some("feishu".into()),
+            },
+            body,
+            vec![],
+        );
+        request.operation_id = operation_id(bot.app_id.trim(), bot.open_id.trim(), id);
+        request.allow_wake = allow_wake;
+        request
+    };
+    let request = command(true);
+    let message = &request;
+    let roots = &profiles;
+    let working = |observed: Option<(u64, String)>,
+                   service: Option<(PathBuf, Vec<PathBuf>)>,
+                   mode: numbered::WorkMode| async move {
+        let Ok(_guard) = state.begin_feishu_request("feishu") else {
+            return Handled::Silent;
+        };
         if !still_authorized() {
             return Handled::Silent;
         }
-        let (text, mut queued) = if let Some((check, turn)) = observed {
-            // The ordinary dispatcher cannot address a retired registration.
-            // Reserve only this CLI queue, with the same receipt and write guard.
-            let Ok(_request) = state.begin_feishu_request("feishu") else {
-                return Handled::Silent;
-            };
+        let Some(current) = target(state, seq).filter(|row| {
+            row["sessionId"] == sid && cli_target(row, crate::codex_desktop::queue_send_available)
+        }) else {
+            return Handled::Idle(SubmitOutcome::Rejected);
+        };
+        let check = observed.as_ref().map(|(id, turn)| (*id, turn.as_str()));
+        let running = service
+            .as_ref()
+            .map(|(home, _)| home.as_path())
+            .zip(check.map(|(_, turn)| turn));
+        let valid = || {
+            service
+                .as_ref()
+                .is_none_or(|(_, expected)| roots(sid).as_ref() == Ok(expected))
+                && still_authorized()
+                && state
+                    .agents
+                    .with_codex_native_work(sid, check, || ())
+                    .is_ok()
+                && target(state, seq).is_some_and(|r| {
+                    r["sessionId"] == sid
+                        && cli_target(&r, crate::codex_desktop::queue_send_available)
+                })
+        };
+        let append = || {
             QueuedReceipt::append(
                 state,
                 sid,
                 body,
                 &feishu_queue_owner(config),
                 lang,
-                Some((check, &turn)),
+                check,
+                &message.operation_id,
             )
-            .map(|(count, receipt)| {
-                broadcast_agents_state(state);
+        };
+        let steer = command(false);
+        match numbered::working(state, &steer, &current, running, mode, valid, append).await {
+            Ok(Working::Delivered(sent)) => Handled::Reply(msg_receipt(sent, lang), None),
+            Ok(Working::Queued(count, receipt)) => {
                 let text = crate::i18n::tr(lang, "autoChannel.msgQueued")
                     .replace("{n}", &count.to_string());
-                (text, Some(receipt))
-            })
-        } else {
-            deliver_explicit_msg(state, "feishu", (AgentKind::Codex, sid), body, lang, config)
-        }
-        .unwrap_or_else(|message| (message, None));
-        // Waking a waiting tool does not prove its client accepted the message.
-        if let Some(written) = queued.as_mut().and_then(|q| q.written.take()) {
-            if written.await.is_ok() {
-                return Handled::Reply(
-                    crate::i18n::tr(lang, "autoChannel.msgDeliveredNow").to_owned(),
-                    None,
-                );
+                Handled::Reply(text, Some(receipt))
             }
+            Ok(Working::Refused(reason)) => Handled::Reply(reason, None),
+            Err(reason) => Handled::Idle(reason),
         }
-        Handled::Reply(text, queued)
     };
     let was_working = record["state"] == "working";
     if !eligible(&record) || waiting(state, sid) {
         return if was_working {
-            working(None).await
+            working(None, None, numbered::WorkMode::Hook).await
         } else {
             Handled::Idle(SubmitOutcome::Rejected)
         };
@@ -448,18 +489,23 @@ async fn dispatch_in(
     // An owner was found even if its first metadata read fails. Do not
     // interpret that failure as a missing service and fall back to queueing.
     let mut observed_owner = false;
-    let begin = || {
+    let mut selected_home = None;
+    let begin = |home: Option<&Path>| {
         observed_owner = true;
+        selected_home = home.map(Path::to_path_buf);
         state.agents.begin_codex_check(sid)
     };
-    let validate_target = || {
+    let validate_target = |reserved: bool| {
         let current_homes = profiles(sid);
         let current = target(state, seq).ok_or(SubmitOutcome::Rejected)?;
         if current["sessionId"] != sid
             || !eligible(&current)
             || !cli_target(&current, crate::codex_desktop::queue_send_available)
             || current_homes? != homes
-            || waiting(state, sid)
+            || state
+                .registry
+                .waiting_for_agent(sid, Some(AgentKind::Codex))
+            || (!reserved && state.agent_controls.pending(AgentKind::Codex, sid))
             || !still_authorized()
         {
             return Err(SubmitOutcome::Rejected);
@@ -484,25 +530,56 @@ async fn dispatch_in(
     // claim it once the server has proved that direct submission is eligible.
     let mut older = None;
     let mut blocked = false;
+    let mut operation = None;
+    let mut cancelled_wake = false;
     let prepare = |check: Option<u64>, text: &str| {
-        let batch = state
+        let prefix = state
             .interject
-            .take_idle_feishu(sid, &feishu_queue_owner(config))
+            .reserve_idle_feishu(sid, &feishu_queue_owner(config))
             .map_err(|()| {
                 blocked = true;
                 SubmitOutcome::Rejected
             })?;
-        older = batch;
         // Even an empty queue can wait behind another session's checkpoint.
-        let current = validate_target()?;
-        let observed = check.and_then(|id| state.agents.codex_check_state(sid, id));
-        check_transition(observed, current["state"] == "working")?;
-        Ok(match &older {
+        let revalidate = |reserved| {
+            let current = validate_target(reserved)?;
+            let observed = check.and_then(|id| state.agents.codex_check_state(sid, id));
+            check_transition(observed, current["state"] == "working")?;
+            Ok(current)
+        };
+        let current = revalidate(false)?;
+        let text = match prefix.batch() {
             Some(batch) => crate::agents::interject::InterjectStore::merge_text(batch, text),
             None => text.to_owned(),
-        })
+        };
+        let reservation =
+            numbered::reserve_idle(state, &current, &request, || revalidate(true).map(|_| ()));
+        cancelled_wake = matches!(reservation, Err(SubmitOutcome::Working));
+        operation = Some(reservation?);
+        // The journal has crossed its cancellation boundary. Keep the old
+        // input durable through all earlier discovery and eligibility checks.
+        prefix.checkpoint().map_err(|_| {
+            blocked = true;
+            SubmitOutcome::Rejected
+        })?;
+        older = Some(prefix);
+        Ok(text)
     };
-    let submission = codex_cli::submit_idle(&homes, sid, body, begin, observe, prepare).await;
+    let submission = codex_cli::submit_idle(
+        &homes,
+        sid,
+        &request.operation_id,
+        body,
+        begin,
+        observe,
+        prepare,
+    )
+    .await;
+    if let Err(reason) = &submission {
+        if let Some(operation) = operation.take() {
+            operation.finish(*reason, None);
+        }
+    }
     if blocked {
         let text = match lang {
             Lang::Zh => "消息未发送。原会话还有无法合并或正在交付的消息。",
@@ -513,38 +590,62 @@ async fn dispatch_in(
         return Handled::Reply(text.to_owned(), None);
     }
     let mut read = None;
-    if let Some(batch) = older {
+    if let Some(prefix) = older {
+        let changed = prefix.batch().is_some();
         match &submission {
             Ok(_) => {
-                // Acknowledged input is no longer available to a poll. Only
-                // confirmed consumption earns the previous queued read receipt.
-                let (_, receipts) = take_with_receipts(state, sid, || ());
-                let targets = batch.read_receipts(vec!["feishu".into()]);
-                read = Some((state.clone(), sid.to_owned(), targets, receipts));
+                if let Some(batch) = prefix.batch() {
+                    // Only confirmed consumption earns the previous queued receipt.
+                    let (_, receipts) = take_with_receipts(state, sid, || ());
+                    let targets = batch.read_receipts(vec!["feishu".into()]);
+                    read = Some((state.clone(), sid.to_owned(), targets, receipts));
+                }
             }
             Err(SubmitOutcome::Unknown) => {}
             Err(_) => {
-                state
-                    .interject
-                    .requeue_front(sid, batch, vec!["feishu".into()]);
-                state.interject.persist();
+                if let Err(error) = prefix.restore() {
+                    log(&format!(
+                        "cannot restore cancelled numbered input: {error:#}"
+                    ));
+                    broadcast_agents_state(state);
+                    let warning = match lang {
+                        Lang::Zh => "消息未发送。无法确认较早的消息已保存，请在重启前检查原会话的队列。",
+                        Lang::En => "Message not sent. Could not verify that earlier input was saved. Check the original queue before restarting.",
+                    };
+                    return Handled::Reply(warning.into(), None);
+                }
             }
         }
-        broadcast_agents_state(state);
+        if changed {
+            broadcast_agents_state(state);
+        }
     }
     let result = match submission {
         Ok(pending) => {
             // Keep submission ordered, but leave the listener free for other commands.
             // Finish the provisional send before delivering the verified result.
+            let Some(operation) = operation else {
+                return Handled::Idle(SubmitOutcome::Unknown);
+            };
+            operation.accepted();
             let config = config.clone();
-            // The command still holds its admission until this handoff completes.
+            let state = state.clone();
             let Ok(request) = state.begin_feishu_request("feishu") else {
                 return Handled::Silent;
             };
             tokio::spawn(async move {
                 let _request = request;
-                let notice = send_receipt(&config, IdleReceipt::Submitted, lang);
+                let turn_id = pending.turn_id().to_owned();
+                let notice = async {
+                    if status_binding_current(&state, "feishu", &config) {
+                        send_receipt(&config, IdleReceipt::Submitted, lang).await;
+                    }
+                };
                 let (_, outcome) = tokio::join!(notice, pending.confirm());
+                operation.finish(outcome, Some(turn_id));
+                if !status_binding_current(&state, "feishu", &config) {
+                    return;
+                }
                 send_idle_receipt(&config, outcome, lang).await;
                 if let Some((state, sid, targets, receipts)) = read {
                     if matches!(outcome, SubmitOutcome::Started | SubmitOutcome::Interjected) {
@@ -557,16 +658,15 @@ async fn dispatch_in(
         Err(outcome) => outcome,
     };
     if let (SubmitOutcome::Working, Some(turn)) = (result, running_turn) {
-        let mut current = match validate_target() {
-            Ok(row) => row,
-            Err(reason) => return Handled::Idle(reason),
-        };
-        // Check the ordinary working permissions on this command's private view.
-        current["state"] = "working".into();
-        if !super::super::agent_control::can_send(state, &current).ok {
-            return Handled::Idle(SubmitOutcome::Rejected);
+        if let Err(reason) = validate_target(false) {
+            return Handled::Idle(reason);
         }
-        return working(Some(turn)).await;
+        return working(
+            Some(turn),
+            selected_home.map(|home| (home, homes.clone())),
+            numbered::WorkMode::Live,
+        )
+        .await;
     }
     // An independent working CLI may never have appeared on a shared service.
     // A missing service cannot revive an already disproved working registration.
@@ -583,7 +683,14 @@ async fn dispatch_in(
                     is_cli(&r) && r["sessionId"] == sid && r["state"] == "working"
                 }) =>
             {
-                return working(None).await;
+                let mode = if cancelled_wake {
+                    numbered::WorkMode::CancelledWake
+                } else if observed_owner {
+                    numbered::WorkMode::Hook
+                } else {
+                    numbered::WorkMode::Live
+                };
+                return working(None, None, mode).await;
             }
             Err(ThreadState::Mismatched | ThreadState::Unloaded)
                 if result == SubmitOutcome::Working =>
@@ -679,7 +786,7 @@ fn receipt(outcome: SubmitOutcome, lang: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::interject::{PollOutcome, WaitOutcome};
+    use crate::agents::interject::{PollOutcome, QueueScope};
     use crate::autochannel::{classify, find_by_seq, Command, Parsed};
     use serde_json::json;
 
@@ -1179,7 +1286,7 @@ mod tests {
             None,
             now_secs() - 7200,
         );
-        assert!(state.agents.ttl_sweep());
+        assert!(state.agents.ttl_sweep(&mut Vec::new()));
         assert_eq!(target(state, 1).unwrap()["state"], "ended");
     }
 
@@ -1258,7 +1365,9 @@ mod tests {
                 .append_feishu(sid, "numbered", &feishu_queue_owner(&config));
             state.config.lock().unwrap().channels.feishu.open_id = "other".into();
             if let Some(channel) = extra {
-                deliver_msg(&state, channel, sid, "unnumbered", Lang::En).unwrap();
+                state
+                    .interject
+                    .append(sid, "unnumbered", vec![], Some(channel));
             }
             let PollOutcome::Message {
                 delivery,
@@ -1313,15 +1422,18 @@ mod tests {
                     .interject
                     .append(sid, "unnumbered", vec![], Some("feishu"));
             }
+            let answer = Arc::new(());
             let ids: Vec<_> = state
                 .interject
-                .snapshot(sid)
+                .reserve_answer(sid, QueueScope::Codex, Arc::downgrade(&answer), None)
+                .entries
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect();
+            assert_eq!(ids.len(), owners.len().max(1));
             let batch = state
                 .interject
-                .remove_delivered(sid, crate::agents::interject::QueueScope::Codex, &ids)
+                .remove_delivered(sid, QueueScope::Codex, &ids)
                 .unwrap();
             let sent = std::sync::Mutex::new(Vec::new());
             let (queued, pending) = tokio::sync::watch::channel(());
@@ -1351,6 +1463,118 @@ mod tests {
             let text =
                 crate::i18n::tr(Lang::current(), "autoChannel.msgReadReceipt").replace("{id}", "1");
             assert_eq!(*sent.lock().unwrap(), vec![text; usize::from(notify)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_working_cli_gets_one_guarded_steer_and_never_a_second_hook_delivery() {
+        for (reply, delivered) in [
+            (json!({"turnId":"new"}), true),
+            (json!({"error":{"code":-32603}}), false),
+            (Value::Null, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let config = configured(&state);
+            let key = marker(dir.path(), "example", "sender", "working-native");
+            let operation = key.file_name().unwrap().to_str().unwrap();
+            let (home, server, sid, body) =
+                codex_cli::steer_target_fixture(operation, Some(reply), None);
+            state
+                .agents
+                .upsert_working(AgentKind::Codex, sid, None, None);
+            let message = event("working-native");
+            let result = dispatch_in(
+                &state,
+                &config,
+                &message,
+                1,
+                body,
+                Lang::En,
+                (dir.path(), |_: &str| Ok(vec![home.path().to_owned()])),
+            )
+            .await;
+            if delivered {
+                assert!(matches!(
+                    result,
+                    Handled::Reply(text, None)
+                        if text == crate::i18n::tr(Lang::En, "autoChannel.msgDeliveredNow")
+                ));
+            } else {
+                assert!(matches!(result, Handled::Idle(SubmitOutcome::Unknown)));
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(4), server)
+                .await
+                .unwrap()
+                .unwrap();
+            let record = state.agent_controls.existing(operation).unwrap().unwrap();
+            assert_eq!(record.kind, AgentKind::Codex);
+            assert_eq!(record.session_id, sid);
+            assert!(!record.pending());
+            let replay = dispatch(&state, &config, &message, 1, body, Lang::En, dir.path()).await;
+            assert!(matches!(replay, Handled::Silent));
+            assert_eq!(state.interject.pending_count(sid), 0);
+            assert!(matches!(state.interject.poll_codex(sid), PollOutcome::None));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rebind_or_pending_question_during_the_second_history_read_blocks_steering() {
+        for rebind in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let config = configured(&state);
+            let operation = operation_id("example", "sender", "recheck-steer");
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let (home, server, sid, body) =
+                codex_cli::steer_target_fixture(&operation, None, Some(barrier.clone()));
+            state
+                .agents
+                .upsert_working(AgentKind::Codex, sid, None, None);
+            let message = event("recheck-steer");
+            let mut send = std::pin::pin!(dispatch_in(
+                &state,
+                &config,
+                &message,
+                1,
+                body,
+                Lang::En,
+                (dir.path(), |_: &str| Ok(vec![home.path().to_owned()])),
+            ));
+            tokio::select! {
+                _ = barrier.wait() => {}
+                _ = &mut send => panic!("dispatch ended before the second history read"),
+            }
+            let _pending = if rebind {
+                state.config.lock().unwrap().channels.feishu.open_id = "other".into();
+                None
+            } else {
+                let task: TaskRequest = serde_json::from_value(json!({
+                    "message": {"text":"Test question","files":[]},
+                    "questions":[{"message":"Continue?","predefinedOptions":[]}],
+                    "isMarkdown":true,"source":"Codex","lang":"en","project":"/tmp/project",
+                    "agentKind":"codex","agentSessionId":sid
+                }))
+                .unwrap();
+                Some(state.registry.create(task, None))
+            };
+            barrier.wait().await;
+            let result = send.await;
+            server.await.unwrap();
+            let record = state.agent_controls.existing(&operation).unwrap().unwrap();
+            if rebind {
+                assert_eq!(record.status, "rejected");
+                assert_eq!(state.interject.pending_count(sid), 0);
+                assert!(!matches!(result, Handled::Reply(_, Some(_))));
+            } else {
+                assert_eq!(record.status, "hookQueued");
+                assert!(matches!(result, Handled::Reply(_, Some(_))));
+                assert!(state
+                    .registry
+                    .waiting_for_agent(sid, Some(AgentKind::Codex)));
+                assert_eq!(state.interject.pending_count(sid), 1);
+                assert_eq!(state.interject.queued_text(sid), body);
+            }
         }
     }
 
@@ -1407,7 +1631,7 @@ mod tests {
                     ..Default::default()
                 };
                 state.agents.with_codex_poll(sid, &report, |turn, _| {
-                    state.interject.poll_for_turn(sid, turn)
+                    state.interject.poll_for_turn(sid, turn, false)
                 })
             };
             assert!(poll("previous").is_none());
@@ -1716,13 +1940,15 @@ mod tests {
         assert!(state
             .agents
             .record_codex_check(sid, check, ThreadState::Unloaded, None));
-        let result = deliver_explicit_msg(
+        let config = configured(&state);
+        let result = QueuedReceipt::append(
             &state,
-            "feishu",
-            (AgentKind::Codex, sid),
+            sid,
             "hello",
+            &feishu_queue_owner(&config),
             Lang::En,
-            &state.config_snapshot(),
+            None,
+            "stale-operation",
         );
         assert_eq!(state.interject.pending_count(sid), 0);
         assert_eq!(
@@ -1993,7 +2219,8 @@ mod tests {
                 dispatch(&state, &config, &event("a"), 1, first, Lang::En, dir.path()).await;
             assert!(matches!(queued, Handled::Reply(_, Some(_))));
             drop(queued);
-            assert_eq!(state.interject.full_text(sid), first);
+            assert_eq!(state.interject.queued_text(sid), first);
+            assert!(state.interject.full_text(sid).is_empty());
             if ended {
                 state.agents.apply_observed(
                     kind,
@@ -2176,7 +2403,7 @@ mod tests {
             now_secs() - 7200,
         );
         let result = status_with(&state, |_| async {
-            assert!(state.agents.ttl_sweep());
+            assert!(state.agents.ttl_sweep(&mut Vec::new()));
             Observations::new()
         })
         .await;
@@ -2198,7 +2425,7 @@ mod tests {
                 now_secs() - 7200,
             );
         }
-        assert!(state.agents.ttl_sweep());
+        assert!(state.agents.ttl_sweep(&mut Vec::new()));
         let retired = state.agents.retired_codex_cli();
         let records = state.agents.snapshot();
         let current = project(
@@ -2450,6 +2677,18 @@ mod tests {
         };
         assert_eq!(receipt_channels, ["feishu"]);
         assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+        let operations = delivery.operation_ids();
+        let expected = ["first", "second"].map(|message| {
+            marker(&claims, "example", "sender", message)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        });
+        assert_eq!(operations, expected);
+        assert_ne!(operations[0], operations[1]);
+        assert_eq!(delivery.text, "hello\n\nhello");
         let consumed = delivery.read_receipts(receipt_channels);
         drop(delivery);
 
@@ -2457,30 +2696,21 @@ mod tests {
         assert!(matches!(send("revoked").await, Handled::Silent));
         assert_eq!(state.interject.pending_count(sid), 0);
         state.config.lock().unwrap().channels.feishu.enabled = true;
-        state.interject.composer_opened(sid);
-        let turn_guard = std::sync::Arc::new(());
-        let PollOutcome::Hold(rx) = state
-            .interject
-            .poll_for_turn(sid, std::sync::Arc::downgrade(&turn_guard))
-        else {
-            panic!("no hook waiting")
-        };
-        let hook = async {
-            let WaitOutcome::Feishu { id, turn, written } = rx.await.unwrap() else {
-                panic!("missing wakeup")
-            };
-            let batch = state.interject.take_held_feishu(sid, &id, turn).unwrap();
-            assert_eq!(batch.text, "hello");
-            written.send(()).unwrap();
-        };
-        let (result, ()) = tokio::join!(send("immediate"), hook);
-        let Handled::Reply(receipt, None) = result else {
-            panic!("missing immediate receipt")
+        // An empty hook returns immediately. Only a later hook can take the next message.
+        assert!(matches!(state.interject.poll_codex(sid), PollOutcome::None));
+        let Handled::Reply(receipt, Some(queued)) = send("later").await else {
+            panic!("missing queued receipt")
         };
         assert_eq!(
             receipt,
-            crate::i18n::tr(Lang::En, "autoChannel.msgDeliveredNow")
+            crate::i18n::tr(Lang::En, "autoChannel.msgQueued").replace("{n}", "1")
         );
+        assert_eq!(state.interject.pending_count(sid), 1);
+        drop(queued);
+        let PollOutcome::Message { delivery, .. } = state.interject.poll_codex(sid) else {
+            panic!("the next hook must receive the new message")
+        };
+        assert_eq!(delivery.text, "hello");
         assert_eq!(state.interject.pending_count(sid), 0);
         assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
 

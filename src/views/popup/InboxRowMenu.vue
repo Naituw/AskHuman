@@ -72,7 +72,8 @@ function onKey(event: KeyboardEvent) {
 function outside(event: PointerEvent) {
   if (menu.value?.contains(event.target as Node) || props.anchor?.contains(event.target as Node)) return;
   close();
-  if (props.modal) holdBack();
+  // Only a primary press can end in a click on what lies below; a secondary press opens a context menu instead.
+  if (props.modal && !(event.button > 0)) holdBack();
 }
 // The press that dismisses a modal menu is the menu's: the click it ends in never reaches what lies under the pointer, which is
 // the scrim of a drawer that would close with it. The click follows the release at once, so the guard goes with the next turn.

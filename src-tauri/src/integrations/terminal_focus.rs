@@ -778,6 +778,62 @@ fn activate_rex_app() -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+enum SelectClientOutcome {
+    Selected,
+    RemoteControlDisabled,
+    Unavailable,
+}
+
+#[cfg(target_os = "macos")]
+fn try_select_rex_session_in_client(
+    rex_bin: &std::path::Path,
+    server: Option<&str>,
+    session_id: &str,
+    window_id: Option<&str>,
+    owner: Option<&str>,
+) -> SelectClientOutcome {
+    let mut clients = rex_command(rex_bin, server);
+    clients.args(["client", "ls", "--json"]);
+    let Ok(clients_out) = run_rex_command(clients, "client ls") else {
+        return SelectClientOutcome::Unavailable;
+    };
+    let Some(client_id) = select_rex_macos_client(&clients_out, session_id, owner) else {
+        return SelectClientOutcome::Unavailable;
+    };
+    let mut select = rex_command(rex_bin, server);
+    select.args([
+        "-C",
+        &client_id,
+        "do",
+        "session.select",
+        &format!("session_id={session_id}"),
+    ]);
+    if let Some(window_id) = window_id {
+        select.arg(format!("window_id={window_id}"));
+    }
+    match run_rex_command(select, "session.select") {
+        Ok(_) => SelectClientOutcome::Selected,
+        Err(err) if is_rex_remote_control_disabled_error(&err) => {
+            SelectClientOutcome::RemoteControlDisabled
+        }
+        Err(_) => SelectClientOutcome::Unavailable,
+    }
+}
+
+/// Best-effort switch of a running Rex.app client to the target session/tab without bringing
+/// Rex.app to the foreground. Silently no-ops if Rex Remote Control is off or no client is open.
+#[cfg(target_os = "macos")]
+pub(crate) fn select_rex_session_in_background(
+    rex_bin: &std::path::Path,
+    server: Option<&str>,
+    session_id: &str,
+    window_id: Option<&str>,
+    owner: Option<&str>,
+) {
+    let _ = try_select_rex_session_in_client(rex_bin, server, session_id, window_id, owner);
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn focus_rex_session(
     rex_bin: &std::path::Path,
     server: Option<&str>,
@@ -786,30 +842,12 @@ pub(crate) fn focus_rex_session(
     owner: Option<&str>,
     require_exact_tab: bool,
 ) -> Result<(), String> {
-    let mut remote_control_disabled = false;
-    let mut clients = rex_command(rex_bin, server);
-    clients.args(["client", "ls", "--json"]);
-    if let Ok(clients_out) = run_rex_command(clients, "client ls") {
-        if let Some(client_id) = select_rex_macos_client(&clients_out, session_id, owner) {
-            let mut select = rex_command(rex_bin, server);
-            select.args([
-                "-C",
-                &client_id,
-                "do",
-                "session.select",
-                &format!("session_id={session_id}"),
-            ]);
-            if let Some(window_id) = window_id {
-                select.arg(format!("window_id={window_id}"));
-            }
-            match run_rex_command(select, "session.select") {
-                Ok(_) => return activate_rex_app(),
-                Err(err) => {
-                    remote_control_disabled = is_rex_remote_control_disabled_error(&err);
-                }
-            }
-        }
-    }
+    let remote_control_disabled =
+        match try_select_rex_session_in_client(rex_bin, server, session_id, window_id, owner) {
+            SelectClientOutcome::Selected => return activate_rex_app(),
+            SelectClientOutcome::RemoteControlDisabled => true,
+            SelectClientOutcome::Unavailable => false,
+        };
 
     // Remote Control defaults to off in Rex.app, so `rex -C ... do session.select` is rejected.
     // When focusing a specific tab inside a multi-tab session, do NOT jump Rex.app to the front on

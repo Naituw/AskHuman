@@ -13,7 +13,7 @@ use super::task_launch::{
     resolve_task_body, start_task, task_gate_now, StartError, Started, TaskBlock, TaskSpec,
 };
 use super::*;
-use crate::agents::model_catalog::cache::{CatalogCache, CATALOG_TTL, FAILURE_RETRY};
+use crate::agents::model_catalog::cache::{CatalogCache, Peek, CATALOG_TTL, FAILURE_RETRY};
 use crate::agents::model_catalog::source::{self, CatalogSource};
 use crate::agents::model_catalog::{resolve_choice, AgentCatalog, ModelChoice};
 use crate::agents::session_marks;
@@ -24,7 +24,7 @@ use crate::integrations::agent_launch::{self, AgentReadiness, LaunchPermission, 
 use crate::integrations::agent_start::{self, LaunchStatuses};
 use crate::ios::gateway::{TaskChoices, TaskLaunch, TaskSkillsReply, TodoChoices};
 use crate::ios::wire::{
-    AgentOption, DefaultModel, ModelOption, TaskOptions, TodoOption, WorkspaceOption,
+    self, AgentOption, DefaultModel, ModelOption, TaskOptions, TodoOption, WorkspaceOption,
 };
 
 /// Longest todo text sent to the phone; the full text stays on the Mac and is resolved by id.
@@ -39,6 +39,7 @@ const SKILLS_CATALOG_WAIT: Duration = Duration::from_secs(4);
 /// list that is later than this fills the cache for the next ask; the phone shows "Default" only
 /// until then.
 const OPTIONS_CATALOG_WAIT: Duration = Duration::from_secs(4);
+const REFRESH_CATALOG_WAIT: Duration = Duration::from_secs(20);
 /// How long `task.create` waits for a fresh model list when the cached one does not contain what
 /// the phone picked.
 const CREATE_CATALOG_WAIT: Duration = Duration::from_secs(6);
@@ -137,26 +138,67 @@ fn catalog_cache() -> &'static Arc<CatalogCache> {
 /// not there in time (or never will be) is missing from the result.
 async fn fetch_catalogs(
     routes: Vec<(AgentKind, LaunchTarget)>,
+    request: &wire::TaskOptionsGet,
 ) -> HashMap<AgentKind, Arc<AgentCatalog>> {
-    let cache = catalog_cache();
+    fetch_catalogs_with(
+        routes,
+        request,
+        catalog_cache(),
+        source::for_route,
+        source::load_timeout,
+    )
+    .await
+}
+
+async fn fetch_catalogs_with(
+    routes: Vec<(AgentKind, LaunchTarget)>,
+    request: &wire::TaskOptionsGet,
+    cache: &Arc<CatalogCache>,
+    lookup: fn(AgentKind, LaunchTarget) -> Option<CatalogSource>,
+    reload: fn(&CatalogSource, Duration) -> Result<AgentCatalog, String>,
+) -> HashMap<AgentKind, Arc<AgentCatalog>> {
+    let force_reload = request.force_reload == Some(true);
+    let requested_kind = request.agent_kind.as_deref().and_then(AgentKind::parse);
     let fetched =
         futures_util::future::join_all(routes.into_iter().map(|(kind, target)| async move {
             // With a custom launch, the native CLI lookup can still be cold. It shares
             // the phone's catalog budget with the model listing.
-            let deadline = tokio::time::Instant::now() + OPTIONS_CATALOG_WAIT;
-            let lookup = tokio::task::spawn_blocking(move || source::for_route(kind, target));
+            let force_this =
+                force_reload && (request.agent_kind.is_none() || requested_kind == Some(kind));
+            let wait = if force_this {
+                REFRESH_CATALOG_WAIT
+            } else {
+                OPTIONS_CATALOG_WAIT
+            };
+            let deadline = tokio::time::Instant::now() + wait;
+            let lookup = tokio::task::spawn_blocking(move || lookup(kind, target));
             let Ok(Ok(Some(source))) = tokio::time::timeout_at(deadline, lookup).await else {
                 return (kind, None);
             };
             let key = source.cache_key();
             let loader = source.clone();
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let catalog = cache
-                .get(&key, remaining, move || source::load(&loader))
-                .await
-                // The list may be half an hour old; what "Default" means is read from the
-                // configuration as it is now.
-                .map(|catalog| Arc::new(source::refresh_default(&source, &catalog)));
+            let catalog = if force_this {
+                cache
+                    .force_refresh(&key, remaining, move || {
+                        reload(&loader, source::REFRESH_LISTING_TIMEOUT)
+                    })
+                    .await
+            } else if force_reload && request.agent_kind.is_some() {
+                match cache.peek(&key) {
+                    Peek::Fresh(catalog) | Peek::Stale(catalog) => Some(catalog),
+                    Peek::Missing => None,
+                }
+            } else {
+                cache
+                    .get(&key, remaining, move || {
+                        reload(&loader, source::LISTING_TIMEOUT)
+                    })
+                    .await
+            }
+            // The list may be half an hour old; what "Default" means is read from the
+            // configuration as it is now.
+            .map(|catalog| Arc::new(source::refresh_default(&source, &catalog)));
             (kind, catalog)
         }))
         .await;
@@ -324,6 +366,13 @@ fn apply_max_hints(
 
 /// What a phone may pick from. Mirrors the gates of IM `/new`, but reports them as codes.
 pub(super) async fn choices(state: &Arc<ServerState>) -> TaskChoices {
+    choices_with(state, wire::TaskOptionsGet::default()).await
+}
+
+pub(super) async fn choices_with(
+    state: &Arc<ServerState>,
+    request: wire::TaskOptionsGet,
+) -> TaskChoices {
     let config = state.config_snapshot();
     let mode = permission_mode(&config);
     if let Err(block) = task_gate_now(&config) {
@@ -345,7 +394,7 @@ pub(super) async fn choices(state: &Arc<ServerState>) -> TaskChoices {
     }
     // Only Agents that can be started get a model list; the lists come from the cache and are
     // asked for side by side, so the wait is spent once whatever the number of Agents.
-    let catalogs = fetch_catalogs(catalog_routes(&probes)).await;
+    let catalogs = fetch_catalogs(catalog_routes(&probes), &request).await;
     let mut agents = agent_options(&probes, mode, Lang::current(), &catalogs);
     if agents
         .iter()
@@ -386,6 +435,7 @@ pub(super) async fn choices(state: &Arc<ServerState>) -> TaskChoices {
         .collect();
     TaskChoices {
         options: TaskOptions {
+            req_id: None,
             attachments_supported: Some(true),
             enabled: true,
             blocked: None,

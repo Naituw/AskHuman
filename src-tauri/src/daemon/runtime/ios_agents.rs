@@ -14,11 +14,11 @@ use serde_json::Value;
 use super::inbound::find_agent_by_session;
 use super::watch::frame_detail_json;
 use super::*;
-use crate::agents::interject::QueueScope;
+use crate::agents::messenger::{MessageRequest, QueueMode, Sender};
 use crate::agents::session_info::SessionInfo;
 use crate::agents::LifecycleEvent;
 use crate::ios::gateway::{AgentEventKind, FrameData, InterjectResult, StagedFile};
-use crate::ios::wire::{AgentView, CanInterject, ProjectRef};
+use crate::ios::wire::{self, AgentView, CanInterject, ProjectRef};
 use crate::models::FileAttachment;
 use crate::todo_sync::identity::{FsResolver, IdentityResolver};
 
@@ -121,43 +121,26 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// Legacy Desktop connections accept native messages. Hooks carry interjections in other
-/// supported working sessions.
-pub(super) fn can_interject(rec: &Value) -> CanInterject {
-    let refuse = |reason: &str| CanInterject {
-        ok: false,
-        reason: Some(reason.to_string()),
-    };
-    if text(rec, "kind") == "grok" {
-        return refuse("unsupported");
-    }
-    if crate::codex_desktop::is_desktop_session(rec) {
-        if rec["desktop"]["connected"] != true && text(rec, "state") != "working" {
-            return refuse("desktopDisconnected");
-        }
-    } else if text(rec, "state") == "ended" {
-        return refuse("ended");
-    } else if text(rec, "state") != "working" {
-        return refuse("notWorking");
-    }
-    CanInterject {
-        ok: true,
-        reason: None,
-    }
-}
-
 /// One registry record as the phone shows it. `pending` is the number of queued interjections.
-pub(super) fn agent_view(rec: &Value, pending: u64, projects: &ProjectCache) -> Option<AgentView> {
+fn agent_view_with(
+    rec: &Value,
+    pending: u64,
+    editable: u64,
+    projects: &ProjectCache,
+    can_interject: CanInterject,
+) -> Option<AgentView> {
     let kind = AgentKind::parse(text(rec, "kind"))?;
     let session_id = text(rec, "sessionId");
     if session_id.is_empty() {
         return None;
     }
-    let waiting_request_id = rec
-        .get("waitingRequestId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
+    let optional_text = |key: &str| {
+        rec.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let waiting_request_id = optional_text("waitingRequestId");
     let state = match text(rec, "state") {
         "ended" => "ended",
         _ if waiting_request_id.is_some() => "waiting",
@@ -204,13 +187,20 @@ pub(super) fn agent_view(rec: &Value, pending: u64, projects: &ProjectCache) -> 
             .map(str::to_string),
         waiting_request_id,
         pending_interject: pending,
+        editable_interject: Some(editable),
         last_turn_failed: false,
         last_turn_result: rec
             .get("lastTurnResult")
             .cloned()
             .and_then(|value| serde_json::from_value(value).ok()),
-        can_interject: can_interject(rec),
+        can_interject,
         followed: false,
+        parent_session_id: optional_text("parentSessionId"),
+        spawn_label: optional_text("spawnLabel"),
+        supervisor_session_id: optional_text("supervisorSessionId"),
+        waiting_supervisor: rec["waitingSupervisor"].as_bool().unwrap_or_default(),
+        silent: rec["silent"].as_bool().unwrap_or_default(),
+        placement_label: optional_text("placementLabel"),
     })
 }
 
@@ -223,17 +213,13 @@ pub(super) fn agent_views(state: &Arc<ServerState>, projects: &ProjectCache) -> 
     records
         .iter()
         .filter_map(|rec| {
-            let pending = state
-                .interject
-                .pending_for(
-                    text(rec, "sessionId"),
-                    QueueScope::for_name(rec["kind"].as_str()),
-                )
-                .try_into()
-                .unwrap_or(u64::MAX);
-            let mut view = agent_view(rec, pending, projects)?;
-            view.can_interject = super::agent_control::can_send(state, rec);
-            Some(view)
+            agent_view_with(
+                rec,
+                rec["pendingInterjectCount"].as_u64().unwrap_or_default(),
+                state.interject.editable_plain_count(text(rec, "sessionId")) as u64,
+                projects,
+                agent_control::can_send(state, rec),
+            )
         })
         .collect()
 }
@@ -330,193 +316,57 @@ fn staged_attachments(files: &[StagedFile]) -> Vec<FileAttachment> {
         .collect()
 }
 
-/// Sends directly to Desktop, or queues text and files for a working session's next hook.
-/// Only queued hook messages register the phone for a consumption receipt.
 pub(super) async fn interject(
     state: &Arc<ServerState>,
     phone_id: &str,
     client_msg_id: &str,
     agent_key: &str,
-    text_in: &str,
+    text: &str,
     files: Vec<StagedFile>,
 ) -> InterjectResult {
-    let Some((kind, session_id)) = split_key(agent_key) else {
+    let Some((kind, sid)) = split_key(agent_key) else {
         return InterjectResult::rejected("notFound");
     };
-    let snapshot = state.agents.snapshot();
-    let Some(rec) = find_agent_by_session(&snapshot, session_id) else {
-        return InterjectResult::rejected("notFound");
+    let sender = Sender::Human {
+        surface: phone_id.into(),
+        receipt_channel: Some(format!("ios:{phone_id}")),
     };
-    if text(rec, "kind") != kind.as_str() {
-        return InterjectResult::rejected("notFound");
-    }
-    // Native continuation capability is checked by the shared submission service.
-    if matches!(text(rec, "state"), "idle" | "ended") {
-        let sent = super::agent_control::send(
-            state,
-            super::agent_control::Message {
-                continuation_instruction: None,
-                phone: phone_id,
-                message_id: client_msg_id,
-                kind,
-                sid: session_id,
-                text: text_in,
-                files: files
-                    .into_iter()
-                    .map(|file| FileAttachment {
-                        path: file.path.to_string_lossy().into_owned(),
-                        name: file.name,
-                        size: file.size,
-                        is_image: file.is_image,
-                    })
-                    .collect(),
-                expected_result_id: None,
-            },
-        )
-        .await;
-        return super::agent_control::for_phone(sent);
-    }
-    // A session that waits for background work reads nothing that is queued for its next hook
-    // until that work ends, while what is typed into its terminal is read at once. If the
-    // terminal cannot take the message, it is queued like any other for a working session.
-    if super::agent_control::parked_in_terminal(state, rec) {
-        let sent = super::agent_control::send(
-            state,
-            super::agent_control::Message {
-                continuation_instruction: None,
-                phone: phone_id,
-                message_id: client_msg_id,
-                kind,
-                sid: session_id,
-                text: text_in,
-                files: staged_attachments(&files),
-                expected_result_id: None,
-            },
-        )
-        .await;
-        if !super::agent_control::falls_back_to_queue(sent.reason.as_deref()) {
-            return super::agent_control::for_phone(sent);
-        }
-    }
-    let can = super::agent_control::can_send(state, rec);
-    if !can.ok {
-        return InterjectResult::rejected(can.reason.as_deref().unwrap_or("notWorking"));
-    }
-    if crate::codex_desktop::is_desktop_session(rec) && rec["desktop"]["connected"] == true {
-        let operation = desktop_message(phone_id, client_msg_id, session_id, text_in, &files);
-        let crate::codex_desktop::Operation::Send { ref id, .. } = operation else {
-            unreachable!();
-        };
-        let id = id.clone();
-        return match crate::codex_desktop::shared().execute(operation).await {
-            Ok(_) => InterjectResult {
-                started_control: None,
-                status: "delivered",
-                reason: None,
-                pending: 0,
-            },
-            Err(error) => {
-                log(&format!("ios: Codex Desktop message {id}: {error}"));
-                InterjectResult::rejected(if crate::codex_desktop::actions::outcome_unknown(&id) {
-                    "desktopUnknown"
-                } else {
-                    "desktopSendFailed"
-                })
-            }
-        };
-    }
-    let attachments = files
-        .into_iter()
-        .map(|file| FileAttachment {
-            path: file.path.to_string_lossy().to_string(),
-            name: file.name,
-            size: file.size,
-            is_image: file.is_image,
-        })
-        .collect();
-    let receipt = format!("ios:{phone_id}");
-    let queued = state.interject.append_for(
-        session_id,
-        kind.into(),
-        text_in,
-        attachments,
-        Some(&receipt),
-    );
-    state.interject.persist();
-    broadcast_agents_state(state);
-    if queued == 0 {
-        InterjectResult {
-            started_control: None,
-            status: "delivered",
-            reason: None,
-            pending: 0,
-        }
-    } else {
-        InterjectResult {
-            started_control: None,
-            status: "queued",
-            reason: None,
-            pending: queued as u64,
-        }
-    }
+    let mut request = MessageRequest::new(kind, sid, sender, text, staged_attachments(&files));
+    request.operation_id = agent_control::operation_id(phone_id, client_msg_id);
+    let outcome = agent_control::deliver(state, &request, &agent_control::LiveChats).await;
+    agent_control::for_phone(agent_control::wire_receipt(outcome))
 }
 
-pub(super) fn edit_queue(
+pub(super) async fn edit_queue(
     state: &Arc<ServerState>,
     mode: crate::ios::gateway::QueueEdit,
     key: &str,
     text: &str,
     files: Vec<StagedFile>,
+    operation_id: &str,
+    expected_revision: Option<u64>,
 ) -> InterjectResult {
     use crate::ios::gateway::QueueEdit;
     let Some((kind, sid)) = split_key(key) else {
         return InterjectResult::rejected("notFound");
     };
-    let snapshot = state.agents.snapshot();
-    if !find_agent_by_session(&snapshot, sid)
-        .is_some_and(|r| r["kind"] == kind.as_str() && r["state"] == "working")
-    {
-        return InterjectResult::rejected("notWorking");
-    }
-    let attachments = files
-        .into_iter()
-        .map(|f| FileAttachment {
-            path: f.path.to_string_lossy().into_owned(),
-            size: f.size,
-            name: f.name,
-            is_image: f.is_image,
-        })
-        .collect();
-    match mode {
-        QueueEdit::Append => subs::interject_append(state, sid, text, attachments),
-        QueueEdit::Replace => subs::interject_submit(state, sid, kind.into(), text, attachments),
-    }
-    let pending = state.interject.pending_for(sid, kind.into()) as u64;
-    InterjectResult {
-        status: if pending == 0 { "delivered" } else { "queued" },
-        pending,
-        reason: None,
-        started_control: None,
-    }
-}
-
-/// Stable, phone-scoped operation identity also protects the native Desktop receipt journal.
-fn desktop_message(
-    phone_id: &str,
-    client_msg_id: &str,
-    session_id: &str,
-    text: &str,
-    files: &[StagedFile],
-) -> crate::codex_desktop::Operation {
-    crate::codex_desktop::Operation::Send {
-        session_id: session_id.to_string(),
-        text: text.to_string(),
-        files: files
-            .iter()
-            .map(|file| file.path.to_string_lossy().into_owned())
-            .collect(),
-        id: super::agent_control::operation_id(phone_id, client_msg_id),
-    }
+    let mut request = MessageRequest::new(
+        kind,
+        sid,
+        Sender::human("mac-console"),
+        text,
+        staged_attachments(&files),
+    );
+    request.operation_id = agent_control::operation_id("mac-console", operation_id);
+    request.allow_wake = false;
+    request.expected_queue_revision = expected_revision;
+    request.queue_mode = match mode {
+        QueueEdit::Append => QueueMode::Append,
+        QueueEdit::Replace => QueueMode::ReplacePlainOrdinary,
+    };
+    agent_control::wire_receipt(
+        agent_control::deliver(state, &request, &agent_control::LiveChats).await,
+    )
 }
 
 /// Withdraws what is queued for a session; `true` when there was something.
@@ -532,13 +382,74 @@ pub(super) fn interject_clear(state: &Arc<ServerState>, agent_key: &str) -> bool
     had
 }
 
-/// `(queued entries, their full text)` for a session.
-pub(super) fn interject_state(state: &Arc<ServerState>, agent_key: &str) -> (u64, String) {
-    let Some((kind, session_id)) = split_key(agent_key) else {
-        return (0, String::new());
+pub(super) fn interject_query(
+    state: &Arc<ServerState>,
+    agent_key: &str,
+    editable: bool,
+    take: bool,
+) -> wire::InterjectState {
+    let mut result = wire::InterjectState {
+        agent_key: agent_key.into(),
+        ..Default::default()
     };
-    let (entries, text) = state.interject.view(session_id, kind.into(), false);
-    (entries as u64, text)
+    let Some((kind, sid)) = split_key(agent_key) else {
+        return result;
+    };
+    let queue = &state.interject;
+    let (text, pending, count, revision) = if editable && take {
+        let (text, taken, remaining, revision) = queue.take_editable_plain_for(sid, kind.into());
+        if taken > 0 {
+            queue.persist();
+            broadcast_agents_state(state);
+        }
+        result.recalled = Some(taken as u64);
+        (text, remaining, 0, revision)
+    } else {
+        queue.view_remote_for(sid, kind.into(), editable)
+    };
+    result.pending = pending as u64;
+    result.text = Some(text);
+    result.editable = Some(count as u64);
+    result.revision = Some(revision);
+    result
+}
+
+pub(super) fn interject_take_editable(
+    state: &Arc<ServerState>,
+    agent_key: &str,
+    max_bytes: usize,
+    commit: &mut dyn FnMut(&wire::InterjectState) -> Result<(), String>,
+) -> Option<wire::InterjectState> {
+    let (kind, sid) = split_key(agent_key)?;
+    let (text, taken, remaining, revision) = state.interject.take_editable_plain_checked_for(
+        sid,
+        kind.into(),
+        max_bytes,
+        |text, taken, remaining, revision| {
+            let reply = wire::InterjectState {
+                client_msg_id: None,
+                agent_key: agent_key.into(),
+                pending: remaining as u64,
+                text: Some(text.to_owned()),
+                editable: Some(0),
+                revision: Some(revision),
+                recalled: Some(taken as u64),
+            };
+            commit(&reply)
+        },
+    )?;
+    if taken > 0 {
+        broadcast_agents_state(state);
+    }
+    Some(wire::InterjectState {
+        client_msg_id: None,
+        agent_key: agent_key.into(),
+        pending: remaining as u64,
+        text: Some(text),
+        editable: Some(0),
+        revision: Some(revision),
+        recalled: Some(taken as u64),
+    })
 }
 
 /// The phone an `ios:<phoneId>` receipt channel names.
@@ -550,6 +461,18 @@ pub(super) fn receipt_phone(channel: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn agent_view(rec: &Value, pending: u64, projects: &ProjectCache) -> Option<AgentView> {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        agent_view_with(
+            rec,
+            pending,
+            0,
+            projects,
+            agent_control::can_send_with(&state, rec, &|_, _| false),
+        )
+    }
 
     fn record(extra: Value) -> Value {
         let mut rec = json!({
@@ -657,34 +580,21 @@ mod tests {
     }
 
     #[test]
-    fn interjection_rules_match_im_msg() {
-        assert!(can_interject(&record(json!({}))).ok);
-        let refused = |extra: Value| can_interject(&record(extra)).reason;
-        assert_eq!(
-            refused(json!({"state": "idle"})).as_deref(),
-            Some("notWorking")
-        );
-        assert_eq!(refused(json!({"state": "ended"})).as_deref(), Some("ended"));
-        assert_eq!(
-            refused(json!({"kind": "grok"})).as_deref(),
-            Some("unsupported")
-        );
-        // An Antigravity hook carries the message into the next invocation of a working session.
-        assert!(can_interject(&record(json!({"kind": "antigravity", "state": "working"}))).ok);
-        assert_eq!(
-            refused(json!({"kind": "antigravity", "state": "ended"})).as_deref(),
-            Some("ended")
-        );
+    fn grok_is_messageable_while_working() {
+        let rec = record(json!({"kind":"grok"}));
         assert!(
-            can_interject(&record(
-                json!({"kind":"codex", "desktop":{"connected":true}})
-            ))
-            .ok
+            agent_view(&rec, 0, &ProjectCache::default())
+                .unwrap()
+                .can_interject
+                .ok
         );
     }
 
     #[test]
     fn disconnected_desktop_chats_can_interject_via_a_working_hook() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = super::super::test_state(directory.path());
+        let can_interject = |rec: &Value| agent_control::can_send_with(&server, rec, &|_, _| false);
         for state in ["working", "idle", "ended"] {
             assert!(
                 can_interject(&record(json!({
@@ -714,12 +624,83 @@ mod tests {
         let sid = "shared";
         let codex = agent_key(AgentKind::Codex, sid);
         let other = agent_key(AgentKind::Claude, sid);
-        state.interject.reserve_feishu_append()(sid, "original", "owner").unwrap();
-        assert_eq!(interject_state(&state, &other), (0, String::new()));
+        state.interject.append_feishu(sid, "original", "owner");
+        let check = |key: &str, count, text: &str| {
+            let result = interject_query(&state, key, false, false);
+            assert_eq!(
+                (result.pending, result.text.as_deref()),
+                (count, Some(text))
+            );
+        };
+        check(&other, 0, "");
         assert!(!interject_clear(&state, &other));
-        assert_eq!(interject_state(&state, &codex), (1, "original".into()));
+        check(&codex, 1, "original");
+
+        // Numbered input belongs to Codex, but only ordinary text is an editable draft.
+        state.interject.append(sid, "draft", vec![], None);
+        let draft = interject_query(&state, &codex, true, false);
+        assert_eq!(draft.text.as_deref(), Some("draft"));
+        assert_eq!((draft.pending, draft.editable), (2, Some(1)));
+        let recalled = interject_take_editable(&state, &other, 1024, &mut |reply| {
+            assert_eq!(reply.text.as_deref(), Some("draft"));
+            assert_eq!((reply.pending, reply.recalled), (0, Some(1)));
+            Ok(())
+        })
+        .unwrap();
+        assert!(recalled.revision > draft.revision);
+        let remaining = interject_query(&state, &codex, true, true);
+        assert_eq!((remaining.pending, remaining.recalled), (1, Some(0)));
+        assert_eq!(remaining.revision, recalled.revision);
+        check(&codex, 1, "original");
         assert!(interject_clear(&state, &codex));
-        assert_eq!(interject_state(&state, &codex), (0, String::new()));
+        check(&codex, 0, "");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn replacing_an_ordinary_draft_preserves_numbered_input_and_rejects_stale_edits() {
+        use crate::ios::gateway::QueueEdit;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        let sid = "shared";
+        for kind in [AgentKind::Claude, AgentKind::Codex] {
+            state.agents.upsert_working(kind, sid, None, None);
+        }
+        state.interject.append_feishu(sid, "original", "owner");
+        state.interject.append(sid, "prior", vec![], None);
+        let other = agent_key(AgentKind::Claude, sid);
+        let draft = interject_query(&state, &other, true, false);
+        assert_eq!(draft.text.as_deref(), Some("prior"));
+        let replace = |text, id| {
+            edit_queue(
+                &state,
+                QueueEdit::Replace,
+                &other,
+                text,
+                Vec::new(),
+                id,
+                draft.revision,
+            )
+        };
+        let receipt = replace("edit", "first").await;
+        assert_eq!((receipt.status, receipt.pending), ("queued", 1));
+        let stale = replace("retry", "second").await;
+        assert_eq!(stale.reason.as_deref(), Some("queueChanged"));
+
+        let codex = agent_key(AgentKind::Codex, sid);
+        let pending = interject_query(&state, &codex, false, false);
+        assert_eq!(pending.text.as_deref(), Some("original\n\nedit"));
+        assert!(pending.revision > draft.revision);
+        let views = agent_views(&state, &ProjectCache::default());
+        assert_eq!(views.len(), 2);
+        for view in views {
+            assert_eq!(
+                view.pending_interject,
+                if view.key == codex { 2 } else { 1 }
+            );
+            assert_eq!(view.editable_interject, Some(1));
+        }
     }
 
     #[tokio::test]
@@ -754,30 +735,15 @@ mod tests {
             size: 3,
             is_image: true,
         };
-        let make = |phone, message| {
-            serde_json::to_value(desktop_message(
-                phone,
-                message,
-                "session",
-                "hello",
-                std::slice::from_ref(&file),
-            ))
-            .unwrap()
-        };
+        let make = agent_control::operation_id;
         let first = make("phone-a", "message-a");
         assert_eq!(first, make("phone-a", "message-a"));
-        assert_ne!(first["id"], make("phone-b", "message-a")["id"]);
-        assert_ne!(first["id"], make("phone-a", "message-b")["id"]);
-        assert!(uuid::Uuid::parse_str(first["id"].as_str().unwrap()).is_ok());
-        assert_eq!(first["sessionId"], "session");
-        assert_eq!(first["text"], "hello");
-        assert_eq!(first["files"], json!(["/tmp/photo.png"]));
-        for setting in ["model", "effort", "permission", "speed"] {
-            assert!(
-                first.get(setting).is_none(),
-                "ordinary sends inherit {setting}"
-            );
-        }
+        assert_ne!(first, make("phone-b", "message-a"));
+        assert_ne!(first, make("phone-a", "message-b"));
+        assert!(uuid::Uuid::parse_str(&first).is_ok());
+        let files = staged_attachments(&[file]);
+        assert_eq!(files[0].path, "/tmp/photo.png");
+        assert!(files[0].is_image);
     }
 
     #[test]
@@ -953,6 +919,62 @@ mod tests {
         assert_eq!(
             event_kind(LifecycleEvent::Activity),
             AgentEventKind::Activity
+        );
+    }
+
+    #[tokio::test]
+    async fn editable_query_recalls_only_plain_messages_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "s1", None, None);
+        state.interject.append(
+            "s1",
+            "keep",
+            vec![FileAttachment {
+                name: "sample.txt".into(),
+                path: "/tmp/sample.txt".into(),
+                size: 1,
+                is_image: false,
+            }],
+            None,
+        );
+        state.interject.append("s1", "draft", vec![], None);
+        let before = interject_query(&state, "claude:s1", true, false);
+        assert_eq!(before.text.as_deref(), Some("draft"));
+        assert_eq!(
+            (before.pending, before.editable, before.recalled),
+            (2, Some(1), None)
+        );
+        let taken = interject_query(&state, "claude:s1", true, true);
+        assert_eq!(taken.text, before.text);
+        assert_eq!(
+            (taken.pending, taken.editable, taken.recalled),
+            (1, Some(0), Some(1))
+        );
+        assert!(taken.revision > before.revision);
+        let again = interject_query(&state, "claude:s1", true, true);
+        assert_eq!(again.recalled, Some(0));
+        assert_eq!(again.revision, taken.revision);
+        assert_eq!(state.interject.queued_text("s1"), "keep");
+        assert_eq!(state.interject.queued_attachments("s1").len(), 1);
+    }
+
+    #[test]
+    fn interject_state_excludes_system_notices_from_count_and_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state
+            .interject
+            .upsert_tagged_notice("s1", "inbox", "Pending child question");
+        let result = interject_query(&state, "claude:s1", false, false);
+        assert_eq!((result.pending, result.text.as_deref()), (0, Some("")));
+        state.interject.submit("s1", "continue", Vec::new());
+        let result = interject_query(&state, "claude:s1", false, false);
+        assert_eq!(
+            (result.pending, result.text.as_deref()),
+            (1, Some("continue"))
         );
     }
 }

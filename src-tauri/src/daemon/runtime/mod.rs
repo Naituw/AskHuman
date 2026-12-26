@@ -42,6 +42,7 @@ mod agent_control;
 mod antigravity_link;
 mod antigravity_tree;
 mod away_ops;
+mod collab;
 mod conn_slot;
 mod cursor_reports;
 mod detect;
@@ -62,6 +63,7 @@ mod live_update;
 #[cfg(target_os = "macos")]
 mod macos_gui;
 pub(super) mod notes;
+mod pi_link;
 mod select;
 mod session_edit;
 mod subs;
@@ -344,6 +346,9 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
     // 与 Daemon 自身的任务跑在同一运行时上（不初始化任何 GUI / AppKit）。
     // A failed exec resumes this image; the installation path may already name its replacement.
     let startup_fp = lifecycle::current_fingerprint();
+    let instance_id = uuid::Uuid::new_v4().to_string();
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut first_serve = true;
     // Unix retries exec in this image; Windows returns after handing the lock to its child.
     #[cfg_attr(windows, allow(clippy::never_loop))]
     loop {
@@ -354,7 +359,13 @@ fn run_cmd(background: bool, wait_for_gui_handoff: bool) -> i32 {
             intent.clone(),
             startup_fp,
             inherited.clone(),
+            &instance_id,
+            first_serve,
         ));
+        #[cfg(unix)]
+        {
+            first_serve = false;
+        }
         let intent = *intent.lock().unwrap();
         #[cfg(target_os = "macos")]
         if intent == super::handoff::Intent::MoveToGui {
@@ -448,8 +459,15 @@ fn read_config_file_stamp() -> Option<ConfigFileStamp> {
     })
 }
 
-struct ServerState {
+pub(super) struct ServerState {
+    pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
+    pending_spawns: Mutex<collab::PendingSpawns>,
+    pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
+    pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
+    pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
+    pub(super) collab_notify: Arc<tokio::sync::Notify>,
     startup_fp: lifecycle::Fingerprint,
+    instance_id: String,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
     /// may name a path that no longer exists (Linux `... (deleted)`).
     exe_path: String,
@@ -465,6 +483,8 @@ struct ServerState {
     /// 排空状态（graceful drain）：true 时拒绝新 Submit/Detect，在途请求服务到完结后退出。
     draining: AtomicBool,
     drain_watch_started: AtomicBool,
+    drain_generation: std::sync::atomic::AtomicU64,
+    idle_exit: AtomicBool,
     force_stop: AtomicBool,
     exit_intent: Mutex<super::handoff::Intent>,
     closing: AtomicBool,
@@ -628,15 +648,27 @@ fn test_state_with_native(
     let mut config = AppConfig::default();
     config.general.popup_prewarm = false;
     config.session_title.enabled = Some(true);
+    let collab_notify = Arc::new(tokio::sync::Notify::new());
     Arc::new(ServerState {
+        activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
+            collab_notify.clone(),
+        ),
+        collab_notify,
+        collab_supervision: Default::default(),
+        pending_spawns: Mutex::default(),
+        collab_rate_limiter: Mutex::default(),
+        collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
         failure_confirmations: failure_confirmation::Cards::default(),
         startup_fp: lifecycle::Fingerprint { size: 0, hash: 0 },
+        instance_id: String::new(),
         exe_path: String::new(),
         restart_hold: Default::default(),
         started_at: 0,
         active: AtomicUsize::new(1),
         idle: Mutex::new(IdleTimer::new()),
         shutdown: Default::default(),
+        drain_generation: Default::default(),
+        idle_exit: AtomicBool::new(false),
         drain_watch_started: AtomicBool::new(false),
         force_stop: AtomicBool::new(false),
         draining: AtomicBool::new(true),
@@ -1113,6 +1145,7 @@ struct UpdateSnapshot {
     latest_version: String,
     /// 新二进制已落盘、待 drain 换新生效。
     pending: bool,
+    pending_fp: Option<lifecycle::Fingerprint>,
 }
 
 /// 启动时从 `update.json` 还原快照：available 据本地版本重算；
@@ -1140,6 +1173,7 @@ fn update_snapshot_from_state(st: &crate::update::state::UpdateState) -> UpdateS
         available,
         latest_version: st.latest_version.clone(),
         pending: st.pending,
+        pending_fp: None,
     }
 }
 
@@ -1185,7 +1219,10 @@ fn refresh_update_snapshot(state: &Arc<ServerState>) {
         let changed = current.available != next.available
             || current.latest_version != next.latest_version
             || current.pending != next.pending;
-        *current = next;
+        *current = UpdateSnapshot {
+            pending_fp: current.pending_fp,
+            ..next
+        };
         changed
     };
     if changed {
@@ -1234,7 +1271,8 @@ fn check_pending_update(state: &Arc<ServerState>) {
     }
     let changed = {
         let mut u = state.update.lock().unwrap();
-        let was = u.pending;
+        let was = u.pending && u.pending_fp == Some(now_fp);
+        u.pending_fp = Some(now_fp);
         u.pending = true;
         !was
     };
@@ -1243,11 +1281,7 @@ fn check_pending_update(state: &Arc<ServerState>) {
         log("binary on disk changed; marking update pending");
         broadcast_popup_state(state, update_state_msg(state));
         broadcast_tray_state(state);
-        // 主动换新（与 Hello 分支同一套语义，spec self-update）：盘上二进制已变即触发排空换新，
-        // 不再被动等下一次握手。长连接（状态窗口订阅 / 工作中 agent）只保活、自身不再发 Hello，
-        // 若无人握手旧 daemon 会一直停在旧二进制——这里主动 begin_drain 补上：有在途 ASK 则排空到
-        // 完结再退（不打断），无在途立即退；退出前 persist 的 agent 注册表由新 daemon load 复核恢复。
-        // 受 ASKHUMAN_DAEMON_AUTORESTART 开关控制（默认开），与 Hello 分支保持一致。
+        // Long-lived clients may never send another Hello. Start the handoff once per target.
         let auto_restart = std::env::var("ASKHUMAN_DAEMON_AUTORESTART")
             .map(|v| v != "0")
             .unwrap_or(true)
@@ -1264,7 +1298,7 @@ fn check_pending_update(state: &Arc<ServerState>) {
                 client: None,
             });
             log(&format!(
-                "binary on disk changed; draining for restart (exe={} fp {} -> {})",
+                "binary on disk changed; preparing live update (exe={} fp {} -> {})",
                 state.exe_path,
                 state.startup_fp.short(),
                 now_fp.short(),
@@ -1280,6 +1314,8 @@ async fn serve(
     exit: Arc<Mutex<super::handoff::Intent>>,
     startup_fp: lifecycle::Fingerprint,
     inherited: Arc<inherited::Inherited>,
+    instance_id: &str,
+    first_serve: bool,
 ) -> i32 {
     super::recovery::enter_daemon();
     let listener = match transport::bind() {
@@ -1289,7 +1325,8 @@ async fn serve(
             return 1;
         }
     };
-    let exe_path = std::env::current_exe()
+    let exe_path = crate::executable::launch_path()
+        .or_else(|_| std::env::current_exe())
         .map(|path| path.display().to_string())
         .unwrap_or_default();
     let started_at = now_secs();
@@ -1411,14 +1448,26 @@ async fn serve(
         &crate::paths::interject_file(),
         |id| completed_interjections(&recovery.store, id),
     );
+    let collab_notify = Arc::new(tokio::sync::Notify::new());
     let state = Arc::new(ServerState {
+        activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
+            collab_notify.clone(),
+        ),
+        collab_notify,
+        collab_supervision: Default::default(),
+        pending_spawns: Mutex::default(),
+        collab_rate_limiter: Mutex::default(),
+        collab_audit: Default::default(),
         startup_fp,
+        instance_id: instance_id.to_owned(),
         exe_path,
         restart_hold: restart_guard::HoldState::default(),
         started_at,
         active: AtomicUsize::new(0),
         idle: Mutex::new(IdleTimer::new()),
         shutdown: tokio::sync::Notify::new(),
+        drain_generation: Default::default(),
+        idle_exit: AtomicBool::new(false),
         drain_watch_started: AtomicBool::new(false),
         force_stop: AtomicBool::new(false),
         draining: AtomicBool::new(false),
@@ -1521,12 +1570,7 @@ async fn serve(
                 return;
             };
             while term.recv().await.is_some() {
-                request_exit(&state, super::handoff::Intent::Stop);
-                if state.registry.active_count() > 0 {
-                    log("SIGTERM received with active requests; draining");
-                    begin_drain(&state);
-                } else {
-                    log("SIGTERM received; shutting down");
+                if request_stop(&state, false, "SIGTERM") {
                     state.shutdown.notify_one();
                 }
             }
@@ -1594,6 +1638,7 @@ async fn serve(
                 }
                 if begin_idle_exit(&state, timeout) {
                     log("idle timeout reached; shutting down");
+                    state.idle_exit.store(true, Ordering::SeqCst);
                     state.shutdown.notify_one();
                     break;
                 }
@@ -1701,9 +1746,13 @@ async fn serve(
                     .await;
                 }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
-                let mut changed = state.agents.poll_liveness()
-                    | state.agents.ttl_sweep()
+                let mut ended = Vec::new();
+                let mut changed = state.agents.poll_liveness(&mut ended)
+                    | state.agents.ttl_sweep(&mut ended)
                     | state.agents.working_backstop_sweep(working_backstop_secs());
+                for (kind, id, was_working) in ended {
+                    collab::session_ended(&state, kind, &id, was_working);
+                }
                 // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
                 let superseded = {
                     let agents = state.agents.clone();
@@ -1719,7 +1768,11 @@ async fn serve(
                 }
                 if changed {
                     state.agents.persist();
+                    state.collab_notify.notify_waiters();
                 }
+                state
+                    .activity_timeline
+                    .retain(&state.agents.listed_sessions());
                 if !superseded.is_empty() {
                     state.watch.notify.notify_one();
                     for (kind, sid, new_title) in &superseded {
@@ -1808,35 +1861,54 @@ async fn serve(
         }));
     }
 
-    super::handoff::healthy(startup_fp);
+    if first_serve {
+        super::handoff::healthy(startup_fp);
+    }
     let mut connections = Vec::<tokio::task::JoinHandle<()>>::new();
     loop {
         tokio::select! {
             _ = state.shutdown.notified() => {
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop {
-                    if let Some(runtime) = &state.recovery {
-                        runtime.abort_update(&state).await;
+                use super::handoff::Intent;
+                // A notification may outlive the drain that sent it.
+                let _transition = match &state.recovery {
+                    Some(r) => Some(r.transition.lock().await),
+                    None => None,
+                };
+                let current_intent = *state.exit_intent.lock().unwrap();
+                let committed = state.recovery.as_ref().is_some_and(|r| r.committed.load(Ordering::SeqCst));
+                let force = state.force_stop.load(Ordering::SeqCst);
+                match current_intent {
+                    Intent::Exit if !state.idle_exit.load(Ordering::SeqCst) && !force => continue,
+                    Intent::Exit => {}
+                    Intent::Stop => {
+                        if let Some(runtime) = &state.recovery {
+                            if !committed { runtime.abort_update(&state).await; }
+                        }
+                        if !force && state.registry.active_count() > 0 {
+                            begin_drain(&state);
+                            continue;
+                        }
                     }
+                    Intent::ReplaceOwnBinary if !committed && !state.draining.load(Ordering::SeqCst) => continue,
+                    _ if !committed && !replacement_drain_ready(&state) => {
+                        begin_drain(&state);
+                        continue;
+                    }
+                    _ => {}
                 }
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
-                    && !state.force_stop.load(Ordering::SeqCst) && state.registry.active_count() > 0 {
-                    begin_drain(&state);
-                    continue;
-                }
-                if *state.exit_intent.lock().unwrap()!=super::handoff::Intent::Stop && !state.recovery.as_ref().is_some_and(|r|r.committed.load(Ordering::SeqCst)) && !replacement_drain_ready(&state) {
-                    begin_drain(&state);continue;
-                }
+                let intent = state.exit_intent.lock().unwrap();
+                if *intent != current_intent { continue; }
                 #[cfg(windows)]
-                if *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary
-                    && !state.recovery.as_ref().is_some_and(|runtime| runtime.committed.load(Ordering::SeqCst)) {
+                if current_intent == Intent::ReplaceOwnBinary && !committed {
                     if let Err(error) = super::handoff::prepare() {
                         log(&format!("update handoff preparation failed; keeping the old daemon: {error}"));
-                        request_exit(&state, super::handoff::Intent::Stop);
-                        state.draining.store(false, Ordering::SeqCst);
-                        broadcast_tray_state(&state);
+                        let mut intent = intent;
+                        intent.clear_to_exit();
+                        cancel_drain(&state);
                         continue;
                     }
                 }
+                state.closing.store(true, Ordering::SeqCst);
                 break;
             },
             accepted = listener.accept() => match accepted {
@@ -1850,7 +1922,6 @@ async fn serve(
         }
     }
 
-    state.closing.store(true, Ordering::SeqCst);
     for task in &background_tasks {
         task.abort();
     }
@@ -2044,15 +2115,9 @@ enum Control {
     /// The resident child of a DeepSeek Harness host checked in: the connection stays and carries
     /// its commands and results (not a keepalive).
     DshHost(crate::dsh_host::CheckIn),
-    /// 插话 composer 窗口连接：接管连接，登记「composer 打开」；断开＝关闭（非保活）。
-    InterjectComposer {
-        session_id: String,
-    },
-    /// 插话 Hold：hook 连接等待 composer 提交/取消（非保活；首帧 Hold 已回，等二帧）。
-    InterjectHold {
-        session_id: String,
-        rx: tokio::sync::oneshot::Receiver<crate::agents::interject::WaitOutcome>,
-    },
+    PiHost(crate::pi_host::CheckIn),
+    LegacyComposer,
+    StopGateHold(tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>),
     PassiveClosed,
     Closed,
 }
@@ -2111,6 +2176,7 @@ impl QueueScope {
 
 /// The interjection queue of one Agent session, as the answer to one of its requests sees it.
 struct SessionInterjections {
+    kind: Option<AgentKind>,
     state: std::sync::Weak<ServerState>,
     scope: QueueScope,
     session_id: String,
@@ -2139,6 +2205,7 @@ impl SessionInterjections {
             .as_ref()
             .filter(|id| !id.trim().is_empty())?;
         Some(Arc::new(Self {
+            kind: task.agent_kind.as_deref().and_then(AgentKind::parse),
             state: Arc::downgrade(state),
             session_id: session_id.clone(),
             scope: QueueScope::for_name(task.agent_kind.as_deref()),
@@ -2187,6 +2254,15 @@ impl crate::app::coordinator::PendingInterjectionSource for SessionInterjections
             });
             if let Some(receipts) = receipts {
                 interjections_consumed(&state, &self.session_id, receipts, pending);
+                record_consumption(
+                    &state,
+                    self.kind,
+                    &self.session_id,
+                    "askAnswer",
+                    Some("AskHumanAnswer"),
+                    &self.session_id,
+                    ids,
+                );
             }
         }
     }
@@ -2205,19 +2281,7 @@ fn interjections_consumed(
     spawn_read_receipts(state, session_id, receipts, pending);
 }
 
-/// Answers one interjection poll with its first frame: nothing, a message the human queued, or a
-/// hold while a composer is open. `Some` hands the connection on (the hold, or a closed one when a
-/// message could not be delivered and went back to the queue).
-async fn answer_interject_poll(
-    state: &Arc<ServerState>,
-    w: &mut Writer,
-    session_id: &str,
-) -> Option<Control> {
-    let batch = take_with_receipts(state, session_id, || state.interject.poll(session_id));
-    answer_interject_batch(state, w, session_id, batch).await
-}
-
-async fn no_interjection(w: &mut Writer) {
+async fn answer_no_interjection(w: &mut Writer) {
     let _ = ipc::write_msg(
         w,
         &ServerMsg::InterjectDecision {
@@ -2231,88 +2295,202 @@ async fn no_interjection(w: &mut Writer) {
     .await;
 }
 
-async fn answer_interject_batch(
-    state: &Arc<ServerState>,
-    w: &mut Writer,
+struct HookConsumeMeta {
+    hook_event: Option<String>,
+    thread_id: String,
+}
+
+impl HookConsumeMeta {
+    fn from_poll(
+        kind: AgentKind,
+        observation: Option<&crate::agents::result::Observation>,
+        session_id: &str,
+        stop_drain: bool,
+        tool: Option<&crate::ipc::ToolReport>,
+    ) -> Self {
+        let hook_event = observation
+            .and_then(|o| o.hook_event_name.as_deref())
+            .or_else(|| {
+                if stop_drain {
+                    return Some("Stop");
+                }
+                if kind == AgentKind::Antigravity {
+                    return Some("PreInvocation");
+                }
+                tool.map(|tool| match tool.phase {
+                    crate::ipc::ToolPhase::Pre => "PreToolUse",
+                    crate::ipc::ToolPhase::Post => "PostToolUse",
+                })
+            });
+        let thread_id = observation
+            .and_then(|o| o.consumer_thread_id.as_deref())
+            .unwrap_or(session_id);
+        Self {
+            hook_event: hook_event.map(str::to_owned),
+            thread_id: thread_id.to_owned(),
+        }
+    }
+
+    fn record(&self, state: &ServerState, kind: AgentKind, session_id: &str, op_ids: &[String]) {
+        use crate::agents::messenger::{DeliveryAdapter, Transport};
+        record_consumption(
+            state,
+            Some(kind),
+            session_id,
+            Transport::hook(kind).name(),
+            self.hook_event.as_deref(),
+            &self.thread_id,
+            op_ids,
+        );
+    }
+}
+
+fn record_consumption(
+    state: &ServerState,
+    kind: Option<AgentKind>,
     session_id: &str,
-    (outcome, pending): (crate::agents::interject::PollOutcome, PendingReceipts),
-) -> Option<Control> {
-    use crate::agents::interject::PollOutcome;
-    use crate::ipc::InterjectAction;
-    match outcome {
-        PollOutcome::None => {
-            no_interjection(w).await;
-            None
-        }
-        PollOutcome::Message {
-            delivery,
-            receipt_channels,
-        } => {
-            if !state.interject.checkpoint_hook(session_id, &delivery) {
-                state
-                    .interject
-                    .requeue_front(session_id, delivery, receipt_channels);
-                state.interject.persist();
-                no_interjection(w).await;
-                return None;
-            }
-            let delivered = ipc::write_msg(
-                w,
-                &ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Message,
-                    text: delivery.text.clone(),
-                    attachments: delivery.attachments.clone(),
-                    interjections: delivery.interjections(),
-                },
-            )
-            .await
-            .is_ok();
-            if !delivered {
-                state
-                    .interject
-                    .requeue_front(session_id, delivery, receipt_channels);
-                state.interject.persist();
-                broadcast_agents_state(state);
-                return Some(Control::Closed);
-            }
-            let receipts = delivery.read_receipts(receipt_channels);
-            drop(delivery);
-            interjections_consumed(state, session_id, receipts, pending);
-            None
-        }
-        PollOutcome::Hold(rx) => {
-            if ipc::write_msg(
-                w,
-                &ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            )
-            .await
-            .is_err()
-            {
-                close_interject_hold(state, session_id, rx);
-                return Some(Control::Closed);
-            }
-            Some(Control::InterjectHold {
-                session_id: session_id.to_string(),
-                rx,
-            })
+    transport: &str,
+    hook_event: Option<&str>,
+    thread_id: &str,
+    op_ids: &[String],
+) {
+    let consumed_at = now_ms();
+    let hook = hook_event.unwrap_or("hook");
+    let count = op_ids.len();
+    let agent = kind.map(AgentKind::as_str).unwrap_or("unknown");
+    log(&format!(
+        "{transport} consumed: agent={agent} session={session_id} thread={thread_id} hook={hook} count={count} at={consumed_at} ops=[{}]",
+        op_ids.join(",")
+    ));
+    if let Some(kind) = kind {
+        let brief = format!("{hook} thread={thread_id} count={count}");
+        state.activity_timeline.message_consumed(
+            kind,
+            session_id,
+            hook.to_owned(),
+            &brief,
+            consumed_at,
+            op_ids,
+        );
+    }
+    if !op_ids.is_empty() {
+        if let Err(error) = state.collab_audit.record_hook_consumed(
+            op_ids,
+            consumed_at,
+            hook_event,
+            Some(thread_id),
+        ) {
+            log(&format!("{transport} consumption audit failed: {error}"));
         }
     }
 }
 
+/// Capture the pending receipt order under the same lock as the dequeue.
+async fn answer_interject_poll(
+    state: &Arc<ServerState>,
+    w: &mut Writer,
+    kind: AgentKind,
+    session_id: &str,
+    stop_drain: bool,
+    meta: &HookConsumeMeta,
+) -> Option<Control> {
+    use crate::prompts;
+    let ((poll, split), pending) = take_with_receipts(state, session_id, || {
+        if kind == AgentKind::Grok {
+            let render = if stop_drain {
+                prompts::stop_interjection_prompt
+            } else {
+                prompts::interject_lossless_context
+            };
+            state.interject.poll_budgeted(
+                session_id,
+                stop_drain,
+                prompts::GROK_HOOK_CONTEXT_CHARS,
+                |entries| render(entries).chars().count(),
+            )
+        } else if stop_drain {
+            (state.interject.poll_for_stop(session_id), None)
+        } else {
+            (state.interject.poll(session_id), None)
+        }
+    });
+    answer_interject_batch(state, w, kind, session_id, meta, (poll, pending), split).await
+}
+
+async fn answer_interject_batch(
+    state: &Arc<ServerState>,
+    w: &mut Writer,
+    kind: AgentKind,
+    session_id: &str,
+    meta: &HookConsumeMeta,
+    (poll, pending): (crate::agents::interject::PollOutcome, PendingReceipts),
+    split: Option<crate::agents::interject::SplitCommit>,
+) -> Option<Control> {
+    use crate::agents::interject::PollOutcome;
+    use crate::ipc::InterjectAction;
+    let PollOutcome::Message {
+        delivery,
+        receipt_channels,
+    } = poll
+    else {
+        answer_no_interjection(w).await;
+        return None;
+    };
+
+    // Without a checkpoint a crash could replay the same numbered input.
+    let prepared = state.interject.checkpoint_hook(session_id, &delivery);
+    let delivered = prepared
+        && ipc::write_msg(
+            w,
+            &ServerMsg::InterjectDecision {
+                control: None,
+                action: InterjectAction::Message,
+                text: delivery.text.clone(),
+                attachments: delivery.attachments.clone(),
+                interjections: delivery.interjections(),
+            },
+        )
+        .await
+        .is_ok();
+    if !delivered {
+        if let Some(split) = split {
+            state.interject.rollback_split(session_id, split);
+        } else {
+            collab::restore_failed_delivery(state, kind, session_id, delivery, receipt_channels);
+        }
+        state.interject.persist();
+        broadcast_agents_state(state);
+        if prepared {
+            return Some(Control::Closed);
+        }
+        answer_no_interjection(w).await;
+        return None;
+    }
+
+    let partial_split = split.as_ref().is_some_and(|s| s.has_remainder());
+    let mut receipt_channels = receipt_channels;
+    if let Some(split) = split {
+        receipt_channels.extend(state.interject.commit_split(session_id, split));
+    }
+    let receipts = delivery.read_receipts(receipt_channels);
+    let operations = (!partial_split).then(|| delivery.operation_ids());
+    // Release the in-flight handoff before persisting the consumed queue.
+    drop(delivery);
+    interjections_consumed(state, session_id, receipts, pending);
+    if let Some(ids) = operations {
+        meta.record(state, kind, session_id, &ids);
+    }
+    None
+}
+
 async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
     state.active.fetch_add(1, Ordering::SeqCst);
+    let peer_pid = stream.peer_pid();
     let (r, w) = stream.into_split();
     let mut reader: Reader = Box::new(BufReader::new(r));
     let mut w: Writer = Box::new(w);
 
-    let control = control_loop(&mut reader, &mut w, &state).await;
+    let control = control_loop_from(&mut reader, &mut w, &state, peer_pid).await;
     let passive = matches!(control, Control::PassiveClosed);
     match control {
         Control::Recover { version, operation } => {
@@ -2344,12 +2522,9 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
             antigravity_link::handle_sidecar(reader, w, &state, check_in).await
         }
         Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
-        Control::InterjectComposer { session_id } => {
-            handle_interject_composer(reader, w, &state, session_id).await
-        }
-        Control::InterjectHold { session_id, rx } => {
-            handle_interject_hold(reader, w, &state, session_id, rx).await
-        }
+        Control::PiHost(check_in) => pi_link::handle_host(reader, w, &state, check_in).await,
+        Control::LegacyComposer => handle_interject_composer(reader, w, &state).await,
+        Control::StopGateHold(rx) => handle_stop_gate_hold(reader, w, &state, rx).await,
         Control::Closed | Control::PassiveClosed => {}
     }
 
@@ -2361,7 +2536,23 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
 }
 
 /// 控制阶段：处理 Hello / Status / Stop（即时应答）；遇到 Submit / GuiHello 返回以便接管连接。
+#[cfg(test)]
 async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerState>) -> Control {
+    control_loop_from(
+        reader,
+        w,
+        state,
+        Err(std::io::ErrorKind::Unsupported.into()),
+    )
+    .await
+}
+
+async fn control_loop_from(
+    reader: &mut Reader,
+    w: &mut Writer,
+    state: &Arc<ServerState>,
+    peer_pid: std::io::Result<u32>,
+) -> Control {
     let mut negotiated_v7 = false;
     loop {
         let msg: Option<ClientMsg> = match ipc::read_msg(reader).await {
@@ -2406,7 +2597,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 return Control::Recover { version, operation }
             }
             ClientMsg::CodexDesktop { operation } => {
-                let result = crate::codex_desktop::shared().execute(operation).await;
+                let result = agent_control::desktop_operation(state, operation).await;
                 let _ = ipc::write_msg(w, &ServerMsg::CodexDesktop { result }).await;
             }
             ClientMsg::CursorDesktop { operation } => {
@@ -2464,14 +2655,38 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 frame: crate::dsh_host::Up::CheckIn(check_in),
             } => return Control::DshHost(check_in),
             ClientMsg::DshHost { .. } => {}
+            ClientMsg::PiHost {
+                frame: crate::pi_host::Up::CheckIn(check_in),
+            } => return Control::PiHost(check_in),
+            ClientMsg::PiHost { .. } => {}
             ClientMsg::AgentMessage { message } => {
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
-            ClientMsg::SessionEdit { op } => {
-                let result = session_edit::handle(state, op).await;
-                let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
-            }
+            ClientMsg::SessionEdit { op } => match op {
+                crate::agents::session_edit::Op::Collab { mut request } => {
+                    if peer_pid.as_ref().ok() != Some(&request.caller.pid) {
+                        if let Err(e) = &peer_pid {
+                            log(&format!("Cannot identify collaboration peer: {e}"));
+                        }
+                        // The handler checks the master switch before refusing an unknown caller.
+                        request.caller.pid = 0;
+                    }
+                    // Cancel any in-flight approval card immediately if the CLI/MCP caller drops
+                    // or times out so a late click can never trigger an orphaned spawn/wake/adopt.
+                    let result = tokio::select! {
+                        result = collab::handle(state, request) => result,
+                        _ = wait_cli_eof(reader) => {
+                            return Control::Closed;
+                        }
+                    };
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+                other => {
+                    let result = session_edit::handle(state, other).await;
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+            },
             ClientMsg::Hello(hello) => {
                 // 已在排空：一律回 Draining（客户端等下线后用新二进制拉起重试）。
                 if state.draining.load(Ordering::SeqCst) {
@@ -2623,6 +2838,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     continue;
                 }
                 if restarting {
+                    state.draining.store(true, Ordering::SeqCst);
                     log(&format!(
                         "stale binary/protocol detected; shutting down for restart ({yield_detail})"
                     ));
@@ -2659,6 +2875,7 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     im_connections: active_im_connections(state),
                     draining: state.draining.load(Ordering::SeqCst),
                     channel_issues: channel_issue_infos(),
+                    instance_id: Some(state.instance_id.clone()),
                     exe_path: state.exe_path.clone(),
                     fingerprint: Some(state.startup_fp),
                     binary_conflict: state.restart_hold.snapshot(now_ms()).map(|hold| {
@@ -2678,22 +2895,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 let _ = ipc::write_msg(w, &ServerMsg::Status(info)).await;
             }
             ClientMsg::Stop { force } => {
-                if force {
-                    // Commit the stop before acknowledging it to an exiting GUI process.
-                    state.force_stop.store(true, Ordering::SeqCst);
-                    state.closing.store(true, Ordering::SeqCst);
-                    state.draining.store(true, Ordering::SeqCst);
-                }
-                request_exit(state, super::handoff::Intent::Stop);
+                let shutdown = request_stop(state, force, "stop");
                 let _ = ipc::write_msg(w, &ServerMsg::Stopping).await;
-                // 默认 graceful：有在途请求时排空后退出；`--force` 或无在途 → 立即退出。
-                if !force && state.registry.active_count() > 0 {
-                    log("graceful stop requested; draining");
-                    begin_drain(state);
-                    return Control::Closed;
+                if shutdown {
+                    state.shutdown.notify_one();
                 }
-                log("stop requested");
-                state.shutdown.notify_one();
                 return Control::Closed;
             }
             ClientMsg::Submit(task) => return Control::Submit(Box::new(task)),
@@ -2717,13 +2923,17 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 ts,
                 tool,
                 interject_poll,
+                stop_drain,
                 failed,
-                observation,
+                mut observation,
                 stop_gate,
                 title,
                 clear_title,
                 session_candidate,
                 mcp_codex_result,
+                silent,
+                parent_session_id,
+                sub_label,
             } => {
                 let native_result = NativeTitleResult::from_event(&event);
                 if event == "set-title" || native_result.is_some() {
@@ -2812,28 +3022,70 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         )
                         .await;
                         match hold {
-                            Some(rx) => return Control::InterjectHold { session_id, rx },
+                            Some(rx) => return Control::StopGateHold(rx),
                             None => continue,
                         }
                     }
-                    // PreToolUse：先回 interject 再做后续（hook 在等，优先解除阻塞）。
-                    // Antigravity's `PreInvocation` can start a turn, and a hook held for an open
-                    // composer must not lose that: it is answered after the event is applied.
-                    let answer_after = interject_poll && kind == AgentKind::Antigravity;
-                    // Take the batch under the turn guard, then release it before writing.
-                    // PID and workspace discovery can outlast the hook's first-frame timeout.
-                    let check_turn = cfg!(target_os = "macos")
-                        && interject_poll
-                        && kind == AgentKind::Codex
-                        && ev == LifecycleEvent::Activity;
-                    let (poll_control, poll_display) = if check_turn {
+                    // The sub-agents of an Antigravity conversation are folded into it (spec D17).
+                    let folded = if kind == AgentKind::Antigravity {
+                        antigravity_tree::record(state, &session_id, ev, observation.as_deref())
+                    } else {
+                        None
+                    };
+                    let codex_subagent = kind == AgentKind::Codex
+                        && crate::agents::result::is_codex_subagent_identity(
+                            &session_id,
+                            observation
+                                .as_ref()
+                                .and_then(|o| o.consumer_thread_id.as_deref()),
+                            transcript_path.as_deref(),
+                        );
+                    let subagent = observation.as_ref().is_some_and(|o| o.subagent)
+                        || folded.as_ref().is_some_and(|f| f.child)
+                        || codex_subagent;
+                    if interject_poll && subagent {
+                        answer_no_interjection(w).await;
+                    }
+                    let poll = (interject_poll && !subagent).then(|| {
+                        HookConsumeMeta::from_poll(
+                            kind,
+                            observation.as_deref(),
+                            &session_id,
+                            stop_drain,
+                            tool.as_ref(),
+                        )
+                    });
+                    // Apply Antigravity's PreInvocation first because it may start a turn.
+                    let answer_after = kind == AgentKind::Antigravity;
+                    // Only an eligible root poll may touch the queue. Take its batch
+                    // under the turn guard and release it before socket I/O or PID lookup.
+                    let guarded_poll = poll.as_ref().filter(|_| {
+                        cfg!(target_os = "macos")
+                            && kind == AgentKind::Codex
+                            && ev == LifecycleEvent::Activity
+                    });
+                    let (poll_control, poll_display) = if let Some(meta) = guarded_poll {
+                        // Older clients may report a completion only through the tool phase.
+                        // Give the turn guard the same evidence as lifecycle bookkeeping.
+                        if matches!(
+                            tool.as_ref().map(|tool| tool.phase),
+                            Some(ipc::ToolPhase::Post)
+                        ) || matches!(
+                            meta.hook_event.as_deref(),
+                            Some("PostToolUse" | "PostToolUseFailure")
+                        ) {
+                            observation
+                                .get_or_insert_with(Default::default)
+                                .tool_finished = true;
+                        }
                         #[cfg(target_os = "macos")]
-                        let batch = state.agents.with_codex_poll(
+                        let batch = state.agents.with_codex_poll_for(
                             &session_id,
                             observation.as_deref().unwrap_or(&Default::default()),
+                            stop_drain,
                             |turn, display| {
                                 let batch = take_with_receipts(state, &session_id, || {
-                                    state.interject.poll_for_turn(&session_id, turn)
+                                    state.interject.poll_for_turn(&session_id, turn, stop_drain)
                                 });
                                 (batch, display)
                             },
@@ -2841,17 +3093,19 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         #[cfg(not(target_os = "macos"))]
                         let batch = None;
                         let Some((batch, display)) = batch else {
-                            no_interjection(w).await;
+                            answer_no_interjection(w).await;
                             continue;
                         };
                         (
-                            answer_interject_batch(state, w, &session_id, batch).await,
+                            answer_interject_batch(state, w, kind, &session_id, meta, batch, None)
+                                .await,
                             Some(display),
                         )
                     } else {
-                        if interject_poll && !answer_after {
+                        if let Some(meta) = poll.as_ref().filter(|_| !answer_after) {
                             if let Some(control) =
-                                answer_interject_poll(state, w, &session_id).await
+                                answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                    .await
                             {
                                 return control;
                             }
@@ -2859,15 +3113,20 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         (None, None)
                     };
 
-                    // The sub-agents of an Antigravity conversation are folded into it (spec D17).
-                    let folded = if kind == AgentKind::Antigravity {
-                        antigravity_tree::record(state, &session_id, ev, observation.as_deref())
-                    } else {
-                        None
-                    };
                     // What follows applies the event to the registry; an event the registry does
                     // not take leaves the block early (it used to leave the whole message).
                     'apply: {
+                        // A matching UserPromptSubmit acknowledges the running turn. Applying it
+                        // as a fresh TurnStart would replace that turn's identity and counters.
+                        if ev == LifecycleEvent::TurnStart
+                            && prompt_sha256.as_deref().is_some_and(|sha| {
+                                state
+                                    .agent_controls
+                                    .confirm_steering_prompt(kind, &session_id, sha)
+                            })
+                        {
+                            break 'apply;
+                        }
                         // PID 解析：优先用显式 pid，否则从 hint_pid 走缓存/walk。
                         let resolved_pid =
                             pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
@@ -2879,7 +3138,9 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             .or(cwd)
                             .or_else(|| {
                                 launch_id.as_deref().and_then(|id| {
-                                    pending_launch_cwd(&state.pending_launches, kind, id)
+                                    pending_launch_cwd(&state.pending_launches, kind, id).or_else(
+                                        || state.pending_spawns.lock().unwrap().cwd(id, kind),
+                                    )
                                 })
                             });
                         let mut observation = observation.or_else(|| {
@@ -2913,16 +3174,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             }
                             Some(Box::new(legacy))
                         });
-                        if folded.as_ref().is_some_and(|folded| folded.child) {
-                            // A sub-agent is not a session of its own: the registry ignores the event.
-                            if let Some(observation) = observation.as_mut() {
-                                observation.subagent = true;
-                            }
-                        }
                         // A conversation that a message woke up announces its turn like any
                         // other; the message waiting for it is matched here, before the registry
                         // names the turn.
                         if let Some(observation) = observation.as_mut() {
+                            observation.subagent = subagent;
                             agent_control::claim_turn_start(
                                 state,
                                 kind,
@@ -2931,6 +3187,8 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                                 observation,
                             );
                         }
+                        let ended_while_working = ev == LifecycleEvent::SessionEnd
+                            && state.agents.session_working(kind, &session_id);
                         let applied = state.agents.apply_observed_after_poll(
                             kind,
                             ev,
@@ -2941,15 +3199,32 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             observation.as_deref(),
                             poll_display.as_ref(),
                         );
+                        for (rotated_kind, rotated_sid, was_working) in applied.rotated {
+                            collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
+                        }
                         // A newer turn can start during the write or metadata lookup.
                         // Keep the first decision, but never apply stale bookkeeping.
                         if !applied.accepted {
                             if applied.changed {
+                                state.collab_notify.notify_waiters();
                                 state.agents.persist();
                             }
                             break 'apply;
                         }
                         let mut changed = applied.changed;
+                        if silent {
+                            changed |= state.agents.set_silent(kind, &session_id, true);
+                            if let Some(parent_id) = parent_session_id.as_deref() {
+                                changed |= state.agents.attach_silent_parent(
+                                    kind,
+                                    &session_id,
+                                    parent_id,
+                                    sub_label.as_deref(),
+                                );
+                            }
+                        } else if ev == LifecycleEvent::SessionStart {
+                            changed |= state.agents.set_silent(kind, &session_id, false);
+                        }
                         if ev == LifecycleEvent::TurnStart {
                             state.agent_controls.cancel_unsubmitted(kind, &session_id);
                         }
@@ -2979,12 +3254,21 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
                         if let Some(launch_id) = launch_id.as_deref() {
+                            changed |= collab::observe_spawn(state, launch_id, kind, &session_id);
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
+                        let reported = collab::observe_lifecycle(
+                            state,
+                            kind,
+                            &session_id,
+                            ev,
+                            failed || ended_while_working,
+                        );
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
+                            state.collab_notify.notify_waiters();
                         }
                         if matches!(ev, LifecycleEvent::SessionStart | LifecycleEvent::TurnStart) {
                             if let Some(ref path) = event_cwd {
@@ -3001,11 +3285,24 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                         }
                         if matches!(ev, LifecycleEvent::SessionEnd) {
                             state.agents.clear_pid_cache(&session_id);
-                            if state.interject.remove_session(&session_id, kind.into()) {
+                            if state.interject.remove_session_for(&session_id, kind.into()) {
                                 state.interject.persist();
                             }
                             session_ended(state, &session_id);
                         }
+                        let tool_failed = failed
+                            || observation
+                                .as_ref()
+                                .and_then(|o| o.result.as_ref())
+                                .is_some_and(|r| r.outcome.needs_attention());
+                        state.activity_timeline.record(
+                            kind,
+                            &session_id,
+                            ev,
+                            tool.as_ref(),
+                            tool_failed,
+                            now_ms(),
+                        );
                         match tool {
                             Some(crate::ipc::ToolReport {
                                 phase: crate::ipc::ToolPhase::Pre,
@@ -3022,12 +3319,18 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             Some(crate::ipc::ToolReport {
                                 phase: crate::ipc::ToolPhase::Post,
                                 ..
-                            }) => state.agents.clear_current_tool(kind, &session_id),
+                            }) => state.agents.clear_current_tool_after_poll(
+                                kind,
+                                &session_id,
+                                poll_display.as_ref(),
+                            ),
                             None => {}
                         }
                         ensure_inbound_listeners(state).await;
                         state.watch.notify.notify_one();
-                        failure_confirmation::observe(state, kind, &session_id, ev);
+                        if !reported {
+                            failure_confirmation::observe(state, kind, &session_id, ev);
+                        }
                         if let Some(gateway) = ios_gateway(state) {
                             gateway.agent_event(crate::ios::gateway::AgentEventInfo {
                                 agent_key: ios_agents::agent_key(kind, &session_id),
@@ -3049,21 +3352,25 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                             .await;
                         }
                     }
-                    // A held poll or failed write still owns this connection even
-                    // if a concurrent turn change made the activity stale.
+                    // A failed write closes the connection even when a newer turn
+                    // superseded the poll during metadata lookup.
                     if let Some(control) = poll_control {
                         return control;
                     }
-                    if answer_after {
-                        if let Some(control) = answer_interject_poll(state, w, &session_id).await {
+                    if let Some(meta) = poll.as_ref().filter(|_| answer_after) {
+                        if let Some(control) =
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                .await
+                        {
                             return control;
                         }
                     }
                     if let Some(folded) = folded {
                         antigravity_tree::follow_up(state, &session_id, folded).await;
+                        state.collab_notify.notify_waiters();
                     }
                 } else if interject_poll {
-                    no_interjection(w).await;
+                    answer_no_interjection(w).await;
                 }
             }
             ClientMsg::McpInstanceRegister {
@@ -3197,36 +3504,44 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                     broadcast_agents_state(state);
                 }
             }
-            // 插话 composer 窗口登记：接管连接（连接断开＝关闭，非保活）。
-            ClientMsg::InterjectComposer { session_id } => {
-                return Control::InterjectComposer { session_id };
-            }
-            // 插话提交（独立连接形态；composer 连接上的提交在 handle_interject_composer 处理）。
+            ClientMsg::InterjectComposer { .. } => return Control::LegacyComposer,
             ClientMsg::InterjectSubmit {
                 session_id,
                 text,
                 attachments,
+                operation_id,
+                expected_revision,
             } => {
-                interject_submit(
+                let result = submit_interjection(
                     state,
                     &session_id,
-                    QueueScope::for_session_id(state, &session_id),
                     &text,
                     attachments,
-                );
+                    crate::agents::messenger::QueueMode::ReplaceOrdinary,
+                    operation_id,
+                    expected_revision,
+                )
+                .await;
+                let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
-            // 插话追加（不覆盖既有待送达；快捷固定插话用）。
             ClientMsg::InterjectAppend {
                 session_id,
                 text,
                 attachments,
+                operation_id,
             } => {
                 note_requested_ask(state, &session_id, &text);
-                // A session that waits for background work reads nothing queued; its terminal
-                // reads at once what is typed into it.
-                if !agent_control::append_to_parked(state, &session_id, &text, &attachments) {
-                    interject_append(state, &session_id, &text, attachments);
-                }
+                let result = submit_interjection(
+                    state,
+                    &session_id,
+                    &text,
+                    attachments,
+                    crate::agents::messenger::QueueMode::Append,
+                    operation_id,
+                    None,
+                )
+                .await;
+                let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
             // 撤回待送达。
             ClientMsg::InterjectClear { session_id } => {
@@ -3239,18 +3554,11 @@ async fn control_loop(reader: &mut Reader, w: &mut Writer, state: &Arc<ServerSta
                 }
             }
             // 查询待送达全文（composer 预填 / IM 回显）。
-            ClientMsg::InterjectQuery { session_id } => {
-                let scope = QueueScope::for_session_id(state, &session_id);
-                let (entries, text) = state.interject.view(&session_id, scope, false);
-                let _ = ipc::write_msg(
-                    w,
-                    &ServerMsg::InterjectState {
-                        text,
-                        entries,
-                        attachments: state.interject.queued_attachments(&session_id),
-                    },
-                )
-                .await;
+            ClientMsg::InterjectQuery {
+                session_id,
+                editable,
+            } => {
+                let _ = ipc::write_msg(w, &interject_state(state, &session_id, editable)).await;
             }
             // 权限授权管理面板（spec codex-permission-remember §6.3）：daemon 是 rule store 的
             // 唯一写入方；store 操作走文件锁（阻塞），放 blocking 线程执行，完成后回一帧。
@@ -3330,10 +3638,47 @@ fn replacement_drain_ready(state: &ServerState) -> bool {
 
 fn request_exit(state: &ServerState, next: super::handoff::Intent) {
     let mut intent = state.exit_intent.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst) {
+        return;
+    }
     intent.request(next);
     if *intent == super::handoff::Intent::Stop {
         ios_multiplex::RemoteBridge::detach_for_stop(state);
     }
+}
+
+fn request_stop(state: &Arc<ServerState>, force: bool, source: &str) -> bool {
+    let mut intent = state.exit_intent.lock().unwrap();
+    if state.closing.load(Ordering::SeqCst)
+        || state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.committed.load(Ordering::SeqCst))
+    {
+        return false;
+    }
+    intent.request(super::handoff::Intent::Stop);
+    ios_multiplex::RemoteBridge::detach_for_stop(state);
+    state.draining.store(true, Ordering::SeqCst);
+    if force {
+        state.force_stop.store(true, Ordering::SeqCst);
+        state.closing.store(true, Ordering::SeqCst);
+        log(&format!("{source} requested (force)"));
+    } else if state.registry.active_count() > 0 {
+        log(&format!("{source} received with active requests; draining"));
+        begin_drain(state);
+        return false;
+    } else {
+        log(&format!("{source} requested; shutting down"));
+    }
+    true
+}
+
+pub(super) fn cancel_drain(state: &Arc<ServerState>) {
+    state.drain_generation.fetch_add(1, Ordering::SeqCst);
+    state.drain_watch_started.store(false, Ordering::SeqCst);
+    state.draining.store(false, Ordering::SeqCst);
+    broadcast_tray_state(state);
 }
 
 fn begin_drain(state: &Arc<ServerState>) {
@@ -3341,6 +3686,7 @@ fn begin_drain(state: &Arc<ServerState>) {
     if state.drain_watch_started.swap(true, Ordering::SeqCst) {
         return;
     }
+    let my_gen = state.drain_generation.fetch_add(1, Ordering::SeqCst) + 1;
     // 方案6：进入排空即回收热实例（它是旧二进制；新 daemon 起来后再补热）。`draining` 已置位，
     // 故后续不会再补热；排空期到来的请求走冷路径（现有 drain 语义）。
     recycle_warm(state);
@@ -3348,6 +3694,11 @@ fn begin_drain(state: &Arc<ServerState>) {
     let state = state.clone();
     tokio::spawn(async move {
         loop {
+            if !state.draining.load(Ordering::SeqCst)
+                || state.drain_generation.load(Ordering::SeqCst) != my_gen
+            {
+                return;
+            }
             if replacement_drain_ready(&state)
                 || (*state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
                     && state.registry.active_count() == 0)
@@ -3595,7 +3946,9 @@ async fn handle_submit_confirm_recoverable(
         state.registry.remove_confirm(&request_id);
         return;
     }
-    broadcast_tray_state(state);
+    broadcast_agents_state(state);
+    state.collab_notify.notify_waiters();
+    state.watch.notify.notify_one();
 
     // 缓存快照（密钥已解析）：零钥匙串、零磁盘读，见 `config_snapshot`。
     let config = state.config_snapshot();
@@ -3705,7 +4058,7 @@ async fn handle_submit_confirm_recoverable(
             update_popup_focus(state, |focus| focus.terminal(&request_id));
             entry.cancel.notify_waiters();
             state.registry.remove_confirm(&request_id);
-            broadcast_tray_state(state);
+            broadcast_agents_state(state);
             return;
         }
     };
@@ -3781,7 +4134,8 @@ async fn handle_submit_confirm_recoverable(
     update_popup_focus(state, |focus| focus.terminal(&request_id));
     entry.cancel.notify_waiters();
     state.registry.remove_confirm(&request_id);
-    broadcast_tray_state(state);
+    state.collab_notify.notify_waiters();
+    broadcast_agents_state(state);
     for channel in ["feishu", "telegram", "slack", "dingding"] {
         if entry.has_delivery(channel) {
             for subscription in state
@@ -3798,6 +4152,226 @@ async fn handle_submit_confirm_recoverable(
     }
     state.watch.notify.notify_one();
     log(&format!("confirmation request {request_id} done"));
+}
+
+/// Drops an in-flight collaboration confirmation cleanly if the caller disconnects or its task is
+/// cancelled before the human submits a decision.
+struct CollabConfirmGuard {
+    state: Arc<ServerState>,
+    entry: Arc<request::ConfirmEntry>,
+    finished: bool,
+}
+
+impl Drop for CollabConfirmGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.entry.coordinator.cancel();
+        self.entry.mark_deliveries_terminal();
+        if self.entry.pairing.is_none() {
+            if let Some(gateway) = ios_gateway(&self.state) {
+                gateway.record_mac_outcome(
+                    &self.entry.request_id,
+                    crate::ios::gateway::requests::Resolution::Abandoned {
+                        by: String::new(),
+                        reason: "caller_disconnected",
+                    },
+                );
+            }
+        }
+        update_popup_focus(&self.state, |focus| focus.terminal(&self.entry.request_id));
+        self.entry.cancel.notify_waiters();
+        self.state.registry.remove_confirm(&self.entry.request_id);
+        self.state.collab_notify.notify_waiters();
+        broadcast_agents_state(&self.state);
+    }
+}
+
+/// Run an in-process multi-surface confirmation for Agent collaboration (Desktop Popup, iOS, and
+/// IM channels). Dropping the future cancels and withdraws the card across every surface.
+async fn run_internal_collab_confirm(
+    state: &Arc<ServerState>,
+    mut task: ConfirmTask,
+    agent_session_title: Option<String>,
+    ttl: Duration,
+) -> Result<Option<crate::models::ConfirmResult>, String> {
+    let admission = match &state.recovery {
+        Some(runtime) => Some(runtime.admit().await),
+        None => None,
+    };
+    if state.draining.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let project = crate::project::for_session(
+        Some(&task.agent_kind),
+        Some(&task.agent_session_id),
+        std::path::Path::new(task.caller_cwd.as_deref().unwrap_or(&task.project)),
+    );
+    if !project.is_empty() {
+        task.project = project;
+    }
+    let agent_console_session_id = AgentKind::parse(&task.agent_kind).and_then(|kind| {
+        state
+            .agents
+            .has_active_session(kind, &task.agent_session_id)
+            .then(|| task.agent_session_id.clone())
+    });
+    let (entry, mut final_rx) = state.registry.create_collab_confirm(
+        task,
+        agent_session_title,
+        agent_console_session_id,
+        ttl,
+    )?;
+    drop(admission);
+    let request_id = entry.request_id.clone();
+    let mut guard = CollabConfirmGuard {
+        state: state.clone(),
+        entry: entry.clone(),
+        finished: false,
+    };
+
+    broadcast_agents_state(state);
+    state.collab_notify.notify_waiters();
+    state.watch.notify.notify_one();
+
+    let config = state.config_snapshot();
+    let popup_enabled = development_popup_enabled(&config, None, has_display());
+    let im_candidates = confirm_im_candidates(&entry, state, &config, popup_enabled);
+    if popup_enabled {
+        entry.start_delivery("popup");
+    }
+    for channel in &im_candidates {
+        entry.declare_delivery(*channel);
+    }
+    if !popup_enabled && im_candidates.is_empty() {
+        entry
+            .coordinator
+            .fallback(ConfirmFallbackReason::NoAvailableChannel);
+    }
+
+    if popup_enabled {
+        refresh_inbox_config_if_disk_changed(state);
+        if !dispatch_interaction_popup(InteractionEntry::Confirm(entry.clone()), state, "", false)
+            && entry.mark_failed("popup", "failed to spawn popup helper")
+        {
+            entry
+                .coordinator
+                .fallback(ConfirmFallbackReason::NoAvailableChannel);
+        }
+    }
+    if !popup_enabled
+        && config.channels.auto_activation
+        && im_candidates.contains(&"ios")
+        && im_candidates.len() > 1
+    {
+        attach_confirm_im_channels(&entry, state, &config, &["ios"]).await;
+        let desktop_candidates = confirm_im_candidates(&entry, state, &config, true);
+        let selected =
+            if desktop_candidates.len() == 1 && mac_admitted(state, &entry.request_id).await {
+                desktop_candidates
+            } else {
+                im_candidates.clone()
+            };
+        let mut remaining = Vec::new();
+        for &id in &im_candidates {
+            if id != "ios" {
+                if selected.contains(&id) {
+                    remaining.push(id);
+                } else {
+                    entry.mark_starting_failed(id, "remote desktop admitted this request");
+                }
+            }
+        }
+        attach_confirm_im_channels(&entry, state, &config, &remaining).await;
+    } else {
+        attach_confirm_im_channels(&entry, state, &config, &im_candidates).await;
+    }
+    for channel in &im_candidates {
+        mark_watch_disturbed(state, channel);
+    }
+    ensure_inbound_listeners(state).await;
+
+    let outcome = tokio::select! {
+        outcome = final_rx.recv() => outcome,
+        _ = tokio::time::sleep_until(entry.deadline) => {
+            entry.coordinator.fallback(ConfirmFallbackReason::Expired);
+            final_rx.recv().await
+        }
+    };
+
+    if config.channels.auto_activation {
+        if let Some(winner) = entry.coordinator.winner_channel_id() {
+            if entry.coordinator.mac_winner.load(Ordering::SeqCst) {
+                inbound::activate_slot(state, "popup", false).await;
+            } else {
+                set_active_channel(state, &winner).await;
+            }
+        }
+    }
+    entry.mark_deliveries_terminal();
+    if let Some(gateway) = ios_gateway(state) {
+        let lang = crate::i18n::Lang::resolve(&entry.lang);
+        let resolution = match entry.coordinator.terminal_kind() {
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result))
+                if result.source_channel_id == "ios" =>
+            {
+                crate::ios::gateway::requests::Resolution::Answered
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Decision(result)) => {
+                crate::ios::gateway::requests::Resolution::AnsweredElsewhere(
+                    crate::app::coordinator::display_name(&result.source_channel_id, lang),
+                )
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(
+                ConfirmFallbackReason::Expired,
+            )) => crate::ios::gateway::requests::Resolution::Expired,
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Cancelled) => {
+                crate::ios::gateway::requests::Resolution::Abandoned {
+                    by: String::new(),
+                    reason: "caller_disconnected",
+                }
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::DaemonStopped) => {
+                crate::ios::gateway::requests::Resolution::Abandoned {
+                    by: String::new(),
+                    reason: "daemon_stop",
+                }
+            }
+            Some(crate::app::confirm_coordinator::ConfirmTerminalKind::Fallback(_)) | None => {
+                crate::ios::gateway::requests::Resolution::Cancelled(String::new())
+            }
+        };
+        gateway.record_mac_outcome(&request_id, resolution);
+    }
+    update_popup_focus(state, |focus| focus.terminal(&request_id));
+    entry.cancel.notify_waiters();
+    state.registry.remove_confirm(&request_id);
+    state.collab_notify.notify_waiters();
+    broadcast_agents_state(state);
+    for channel in ["feishu", "telegram", "slack", "dingding"] {
+        if entry.has_delivery(channel) {
+            for subscription in state
+                .watch
+                .subs
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .filter(|subscription| subscription.channel == channel)
+            {
+                subscription.last_move_ms = 0;
+            }
+        }
+    }
+    state.watch.notify.notify_one();
+    guard.finished = true;
+    log(&format!(
+        "collaboration confirmation request {request_id} done"
+    ));
+    Ok(match outcome {
+        Some(ConfirmOutcome::Final(result)) => Some(result),
+        _ => None,
+    })
 }
 
 /// Whether a submission registers its Agent as working (the "send on demand" bookkeeping). The
@@ -3821,7 +4395,7 @@ enum AskReport {
 /// A saved question and its later PID lookup refer to the original work.
 /// Neither may supersede a newer Codex check or revive an ended registration.
 fn record_ask_activity(
-    agents: &AgentRegistry,
+    state: &Arc<ServerState>,
     kind: AgentKind,
     session: &str,
     pid: Option<u32>,
@@ -3832,10 +4406,41 @@ fn record_ask_activity(
     let repeated =
         cfg!(target_os = "macos") && kind == AgentKind::Codex && !matches!(report, AskReport::New);
     if register_working && !repeated {
-        agents.upsert_working(kind, session, pid, cwd)
+        upsert_working_and_notify(state, kind, session, pid, cwd)
     } else {
-        agents.touch_activity(kind, session, pid)
+        state.agents.touch_activity(kind, session, pid)
     }
+}
+
+/// Tells failure cards and the iOS gateway that a session resumed work outside a normal hook
+/// turn-start so a prior failure cannot linger across polls or while mobile polling is idle.
+fn notify_working_resumed(state: &Arc<ServerState>, kind: AgentKind, sid: &str) {
+    failure_confirmation::observe(state, kind, sid, LifecycleEvent::TurnStart);
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: ios_agents::agent_key(kind, sid),
+            event: crate::ios::gateway::AgentEventKind::TurnStart,
+            failed: false,
+            result: None,
+            started_control: None,
+        });
+    }
+}
+
+/// Marks a session working in the registry and tells failure cards and the iOS gateway so a
+/// prior failure cannot linger across polls or while mobile polling is idle.
+fn upsert_working_and_notify(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    pid: Option<u32>,
+    cwd: Option<String>,
+) -> bool {
+    let changed = state.agents.upsert_working(kind, sid, pid, cwd);
+    if changed {
+        notify_working_resumed(state, kind, sid);
+    }
+    changed
 }
 
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
@@ -3921,23 +4526,38 @@ async fn handle_pi_title_signal(
     signal: &crate::agents::control::PiTitleSignal,
     reply: &mut crate::agents::control::ControlReply,
 ) {
-    use crate::agents::{control::PiTitleSignal, native_title, session_titles};
+    use crate::agents::control::PiTitleSignal;
     let kind = AgentKind::Pi;
     match signal {
         PiTitleSignal::Ready => {
-            let cfg = &state.config.lock().unwrap().session_title;
-            reply.rename = native_title::take_pi_title(sid, cfg.enabled() && cfg.sync_native);
+            if !crate::pi_host::manager().has_live(sid) {
+                reply.rename = take_pi_title(state, sid);
+            }
         }
         PiTitleSignal::Applied { title } => {
             confirm_native_title(state, kind, sid, title);
         }
         PiTitleSignal::Protected { title, name } => {
-            if session_titles::get(kind, sid).as_ref() == Some(title) {
-                if let Some(name) = session_titles::normalize_native(name) {
-                    session_titles::clear(kind, sid);
-                    publish_manual_title(state, kind, sid.to_owned(), name).await;
-                }
-            }
+            protect_pi_title(state, sid, title, name).await;
+        }
+    }
+}
+
+fn take_pi_title(state: &ServerState, sid: &str) -> Option<crate::agents::control::PiRename> {
+    let enabled = {
+        let cfg = &state.config.lock().unwrap().session_title;
+        cfg.enabled() && cfg.sync_native
+    };
+    crate::agents::native_title::take_pi_title(sid, enabled)
+}
+
+async fn protect_pi_title(state: &Arc<ServerState>, sid: &str, title: &str, name: &str) {
+    use crate::agents::session_titles;
+    let kind = AgentKind::Pi;
+    if session_titles::get(kind, sid).as_deref() == Some(title) {
+        if let Some(name) = session_titles::normalize_native(name) {
+            session_titles::clear(kind, sid);
+            publish_manual_title(state, kind, sid.to_owned(), name).await;
         }
     }
 }
@@ -4188,7 +4808,7 @@ fn start_native_write(
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let outcome = state.native_titles.write(request.clone()).await;
-        finish_native_write(&state, &request, &outcome);
+        finish_native_write(&state, &request, &outcome).await;
     });
     true
 }
@@ -4206,8 +4826,8 @@ fn confirm_native_title(state: &ServerState, kind: AgentKind, sid: &str, title: 
 /// Record what the Agent made of a title written to it, in the daemon log and, when the Agent
 /// shows the title now, in the title store: the Agent's own name is then the explicit title, no
 /// rename of the person's.
-fn finish_native_write(
-    state: &ServerState,
+async fn finish_native_write(
+    state: &Arc<ServerState>,
     request: &crate::agents::native_title::Request,
     outcome: &crate::agents::native_title::Outcome,
 ) {
@@ -4224,6 +4844,7 @@ fn finish_native_write(
             confirm_native_title(state, kind, sid, title);
             line("written into the Agent".into());
         }
+        Outcome::Protected(name) => protect_pi_title(state, sid, title, name).await,
         Outcome::Queued => line("queued for the Agent's next message".into()),
         Outcome::Skipped(reason) => line(format!("not written: {reason}")),
         Outcome::Failed(reason) => line(format!("write failed: {reason}")),
@@ -4296,7 +4917,6 @@ async fn handle_submit_recoverable(
         task.project = project;
     }
     let perf_id = task.perf_id.clone();
-    let perf_autodismiss = task.perf_autodismiss;
     crate::perf::mark(&perf_id, "dmn.submit_recv");
     // 排空闸门（兜底，覆盖「Hello Ok → Submit 间隙开始排空」的竞态）：拒绝并断开，
     // 客户端等本 Daemon 下线后用新二进制重新提交。
@@ -4341,7 +4961,7 @@ async fn handle_submit_recoverable(
                 AskReport::New
             };
             record_ask_activity(
-                &state.agents,
+                state,
                 kind,
                 &sid,
                 pid,
@@ -4408,8 +5028,30 @@ async fn handle_submit_recoverable(
             Err(error) => log(&format!("cannot restore Cursor away receipt: {error}")),
         }
     }
+    if task.stop_confirmation && original.is_none() && collab::defer_stop(state, &task) {
+        let request_id = recovery
+            .as_ref()
+            .map(|ctx| ctx.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if ipc::write_msg(&mut w, &ServerMsg::Accepted { request_id })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        drop(admission);
+        tokio::select! {
+            _ = wait_cli_eof(&mut reader) => {}
+            stdout = collab::stop_decision(state, &task) => {
+                let _ = ipc::write_msg(&mut w, &ServerMsg::Final { stdout, exit_code: 0 }).await;
+            }
+        }
+        return;
+    }
+    let supervised_task = collab::task_supervisor(state, &task).is_some();
     let escalated = match original.as_ref() {
         Some(show) => show.interaction.ask().and_then(|request| request.escalated),
+        None if supervised_task => None,
         None => match state.away.judge_task(&task, now_ms()) {
             crate::daemon::away::Verdict::Deliver => None,
             crate::daemon::away::Verdict::Escalated(reason) => Some(reason),
@@ -4424,7 +5066,7 @@ async fn handle_submit_recoverable(
     {
         return;
     }
-    if original.is_none() {
+    if original.is_none() && !supervised_task {
         match cursor_reports::intercept(state, &task, escalated, recovery.as_deref()).await {
             Ok(Some(reply)) => {
                 finish_auto_reply(state, &task, reply, &mut w).await;
@@ -4479,12 +5121,15 @@ async fn handle_submit_recoverable(
             return;
         }
         let fingerprint = ask_dedup::fingerprint(&task);
-        let hit =
+        let hit = if supervised_task {
+            None
+        } else {
             state
                 .replay
                 .lock()
                 .unwrap()
-                .get_fresh(&session_key, &fingerprint, Instant::now());
+                .get_fresh(&session_key, &fingerprint, Instant::now())
+        };
         if let Some(hit) = hit {
             let json = task.output_format == crate::models::OutputFormat::Json;
             let outcome = ask_dedup::mark_replayed(&hit.outcome, hit.ago, json, lang);
@@ -4512,23 +5157,16 @@ async fn handle_submit_recoverable(
         }
     }
 
-    let created = match recovery {
-        Some(context) => {
-            let interjection_source =
-                SessionInterjections::for_task(state, &task, saved_decision.as_ref());
-            state.registry.create_recoverable(
-                task,
-                agent_console_session_id,
-                escalated,
-                context,
-                interjection_source,
-            )
-        }
-        None => Ok(state
-            .registry
-            .create_escalated(task, agent_console_session_id, escalated)),
-    };
-    let (entry, mut final_rx) = match created {
+    let created = collab::register_ask(
+        state,
+        task,
+        agent_console_session_id,
+        escalated,
+        recovery,
+        original.is_some(),
+        saved_decision.as_ref(),
+    );
+    let (entry, mut final_rx, supervised) = match created {
         Ok(created) => created,
         Err(error) => {
             log(&format!("cannot register recoverable request: {error}"));
@@ -4573,55 +5211,15 @@ async fn handle_submit_recoverable(
     crate::perf::mark(&perf_id, "dmn.accepted");
     // 在途请求数 +1：刷新菜单栏状态（待答数 / 图标圆点）。
     broadcast_tray_state(state);
+    collab::record_ask(
+        state,
+        &entry,
+        crate::agents::collab::ActivityStatus::Running,
+    );
     // /watch：提问创建 → 被关注 agent 可能进入「正在等待你的回答」，即时进卡。
     state.watch.notify.notify_one();
 
-    // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
-    // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
-    let popup_enabled = probe_policy.popup && {
-        // A preview or fresh Ask can follow a mode switch before the OS file watcher delivers it.
-        let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
-            refresh_inbox_config_from_disk(state)
-        } else {
-            refresh_inbox_config_if_disk_changed(state);
-            state.config_snapshot()
-        };
-        development_popup_enabled(
-            &config,
-            entry.request().message.development.as_deref(),
-            has_display(),
-        )
-    };
-    // 方案3（spec §6.1）：尽早 spawn GUI Helper（独立短命进程，带一次性 token），让其 WebView
-    // 初始化与下面的「入站监听 + IM 建连」并行——token 在 `registry.create()` 即登记，helper 可
-    // 立即连上，不存在「helper 先连、entry 未注册」竞态。冷启动下这把 IM 建连（数百 ms）整段移出
-    // 弹窗端到端关键路径。
-    // 方案6：优先领用热池中的预热弹窗（秒级上屏）；池空 / 关 / 无显示 / holder 死 → 回退冷 spawn。
-    let popup_ok = popup_enabled && dispatch_popup(&entry, state, &perf_id, perf_autodismiss);
-    if popup_enabled && !popup_ok {
-        let _ = ipc::write_msg(
-            &mut w,
-            &ServerMsg::Warn {
-                text: format!("{}failed to spawn popup", crate::i18n::err_prefix(lang)),
-            },
-        )
-        .await;
-    }
-    if !popup_ok {
-        // The popup adapter is registered at creation; drop it so the coordinator only races
-        // the surfaces that actually exist (and can tell when none is left).
-        entry.coordinator.surface_lost(
-            "popup",
-            if popup_enabled {
-                "failed to spawn popup"
-            } else {
-                "popup disabled or no display available"
-            },
-        );
-    }
-
-    // 方案5(b)：从 caller_pid 异步向上 walk 进程树解析 agent（家族 + pid，含 env 判不出时的 MCP 兜底），
-    // 完成后补刷注册表活动并把结果后推弹窗 badge。整段在独立任务里跑，绝不阻塞本请求的关键路径。
+    // Resolve the calling process off the critical path, including for supervised requests.
     let agent_resolution = spawn_agent_resolve(
         entry.clone(),
         state.clone(),
@@ -4633,130 +5231,28 @@ async fn handle_submit_recoverable(
         cwd,
     );
 
-    // 以下都已不在弹窗关键路径上（与上面已 spawn 的 helper 并行执行）：
-    // 确保入站消费在线（自身按「有工作中 agent」自门控；与开关无关，使 /status 等命令独立可用）。
-    let direct_delivery = entry
-        .request()
-        .message
-        .development
-        .as_ref()
-        .is_none_or(|info| {
-            info.relay || info.delivery == crate::development::verification::Delivery::Channels
-        });
-    // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
-    // ordinary request, and to the test question of the iOS card, which is scoped to it
-    // (`docs/specs/ios-setup-experience.md` §9.2).
-    let mut ios_attached = false;
-    if probe_policy.im.reaches_ios()
-        && direct_delivery
-        && ios_can_deliver(state, &state.config_snapshot())
-        && !entry.coordinator.has_channel("ios")
-    {
-        let session = ios_session_ref(
+    if supervised {
+        collab::announce_request(state, &entry, original.is_some());
+    } else if !entry.human_dispatched.swap(true, Ordering::SeqCst) {
+        dispatch_entry_to_human(
             state,
-            entry_agent_kind(&entry, kind_env),
-            entry.agent_session_id.as_deref(),
-        );
-        if let Some(channel) = ios_channel_for(state, &entry, session) {
-            let origin = im_conversation_origin(&entry, kind_env);
-            ios_attached = attach_channel(
-                &entry,
-                channel,
-                entry.request(),
-                &origin,
-                &entry.coordinator,
-            );
-        }
-    }
-    ensure_inbound_listeners(state).await;
-    // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
-    // 的渠道表跟踪（会话打不开 / 送达失败会自行退出），这里的返回值只用于埋点。
-    let im_attached = match entry.request().message.development.as_ref() {
-        Some(info) if !info.relay && info.delivery.uses_formal_relay() => {
-            if info.delivery.requires_formal_relay()
-                || crate::development::relay::has_grant(&info.id)
-            {
-                let channel: Arc<dyn Channel> =
-                    crate::development::relay::RelayChannel::new(popup_ok);
-                let origin = im_conversation_origin(&entry, None);
-                attach_channel(
-                    &entry,
-                    channel,
-                    entry.request(),
-                    &origin,
-                    &entry.coordinator,
-                )
-            } else {
-                false
-            }
-        }
-        Some(info)
-            if !info.relay
-                && info.delivery == crate::development::verification::Delivery::LocalOnly =>
-        {
-            false
-        }
-        // The popup self-test stays on this computer.
-        _ if probe_policy.im == crate::onboarding::probe::ImScope::Nothing => false,
-        _ => {
-            attach_im_channels(
-                &entry,
-                state,
-                &mut w,
-                lang,
-                popup_enabled,
-                kind_env,
-                from_mcp,
-                agent_resolution,
-                probe_policy.im.only(),
-            )
-            .await
-        }
-    };
-    crate::perf::mark(&perf_id, "dmn.im_done");
-    if !popup_ok && !im_attached && !ios_attached {
-        log(&format!(
-            "request {} has no popup and no IM surface; failing with exit {}",
-            request_id,
-            crate::app::EXIT_NO_CHANNEL
-        ));
-    }
-    // /watch 跟底：提问卡即将出现在渠道会话里，是一次「非 watch」扰动（提问期间跟底被抑制，
-    // 这里先记水位线，供答复完结后立即跟底）。
-    for ch in ["feishu", "telegram", "slack"] {
-        if entry.coordinator.has_channel(ch) {
-            mark_watch_disturbed(state, ch);
-        }
-    }
-    // IM 长连接可能在此刚建立，刷新菜单栏「已连 IM」。
-    broadcast_tray_state(state);
-
-    // Every surface this request will ever get is attached now. From here on the coordinator
-    // fails the request (exit 3 + stderr) as soon as the last surface is gone — including the
-    // static "no popup and no IM" case, which arrives through `final_rx` like any other outcome —
-    // instead of letting the CLI wait for an answer nobody can give.
-    if original.is_some() {
-        if let Err(error) = entry.coordinator.restore_answer() {
-            log(&format!("cannot resume accepted answer: {error}"));
-        }
-    }
-    entry.coordinator.mark_surfaces_settled();
-
-    // 看门狗：弹窗已拉起但限定时间内未连上 → 弹窗面判失败；IM 渠道若仍在则请求继续等答。
-    if popup_ok {
-        spawn_gui_watchdog(entry.clone(), state.clone());
+            &entry,
+            &mut w,
+            from_mcp,
+            agent_resolution,
+            original.is_some(),
+            false,
+        )
+        .await;
     }
 
-    // 等待结果或 CLI 断开。本连接断开时只有在**没有其它调用方还在等**这份结果时才取消整个
-    // 请求（spec duplicate-ask-coalescing D4）：合流上来的调用方仍需要人回答完的答案。
+    // Keep the request alive until the last coalesced caller has also disconnected.
     if let Some(context) = entry.request().recovery.as_ref() {
         context.mark_ready();
     }
     drop(admission);
     let mut caller_gone = false;
     let outcome = loop {
-        // 本连接已断且再无人等这份结果 → 取消整个请求（最后离场的可能是合流上来的调用方，
-        // 它只会唤醒这里，收尾统一在提交连接做）。
         if caller_gone && entry.waiter_count() == 0 && !entry.coordinator.is_finalizing() {
             log(&format!(
                 "request {} cli disconnected; cancelling",
@@ -4779,6 +5275,7 @@ async fn handle_submit_recoverable(
             // Remove first so an immediate Agent retry cannot coalesce onto a terminal request.
             // Keep the local Arc alive while every IM task patches its card to the cancelled state.
             state.registry.remove(&request_id);
+            collab::record_ask(state, &entry, crate::agents::collab::ActivityStatus::Error);
             let finalized = entry.coordinator.wait_for_finalizers().await;
             log(&format!(
                 "request {} cancellation {}",
@@ -4789,7 +5286,7 @@ async fn handle_submit_recoverable(
                     "finalize timed out"
                 }
             ));
-            // 不标记扰动：取消只是就地 PATCH 提问卡定格，不产生新消息（不淹没 watch 卡）。
+            // Cancellation only patches existing cards and does not disturb the watch feed.
             state.watch.notify.notify_one();
             return;
         }
@@ -4816,18 +5313,27 @@ async fn handle_submit_recoverable(
     let outcome = outcome
         .map(|o| finish_with_directive(state, &entry, o))
         .unwrap_or_else(|| interrupted_ask("The daemon's reply channel closed without a result"));
+    let outcome = collab::finish_answer(state, &entry, outcome);
     let outcome = live_update::save_ask(&entry, outcome).await;
 
-    // 先把结果分发给合流上来的调用方，再走本连接自己的收尾。
+    // Deliver to followers before finishing the original connection.
     entry.broadcast_outcome(&outcome);
     // Replay only answers. A cancellation asks the agent to try again (duplicate-ask-coalescing D6).
     if let Some(key) = session_key.as_ref() {
-        if entry.coordinator.answered() {
+        if entry.coordinator.answered()
+            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
+        {
             state.replay.lock().unwrap().put(
                 key,
                 ask_dedup::ReplayEntry {
                     fingerprint: entry.fingerprint.clone(),
-                    outcome: outcome.clone(),
+                    outcome: entry
+                        .request()
+                        .recovery
+                        .as_ref()
+                        .and_then(|context| context.replay_answer())
+                        .unwrap_or(&outcome)
+                        .clone(),
                     request_id: request_id.clone(),
                     finished_at: Instant::now(),
                 },
@@ -4842,9 +5348,176 @@ async fn handle_submit_recoverable(
         state,
         &entry,
         &request_id,
-        auto && probe_policy.follow_active_channel,
+        auto && probe_policy.follow_active_channel
+            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor"),
     )
     .await;
+}
+
+async fn dispatch_entry_to_human(
+    state: &Arc<ServerState>,
+    entry: &Arc<RequestEntry>,
+    w: &mut Writer,
+    from_mcp: bool,
+    agent_resolution: Option<tokio::sync::oneshot::Receiver<Option<AgentKind>>>,
+    restore: bool,
+    focus: bool,
+) {
+    let request_id = entry.request_id.as_str();
+    let perf_id = entry.show.perf_id.as_str();
+    let perf_autodismiss = entry.show.perf_autodismiss;
+    let probe_policy = crate::onboarding::probe::policy(entry.probe);
+    let lang = Lang::resolve(&entry.show.lang);
+    let kind_env = entry.agent_family();
+    // 按接收请求时的 Daemon 配置快照决定是否投放 Popup。配置禁用或无显示
+    // 环境时必须完全跳过 Helper，让 IM 成为唯一作答渠道。
+    let popup_enabled = probe_policy.popup && {
+        // A preview or fresh Ask can follow a mode switch before the OS file watcher delivers it.
+        let config = if entry.probe == Some(crate::onboarding::probe::ProbeTarget::Popup) {
+            refresh_inbox_config_from_disk(state)
+        } else {
+            refresh_inbox_config_if_disk_changed(state);
+            state.config_snapshot()
+        };
+        development_popup_enabled(
+            &config,
+            entry.request().message.development.as_deref(),
+            has_display(),
+        )
+    };
+    // 方案3（spec §6.1）：尽早 spawn GUI Helper（独立短命进程，带一次性 token），让其 WebView
+    // 初始化与下面的「入站监听 + IM 建连」并行——token 在 `registry.create()` 即登记，helper 可
+    // 立即连上，不存在「helper 先连、entry 未注册」竞态。冷启动下这把 IM 建连（数百 ms）整段移出
+    // 弹窗端到端关键路径。
+    // 方案6：优先领用热池中的预热弹窗（秒级上屏）；池空 / 关 / 无显示 / holder 死 → 回退冷 spawn。
+    let popup_ok = popup_enabled && dispatch_popup(entry, state, perf_id, perf_autodismiss);
+    if focus && popup_ok && !focus_inbox_request(state, request_id) {
+        update_popup_focus(state, |focus| focus.claim_and_focus(request_id));
+    }
+    if popup_enabled && !popup_ok {
+        let _ = ipc::write_msg(
+            w,
+            &ServerMsg::Warn {
+                text: format!("{}failed to spawn popup", crate::i18n::err_prefix(lang)),
+            },
+        )
+        .await;
+    }
+    if !popup_ok {
+        // The popup adapter is registered at creation; drop it so the coordinator only races
+        // the surfaces that actually exist (and can tell when none is left).
+        entry.coordinator.surface_lost(
+            "popup",
+            if popup_enabled {
+                "failed to spawn popup"
+            } else {
+                "popup disabled or no display available"
+            },
+        );
+    }
+
+    // 以下都已不在弹窗关键路径上（与上面已 spawn 的 helper 并行执行）：
+    // 确保入站消费在线（自身按「有工作中 agent」自门控；与开关无关，使 /status 等命令独立可用）。
+    let direct_delivery = entry
+        .request()
+        .message
+        .development
+        .as_ref()
+        .is_none_or(|info| {
+            info.relay || info.delivery == crate::development::verification::Delivery::Channels
+        });
+    // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
+    // ordinary request, and to the test question of the iOS card, which is scoped to it
+    // (`docs/specs/ios-setup-experience.md` §9.2).
+    let mut ios_attached = false;
+    if probe_policy.im.reaches_ios()
+        && direct_delivery
+        && ios_can_deliver(state, &state.config_snapshot())
+        && !entry.coordinator.has_channel("ios")
+    {
+        let session = ios_session_ref(
+            state,
+            entry_agent_kind(entry, kind_env),
+            entry.agent_session_id.as_deref(),
+        );
+        if let Some(channel) = ios_channel_for(state, entry, session) {
+            let origin = im_conversation_origin(entry, kind_env);
+            ios_attached =
+                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
+        }
+    }
+    ensure_inbound_listeners(state).await;
+    // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
+    // 的渠道表跟踪（会话打不开 / 送达失败会自行退出），这里的返回值只用于埋点。
+    let im_attached = match entry.request().message.development.as_ref() {
+        Some(info) if !info.relay && info.delivery.uses_formal_relay() => {
+            if info.delivery.requires_formal_relay()
+                || crate::development::relay::has_grant(&info.id)
+            {
+                let channel: Arc<dyn Channel> =
+                    crate::development::relay::RelayChannel::new(popup_ok);
+                let origin = im_conversation_origin(entry, None);
+                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator)
+            } else {
+                false
+            }
+        }
+        Some(info)
+            if !info.relay
+                && info.delivery == crate::development::verification::Delivery::LocalOnly =>
+        {
+            false
+        }
+        // The popup self-test stays on this computer.
+        _ if probe_policy.im == crate::onboarding::probe::ImScope::Nothing => false,
+        _ => {
+            attach_im_channels(
+                entry,
+                state,
+                w,
+                lang,
+                popup_enabled,
+                kind_env,
+                from_mcp,
+                agent_resolution,
+                probe_policy.im.only(),
+            )
+            .await
+        }
+    };
+    crate::perf::mark(perf_id, "dmn.im_done");
+    if !popup_ok && !im_attached && !ios_attached {
+        log(&format!(
+            "request {} has no popup and no IM surface; failing with exit {}",
+            request_id,
+            crate::app::EXIT_NO_CHANNEL
+        ));
+    }
+    // An incoming question temporarily suppresses watch updates. Save the
+    // current position so watching can resume as soon as the answer arrives.
+    for ch in ["feishu", "telegram", "slack"] {
+        if entry.coordinator.has_channel(ch) {
+            mark_watch_disturbed(state, ch);
+        }
+    }
+    // A persistent IM connection may just have come online. Refresh its status.
+    broadcast_tray_state(state);
+
+    // Every surface this request will ever get is attached now. From here on the coordinator
+    // fails the request (exit 3 + stderr) as soon as the last surface is gone — including the
+    // static "no popup and no IM" case, which arrives through `final_rx` like any other outcome —
+    // instead of letting the CLI wait for an answer nobody can give.
+    if restore {
+        if let Err(error) = entry.coordinator.restore_answer() {
+            log(&format!("cannot resume accepted answer: {error}"));
+        }
+    }
+    entry.coordinator.mark_surfaces_settled();
+
+    // A popup connection timeout fails only that surface. Other channels can still answer.
+    if popup_ok {
+        spawn_gui_watchdog(entry.clone(), state.clone());
+    }
 }
 
 fn interrupted_ask(reason: &str) -> RenderOutcome {
@@ -4915,6 +5588,15 @@ async fn finish_request_bookkeeping(
     update_popup_focus(state, |focus| focus.terminal(request_id));
     entry.cancel.notify_waiters();
     state.registry.remove(request_id);
+    collab::record_ask(
+        state,
+        entry,
+        if entry.coordinator.answered() {
+            crate::agents::collab::ActivityStatus::Ok
+        } else {
+            crate::agents::collab::ActivityStatus::Error
+        },
+    );
     // 在途请求数 -1：刷新菜单栏状态。
     broadcast_tray_state(state);
     // /watch：答复完结 → 「正在等待你的回答」状态解除，即时进卡。对参与了本次问答的渠道，
@@ -5696,7 +6378,7 @@ fn spawn_agent_resolve(
         let changed = match (kind_env, &sid_env) {
             _ if entry.held => false,
             (Some(k), Some(sid)) => record_ask_activity(
-                &state.agents,
+                &state,
                 k,
                 sid,
                 Some(pid),
@@ -5898,6 +6580,9 @@ async fn attach_im_channels(
 ) -> bool {
     // 方案4（spec §4）的「仅弹窗用户零钥匙串」目标现由缓存快照达成：快照在启动 / 配置变更时
     // 已解析密钥，这里读缓存即可，热路径不再触碰钥匙串与磁盘。
+    if entry.supervised_by.lock().unwrap().is_some() {
+        return false;
+    }
     let config = state.config_snapshot();
     if !any_im_enabled(&config) {
         return false;
@@ -6567,6 +7252,10 @@ fn dispatch_popup(
     perf_id: &str,
     perf_autodismiss: bool,
 ) -> bool {
+    // Recovery repair may probe a missing popup before any promotion.
+    if entry.supervised_by.lock().unwrap().is_some() {
+        return false;
+    }
     dispatch_interaction_popup(
         InteractionEntry::Ask(entry.clone()),
         state,
@@ -6689,7 +7378,7 @@ fn sync_warm_host(state: &Arc<ServerState>, rebuild: bool) {
     }
 }
 
-/// Fast path for hot callers: check `config.json` metadata (~2us) and refresh inbox preferences
+/// Fast path for hot callers: check `config.json` metadata (~2us) and refresh inbox and routing preferences
 /// immediately when Settings or CLI wrote a newer file before FSEvents delivered the watch event.
 fn refresh_inbox_config_if_disk_changed(state: &Arc<ServerState>) {
     let Some(disk_stamp) = read_config_file_stamp() else {
@@ -6708,16 +7397,27 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
     if stamp.is_some() {
         *state.config_file_stamp.lock().unwrap() = stamp;
     }
+    // Settings sends Status after saving. Switch routing before the debounced watcher runs.
+    let previous = std::mem::replace(
+        &mut state.config.lock().unwrap().agent_collaboration,
+        disk.agent_collaboration.clone(),
+    );
+    if previous.enabled && !disk.agent_collaboration.enabled {
+        collab::promote_all_supervised_to_human(state);
+    }
     let (general, inbox_changed) = {
         let mut config = state.config.lock().unwrap();
         let inbox_changed = inbox_chrome_changed(&config, &disk);
+        let terminal_changed = config.agent_tasks.terminal != disk.agent_tasks.terminal;
         if !inbox_changed
             && config.experimental.inbox_system_notifications
                 == disk.experimental.inbox_system_notifications
+            && !terminal_changed
         {
             return disk;
         }
         config.general.new_window_design = disk.general.new_window_design;
+        config.agent_tasks.terminal = disk.agent_tasks.terminal;
         let inbox = &mut config.experimental;
         inbox.inbox_mini_style = disk.experimental.inbox_mini_style;
         inbox.inbox_raise_on_ask = disk.experimental.inbox_raise_on_ask;
@@ -6741,6 +7441,9 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
+    if old.agent_collaboration.enabled && !new.agent_collaboration.enabled {
+        collab::promote_all_supervised_to_human(state);
+    }
     let old_general = serde_json::to_value(&old.general).ok();
     let new_general = serde_json::to_value(&new.general).ok();
     let general_changed = old_general != new_general;
@@ -6761,7 +7464,8 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     let inbox_changed = inbox_chrome_changed(&old, &new);
     let notifications_changed =
         old.experimental.inbox_system_notifications != new.experimental.inbox_system_notifications;
-    if general_changed || inbox_changed || notifications_changed {
+    let terminal_changed = old.agent_tasks.terminal != new.agent_tasks.terminal;
+    if general_changed || inbox_changed || notifications_changed || terminal_changed {
         broadcast_popup_config(state, new_general, &new.experimental);
     }
     if old.general.menu_bar_icon != new.general.menu_bar_icon
@@ -6884,6 +7588,11 @@ fn stop_cmd(force: bool) -> i32 {
     // Which process launchd runs for this instance, read before the stop: see `release_stopped_instance_job`.
     let stopping = super::spawn::instance_job_pid();
     block_on(async {
+        let before = if force {
+            None
+        } else {
+            client::request_status().await
+        };
         if !client::request_stop(force).await {
             // `false` is also what a daemon that accepts the connection and never answers gives,
             // and that one is running: only a status probe that finds nothing listening says
@@ -6909,7 +7618,13 @@ fn stop_cmd(force: bool) -> i32 {
             return 0;
         }
         println!("askhuman daemon: stopping");
-        wait_stopped(force).await;
+        if matches!(
+            wait_stopped(force, before).await,
+            StopWaitOutcome::SupersededByRestart
+        ) {
+            eprintln!("askhuman daemon: stop was superseded by a restart; daemon is still running");
+            return 1;
+        }
         super::spawn::release_stopped_instance_job(stopping);
         println!("askhuman daemon: stopped");
         0
@@ -6917,12 +7632,49 @@ fn stop_cmd(force: bool) -> i32 {
 }
 
 fn restart_cmd(force: bool) -> i32 {
+    if !force {
+        use client::DaemonRestartOutcome::*;
+        return match block_on(client::restart_daemon_graceful()) {
+            Restarted => {
+                println!("askhuman daemon: restarted");
+                0
+            }
+            Deferred {
+                reason,
+                active_requests,
+            } => {
+                eprintln!("askhuman daemon: update deferred ({reason}; {active_requests} active request(s)); the daemon remains active for new requests and will switch automatically once they finish (use --force to restart now, interrupting them)");
+                75
+            }
+            Blocked {
+                reason,
+                active_requests,
+                draining,
+            } => {
+                let force_hint = if reason.contains("--force") {
+                    ""
+                } else if active_requests > 0 {
+                    " (use --force to restart now, interrupting them)"
+                } else {
+                    " (use --force to force a restart)"
+                };
+                if draining {
+                    eprintln!("askhuman daemon: cannot restart ({reason}){force_hint}");
+                } else if active_requests > 0 {
+                    eprintln!("askhuman daemon: cannot restart without interrupting {active_requests} active request(s) ({reason}); the daemon remains active for new requests{force_hint}");
+                } else {
+                    eprintln!("askhuman daemon: restart failed ({reason}){force_hint}");
+                }
+                1
+            }
+        };
+    }
     // An explicit restart starts over: forget which binaries swapped the daemon so far, otherwise
     // the new daemon would re-enter the hold it was restarted to leave.
     restart_guard::clear();
     block_on(async {
-        if client::request_stop(force).await {
-            wait_stopped(force).await;
+        if client::request_stop(true).await {
+            wait_stopped(true, None).await;
         }
         match client::ensure_running().await {
             Ok(()) => {
@@ -6937,6 +7689,11 @@ fn restart_cmd(force: bool) -> i32 {
     })
 }
 
+enum StopWaitOutcome {
+    Stopped,
+    SupersededByRestart,
+}
+
 /// 等 Daemon 下线。force：限时即可；graceful：可能在排空（等在途请求完结），
 /// 无限等待并周期性打印进度与强制提示。
 ///
@@ -6944,27 +7701,49 @@ fn restart_cmd(force: bool) -> i32 {
 /// endpoint *or a different pid answers*. Another client routinely spawns the successor within a
 /// second of the old one exiting, and a loop keyed on connectivity alone would then spin forever
 /// (silently, as the successor is not draining).
-async fn wait_stopped(force: bool) {
+async fn wait_stopped(force: bool, before: Option<StatusInfo>) -> StopWaitOutcome {
     if force {
         client::wait_until_down(Duration::from_secs(5)).await;
-        return;
+        return StopWaitOutcome::Stopped;
     }
-    // The pid of the daemon that was asked to stop, as long as it still answers. One that has gone silent already is
-    // either gone or in its shutdown sequence, and the loop below tells those apart: taking "no answer" for "gone"
-    // here would end the wait while the daemon still holds its endpoint.
-    let initial = client::request_status().await.map(|info| info.pid);
+    // The pid and instance id captured before or immediately after Stop. A newer daemon sets
+    // `draining=true` before replying `Stopping`, so any non-draining status afterwards means a
+    // restart superseded this stop.
+    let initial = match before {
+        Some(info) => Some(info),
+        None => client::request_status().await,
+    };
+    let initial_pid = initial.as_ref().map(|info| info.pid);
+    let initial_instance_id = initial.as_ref().and_then(|info| info.instance_id.clone());
+    let mut saw_draining =
+        initial_instance_id.is_some() || initial.as_ref().is_some_and(|info| info.draining);
     let mut last_hint: Option<Instant> = None;
     loop {
         match client::request_status().await {
-            // Silent but still accepting = shutdown sequence in progress; keep waiting.
+            // Silent or socket missing: wait out shutdown cleanup and any in-flight exec handoff
+            // so we never treat a live restart's brief socket unlink as a completed stop.
             None => {
-                if transport::connect().await.is_err() {
-                    return; // 已下线。
+                let lock_free = matches!(lifecycle::acquire_lock(), Ok(Some(_)));
+                if transport::connect().await.is_err()
+                    && lock_free
+                    && !super::handoff::active_handoff()
+                {
+                    return StopWaitOutcome::Stopped;
                 }
             }
             // Another instance answers (any, if the one asked to stop had gone silent before): it took over.
-            Some(info) if initial.is_none_or(|pid| info.pid != pid) => return,
+            Some(info) if Some(info.pid) != initial_pid => return StopWaitOutcome::Stopped,
+            Some(info)
+                if (saw_draining && !info.draining)
+                    || (initial_instance_id.is_some()
+                        && info.instance_id != initial_instance_id) =>
+            {
+                return StopWaitOutcome::SupersededByRestart
+            }
             Some(info) => {
+                if info.draining {
+                    saw_draining = true;
+                }
                 if info.draining && last_hint.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
                 {
                     eprintln!(
@@ -7061,6 +7840,27 @@ mod tests {
     use crate::i18n::Lang;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn cancelled_drain_invalidates_the_only_watchdog() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        begin_drain(&state);
+        let generation = state.drain_generation.load(Ordering::SeqCst);
+        begin_drain(&state);
+        assert_eq!(state.drain_generation.load(Ordering::SeqCst), generation);
+        cancel_drain(&state);
+        assert!(!state.draining.load(Ordering::SeqCst));
+        assert!(!state.drain_watch_started.load(Ordering::SeqCst));
+        assert_ne!(state.drain_generation.load(Ordering::SeqCst), generation);
+        tokio::task::yield_now().await;
+        tokio::select! {
+            biased;
+            _ = state.shutdown.notified() => panic!("cancelled drain requested shutdown"),
+            _ = std::future::ready(()) => {}
+        }
+    }
 
     #[test]
     fn daemon_help_precedes_argument_validation_and_execution() {
@@ -7390,19 +8190,14 @@ mod tests {
                     .accepted
             );
         }
-        state
-            .interject
-            .append(sid, "new turn only", Vec::new(), Some("feishu"));
+        state.interject.append_feishu(sid, "new turn only", "owner");
         for (turn, tool, subagent, expected) in [
             ("old", "Late", false, InterjectAction::None),
             ("different", "Other", false, InterjectAction::None),
             ("current", "Child", true, InterjectAction::None),
             ("current", "Read", false, InterjectAction::Message),
-            ("current", "Grep", false, InterjectAction::Hold),
+            ("current", "Grep", false, InterjectAction::None),
         ] {
-            if expected == InterjectAction::Hold {
-                state.interject.composer_opened(sid);
-            }
             let request = json!({
                 "type": "agentEvent", "agent": "codex", "session_id": sid,
                 "event": "activity", "interject_poll": true,
@@ -7413,10 +8208,7 @@ mod tests {
             let (response, server) = tokio::io::duplex(4096);
             let mut writer: super::Writer = Box::new(server);
             let control = super::control_loop(&mut reader, &mut writer, &state).await;
-            assert_eq!(
-                matches!(control, super::Control::InterjectHold { .. }),
-                expected == InterjectAction::Hold
-            );
+            assert!(matches!(control, super::Control::Closed));
             drop(writer);
             let mut response = tokio::io::BufReader::new(response);
             let Some(ServerMsg::InterjectDecision { action, text, .. }) =
@@ -7425,6 +8217,13 @@ mod tests {
                 panic!("missing interjection decision")
             };
             assert_eq!(action, expected);
+            assert!(
+                read_msg::<_, ServerMsg>(&mut response)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "duplicate hook response"
+            );
             let delivered = expected == InterjectAction::Message;
             assert_eq!(text, if delivered { "new turn only" } else { "" });
             let current = turn == "current" && !subagent;
@@ -7438,7 +8237,6 @@ mod tests {
                 current.then_some(tool)
             );
         }
-        state.interject.composer_closed(sid);
     }
 
     #[cfg(target_os = "macos")]
@@ -7476,9 +8274,16 @@ mod tests {
             );
             let (hook, daemon) = tokio::io::duplex(4096);
             let mut writer: super::Writer = Box::new(daemon);
-            assert!(super::answer_interject_poll(&state, &mut writer, "session")
-                .await
-                .is_none());
+            assert!(super::answer_interject_poll(
+                &state,
+                &mut writer,
+                AgentKind::Claude,
+                "session",
+                false,
+                &super::HookConsumeMeta::from_poll(AgentKind::Claude, None, "session", false, None),
+            )
+            .await
+            .is_none());
             drop(writer);
             state.finish_activity();
             // On this current-thread runtime the receipt task has not been polled yet.
@@ -7594,8 +8399,472 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_numbered_cursor_hook_holds_idle_exit_through_the_feishu_reply() {
+        use crate::development::testkit;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        // A valid numbered command claims its message ID in the instance state directory.
+        let _env = testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = testkit::pin_isolated_target(dir.path());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let state = super::test_state(dir.path());
+                state.active.store(0, Ordering::SeqCst);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                {
+                    let mut config = state.config.lock().unwrap();
+                    config.channels.auto_activation = false;
+                    let bot = &mut config.channels.feishu;
+                    bot.enabled = true;
+                    bot.base_url = format!("http://{}", listener.local_addr().unwrap());
+                    bot.app_id = "queued-reply".into();
+                    bot.app_secret = "test".into();
+                    bot.open_id = "owner".into();
+                }
+                let _listening = state.inbound_listeners.claim("feishu").unwrap();
+                let sid = "working-cursor";
+                assert!(state
+                    .agents
+                    .upsert_working(AgentKind::Cursor, sid, None, None));
+                let seq = state.agents.snapshot()[0]["seq"].as_u64().unwrap();
+                let command = format!("/msg {seq} review this");
+                let event = serde_json::json!({
+                    "sender": {"sender_id": {"open_id": "owner"}},
+                    "message": {"chat_type": "p2p", "message_type": "text", "message_id": "queued"}
+                });
+                let mut request = Box::pin(super::handle_inbound(
+                    &state,
+                    "feishu",
+                    Some(&command),
+                    &event,
+                ));
+                let (_socket, _) = tokio::select! {
+                    result = listener.accept() => result.unwrap(),
+                    _ = &mut request => panic!("missing Feishu queue acknowledgement"),
+                };
+
+                // A working Cursor always queues synchronously. Let its turn end while
+                // Feishu is still waiting so only the command guard prevents idle exit.
+                assert_eq!(state.interject.queued_text(sid), "review this");
+                assert!(state.agents.force_idle(sid));
+                assert!(!idle_exit_due(&state, Duration::ZERO));
+                drop(request);
+                assert!(idle_exit_due(&state, Duration::ZERO));
+            });
+    }
+
+    const ROOT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn enqueue_audited_message(state: &super::ServerState, kind: AgentKind, text: &str) {
+        use crate::agents::messenger::{MessageRequest, Sender};
+        state.agents.upsert_working(kind, ROOT_SESSION, None, None);
+        let mut request =
+            MessageRequest::new(kind, ROOT_SESSION, Sender::human("test"), text, vec![]);
+        request.operation_id = "op-1".into();
+        state.interject.enqueue(&request).unwrap();
+        let entry = serde_json::from_value(serde_json::json!({
+            "id":request.operation_id,"at":1,"fromLabel":"test","toKind":kind.as_str(),
+            "toSessionId":ROOT_SESSION,"action":"send","summary":"review this",
+            "outcome":"accepted","transport":"losslessHook"
+        }))
+        .unwrap();
+        state.collab_audit.append(entry).unwrap();
+    }
+
+    async fn send_agent_event(
+        state: &Arc<super::ServerState>,
+        event: serde_json::Value,
+    ) -> Option<crate::ipc::InterjectAction> {
+        use crate::ipc::{ClientMsg, ServerMsg};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (mut hook, daemon) = tokio::io::duplex(64 * 1024);
+        let (read, write) = tokio::io::split(daemon);
+        let mut reader: super::Reader = Box::new(BufReader::new(read));
+        let mut writer: super::Writer = Box::new(write);
+        let event: ClientMsg = serde_json::from_value(event).unwrap();
+        crate::ipc::write_msg(&mut hook, &event).await.unwrap();
+        hook.shutdown().await.unwrap();
+        assert!(matches!(
+            super::control_loop(&mut reader, &mut writer, state).await,
+            super::Control::Closed
+        ));
+        drop((reader, writer));
+        let mut replies = BufReader::new(hook);
+        let decision = match crate::ipc::read_msg(&mut replies).await.unwrap() {
+            Some(ServerMsg::InterjectDecision { action, .. }) => Some(action),
+            None => None,
+            _ => panic!("expected interject decision"),
+        };
+        assert!(
+            crate::ipc::read_msg::<_, ServerMsg>(&mut replies)
+                .await
+                .unwrap()
+                .is_none(),
+            "duplicate hook response"
+        );
+        decision
+    }
+
+    #[tokio::test]
+    async fn daemon_interject_poll_ignores_subagent_observation_and_leaves_queue_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,"observation":{"subagent":true}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::None));
+        assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+    }
+
+    #[tokio::test]
+    async fn daemon_blocks_unflagged_v7_codex_subagent_poll_and_session_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let child = dir
+            .path()
+            .join("rollout-2026-12-26T10-00-00-00000000-0000-4000-8000-000000000002.jsonl");
+        for (event, poll) in [("activity", true), ("session-end", false)] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"codex","event":event,"session_id":ROOT_SESSION,
+                    "interject_poll":poll,"transcript_path":child
+                }),
+            )
+            .await;
+            assert_eq!(action, poll.then_some(crate::ipc::InterjectAction::None));
+            assert!(state.agents.session_working(AgentKind::Codex, ROOT_SESSION));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+        }
+    }
+
+    fn assert_consumption(state: &super::ServerState, kind: AgentKind, hook: Option<&str>) {
+        use crate::agents::collab::ActivityKind;
+        let recent = state.activity_timeline.recent(kind, ROOT_SESSION, 20);
+        let consumed: Vec<_> = recent
+            .iter()
+            .filter(|entry| entry.kind == ActivityKind::Message && entry.name == "consumed")
+            .collect();
+        let rows = state.collab_audit.query(Some(ROOT_SESSION), 10).unwrap();
+        let row = rows.iter().find(|row| row.id == "op-1").unwrap();
+        assert_eq!(row.consumed_hook_event.as_deref(), hook);
+        if let Some(hook) = hook {
+            assert_eq!(consumed.len(), 1, "{recent:?}");
+            assert!(consumed[0].brief.contains(hook));
+            assert!(consumed[0].brief.contains(ROOT_SESSION));
+            assert_eq!(row.consumed_at, Some(consumed[0].at));
+            assert_eq!(row.consumed_thread_id.as_deref(), Some(ROOT_SESSION));
+        } else {
+            assert!(consumed.is_empty(), "{recent:?}");
+            assert_eq!(row.consumed_at, None);
+            assert_eq!(row.consumed_thread_id, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn lossless_hook_consumption_records_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,
+                "observation":{"hookEventName":"PostToolUse","consumerThreadId":ROOT_SESSION}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Codex, Some("PostToolUse"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn an_anonymous_codex_completion_cannot_overrule_confirmed_idle() {
+        use crate::agents::codex_cli::ThreadState;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, ROOT_SESSION, None, None);
+        let check = state.agents.begin_codex_check(ROOT_SESSION).unwrap();
+        assert!(state.agents.record_codex_check(
+            ROOT_SESSION,
+            check,
+            ThreadState::Idle,
+            Some("finished")
+        ));
+        state
+            .interject
+            .append_feishu(ROOT_SESSION, "keep queued", "owner");
+        for completion in [
+            json!({"tool":{"phase":"post","name":"Read"}}),
+            json!({"observation":{"hookEventName":"PostToolUse"}}),
+            json!({"stop_drain":true}),
+        ] {
+            let mut event = json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true
+            });
+            event
+                .as_object_mut()
+                .unwrap()
+                .extend(completion.as_object().unwrap().clone());
+            assert_eq!(
+                send_agent_event(&state, event).await,
+                Some(crate::ipc::InterjectAction::None)
+            );
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+            assert_eq!(
+                state.agents.with_codex_work(ROOT_SESSION, || ()),
+                Err(ThreadState::Idle)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn only_the_current_root_stop_can_drain_numbered_and_audited_input() {
+        use crate::agents::{result::observation, LifecycleEvent};
+        use crate::ipc::InterjectAction;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let start = observation(
+            AgentKind::Codex,
+            LifecycleEvent::TurnStart,
+            Some(&json!({"turn_id": "current"})),
+        );
+        assert!(
+            state
+                .agents
+                .apply_observed(
+                    AgentKind::Codex,
+                    LifecycleEvent::TurnStart,
+                    ROOT_SESSION,
+                    None,
+                    None,
+                    0,
+                    Some(&start),
+                )
+                .accepted
+        );
+        state
+            .interject
+            .append_feishu(ROOT_SESSION, "numbered", "owner");
+        let child = "00000000-0000-4000-8000-000000000002";
+        for (turn, consumer, action, consumed) in [
+            ("previous", ROOT_SESSION, InterjectAction::None, false),
+            ("current", child, InterjectAction::None, false),
+            ("current", ROOT_SESSION, InterjectAction::Message, true),
+            ("current", ROOT_SESSION, InterjectAction::None, true),
+        ] {
+            let actual = send_agent_event(
+                &state,
+                json!({
+                    "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                    "interject_poll":true,"stop_drain":true,
+                    "observation":{"turnId":turn,"consumerThreadId":consumer}
+                }),
+            ).await;
+            assert_eq!(actual, Some(action));
+            assert_eq!(
+                state.interject.pending_count(ROOT_SESSION),
+                if consumed { 0 } else { 2 }
+            );
+            assert_eq!(
+                state.interject_receipt_trace.lock().unwrap().len(),
+                usize::from(consumed)
+            );
+            assert_consumption(&state, AgentKind::Codex, consumed.then_some("Stop"));
+        }
+    }
+
+    #[tokio::test]
+    async fn grok_split_records_consumption_only_after_the_final_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        let text = "x".repeat(crate::prompts::GROK_HOOK_CONTEXT_CHARS + 1);
+        enqueue_audited_message(&state, AgentKind::Grok, &text);
+        for pending in [1, 0] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"grok","event":"activity","session_id":ROOT_SESSION,
+                    "interject_poll":true,"observation":{"hookEventName":"PostToolUse"}
+                }),
+            )
+            .await;
+            assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), pending);
+            assert_consumption(
+                &state,
+                AgentKind::Grok,
+                (pending == 0).then_some("PostToolUse"),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_antigravity_poll_infers_pre_invocation_hook_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Antigravity, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"antigravity","event":"turn-start",
+                "session_id":ROOT_SESSION,"interject_poll":true
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Antigravity, Some("PreInvocation"));
+    }
+
+    #[tokio::test]
+    async fn a_delivered_answer_records_the_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Claude, "review this");
+        let mut task = interject_task(false);
+        task.agent_session_id = Some(ROOT_SESSION.into());
+        let source = super::SessionInterjections::for_task(&state, &task, None).unwrap();
+        let guard = Arc::new(());
+        let (id, _) = source
+            .snapshot(Arc::downgrade(&guard), None)
+            .entries
+            .pop()
+            .unwrap();
+        assert_consumption(&state, AgentKind::Claude, None);
+        source.remove_delivered(&[id]);
+        assert_consumption(&state, AgentKind::Claude, Some("AskHumanAnswer"));
+    }
+
+    #[tokio::test]
+    async fn codex_stop_drains_a_desktop_send_and_leaves_an_unmute_notice_for_tools() {
+        use crate::agents::messenger::{MessageRequest, Sender};
+        use crate::ipc::{ClientMsg, InterjectAction, ServerMsg};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "session", None, None);
+        let notice = MessageRequest::new(
+            AgentKind::Codex,
+            "session",
+            Sender::SystemNotice {
+                code: "unmute".into(),
+            },
+            "unmuted",
+            vec![],
+        );
+        state.interject.enqueue(&notice).unwrap();
+        let result = super::agent_control::desktop_operation(
+            &state,
+            crate::codex_desktop::Operation::Send {
+                id: uuid::Uuid::new_v4().to_string(),
+                session_id: "session".into(),
+                text: "review this".into(),
+                files: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["delivery"]["tier"], "losslessHook");
+        for (stop, action, expected) in [
+            (true, InterjectAction::Message, "review this"),
+            (true, InterjectAction::None, ""),
+            (false, InterjectAction::Message, "unmuted"),
+        ] {
+            let (mut hook, daemon) = tokio::io::duplex(8192);
+            let (read, write) = tokio::io::split(daemon);
+            let mut reader: super::Reader = Box::new(BufReader::new(read));
+            let mut writer: super::Writer = Box::new(write);
+            let event: ClientMsg = serde_json::from_value(serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":"session",
+                "interject_poll":true,"stop_drain":stop,
+            }))
+            .unwrap();
+            crate::ipc::write_msg(&mut hook, &event).await.unwrap();
+            hook.shutdown().await.unwrap();
+            assert!(matches!(
+                super::control_loop(&mut reader, &mut writer, &state).await,
+                super::Control::Closed
+            ));
+            drop(writer);
+            let Some(ServerMsg::InterjectDecision {
+                action: actual,
+                text,
+                ..
+            }) = crate::ipc::read_msg(&mut BufReader::new(hook))
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!((actual, text.as_str()), (action, expected));
+        }
+        assert_eq!(state.interject.pending_count("session"), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_claim_excludes_only_its_own_messages_from_hook_polls() {
+        use crate::agents::interject::PollOutcome;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "session", None, None);
+        let source =
+            super::SessionInterjections::for_task(&state, &interject_task(false), None).unwrap();
+        state.interject.append("session", "first", vec![], None);
+        let guard = Arc::new(());
+        let (id, entry) = source
+            .snapshot(Arc::downgrade(&guard), None)
+            .entries
+            .pop()
+            .unwrap();
+        assert_eq!(entry.message, "first");
+        assert!(matches!(state.interject.poll("session"), PollOutcome::None));
+        state.interject.append("session", "second", vec![], None);
+        assert_eq!(
+            super::subs::agents_snapshot_for_gui(&state)[0]["pendingInterjectCount"],
+            1
+        );
+        let PollOutcome::Message { delivery, .. } = state.interject.poll("session") else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "second");
+        source.remove_delivered(&[id]);
+        assert_eq!(state.interject.pending_count("session"), 0);
+    }
+
     #[tokio::test]
     async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
+        use crate::daemon::recovery::Outcome;
+
         for whats_next in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
@@ -7629,9 +8898,14 @@ mod tests {
                 "queued text"
             );
             assert_eq!(saved["interjection_ids"].as_array().unwrap().len(), 1);
+            assert_eq!(saved["numbered_interjection_ids"], serde_json::json!([]));
+            let rendered = rx.recv().await.unwrap();
+            assert_eq!(rendered.stdout, "[user_interjection]\nqueued text");
+            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+            context.finish(&Outcome::Ask(rendered)).unwrap();
             assert_eq!(
-                rx.recv().await.unwrap().stdout,
-                "[user_interjection]\nqueued text"
+                super::completed_interjections(&context.store, &context.id).unwrap(),
+                [saved["interjection_ids"][0].as_str().unwrap()]
             );
             assert_eq!(state.interject.pending_count("session"), 0);
             let restored = super::test_state(dir.path());
@@ -7639,7 +8913,8 @@ mod tests {
             let super::ServerMsg::AgentsState { agents, .. } = updates.try_recv().unwrap() else {
                 panic!("expected an agent snapshot");
             };
-            assert!(agents[0].get("pendingInterject").is_none());
+            assert_eq!(agents[0]["pendingInterject"], false);
+            assert_eq!(agents[0]["pendingInterjectCount"], 0);
             assert_eq!(
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]
@@ -7653,7 +8928,10 @@ mod tests {
         for kind in [Some("claude"), None] {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
-            state.interject.reserve_feishu_append()("session", "numbered", "owner").unwrap();
+            state
+                .interject
+                .append_feishu("session", "numbered", "owner");
+            state.interject.persist();
             drop(state);
             let state = super::test_state(dir.path());
             state
@@ -7684,8 +8962,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn an_accepted_answer_and_a_woken_hook_cannot_both_deliver_feishu_text() {
-        use crate::agents::interject::{PollOutcome, WaitOutcome};
+    async fn an_accepted_answer_and_a_hook_cannot_both_deliver_feishu_text() {
+        use crate::agents::interject::PollOutcome;
         for whats_next in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
@@ -7696,24 +8974,22 @@ mod tests {
                 interject_coordinator(&state, &task, Some(context.clone()));
             let queue = &state.interject;
             let active = Arc::new(());
-            queue.composer_opened("session");
-            let PollOutcome::Hold(mut hook) =
-                queue.poll_for_turn("session", Arc::downgrade(&active))
-            else {
-                panic!("expected a held hook");
-            };
-            let (_, acknowledgment) = queue.append_feishu("session", "queued text", "owner");
+            assert!(matches!(
+                queue.poll_for_turn("session", Arc::downgrade(&active), false),
+                PollOutcome::None
+            ));
+            queue.append_feishu("session", "queued text", "owner");
             assert!(coordinator.try_submit(interject_answer()));
 
-            // On this current-thread runtime, finish cannot run until the first await.
-            let WaitOutcome::Feishu { id, turn, written } = hook.try_recv().unwrap() else {
-                panic!("expected the hook to wake");
-            };
-            assert!(queue.take_held_feishu("session", &id, turn).is_none());
-            drop(written);
-            assert!(matches!(queue.poll_codex("session"), PollOutcome::None));
+            // On this current-thread runtime the accepted answer owns its claim
+            // before the renderer runs. Neither a tool nor Stop may take it.
+            for stop_drain in [false, true] {
+                assert!(matches!(
+                    queue.poll_for_turn("session", Arc::downgrade(&active), stop_drain),
+                    PollOutcome::None
+                ));
+            }
             assert!(queue.take_idle_feishu("session", "owner").is_err());
-            assert!(acknowledgment.unwrap().await.is_err());
             let rendered = answer.recv().await.unwrap();
             assert_eq!(rendered.stdout, "[user_interjection]\nqueued text");
             assert!(matches!(queue.poll_codex("session"), PollOutcome::None));
@@ -7722,7 +8998,6 @@ mod tests {
                 .finish(&crate::daemon::recovery::Outcome::Ask(rendered))
                 .unwrap();
             assert_eq!(queue.pending_count("session"), 0);
-            queue.composer_closed("session");
             assert!(queue
                 .take_idle_feishu("session", "owner")
                 .unwrap()
@@ -7908,11 +9183,17 @@ mod tests {
         let mut writer: super::Writer = Box::new(daemon);
         let batch =
             super::take_with_receipts(&state, "session", || state.interject.poll_codex("session"));
-        assert!(
-            super::answer_interject_batch(&state, &mut writer, "session", batch)
-                .await
-                .is_none()
-        );
+        assert!(super::answer_interject_batch(
+            &state,
+            &mut writer,
+            AgentKind::Codex,
+            "session",
+            &super::HookConsumeMeta::from_poll(AgentKind::Codex, None, "session", false, None),
+            batch,
+            None,
+        )
+        .await
+        .is_none());
         let mut reader = tokio::io::BufReader::new(hook);
         assert!(matches!(
             read_msg(&mut reader).await.unwrap(),
@@ -7943,10 +9224,12 @@ mod tests {
         assert_eq!(pending.text, "same");
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn restored_answer_preserves_ordinary_text_and_legacy_attachments_after_cleanup() {
-        for legacy in [false, true] {
+        use crate::agents::interject::PollOutcome;
+        use crate::daemon::recovery::{Outcome, RequestContext};
+
+        for (legacy, hook_first) in [(true, false), (false, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let mut task = interject_task(false);
             task.agent_kind = Some("codex".into());
@@ -7971,15 +9254,45 @@ mod tests {
                     interject_coordinator(&state, &task, Some(context.clone()));
                 assert!(coordinator.try_submit(interject_answer()));
                 assert!(rx.recv().await.unwrap().stdout.contains("ordinary"));
+                // Simulate an interruption before the terminal transaction.
+                assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
             }
+            let store = context.store.clone();
+            let id = context.id.clone();
+            drop(context);
             drop(state);
             let state = super::test_state(dir.path());
-            assert_eq!(state.interject.pending_count("session"), 0);
-            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context));
+            assert_eq!(
+                state.interject.pending_count("session"),
+                if legacy { 0 } else { 2 }
+            );
+            if hook_first {
+                // Hooks can finish while the recovered request is attaching its channels.
+                let PollOutcome::Message { delivery, .. } = state.interject.poll("session") else {
+                    panic!("expected an ordinary hook delivery");
+                };
+                assert!(delivery.text.contains("ordinary"));
+                assert_eq!(delivery.attachments[0].path, "/tmp/example.txt");
+                drop(delivery);
+                state.interject.persist();
+                state.interject.append("session", "ordinary", vec![], None);
+            }
+            let context = RequestContext::new(store, id, true);
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context.clone()));
             assert!(coordinator.restore_answer().unwrap());
             let answer = rx.recv().await.unwrap();
-            assert!(answer.stdout.contains("/tmp/example.txt"));
-            assert!(answer.stdout.contains("ordinary"));
+            context.finish(&Outcome::Ask(answer)).unwrap();
+            let saved = context.store.request(&context.id).unwrap().unwrap();
+            let Some(Outcome::Ask(answer)) = saved.outcome else {
+                panic!("missing terminal answer");
+            };
+            assert_eq!(answer.stdout.contains("/tmp/example.txt"), !hook_first);
+            assert_eq!(answer.stdout.contains("ordinary"), !hook_first);
+            let restarted = super::test_state(dir.path());
+            assert_eq!(
+                restarted.interject.pending_count("session"),
+                usize::from(hook_first)
+            );
         }
     }
 
@@ -8129,6 +9442,107 @@ mod tests {
                 usize::from(waiter && !interrupted_again)
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn only_the_original_call_recovers_a_consumed_numbered_batch() {
+        use crate::daemon::ask_dedup::{fingerprint, session_key, ReplayCache};
+        use crate::daemon::recovery::{Call, Outcome, Store};
+        use std::time::Instant;
+
+        for (numbered, ordinary) in [(true, false), (true, true), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut task = interject_task(false);
+            task.agent_kind = Some("codex".into());
+            let call = Call::new();
+            let context = interject_recovery_with_call(dir.path(), &task, &call);
+            let state = super::test_state(dir.path());
+            if numbered {
+                state
+                    .interject
+                    .append_feishu("session", "queued A", "owner");
+            }
+            if ordinary {
+                state.interject.append("session", "queued B", vec![], None);
+            }
+            let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context.clone()));
+            let mut answer = interject_answer();
+            answer.answers.push(crate::models::QuestionAnswer {
+                user_input: Some("keep this answer".into()),
+                ..Default::default()
+            });
+            assert!(coordinator.submit_attributed_answer(answer, "reviewer".into()));
+            let mut full = rx.recv().await.unwrap();
+            let append = |stdout: &mut String| stdout.push_str("\n[status]\nguidance");
+            append(&mut full.stdout);
+            context.update_answer_without_queue(append);
+            let Outcome::Ask(original) = context.finish(&Outcome::Ask(full)).unwrap() else {
+                panic!("expected the original answer");
+            };
+            assert_eq!(original.stdout.contains("queued A"), numbered);
+            assert_eq!(original.stdout.contains("queued B"), ordinary);
+            assert_eq!(context.replay_answer().is_some(), numbered);
+            let replay = context.replay_answer().unwrap_or(&original).clone();
+            assert!(replay.stdout.contains("keep this answer"));
+            assert!(replay.stdout.contains("reviewer"));
+            assert!(replay.stdout.contains("guidance"));
+            assert!(!replay.stdout.contains("queued A"));
+            assert_eq!(replay.stdout.contains("queued B"), !numbered);
+            drop((coordinator, context, state));
+
+            let store = Store::open(&dir.path().join("requests.sqlite3")).unwrap();
+            let resumed = store.resume(&call, Some("test")).unwrap().unwrap();
+            let Some(Outcome::Ask(reconnected)) = resumed.outcome else {
+                panic!("lost the original answer");
+            };
+            assert_eq!(reconnected.stdout, original.stdout);
+            let saved = store.requests().unwrap();
+            let now = saved[0].finished_at_ms.unwrap();
+            let mut cache = ReplayCache::new();
+            for (key, entry) in super::live_update::replay_entries(&saved, now) {
+                cache.put(&key, entry);
+            }
+            let hit = cache
+                .get_fresh(
+                    &session_key(&task).unwrap(),
+                    &fingerprint(&task),
+                    Instant::now(),
+                )
+                .unwrap();
+            assert_eq!(hit.outcome.stdout, replay.stdout);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_withdrawn_numbered_id_does_not_change_ordinary_replay() {
+        use crate::daemon::recovery::Outcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut task = interject_task(false);
+        task.agent_kind = Some("codex".into());
+        let context = interject_recovery(dir.path(), &task);
+        let state = super::test_state(dir.path());
+        state
+            .interject
+            .append_feishu("session", "withdrawn", "owner");
+        state.interject.append("session", "ordinary", vec![], None);
+        save_answer_with_interjections(&state, &context);
+        assert!(state
+            .interject
+            .withdraw_numbered_feishu("session", "owner")
+            .unwrap());
+        let (coordinator, mut rx) = interject_coordinator(&state, &task, Some(context.clone()));
+        assert!(coordinator.restore_answer().unwrap());
+        let answer = rx.recv().await.unwrap();
+        assert_eq!(answer.stdout, "[user_interjection]\nordinary");
+        context.finish(&Outcome::Ask(answer)).unwrap();
+        assert!(context.replay_answer().is_none());
+        let saved = context.store.requests().unwrap();
+        let now = saved[0].finished_at_ms.unwrap();
+        let entries = super::live_update::replay_entries(&saved, now);
+        assert_eq!(entries[0].1.outcome.stdout, "[user_interjection]\nordinary");
     }
 
     #[cfg(target_os = "macos")]
@@ -8419,16 +9833,17 @@ mod tests {
         restored
             .interject
             .append("session", "after restart", Vec::new(), None);
-        let (coordinator, mut rx) = interject_coordinator(&restored, &task, Some(context));
+        let (coordinator, mut rx) = interject_coordinator(&restored, &task, Some(context.clone()));
         assert!(coordinator.restore_answer().unwrap());
-        assert!(matches!(
-            restored.interject.poll("session"),
-            crate::agents::interject::PollOutcome::None
-        ));
-        assert_eq!(
-            rx.recv().await.unwrap().stdout,
-            "[user_interjection]\nbefore crash"
-        );
+        // Only the restored message is claimed. A later append remains available.
+        let visible = restored.interject.snapshot("session");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1.message, "after restart");
+        let answer = rx.recv().await.unwrap();
+        assert_eq!(answer.stdout, "[user_interjection]\nbefore crash");
+        context
+            .finish(&crate::daemon::recovery::Outcome::Ask(answer))
+            .unwrap();
         assert!(!coordinator.restore_answer().unwrap());
         assert_eq!(restored.interject.queued_text("session"), "after restart");
         let from_disk = super::test_state(dir.path());
@@ -8572,18 +9987,20 @@ mod tests {
     #[test]
     fn restoring_an_ask_or_resolving_its_pid_cannot_overrule_a_later_codex_check() {
         use super::{record_ask_activity, AskReport};
-        use crate::agents::{codex_cli::ThreadState, registry::AgentRegistry};
+        use crate::agents::codex_cli::ThreadState;
 
         for status in [
             ThreadState::Unverified,
             ThreadState::Idle,
             ThreadState::Unloaded,
         ] {
-            let agents = AgentRegistry::new();
+            let dir = tempfile::tempdir().unwrap();
+            let state = super::test_state(dir.path());
+            let agents = &state.agents;
             let sid = "shared-cli";
             let report = |event, pid| {
                 record_ask_activity(
-                    &agents,
+                    &state,
                     AgentKind::Codex,
                     sid,
                     pid,

@@ -62,9 +62,9 @@ function dismiss() {
 .notification-hint { width: 100%; position: relative; display: flex; flex-direction: column; align-items: center; }
 .notification-hint p { text-align: center; text-wrap: balance; line-height: 20px; }
 .notification-actions {
-  position: absolute; top: calc(100% + 19px); display: inline-flex; align-items: center;
+  position: absolute; top: calc(100% + 19px); display: inline-flex; align-items: stretch;
+  width: max-content; max-width: calc(100% + 28px);
   border-radius: 40px; background: var(--ws-soft); box-shadow: inset 0 0 0 var(--hairline) var(--ws-rule);
-  max-width: calc(100% + 28px);
 }
 .notification-actions button {
   color: color-mix(in srgb, var(--text-primary) 76%, var(--ws-paper));
@@ -77,7 +77,9 @@ function dismiss() {
 }
 .notification-actions button:first-child { border-radius: 40px 0 0 40px; padding-left: 13px; }
 .notification-actions svg { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
-.notification-actions .dismiss { color: var(--text-secondary); flex: 0 0 30px; padding: 0 2px 0 0; border-radius: 0 40px 40px 0; }
+/* WebKit uses content width instead of flex-basis when sizing an inline-flex container; keep an explicit width
+   so the dismiss slot does not shrink the primary button onto two lines. */
+.notification-actions .dismiss { color: var(--text-secondary); flex: none; width: 30px; padding: 0 2px 0 0; border-radius: 0 40px 40px 0; }
 .dismiss svg { width: 12px; height: 12px; }
 .notification-actions button:hover { background: var(--ws-hover); color: var(--text-primary); }
 .notification-actions button:first-child:hover { color: var(--ws-action-ink); }

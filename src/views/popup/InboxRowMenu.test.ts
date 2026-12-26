@@ -130,6 +130,16 @@ describe("InboxRowMenu", () => {
       expect(clicked).toHaveBeenCalledTimes(1);
     });
 
+    it("does not hold back the next click after a secondary-button press", async () => {
+      const { wrapper, outside } = open({ modal: true });
+      const clicked = vi.fn();
+      outside.addEventListener("click", clicked);
+      outside.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 }));
+      expect(wrapper.emitted("close")).toHaveLength(1);
+      press(outside, "click");
+      expect(clicked).toHaveBeenCalledTimes(1);
+    });
+
     it("leaves a press inside the menu to the menu", async () => {
       const { wrapper } = open({ modal: true });
       press(menu().querySelector("button")!, "pointerdown");

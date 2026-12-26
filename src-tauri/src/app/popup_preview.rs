@@ -3,6 +3,7 @@
 //! minimum main width, the size memory and the liveness check differ (see [`Policy`]).
 use super::attachment_owner::HISTORY;
 use super::popup_preview_geometry::{self as geometry, Rect, Side, DIVIDER};
+use super::popup_size::{self, AuxWindow};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
@@ -11,6 +12,12 @@ use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
 #[derive(Default)]
 pub struct HistoryController(Mutex<Controller>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SizeStore {
+    Popup,
+    History,
+}
+
 /// The window-specific part of the layout rules.
 struct Policy {
     /// Event that carries published layouts. Windows must not hear each other's layouts: a layout
@@ -18,23 +25,19 @@ struct Policy {
     event: &'static str,
     /// Smallest main region while the preview is a durable right-hand pane: the Popup's answer
     /// form, or the whole history UI.
-    min_main: f64,
-    /// Whether the user's sizing is remembered (written to the Popup preferences). The history
-    /// window only borrows the Popup's default preview width and never writes it back.
-    persists: bool,
+    minimum: (f64, f64),
+    store: SizeStore,
 }
 const POPUP_POLICY: Policy = Policy {
     event: "popup-preview-layout",
-    min_main: 420.0,
-    persists: true,
+    minimum: (popup_size::MIN_WIDTH, popup_size::MIN_HEIGHT),
+    store: SizeStore::Popup,
 };
 const HISTORY_POLICY: Policy = Policy {
     event: "history-preview-layout",
-    min_main: 600.0,
-    persists: false,
+    minimum: AuxWindow::History.min_size(),
+    store: SizeStore::History,
 };
-/// The history window's creation size; the restore size when it was never seen un-maximized.
-const HISTORY_SIZE: (f64, f64) = (820.0, 600.0);
 /// A readable preview (320) plus the divider.
 const MIN_PANE: f64 = 320.0 + DIVIDER;
 
@@ -117,6 +120,7 @@ pub struct Controller {
     side: Side,
     main: (f64, f64),
     preferred_preview: Option<f64>,
+    remember_size_on_open: Option<bool>,
     preview_baseline: Option<Target>,
     inside_fraction: Option<f64>,
     special_width: Option<f64>,
@@ -186,15 +190,16 @@ impl Target {
             || ((actual.outer.x - self.outer.x * factor).abs() <= 2.0
                 && (actual.outer.y - self.outer.y * factor).abs() <= 2.0)
     }
-    fn matches(self, actual: &Native) -> bool {
+    fn size_matches(self, actual: &Native) -> bool {
         let factor = self.factor(actual.native_scale, actual.page_scale);
-        self.position_matches(actual)
-            && (actual.inner.0 * actual.page_scale * actual.native_scale - self.inner.0 * factor)
-                .abs()
-                <= 2.0
+        (actual.inner.0 * actual.page_scale * actual.native_scale - self.inner.0 * factor).abs()
+            <= 2.0
             && (actual.inner.1 * actual.page_scale * actual.native_scale - self.inner.1 * factor)
                 .abs()
                 <= 2.0
+    }
+    fn matches(self, actual: &Native) -> bool {
+        self.position_matches(actual) && self.size_matches(actual)
     }
     fn apply(self, window: &Window) -> Result<(), String> {
         let native_scale = window.scale_factor().map_err(|e| e.to_string())?;
@@ -517,7 +522,10 @@ impl Controller {
         }
     }
     fn publish(&mut self, window: &Window, n: &Native) -> Layout {
-        if !n.special {
+        self.publish_with(window, n, true)
+    }
+    fn publish_with(&mut self, window: &Window, n: &Native, update_normal: bool) -> Layout {
+        if !n.special && update_normal {
             self.normal = Some(Target::from_native(n));
         }
         self.revision += 1;
@@ -527,10 +535,15 @@ impl Controller {
         layout
     }
     fn project(&mut self, n: &Native) {
+        self.project_resize(n, true);
+    }
+    fn project_resize(&mut self, n: &Native, user_resize: bool) {
         if self.side == Side::Closed || n.special {
             return;
         }
-        self.main.1 = n.inner.1;
+        if user_resize {
+            self.main.1 = n.inner.1;
+        }
         self.special_width = None;
         self.native_width_changed =
             (n.inner.0 - self.main.0).abs() > 1.0 / (n.page_scale * n.native_scale);
@@ -548,22 +561,44 @@ impl Controller {
             self.user_moved = true;
         }
     }
-    fn remember_preview(&mut self, n: &Native, work_constrained: bool) -> Option<f64> {
-        let previous = self.preview_baseline?;
-        if self.pending
-            || self.side != Side::Right
-            || n.special
-            || work_constrained
-            || (previous.native_scale - n.native_scale).abs() > f64::EPSILON
-            || (previous.page_scale - n.page_scale).abs() > f64::EPSILON
-            || (previous.inner.0 - n.inner.0 * n.page_scale * n.native_scale).abs() <= 2.0
-        {
+    fn open_preview_width(&mut self, remember_size: bool, load: impl FnOnce() -> f64) {
+        if !remember_size || self.remember_size_on_open != Some(remember_size) {
+            self.preferred_preview = None;
+            self.remember_size_on_open = Some(remember_size);
+        }
+        self.preferred_preview.get_or_insert_with(load);
+    }
+
+    fn remember_preview(
+        &mut self,
+        n: &Native,
+        work_constrained: bool,
+        user_resize: bool,
+    ) -> Option<f64> {
+        if self.pending {
+            return None;
+        }
+        let current = Target::from_native(n);
+        let Some(previous) = self.preview_baseline.filter(|previous| {
+            user_resize
+                && self.side == Side::Right
+                && !n.special
+                && !work_constrained
+                && (previous.native_scale - n.native_scale).abs() <= f64::EPSILON
+                && (previous.page_scale - n.page_scale).abs() <= f64::EPSILON
+        }) else {
+            self.preview_baseline = Some(current);
+            return None;
+        };
+        // Keep the last accepted width so small consecutive edge drags accumulate.
+        if (previous.inner.0 - current.inner.0).abs() <= 2.0 {
             return None;
         }
         let width = n.inner.0 - self.main.0 - DIVIDER;
         if width < 320.0 || !width.is_finite() {
             return None;
         }
+        self.preview_baseline = Some(current);
         self.preferred_preview = Some(width);
         Some(width)
     }
@@ -683,13 +718,16 @@ fn change_impl(
     }
     if !was_open {
         c.preview_baseline = Some(Target::from_native(&n));
-        // The History window reads the Popup's preview preferences but never writes them.
         let config = crate::config::AppConfig::load_without_secrets()
             .channels
             .popup;
-        if c.preferred_preview.is_none() || !config.remember_size {
-            c.preferred_preview = Some(super::popup_size::restored_preview_width_live(&config));
-        }
+        c.open_preview_width(config.remember_size, || {
+            if rules.store == SizeStore::History {
+                popup_size::restored_history_preview_width_live(&config)
+            } else {
+                popup_size::restored_preview_width_live(&config)
+            }
+        });
         c.main = if n.special {
             c.normal
                 .map(|frame| {
@@ -699,10 +737,10 @@ fn change_impl(
                     )
                 })
                 .unwrap_or_else(|| {
-                    if rules.persists {
-                        super::popup_size::restored_size_live(&config)
+                    if rules.store == SizeStore::History {
+                        popup_size::restored_aux_size_live(AuxWindow::History, &config)
                     } else {
-                        HISTORY_SIZE
+                        popup_size::restored_size_live(&config)
                     }
                 })
         } else {
@@ -719,9 +757,9 @@ fn change_impl(
         c.special_width = n.special.then_some(n.inner.0);
     }
     if let Some(extent) = main_extent.filter(|n| n.is_finite()) {
-        let durable = c.side == Side::Right && !n.special && can_split(n.inner.0, rules.min_main);
+        let durable = c.side == Side::Right && !n.special && can_split(n.inner.0, rules.minimum.0);
         if durable {
-            c.main.0 = extent.clamp(rules.min_main, n.inner.0 - MIN_PANE);
+            c.main.0 = extent.clamp(rules.minimum.0, n.inner.0 - MIN_PANE);
             c.preferred_preview = Some(n.inner.0 - c.main.0 - DIVIDER);
         } else {
             c.inside_fraction = Some(extent / (n.inner.0 - DIVIDER).max(1.0));
@@ -730,10 +768,26 @@ fn change_impl(
         let layout = c.publish(window, &n);
         let main = c.main;
         let preview = c.preferred_preview;
+        let rounding =
+            popup_size::min_rounding_scale(n.native_scale, n.page_scale, cfg!(target_os = "linux"))
+                .unwrap_or(1.0);
         drop(c);
         remember_baseline(window, main);
-        if durable && finished && rules.persists {
-            save_dimensions(main, preview);
+        if durable && finished {
+            if let Some(normalized) =
+                popup_size::normalize_size_at_min(main, rules.minimum, rounding)
+            {
+                match rules.store {
+                    SizeStore::Popup => save_dimensions(normalized, preview),
+                    SizeStore::History => {
+                        let _ = popup_size::save_aux_geometry_now(
+                            AuxWindow::History,
+                            Some(normalized),
+                            preview,
+                        );
+                    }
+                }
+            }
         }
         return Ok(layout);
     }
@@ -889,19 +943,23 @@ fn settle(window: &Window, initial: Target, rollback: Option<Target>, version: u
     });
 }
 fn remember_baseline(window: &Window, main: (f64, f64)) {
-    // The size memory belongs to the Popup; the history window has no size to remember.
-    if !policy(window).persists {
-        return;
+    if is_history(window) {
+        window
+            .state::<Mutex<popup_size::AuxSizeMemories>>()
+            .lock()
+            .unwrap()
+            .restoring(AuxWindow::History, main);
+    } else {
+        window
+            .state::<Mutex<popup_size::SizeMemory>>()
+            .lock()
+            .unwrap()
+            .restoring(main);
     }
-    window
-        .app_handle()
-        .state::<Mutex<super::popup_size::SizeMemory>>()
-        .lock()
-        .unwrap()
-        .restoring(main);
 }
+
 pub(super) fn save_dimensions(main: (f64, f64), preview: Option<f64>) {
-    if main.0 < 420.0 || main.1 < 480.0 {
+    if main.0 < POPUP_POLICY.minimum.0 || main.1 < POPUP_POLICY.minimum.1 {
         return;
     }
     // Persist immediately into `state/uistate.json` before the layout command returns, including
@@ -914,6 +972,22 @@ pub(super) fn save_dimensions(main: (f64, f64), preview: Option<f64>) {
             sidebar_width: None,
         });
 }
+// AppKit reports intermediate Zoom and fullscreen frames before the final window state.
+#[cfg(target_os = "macos")]
+pub(super) fn is_live_resize(window: &Window) -> bool {
+    window.ns_window().ok().is_some_and(|pointer| unsafe {
+        use objc2::{msg_send, runtime::AnyObject};
+        let native = pointer as *mut AnyObject;
+        let live: bool = msg_send![native, inLiveResize];
+        live
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn is_live_resize(_: &Window) -> bool {
+    true
+}
+
 pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjection> {
     if uses_inbox(window) {
         return super::popup_inbox_geometry::resized(window, event);
@@ -928,6 +1002,7 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
         return None;
     }
     if n.special {
+        c.preview_baseline = Some(Target::from_native(&n));
         c.publish(window, &n);
         return None;
     }
@@ -942,16 +1017,19 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
         });
         return None;
     }
+    let user_resize = is_live_resize(window);
     c.notice_move(&n);
     if c.side == Side::Closed {
-        c.normal = Some(Target::from_native(&n));
-        c.preview_baseline = c.normal;
+        if user_resize || c.normal.is_none() {
+            c.normal = Some(Target::from_native(&n));
+        }
+        c.preview_baseline = Some(Target::from_native(&n));
         return Some(SizeProjection {
             main: (event.width, event.height),
             preview: None,
         });
     }
-    c.project(&n);
+    c.project_resize(&n, user_resize);
     // A monitor/work-area restriction is temporary, just like an opening transaction.
     let constrained = work_for(window, n.outer, n.page_scale).is_some_and(|work| {
         let decoration = n.outer.width - n.inner.0 * n.page_scale * n.native_scale;
@@ -961,11 +1039,9 @@ pub fn resized(window: &Window, event: PhysicalSize<u32>) -> Option<SizeProjecti
             + decoration;
         wanted > work.width + 2.0 && n.outer.width >= work.width - 2.0
     });
-    let preview = c.remember_preview(&n, constrained);
-    // Moving the left edge may emit Moved before Resized. Only resize acknowledgements update
-    // this baseline, so the move callback cannot consume the user's width change.
-    c.preview_baseline = Some(Target::from_native(&n));
-    c.publish(window, &n);
+    let preview = c.remember_preview(&n, constrained, user_resize);
+    let update_normal = user_resize || c.normal.is_none();
+    c.publish_with(window, &n, update_normal);
     let projected = (
         (c.main.0 * n.page_scale * n.native_scale).round() as u32,
         (c.main.1 * n.page_scale * n.native_scale).round() as u32,
@@ -988,7 +1064,8 @@ pub fn moved(window: &Window) {
         return;
     }
     c.notice_move(&n);
-    c.publish(window, &n);
+    let update_normal = c.normal.is_none_or(|old| old.size_matches(&n));
+    c.publish_with(window, &n, update_normal);
 }
 /// The system-wide primary button state, for the platforms whose press check cannot be narrowed to a
 /// window yet (`popup_gesture::pressed_on`). macOS asks the window itself.
@@ -1089,6 +1166,64 @@ mod tests {
         assert_eq!(c.layout(&native(1000.0)).main_width, 560.0);
     }
     #[test]
+    fn preview_cache_reloads_on_each_remember_size_transition() {
+        let mut c = Controller::default();
+        c.open_preview_width(true, || 840.);
+        assert_eq!(c.preferred_preview, Some(840.));
+        c.preferred_preview = Some(880.);
+        c.open_preview_width(true, || panic!("unchanged preference"));
+        assert_eq!(c.preferred_preview, Some(880.));
+        c.open_preview_width(false, || 700.);
+        assert_eq!(c.preferred_preview, Some(700.));
+        c.preferred_preview = Some(850.);
+        // Repeated opens while remembering is disabled always reload the default.
+        c.open_preview_width(false, || 700.);
+        assert_eq!(c.preferred_preview, Some(700.));
+        c.preferred_preview = Some(930.);
+        c.open_preview_width(true, || 840.);
+        assert_eq!(c.preferred_preview, Some(840.));
+    }
+
+    #[test]
+    fn non_live_zoom_frames_keep_durable_main_height_and_normal_target() {
+        let normal_frame = native(1526.);
+        let mut c = Controller {
+            side: Side::Right,
+            main: (820., 620.),
+            normal: Some(Target::from_native(&normal_frame)),
+            ..Default::default()
+        };
+        let mut zoom_frame = native(1800.);
+        zoom_frame.inner.1 = 980.;
+        c.project_resize(&zoom_frame, false);
+        assert_eq!(c.main, (820., 620.));
+        assert_eq!(c.layout(&zoom_frame).main_height, 980.);
+        assert!(!c.normal.unwrap().size_matches(&zoom_frame));
+    }
+
+    #[test]
+    fn slow_preview_drags_accumulate_without_remembering_zoom_frames() {
+        let mut c = Controller {
+            side: Side::Right,
+            main: (820., 620.),
+            preferred_preview: Some(700.),
+            preview_baseline: Some(Target::from_native(&native(1526.))),
+            ..Default::default()
+        };
+        for width in 1527..=1586 {
+            let preview = c.remember_preview(&native(width as f64), false, true);
+            assert_eq!(
+                preview,
+                ((width - 1526) % 3 == 0).then_some(width as f64 - 826.)
+            );
+        }
+        assert_eq!(c.preferred_preview, Some(760.));
+        assert_eq!(c.remember_preview(&native(1800.), false, false), None);
+        assert_eq!(c.remember_preview(&native(1801.), false, true), None);
+        assert_eq!(c.preferred_preview, Some(760.));
+    }
+
+    #[test]
     fn preview_memory_tracks_user_width_but_ignores_temporary_geometry() {
         let previous = native(1266.0);
         let mut c = Controller {
@@ -1100,17 +1235,21 @@ mod tests {
             ..Default::default()
         };
         c.pending = true;
-        assert_eq!(c.remember_preview(&native(1466.0), false), None);
+        assert_eq!(c.remember_preview(&native(1466.0), false, true), None);
         c.pending = false;
-        assert_eq!(c.remember_preview(&native(1000.0), true), None);
+        assert_eq!(c.remember_preview(&native(1000.0), true, true), None);
         let mut scaled = native(1466.0);
         scaled.native_scale = 2.0;
-        assert_eq!(c.remember_preview(&scaled, false), None);
+        assert_eq!(c.remember_preview(&scaled, false, true), None);
         assert_eq!(c.preferred_preview, Some(700.0));
+        assert_eq!(c.remember_preview(&native(1266.0), false, true), None);
         c.normal = Some(Target::from_native(&native(1466.0)));
-        assert_eq!(c.remember_preview(&native(1466.0), false), Some(900.0));
+        assert_eq!(
+            c.remember_preview(&native(1466.0), false, true),
+            Some(900.0)
+        );
         c.project(&native(700.0));
-        assert_eq!(c.remember_preview(&native(700.0), false), None);
+        assert_eq!(c.remember_preview(&native(700.0), false, true), None);
         assert_eq!(c.preferred_preview, Some(900.0));
         assert_eq!(c.close_target(&native(700.0)).inner.0, 560.0);
     }
@@ -1139,25 +1278,24 @@ mod tests {
     }
 
     #[test]
-    fn the_history_window_keeps_a_wider_main_region_and_remembers_nothing() {
+    fn history_and_popup_have_independent_size_policies() {
         // A durable split needs the minimum main region plus a readable preview.
-        assert!(!can_split(745.0, POPUP_POLICY.min_main));
-        assert!(can_split(746.0, POPUP_POLICY.min_main));
-        assert!(!can_split(925.0, HISTORY_POLICY.min_main));
-        assert!(can_split(926.0, HISTORY_POLICY.min_main));
+        assert!(!can_split(745.0, POPUP_POLICY.minimum.0));
+        assert!(can_split(746.0, POPUP_POLICY.minimum.0));
+        assert!(!can_split(925.0, HISTORY_POLICY.minimum.0));
+        assert!(can_split(926.0, HISTORY_POLICY.minimum.0));
         // Divider drags are clamped inside that range, so `clamp` can never see min > max.
         for rules in [&POPUP_POLICY, &HISTORY_POLICY] {
-            let inner = rules.min_main + MIN_PANE;
-            assert!(can_split(inner, rules.min_main));
-            assert!(rules.min_main <= inner - MIN_PANE);
+            let inner = rules.minimum.0 + MIN_PANE;
+            assert!(can_split(inner, rules.minimum.0));
+            assert!(rules.minimum.0 <= inner - MIN_PANE);
         }
-        // Only the Popup writes sizes back to the preferences, and windows never share a layout event.
-        for (rules, persists) in [(&POPUP_POLICY, true), (&HISTORY_POLICY, false)] {
-            assert_eq!(rules.persists, persists);
-        }
+        assert_eq!(POPUP_POLICY.minimum, (420., 480.));
+        assert_eq!(HISTORY_POLICY.minimum, (600., 440.));
+        assert_eq!(POPUP_POLICY.store, SizeStore::Popup);
+        assert_eq!(HISTORY_POLICY.store, SizeStore::History);
         assert_ne!(POPUP_POLICY.event, HISTORY_POLICY.event);
-        // The restore size used for a never-seen-normal window already satisfies the minimum.
-        assert!(HISTORY_SIZE.0 >= HISTORY_POLICY.min_main);
+        assert!(AuxWindow::History.default_size().0 >= HISTORY_POLICY.minimum.0);
     }
 
     #[test]
@@ -1212,13 +1350,13 @@ mod tests {
             (1.25, &HISTORY_POLICY, 600.0),
             (1.5, &HISTORY_POLICY, 600.0),
         ] {
-            let width = rules.min_main + MIN_PANE;
+            let width = rules.minimum.0 + MIN_PANE;
             let mut n = native(0.0);
             n.inner = (width, 620.0);
             n.page_scale = page_scale;
             let mut c = Controller {
                 side: Side::Right,
-                main: (rules.min_main, 600.0),
+                main: (rules.minimum.0, 600.0),
                 ..Default::default()
             };
             c.project(&n);

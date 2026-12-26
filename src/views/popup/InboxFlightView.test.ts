@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import InboxFlightView from "./InboxFlightView.vue";
-import { arrivalTiming } from "./inboxArrival";
+import { arrivalTiming, flightDuration, flyOutDuration } from "./inboxArrival";
 
 const native = vi.hoisted(() => ({
   workspace: vi.fn(),
@@ -109,4 +109,83 @@ it("discards a cancelled flight without replaying it on the next show", async ()
   await flushPromises();
   expect(view.find(".inbox-arrival-floater").exists()).toBe(false);
   expect(native.workspace).toHaveBeenCalledTimes(1);
+});
+it("extends flight duration and covered-fade timing for distant covered window landings", async () => {
+  hidden = false;
+  native.invoke.mockResolvedValue(true);
+  const distant = { style: "window", id: "far", badge: "codex", origin: { x: 164, y: 846 }, target: { x: 1331, y: 15 } };
+  const longFly = flightDuration(distant.origin, distant.target);
+  const longTotal = arrivalTiming.appear + arrivalTiming.first + arrivalTiming.second + longFly;
+  native.plan({ payload: [distant] });
+  await flushPromises();
+  const el = view.get<HTMLElement>('[data-arrival-id="far"]').element;
+  frame(duration);
+  expect(native.invoke).not.toHaveBeenCalled();
+  expect(native.workspace).toHaveBeenCalledTimes(1);
+  frame(longTotal - 230);
+  await flushPromises();
+  expect(native.invoke).toHaveBeenCalledWith("popup_flight_covered", { id: "far" });
+  frame(longTotal - 90);
+  expect(el.style.opacity).toBe("0.5");
+  frame(longTotal);
+  await flushPromises();
+  expect(native.workspace).toHaveBeenLastCalledWith({ kind: "flightEnded", id: "far", landed: true });
+});
+
+it("shows the waiting peek once at takeoff, then lands fully opaque even over another app", async () => {
+  hidden = false;
+  native.plan({ payload: [{ ...plan, style: "peek" }] });
+  await flushPromises();
+  const badge = view.get<HTMLElement>('[data-arrival-id="a"]').element;
+  frame(1835);
+  expect(native.workspace).toHaveBeenCalledTimes(1);
+  frame(1836);
+  expect(native.workspace).toHaveBeenLastCalledWith({ kind: "peekShow", id: "a" });
+  frame(duration - 240);
+  frame(duration);
+  expect(badge.style.transform).toContain("scale(0.34375)");
+  expect(badge.style.opacity).toBe("1");
+  expect(native.invoke).not.toHaveBeenCalled();
+  expect(native.workspace).toHaveBeenCalledTimes(3);
+  expect(native.workspace).toHaveBeenLastCalledWith({ kind: "flightEnded", id: "a", landed: true });
+});
+
+it("flies off the display at direct scale without a coverage check or a ring", async () => {
+  hidden = false;
+  const exit = { ...plan, style: "flyOut", target: { x: 1600, y: 307 } };
+  native.plan({ payload: [exit] });
+  await flushPromises();
+  const badge = view.get<HTMLElement>('[data-arrival-id="a"]').element;
+  const ring = view.get<HTMLElement>('[data-arrival-ring="a"]').element;
+  const flyMs = flyOutDuration(exit.origin, exit.target);
+  frame(1836 + flyMs * .81);
+  expect(Number(badge.style.opacity)).toBeCloseTo(.5);
+  expect(ring.style.opacity).toBe("0");
+  frame(1836 + flyMs);
+  expect(badge.style.opacity).toBe("0");
+  expect(badge.style.transform).toContain("scale(0.68)");
+  expect(native.invoke).not.toHaveBeenCalled();
+  expect(native.workspace).toHaveBeenCalledTimes(2);
+  expect(native.workspace).toHaveBeenLastCalledWith({ kind: "flightEnded", id: "a", landed: true });
+});
+
+it("dissolves in place with a ring at the origin and no coverage check", async () => {
+  hidden = false;
+  native.plan({ payload: [{ ...plan, style: "inPlace", target: plan.origin }] });
+  await flushPromises();
+  const badge = view.get<HTMLElement>('[data-arrival-id="a"]').element;
+  const ring = view.get<HTMLElement>('[data-arrival-ring="a"]').element;
+  frame(2310);
+  expect(badge.style.transform).toContain("translate3d(376px, 263px, 0) scale(0.86)");
+  expect(badge.style.opacity).toBe("0.5");
+  expect(ring.style.height).toBe("68px");
+  expect(ring.style.transform).toContain("translate3d(386px, 273px, 0) scale(");
+  expect(ring.style.opacity).toBe("0.9");
+  frame(2519);
+  expect(native.workspace).toHaveBeenCalledTimes(1);
+  frame(2520);
+  await flushPromises();
+  expect(native.invoke).not.toHaveBeenCalled();
+  expect(native.workspace).toHaveBeenLastCalledWith({ kind: "flightEnded", id: "a", landed: true });
+  expect(view.find(".inbox-arrival-ring").exists()).toBe(false);
 });

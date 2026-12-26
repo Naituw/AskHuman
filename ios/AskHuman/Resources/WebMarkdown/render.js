@@ -22,8 +22,135 @@
     return;
   }
 
-  var md = window.markdownit({ html: false, linkify: true, breaks: true });
+  var codeHighlight = window.AHCodeHighlight || null;
+  var codeHighlightReady = codeHighlight && typeof codeHighlight.ensureCodeHighlightLoaded === 'function'
+    ? codeHighlight.ensureCodeHighlightLoaded()
+    : Promise.resolve(false);
+  var DOCUMENT_HIGHLIGHT_SPAN_BUDGET = (codeHighlight && codeHighlight.MAX_DOCUMENT_HIGHLIGHT_SPANS) || 30000;
+  var activeHighlightBudget = null;
+
+  var md = window.markdownit({
+    html: false,
+    linkify: true,
+    breaks: true,
+    highlight: function (str, lang) {
+      if (codeHighlight && typeof codeHighlight.highlightCodeHtml === 'function') {
+        var html = codeHighlight.highlightCodeHtml(str, lang, activeHighlightBudget || undefined);
+        if (html !== null) return html;
+      }
+      return '';
+    }
+  });
   window.AHMarkdownHtml.install(md);
+
+  var pendingHighlightSelection = false;
+  var highlightMarkObserver = null;
+  var deferredSelectionBlocks = [];
+  var deferredMarkBlocks = [];
+  var lateUpgradeBudget = null;
+
+  function stopHighlightWatchers() {
+    if (pendingHighlightSelection) {
+      pendingHighlightSelection = false;
+      document.removeEventListener('selectionchange', retryDeferredHighlights);
+    }
+    if (highlightMarkObserver) {
+      highlightMarkObserver.disconnect();
+      highlightMarkObserver = null;
+    }
+    deferredSelectionBlocks = [];
+    deferredMarkBlocks = [];
+    lateUpgradeBudget = null;
+  }
+
+  function processHighlightTargets(targets) {
+    if (!content || !codeHighlight || typeof codeHighlight.highlightCodeElement !== 'function') {
+      stopHighlightWatchers();
+      return;
+    }
+    if (!lateUpgradeBudget) {
+      lateUpgradeBudget = { remaining: Math.max(0, DOCUMENT_HIGHLIGHT_SPAN_BUDGET - content.querySelectorAll('.ah-hl').length) };
+    }
+    if (lateUpgradeBudget.remaining <= 0) {
+      stopHighlightWatchers();
+      return;
+    }
+    var nextSelection = [];
+    var nextMarks = [];
+    for (var i = 0; i < targets.length; i++) {
+      var item = targets[i];
+      var code = item.code;
+      var lang = item.lang;
+      if (!content.contains(code)) continue;
+      if (code.getAttribute('data-ah-highlighted') === '1' || code.querySelector('.ah-hl')) continue;
+      if (code.querySelector('mark.an-mark')) continue;
+      if (code.querySelector('mark.popup-find-hit, .an-draft')) {
+        nextMarks.push(item);
+        continue;
+      }
+      if (typeof codeHighlight.selectionIntersectsNode === 'function' && codeHighlight.selectionIntersectsNode(code)) {
+        nextSelection.push(item);
+        continue;
+      }
+      codeHighlight.highlightCodeElement(code, lang, lateUpgradeBudget);
+    }
+    deferredSelectionBlocks = nextSelection;
+    deferredMarkBlocks = nextMarks;
+
+    if (deferredSelectionBlocks.length > 0) {
+      if (!pendingHighlightSelection) {
+        pendingHighlightSelection = true;
+        document.addEventListener('selectionchange', retryDeferredHighlights);
+      }
+    } else if (pendingHighlightSelection) {
+      pendingHighlightSelection = false;
+      document.removeEventListener('selectionchange', retryDeferredHighlights);
+    }
+
+    if (highlightMarkObserver) {
+      highlightMarkObserver.disconnect();
+      highlightMarkObserver = null;
+    }
+    if (deferredMarkBlocks.length > 0 && typeof MutationObserver !== 'undefined') {
+      highlightMarkObserver = new MutationObserver(retryDeferredHighlights);
+      for (var j = 0; j < deferredMarkBlocks.length; j++) {
+        highlightMarkObserver.observe(deferredMarkBlocks[j].code, { childList: true, subtree: true });
+      }
+    }
+  }
+
+  function retryDeferredHighlights() {
+    var pending = deferredSelectionBlocks.concat(deferredMarkBlocks);
+    deferredSelectionBlocks = [];
+    deferredMarkBlocks = [];
+    if (pending.length === 0) {
+      stopHighlightWatchers();
+      return;
+    }
+    processHighlightTargets(pending);
+  }
+
+  function upgradeUnhighlightedCodeBlocks() {
+    if (!content || !codeHighlight || typeof codeHighlight.highlightCodeElement !== 'function') {
+      stopHighlightWatchers();
+      return;
+    }
+    var blocks = content.querySelectorAll('.code-block:not(.mermaid-block)');
+    var targets = [];
+    for (var i = 0; i < blocks.length; i++) {
+      var lang = blocks[i].getAttribute('data-lang');
+      if (!lang) continue;
+      var code = blocks[i].querySelector('pre > code');
+      if (!code || code.getAttribute('data-ah-highlighted') === '1' || code.querySelector('.ah-hl')) continue;
+      targets.push({ code: code, lang: lang });
+    }
+    if (targets.length === 0) return;
+    lateUpgradeBudget = { remaining: Math.max(0, DOCUMENT_HIGHLIGHT_SPAN_BUDGET - content.querySelectorAll('.ah-hl').length) };
+    processHighlightTargets(targets);
+  }
+  if (codeHighlight && typeof codeHighlight.onCodeHighlightReady === 'function') {
+    codeHighlight.onCodeHighlightReady(upgradeUnhighlightedCodeBlocks);
+  }
 
   // A link and its label are one item even when the label contains code. Look through
   // emphasis, but never through a break. Mark only one side of adjacent items.
@@ -326,7 +453,7 @@
 
   var defaultFence = md.renderer.rules.fence.bind(md.renderer);
   md.renderer.rules.fence = function (tokens, idx, options, env, self) {
-    var info = tokens[idx].info || '';
+    var info = md.utils.unescapeAll(tokens[idx].info || '');
     var lang = info.trim().toLowerCase().split(/\s+/, 1)[0];
     return wrapCodeBlock(defaultFence(tokens, idx, options, env, self), lang, tokens[idx].content, htmlFenceMode(info));
   };
@@ -1780,10 +1907,17 @@
         lastHeight = -1;
         fitters.forEach(function (ro) { ro.disconnect(); });
         fitters = [];
+        stopHighlightWatchers();
         clearHtmlPreviews();
         clearInlineImages();
         var env = {tables: []};
-        content.innerHTML = md.render(String(source), env);
+        var prevBudget = activeHighlightBudget;
+        activeHighlightBudget = { remaining: DOCUMENT_HIGHLIGHT_SPAN_BUDGET };
+        try {
+          content.innerHTML = md.render(String(source), env);
+        } finally {
+          activeHighlightBudget = prevBudget;
+        }
         var showFailedSource = installWideBlocks(env.tables, options.blockLimit || 1000000);
         installInlineImages(content);
         renderHtmlPreviews(content);
@@ -1884,6 +2018,7 @@
     },
     reset: function () {
       generation += 1;
+      stopHighlightWatchers();
       diagramQueue = Promise.resolve();
       drawing = 0;
       lastHeight = -1;
@@ -1942,6 +2077,11 @@
       var changed = function () { if (lastSource !== null) window.AH.render(lastSource, lastOptions); };
       if (query.addEventListener) query.addEventListener('change', changed);
     }
-    post('ready', 1);
+    // Wait briefly for the bundled WASM syntax highlighter (typically <10 ms) so the first render
+    // already paints highlighted code blocks without a flash, while capping wait time on slow devices.
+    Promise.race([
+      codeHighlightReady,
+      new Promise(function (resolve) { setTimeout(resolve, 250); })
+    ]).then(function () { post('ready', 1); }, function () { post('ready', 1); });
   });
 })();

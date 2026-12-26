@@ -1557,14 +1557,7 @@ fn session_was_created_yolo(session_id: &str) -> bool {
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 fn session_summary_is_busy(session: &Value) -> bool {
-    let status = session
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if status.is_some_and(|s| {
-        s != "AGENT_HOST_SESSION_STATUS_IDLE" && s != "AGENT_HOST_SESSION_STATUS_UNSPECIFIED"
-    }) {
+    if session.get("status").and_then(Value::as_str) != Some("AGENT_HOST_SESSION_STATUS_IDLE") {
         return true;
     }
     if session
@@ -1578,6 +1571,18 @@ fn session_summary_is_busy(session: &Value) -> bool {
         .get("queuedTurnIds")
         .and_then(Value::as_array)
         .is_some_and(|q| !q.is_empty())
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn idle_session<'a>(response: &'a Value, session_id: &str) -> Result<&'a Value, &'static str> {
+    let session = response["sessions"]
+        .as_array()
+        .and_then(|list| list.iter().find(|item| item["sessionId"] == session_id))
+        .ok_or("nativeUnavailable")?;
+    if session_summary_is_busy(session) {
+        return Err("stateChanged");
+    }
+    Ok(session)
 }
 
 /// Verify that `session_id` is idle on `agent-host-daemon` and resolve the model to preserve on a
@@ -1595,7 +1600,7 @@ async fn inspect_session_for_follow_up(
 ) -> Result<(Option<String>, Option<Value>), &'static str> {
     let socket_path = &endpoint.socket_path;
     let lookup_timeout = Duration::from_secs(3);
-    if let Ok(res) = call_json(
+    let res = call_json(
         socket_path,
         "ListSessions",
         &json!({
@@ -1607,81 +1612,23 @@ async fn inspect_session_for_follow_up(
         lookup_timeout,
     )
     .await
-    {
-        if let Some(session) = res
-            .get("sessions")
-            .and_then(Value::as_array)
-            .and_then(|list| {
-                list.iter()
-                    .find(|item| item.get("sessionId").and_then(Value::as_str) == Some(session_id))
-            })
-        {
-            if session_summary_is_busy(session) {
-                return Err("stateChanged");
-            }
-            let requested = session
-                .get("requestedModel")
-                .filter(|v| v.is_object())
-                .cloned();
-            let model_id = requested
-                .as_ref()
-                .and_then(|rm| rm.get("modelId"))
-                .and_then(Value::as_str)
-                .or_else(|| session.get("modelId").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if let Some(rm) = requested {
-                return Ok((model_id, Some(rm)));
-            }
-            if let Some(persisted) = read_session_requested_model_in(
-                std::iter::once(endpoint.daemon_root.clone()),
-                session_id,
-            ) {
-                let params: Vec<Value> = persisted
-                    .parameters
-                    .into_iter()
-                    .map(|(id, value)| json!({ "id": id, "value": value }))
-                    .collect();
-                let rm = json!({
-                    "modelId": persisted.model_id,
-                    "maxMode": persisted.max_mode,
-                    "parameters": params,
-                });
-                return Ok((Some(persisted.model_id), Some(rm)));
-            }
-            if let Some(mid) = model_id {
-                if let Ok(resolved) = call_json(
-                    socket_path,
-                    "ResolveModel",
-                    &json!({
-                        "modelId": mid,
-                        "currentParameters": [],
-                    }),
-                    lookup_timeout,
-                )
-                .await
-                {
-                    if let Some(rm) = resolved
-                        .get("requestedModel")
-                        .filter(|v| v.is_object())
-                        .cloned()
-                    {
-                        let resolved_id = rm
-                            .get("modelId")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .or(Some(mid));
-                        return Ok((resolved_id, Some(rm)));
-                    }
-                }
-                return Ok((Some(mid), None));
-            }
-        }
+    .map_err(|_| "nativeUnavailable")?;
+    let session = idle_session(&res, session_id)?;
+    let requested = session
+        .get("requestedModel")
+        .filter(|v| v.is_object())
+        .cloned();
+    let model_id = requested
+        .as_ref()
+        .and_then(|rm| rm.get("modelId"))
+        .and_then(Value::as_str)
+        .or_else(|| session.get("modelId").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(rm) = requested {
+        return Ok((model_id, Some(rm)));
     }
-
     if let Some(persisted) =
         read_session_requested_model_in(std::iter::once(endpoint.daemon_root.clone()), session_id)
     {
@@ -1696,6 +1643,35 @@ async fn inspect_session_for_follow_up(
             "parameters": params,
         });
         return Ok((Some(persisted.model_id), Some(rm)));
+    }
+    if let Some(mid) = model_id {
+        if let Ok(resolved) = call_json(
+            socket_path,
+            "ResolveModel",
+            &json!({
+                "modelId": mid,
+                "currentParameters": [],
+            }),
+            lookup_timeout,
+        )
+        .await
+        {
+            if let Some(rm) = resolved
+                .get("requestedModel")
+                .filter(|v| v.is_object())
+                .cloned()
+            {
+                let resolved_id = rm
+                    .get("modelId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or(Some(mid));
+                return Ok((resolved_id, Some(rm)));
+            }
+        }
+        return Ok((Some(mid), None));
     }
 
     if let Some(sel) = read_molten_prefs_selection(molten_dir) {
@@ -2204,6 +2180,36 @@ pub fn load_molten_agent_catalog(timeout_dur: Duration) -> Result<AgentCatalog, 
 mod tests {
     use super::*;
     use crate::agents::cursor_max::catalog::Found;
+
+    #[cfg(unix)]
+    #[test]
+    fn follow_up_requires_positive_idle_evidence_for_this_session() {
+        for response in [
+            json!({}),
+            json!({"sessions":[]}),
+            json!({"sessions":[{"sessionId":"other","status":"AGENT_HOST_SESSION_STATUS_IDLE"}]}),
+            json!({"sessions":[{"sessionId":"s"}]}),
+            json!({"sessions":[{"sessionId":"s","status":"AGENT_HOST_SESSION_STATUS_UNSPECIFIED"}]}),
+            json!({"sessions":[{"sessionId":"s","status":"AGENT_HOST_SESSION_STATUS_IDLE","queuedTurnIds":["q"]}]}),
+        ] {
+            assert!(idle_session(&response, "s").is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_list_sessions_prevents_follow_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = MoltenEndpoint {
+            daemon_root: dir.path().to_owned(),
+            socket_path: dir.path().join("absent.sock"),
+            client_instance_id: "test".into(),
+        };
+        assert_eq!(
+            inspect_session_for_follow_up(&endpoint, None, "s").await,
+            Err("nativeUnavailable")
+        );
+    }
 
     fn sample_list_models_json() -> Value {
         json!({

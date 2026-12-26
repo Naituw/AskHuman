@@ -291,12 +291,12 @@ mod tests {
         .await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_toggle_that_stays_off_is_quiet_and_the_watch_ends_with_the_window() {
         assert_eq!(run(30, 10, &[false]).await, Finding::Quiet);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_toggle_switched_on_later_is_found() {
         assert_eq!(
             run(200, 10, &[false, false, false, true]).await,
@@ -304,7 +304,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_toggle_that_was_on_and_goes_off_is_the_helper_doing_its_job() {
         assert_eq!(run(30, 20, &[true, true, false]).await, Finding::Quiet);
         // ...and coming back after that is a finding.
@@ -314,7 +314,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_toggle_that_never_goes_off_is_found_once_the_settle_time_is_up() {
         assert_eq!(run(500, 20, &[true]).await, Finding::Still);
     }

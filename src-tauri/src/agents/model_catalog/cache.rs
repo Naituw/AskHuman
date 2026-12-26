@@ -3,9 +3,9 @@
 //!
 //! - A listing is trusted for [`CatalogCache::new`]'s `ttl` (30 minutes in the daemon).
 //! - Past that it is still served, and a refresh runs in the background (stale while revalidate).
-//! - Only one refresh per key runs at a time; everyone who wants the answer waits for that one.
+//! - Explicit refreshes can supersede a normal refresh to allow a longer listing timeout.
 //! - A listing that could not be read keeps the previous answer and is asked again after a short
-//!   retry delay; with no previous answer the phone gets an empty catalog for that long.
+//!   retry delay; with no previous answer the catalog stays missing.
 //!
 //! The fetch itself is a blocking closure handed in by the caller (it runs on the blocking pool),
 //! so the cache knows nothing about processes or files.
@@ -28,7 +28,7 @@ pub const FAILURE_RETRY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Peek {
     Fresh(Arc<AgentCatalog>),
-    /// Past its time (or the last attempt to renew it failed): usable, but worth renewing.
+    /// Past its time: usable, but worth renewing.
     Stale(Arc<AgentCatalog>),
     Missing,
 }
@@ -36,8 +36,16 @@ pub enum Peek {
 #[derive(Default)]
 struct Slot {
     value: Option<Stored>,
-    /// Set while a refresh runs; flips to `true` when it is done.
-    refresh: Option<watch::Receiver<bool>>,
+    retry_after: Option<Instant>,
+    latest_generation: u64,
+    applied_generation: u64,
+    refresh: Option<InFlight>,
+}
+
+struct InFlight {
+    generation: u64,
+    relaxed: bool,
+    receiver: watch::Receiver<bool>,
 }
 
 struct Stored {
@@ -75,7 +83,7 @@ impl CatalogCache {
     ///
     /// - Fresh: returned as it is.
     /// - Stale: returned as it is, and a refresh starts in the background.
-    /// - Missing: a refresh starts and is waited for, up to `wait`. `None` when it is not done by
+    /// - Missing outside failure cooldown: a refresh starts and is waited for, up to `wait`. `None` when it is not done by
     ///   then (it keeps running and fills the cache for the next ask).
     pub async fn get<F>(
         self: &Arc<Self>,
@@ -86,18 +94,36 @@ impl CatalogCache {
     where
         F: FnOnce() -> Result<AgentCatalog, String> + Send + 'static,
     {
-        match self.peek(key) {
-            Peek::Fresh(catalog) => Some(catalog),
-            Peek::Stale(catalog) => {
-                self.begin_refresh(key, fetch);
-                Some(catalog)
+        let done = {
+            let mut slots = self.slots.lock().unwrap();
+            let slot = slots.entry(key.to_owned()).or_default();
+            let now = Instant::now();
+            if let Some(stored) = &slot.value {
+                let catalog = stored.catalog.clone();
+                if now >= stored.good_until {
+                    self.begin_refresh(key, slot, false, fetch);
+                }
+                return Some(catalog);
             }
-            Peek::Missing => {
-                let done = self.begin_refresh(key, fetch);
-                wait_for(done, wait).await;
-                self.latest(key)
+            if slot.retry_after.is_some_and(|until| now < until) {
+                return None;
             }
-        }
+            self.begin_refresh(key, slot, false, fetch)
+        };
+        wait_for(done, wait).await;
+        self.latest(key)
+    }
+
+    pub async fn force_refresh<F>(
+        self: &Arc<Self>,
+        key: &str,
+        wait: Duration,
+        fetch: F,
+    ) -> Option<Arc<AgentCatalog>>
+    where
+        F: FnOnce() -> Result<AgentCatalog, String> + Send + 'static,
+    {
+        self.refresh_and_wait(key, wait, true, fetch).await
     }
 
     /// Like [`get`](Self::get), but the answer must also satisfy `enough` (a model the phone named
@@ -117,67 +143,102 @@ impl CatalogCache {
         if let Some(catalog) = self.latest(key).filter(|catalog| enough(catalog)) {
             return Some(catalog);
         }
-        let done = self.begin_refresh(key, fetch);
+        self.refresh_and_wait(key, wait, false, fetch).await
+    }
+
+    async fn refresh_and_wait<F>(
+        self: &Arc<Self>,
+        key: &str,
+        wait: Duration,
+        relaxed: bool,
+        fetch: F,
+    ) -> Option<Arc<AgentCatalog>>
+    where
+        F: FnOnce() -> Result<AgentCatalog, String> + Send + 'static,
+    {
+        let done = {
+            let mut slots = self.slots.lock().unwrap();
+            self.begin_refresh(
+                key,
+                slots.entry(key.to_owned()).or_default(),
+                relaxed,
+                fetch,
+            )
+        };
         wait_for(done, wait).await;
         self.latest(key)
     }
 
     /// The stored catalog, however old.
     fn latest(&self, key: &str) -> Option<Arc<AgentCatalog>> {
-        let slots = self.slots.lock().unwrap();
-        slots
-            .get(key)
-            .and_then(|slot| slot.value.as_ref())
-            .map(|stored| stored.catalog.clone())
+        match self.peek(key) {
+            Peek::Fresh(catalog) | Peek::Stale(catalog) => Some(catalog),
+            Peek::Missing => None,
+        }
     }
 
-    /// Starts a refresh of `key` unless one is already running; either way the returned receiver
-    /// flips to `true` once that refresh is over.
-    fn begin_refresh<F>(self: &Arc<Self>, key: &str, fetch: F) -> watch::Receiver<bool>
+    fn begin_refresh<F>(
+        self: &Arc<Self>,
+        key: &str,
+        slot: &mut Slot,
+        relaxed: bool,
+        fetch: F,
+    ) -> watch::Receiver<bool>
     where
         F: FnOnce() -> Result<AgentCatalog, String> + Send + 'static,
     {
-        let (sender, receiver) = {
-            let mut slots = self.slots.lock().unwrap();
-            let slot = slots.entry(key.to_string()).or_default();
-            if let Some(running) = &slot.refresh {
-                return running.clone();
+        if let Some(running) = &slot.refresh {
+            if !relaxed || running.relaxed {
+                return running.receiver.clone();
             }
-            let (sender, receiver) = watch::channel(false);
-            slot.refresh = Some(receiver.clone());
-            (sender, receiver)
-        };
+        }
+        slot.latest_generation += 1;
+        let generation = slot.latest_generation;
+        let (sender, receiver) = watch::channel(false);
+        slot.refresh = Some(InFlight {
+            generation,
+            relaxed,
+            receiver: receiver.clone(),
+        });
         let cache = self.clone();
         let key = key.to_string();
         tokio::task::spawn_blocking(move || {
             let outcome = catch_unwind(AssertUnwindSafe(fetch))
                 .unwrap_or_else(|_| Err("the catalog fetch panicked".to_string()));
-            cache.finish_refresh(&key, outcome);
+            cache.finish_refresh(&key, generation, outcome);
             let _ = sender.send(true);
         });
         receiver
     }
 
-    fn finish_refresh(&self, key: &str, outcome: Result<AgentCatalog, String>) {
+    fn finish_refresh(&self, key: &str, generation: u64, outcome: Result<AgentCatalog, String>) {
         let mut slots = self.slots.lock().unwrap();
-        let slot = slots.entry(key.to_string()).or_default();
-        slot.refresh = None;
+        let slot = slots.get_mut(key).unwrap();
+        if slot
+            .refresh
+            .as_ref()
+            .is_some_and(|r| r.generation == generation)
+        {
+            slot.refresh = None;
+        }
         let now = Instant::now();
-        match (outcome, &mut slot.value) {
-            (Ok(catalog), value) => {
-                *value = Some(Stored {
+        match outcome {
+            Ok(catalog) if generation >= slot.applied_generation => {
+                slot.value = Some(Stored {
                     catalog: Arc::new(catalog),
                     good_until: now + self.ttl,
                 });
+                slot.applied_generation = generation;
+                slot.retry_after = None;
             }
-            // The old answer stays; it is only asked for again after the retry delay.
-            (Err(_), Some(stored)) => stored.good_until = now + self.retry,
-            (Err(_), value @ None) => {
-                *value = Some(Stored {
-                    catalog: Arc::new(AgentCatalog::default()),
-                    good_until: now + self.retry,
-                });
+            Err(_) if generation == slot.latest_generation => {
+                if let Some(stored) = &mut slot.value {
+                    stored.good_until = now + self.retry;
+                } else {
+                    slot.retry_after = Some(now + self.retry);
+                }
             }
+            _ => {}
         }
     }
 }
@@ -371,43 +432,108 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failure_with_nothing_before_it_is_an_empty_catalog_for_a_while() {
+    async fn missing_catalog_waits_again_after_failure_cooldown() {
         let cache = CatalogCache::new(LONG, LONG);
         let runs = Arc::new(AtomicUsize::new(0));
-        let first = cache
-            .get(
-                "k",
-                LONG,
-                fetch(&runs, Duration::ZERO, Err("not signed in".into())),
-            )
+        assert!(cache
+            .get("k", LONG, || Err("offline".into()))
             .await
-            .unwrap();
-        assert!(first.models.is_empty());
-        // Not asked again within the retry window.
-        let again = cache
-            .get(
-                "k",
-                LONG,
-                fetch(&runs, Duration::ZERO, Ok(catalog(&["model-a"]))),
-            )
-            .await
-            .unwrap();
-        assert!(again.models.is_empty());
+            .is_none());
+        assert_eq!(cache.peek("k"), Peek::Missing);
+        let retry = || fetch(&runs, Duration::ZERO, Ok(catalog(&["model-a"])));
+        assert!(cache.get("k", LONG, retry()).await.is_none());
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        cache
+            .slots
+            .lock()
+            .unwrap()
+            .get_mut("k")
+            .unwrap()
+            .retry_after = Some(Instant::now());
+        let answer = cache.get("k", LONG, retry()).await.unwrap();
+        assert_eq!(ids(&answer), ["model-a"]);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn a_panicking_fetch_is_a_failure_not_a_crash() {
         let cache = CatalogCache::new(LONG, LONG);
-        let answer = cache
-            .get("k", LONG, || -> Result<AgentCatalog, String> {
-                panic!("boom")
-            })
+        assert!(cache.get("k", LONG, || panic!("boom")).await.is_none());
+        assert_eq!(cache.peek("k"), Peek::Missing);
+    }
+
+    #[tokio::test]
+    async fn forced_refresh_bypasses_cooldown_and_freshness_and_keeps_last_success() {
+        let cache = CatalogCache::new(LONG, LONG);
+        assert!(cache
+            .get("k", LONG, || Err("offline".into()))
+            .await
+            .is_none());
+        for id in ["first", "second"] {
+            let answer = cache
+                .force_refresh("k", LONG, move || Ok(catalog(&[id])))
+                .await
+                .unwrap();
+            assert_eq!(ids(&answer), [id]);
+        }
+        let kept = cache
+            .force_refresh("k", LONG, || Err("offline".into()))
             .await
             .unwrap();
-        assert!(answer.models.is_empty());
-        // The slot is usable afterwards.
-        assert!(matches!(cache.peek("k"), Peek::Fresh(_)));
+        assert_eq!(ids(&kept), ["second"]);
+        assert_eq!(cache.peek("k"), Peek::Fresh(kept));
+    }
+
+    #[tokio::test]
+    async fn older_normal_fetch_cannot_overwrite_or_shorten_a_forced_result() {
+        for outcome in [Err("offline".into()), Ok(catalog(&["old"]))] {
+            let cache = CatalogCache::new(LONG, Duration::ZERO);
+            let (release, gate) = std::sync::mpsc::channel();
+            let normal = cache.get("k", LONG, move || {
+                gate.recv().unwrap();
+                outcome
+            });
+            tokio::pin!(normal);
+            assert!(futures_util::poll!(&mut normal).is_pending());
+            let newer = cache
+                .force_refresh("k", Duration::from_secs(5), || Ok(catalog(&["new"])))
+                .await;
+            release.send(()).unwrap();
+            let newer = newer.unwrap();
+            assert_eq!(ids(&newer), ["new"]);
+            assert_eq!(normal.await, Some(newer.clone()));
+            assert_eq!(cache.peek("k"), Peek::Fresh(newer));
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_refreshes_share_a_relaxed_fetch_even_after_an_older_failure() {
+        let cache = CatalogCache::new(LONG, LONG);
+        let (release, gate) = std::sync::mpsc::channel();
+        let normal = cache.get("k", LONG, move || {
+            gate.recv().unwrap();
+            Err("offline".into())
+        });
+        tokio::pin!(normal);
+        assert!(futures_util::poll!(&mut normal).is_pending());
+        let (finish, gate) = std::sync::mpsc::channel();
+        let first = cache.force_refresh("k", LONG, move || {
+            gate.recv().unwrap();
+            Ok(catalog(&["new"]))
+        });
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        release.send(()).unwrap();
+        assert!(normal.await.is_none());
+        assert!(cache.slots.lock().unwrap()["k"].retry_after.is_none());
+        let second = cache.force_refresh("k", LONG, || Ok(catalog(&["duplicate"])));
+        tokio::pin!(second);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        finish.send(()).unwrap();
+        let answer = first.await.unwrap();
+        assert_eq!(ids(&answer), ["new"]);
+        assert_eq!(second.await, Some(answer));
+        assert_eq!(cache.slots.lock().unwrap()["k"].latest_generation, 2);
     }
 
     #[tokio::test]

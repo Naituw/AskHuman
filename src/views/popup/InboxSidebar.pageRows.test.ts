@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import zh from "../../i18n/zh";
 import type { PopupInboxRequest } from "../../lib/types";
@@ -732,8 +732,13 @@ describe("a session's notes as one row of the Sidebar", () => {
   });
 
   describe("how the row is drawn", () => {
-    const css = styleBlock(sidebarSource);
-    const cascade = createCascade(css, { ":hover": ".is-hovered" });
+    let css: string;
+    let cascade: ReturnType<typeof createCascade>;
+    beforeAll(async () => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+      css = readFileSync("src/views/popup/inboxRow.css", "utf8") + styleBlock(sidebarSource);
+      cascade = createCascade(css, { ":hover": ".is-hovered" });
+    });
     function drawn(form: "expanded" | "collapsed" | "measuring", kind: "group" | "single" = "group") {
       const attributes = form === "measuring" ? 'data-view="expanded" data-measure' : `data-view="${form}"`;
       document.body.innerHTML = `
@@ -880,6 +885,31 @@ describe("a session's notes as one row of the Sidebar", () => {
         expect(Number(half) * 2).toBe(Number.parseInt(cascade(flag, "height")!, 10));
         expect(cascade(flags, "transition")).toContain("top");
       });
+    });
+
+    it("keeps the masked workspace navigation on a steady compositing layer in both stylesheet orders", async () => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+      const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+      const orders = [
+        ["sidebar before workspace", `${css}\n${workspaceCss}`],
+        ["workspace before sidebar", `${workspaceCss}\n${css}`],
+      ] as const;
+      for (const [label, sheet] of orders) {
+        const both = createCascade(sheet);
+        document.body.innerHTML = `
+          <div class="inbox-root inbox-workspace inbox-native inbox-expanded">
+            <aside class="inbox-sidebar"><div class="sb-lift"><nav class="inbox-navigation"></nav></div></aside>
+          </div>
+          <div class="inbox-root inbox-native inbox-expanded">
+            <aside class="inbox-sidebar"><div class="sb-lift"><nav class="inbox-navigation"></nav></div></aside>
+          </div>`;
+        const workspaceNav = document.querySelector(".inbox-workspace .inbox-navigation")!;
+        const classicNav = document.querySelector(".inbox-root:not(.inbox-workspace) .inbox-navigation")!;
+        expect(both(workspaceNav, "isolation"), label).toBe("isolate");
+        expect(both(workspaceNav, "mask-image"), label).toContain("linear-gradient(");
+        expect(both(workspaceNav, "transform"), label).toBe("translateZ(0)");
+        expect(both(classicNav, "transform"), label).toBeUndefined();
+      }
     });
   });
 });

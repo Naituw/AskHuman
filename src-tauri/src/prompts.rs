@@ -14,7 +14,18 @@ pub const USER_CONFIRMED_END_TURN_MARKER: &str = "[user_confirmed_end_turn]";
 pub const NO_REPLY_MESSAGE_DELIVERED_MARKER: &str = "[no_reply_message_delivered]";
 
 /// What a note's sender (`--no-reply` / `no_reply`) is told once the note is delivered.
-pub fn no_reply_message_receipt() -> String {
+pub fn no_reply_message_receipt(note_id: &str) -> String {
+    format!(
+        "{NO_REPLY_MESSAGE_DELIVERED_MARKER}\nnote_id: {note_id}\n{}",
+        concat!(
+            "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
+            "If the user replies, it will reference this note_id (via a user message, [USER INTERJECTION], or your next AskHuman answer).",
+        )
+    )
+}
+
+/// Receipt replayed when recovering a pre-upgrade pending note that had no `note_id`.
+pub fn legacy_no_reply_message_receipt() -> String {
     format!(
         "{NO_REPLY_MESSAGE_DELIVERED_MARKER}\n{}",
         concat!(
@@ -413,36 +424,75 @@ pub fn interject_deny_reason(entries: &[Interjection]) -> String {
     )
 }
 
-/// The same interjection for a host that injects it as a user message instead of blocking a tool
-/// call (Antigravity's `PreInvocation`): nothing was blocked, so the sentence about it is gone.
-pub fn interject_injection(entries: &[Interjection]) -> String {
+pub fn format_agent_sender_header(
+    kind: AgentKind,
+    session_id: &str,
+    title: Option<&str>,
+) -> String {
+    let short: String = session_id.chars().take(8).collect();
+    let title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| format!(" ({t})"))
+        .unwrap_or_default();
+    format!("[Message from Agent {}:{short}{title}]", kind.as_str())
+}
+
+pub fn interject_lossless_context(entries: &[Interjection]) -> String {
     interject_text("\n", entries)
 }
 
-/// A message the user sent from the phone, IM or console to an Antigravity conversation that is
-/// idle, delivered through `agentapi send-message`. Antigravity hands it to the model as a system
-/// message "not actually sent by the user" from `sender=system`, so the text itself says whose it
-/// is. Measured: without this the model still answers, but it has no way to tell the user's own
-/// instruction from a notice.
-pub fn antigravity_idle_message(message: &str) -> String {
+pub const GROK_HOOK_CONTEXT_CHARS: usize = 10_000;
+
+pub fn stop_interjection_prompt(entries: &[Interjection]) -> String {
     format!(
-        r#"[USER MESSAGE] The user sent you the message below. It is the user's own instruction, not a system notice.
-
-<user_message>
-{message}
-</user_message>
-
-If anything is unclear, ask the user as instructed."#
+        "Continue this turn to address the following messages.\n\n{}",
+        interject_lossless_context(entries)
     )
+}
+
+pub(crate) fn hook_context_limit(kind: AgentKind, mut context: String) -> String {
+    if kind == AgentKind::Grok {
+        if let Some((end, _)) = context.char_indices().nth(GROK_HOOK_CONTEXT_CHARS) {
+            context.truncate(end);
+        }
+    }
+    context
+}
+
+/// The same interjection for a host that injects it as a user message instead of blocking a tool
+/// call (Antigravity's `PreInvocation`): nothing was blocked, so the sentence about it is gone.
+pub fn interject_injection(entries: &[Interjection]) -> String {
+    interject_lossless_context(entries)
 }
 
 /// The shared body of both interjection texts: `delivery_note` goes between the first sentence
 /// and the message, and ends with the blank line before it.
 fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
+    if entries.iter().any(|entry| entry.non_human) {
+        return entries
+            .iter()
+            .map(|entry| {
+                if !entry.non_human {
+                    return interject_text(delivery_note, std::slice::from_ref(entry));
+                }
+                let mut text = entry.message.clone();
+                if !entry.attachments.is_empty() {
+                    text.push('\n');
+                    text.push_str(&interjection_attachments(&entry.attachments));
+                }
+                text
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
     let mut prompt = format!(
         "[USER INTERJECTION] The user sent you the message below while you were working.\n{delivery_note}"
     );
-    if entries.iter().any(|entry| entry.in_reply_to.is_some()) {
+    if entries
+        .iter()
+        .any(|entry| entry.note_id.is_some() || entry.in_reply_to.is_some())
+    {
         for (index, entry) in entries.iter().enumerate() {
             if index > 0 {
                 prompt.push_str("\n\n");
@@ -471,6 +521,22 @@ fn interject_text(delivery_note: &str, entries: &[Interjection]) -> String {
 
 /// A structured entry shared by hooks and the native channel that wakes a session.
 pub(crate) fn interjection_entry_body(entry: &Interjection) -> String {
+    if let Some(note_id) = &entry.note_id {
+        let mut sections = Vec::new();
+        if !entry.message.is_empty() {
+            sections.push(entry.message.clone());
+        }
+        if !entry.annotations.is_empty() {
+            sections.push(interjection_annotations(&entry.annotations));
+        }
+        if !entry.attachments.is_empty() {
+            sections.push(hook_attachments(&entry.attachments));
+        }
+        return format!(
+            "<note_reply note_id=\"{note_id}\">\n{}\n</note_reply>",
+            sections.join("\n\n")
+        );
+    }
     let mut tags = Vec::new();
     if let Some(quote) = &entry.in_reply_to {
         tags.push(format!("<in_reply_to>\n{quote}\n</in_reply_to>"));
@@ -492,11 +558,15 @@ pub(crate) fn interjection_entry_body(entry: &Interjection) -> String {
 fn push_hook_attachments(prompt: &mut String, attachments: &[FileAttachment]) {
     if !attachments.is_empty() {
         prompt.push_str("\n\n");
-        prompt.push_str(&interjection_attachments(attachments));
-        prompt.push_str(
-            "\nThese are local file paths. Open and use them as inputs to the user's interjection.",
-        );
+        prompt.push_str(&hook_attachments(attachments));
     }
+}
+
+fn hook_attachments(attachments: &[FileAttachment]) -> String {
+    format!(
+        "{}\nThese are local file paths. Open and use them as inputs to the user's interjection.",
+        interjection_attachments(attachments)
+    )
 }
 
 pub(crate) fn interjection_attachments(attachments: &[FileAttachment]) -> String {
@@ -670,6 +740,55 @@ mod tests {
     }
 
     #[test]
+    fn delivered_note_receipt_identifies_the_note() {
+        assert_eq!(no_reply_message_receipt("note-8632f77c"), concat!(
+            "[no_reply_message_delivered]\nnote_id: note-8632f77c\n",
+            "Your message was delivered to the user. No reply is expected from this call: continue your work.\n",
+            "If the user replies, it will reference this note_id (via a user message, [USER INTERJECTION], or your next AskHuman answer).",
+        ));
+    }
+
+    #[test]
+    fn mixed_hook_batch_keeps_each_note_reply_separate() {
+        let text = Interjection {
+            note_id: Some("note-8632f77c".into()),
+            ..message("continue")
+        };
+        let annotated = Interjection {
+            note_id: Some("note-01020304".into()),
+            annotations: vec![crate::annotations::UserAnnotation {
+                quote: "passage".into(),
+                note: "why?".into(),
+            }],
+            ..Default::default()
+        };
+        let complete = Interjection {
+            message: "see proof".into(),
+            attachments: vec![FileAttachment {
+                path: "/tmp/proof.png".into(),
+                name: "proof.png".into(),
+                size: 42,
+                is_image: true,
+            }],
+            ..annotated.clone()
+        };
+        assert_eq!(interjection_entry_body(&complete), concat!(
+            "<note_reply note_id=\"note-01020304\">\nsee proof\n\n",
+            "<user_annotations>\n> passage\nwhy?\n</user_annotations>\n\n",
+            "<attachments>\n- \"/tmp/proof.png\"\n</attachments>\n",
+            "These are local file paths. Open and use them as inputs to the user's interjection.\n</note_reply>"
+        ));
+        assert!(
+            interject_injection(&[message("ordinary"), text, annotated]).contains(concat!(
+                "<user_message>\nordinary\n</user_message>\n\n",
+                "<note_reply note_id=\"note-8632f77c\">\ncontinue\n</note_reply>\n\n",
+                "<note_reply note_id=\"note-01020304\">\n",
+                "<user_annotations>\n> passage\nwhy?\n</user_annotations>\n</note_reply>"
+            ))
+        );
+    }
+
+    #[test]
     fn hook_interjection_wraps_each_entry_when_any_is_a_reply() {
         let entries = [
             message("ordinary"),
@@ -704,17 +823,6 @@ mod tests {
         assert!(p.contains("the tool is not forbidden"));
         assert!(p.contains("ask the user as instructed"));
         // 不点名具体提问工具（用户定案）。
-        assert!(!p.contains("AskHuman"));
-    }
-
-    #[test]
-    fn an_idle_antigravity_message_says_it_is_the_users() {
-        let p = antigravity_idle_message("run the tests again");
-        assert!(p.starts_with("[USER MESSAGE]"));
-        assert!(p.contains("<user_message>\nrun the tests again\n</user_message>"));
-        assert!(p.contains("not a system notice"));
-        assert!(p.contains("ask the user as instructed"));
-        // Like the interjection texts, it never names the asking tool.
         assert!(!p.contains("AskHuman"));
     }
 

@@ -1,4 +1,5 @@
 pub mod agents_cmd;
+pub(crate) mod agents_collab_cmd;
 mod antigravity_sidecars;
 pub mod args;
 pub mod away_cmd;
@@ -40,6 +41,17 @@ pub(super) fn caller_agent_hint() -> Option<crate::agents::AgentKind> {
     match CALLER_AGENT_HINT.get() {
         Some(CallerHint::Antigravity) => Some(crate::agents::AgentKind::Antigravity),
         _ => None,
+    }
+}
+
+fn guard_silent(component: &'static str, tool: &str) {
+    if let Some(reason) = crate::agents::silent::env_silent_reason() {
+        let agent = caller_agent_hint()
+            .or_else(crate::agents::detect::detect_invoking_agent)
+            .map(|k| k.as_str());
+        crate::agents::silent::log_suppressed(component, agent, None, Some(tool), reason);
+        eprintln!("{}", crate::agents::silent::SILENT_MESSAGE);
+        exit(2);
     }
 }
 
@@ -104,6 +116,11 @@ fn notes_on() -> bool {
     crate::config::AppConfig::agent_notes_enabled()
 }
 
+/// Whether the Labs Agent-collaboration switch is on (`agentCollaboration.enabled`).
+fn collab_on() -> bool {
+    crate::config::AppConfig::agent_collaboration_enabled()
+}
+
 /// The flags that send a note (`--async` is the old name of `--no-reply`).
 const NOTE_FLAGS: &[&str] = &["--no-reply", "--async"];
 
@@ -119,9 +136,18 @@ fn is_bare_status(args: &[String], from_mcp: impl FnOnce() -> bool) -> bool {
 enum ShowLastArgs {
     Help,
     Recover { count: usize, full: bool },
+    RecoverNote { note_id: String, full: bool },
 }
 
-fn parse_show_last(args: &[String]) -> Result<ShowLastArgs, String> {
+pub(crate) fn is_show_last_recovery(args: &[String]) -> bool {
+    let notes = cfg!(test) || notes_on();
+    matches!(
+        parse_show_last(args, notes),
+        Ok(ShowLastArgs::Recover { .. } | ShowLastArgs::RecoverNote { .. })
+    )
+}
+
+fn parse_show_last(args: &[String], notes: bool) -> Result<ShowLastArgs, String> {
     if args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
@@ -129,13 +155,33 @@ fn parse_show_last(args: &[String]) -> Result<ShowLastArgs, String> {
         return Ok(ShowLastArgs::Help);
     }
     let mut count = None;
+    let mut note_id = None;
     let mut full = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
             "--full" if !full => full = true,
+            raw if notes && (raw == "--note" || raw.starts_with("--note=")) => {
+                if note_id.is_some() {
+                    return Err("duplicate --note".into());
+                }
+                let id = raw
+                    .strip_prefix("--note=")
+                    .or_else(|| args.next().filter(|id| !id.starts_with('-')))
+                    .filter(|id| !id.is_empty())
+                    .ok_or("--note requires a note ID")?;
+                note_id = Some(id);
+            }
             raw if !raw.starts_with('-') && count.is_none() => count = Some(raw),
             _ => return Err(format!("unexpected argument: {arg}")),
         }
+    }
+    if let Some(raw) = note_id {
+        if count.is_some() {
+            return Err("--note cannot be combined with a count".into());
+        }
+        let note_id = crate::show_last::validate_note_id(raw).map_err(|err| err.to_string())?;
+        return Ok(ShowLastArgs::RecoverNote { note_id, full });
     }
     Ok(ShowLastArgs::Recover {
         count: crate::show_last::parse_count(count).map_err(|err| err.to_string())?,
@@ -198,7 +244,7 @@ fn is_settings_place(arg: &str) -> bool {
 fn run_help_request(request: help::HelpRequest, lang: Lang) -> ! {
     use help::{HelpRequest, HelpTopic};
     match request {
-        HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on())),
+        HelpRequest::Asking => print_line(&help::agent_help_text(lang, notes_on(), collab_on())),
         HelpRequest::HtmlGuide => print_line(html_guide::text(lang)),
         HelpRequest::Topic { topic, rest } => {
             // Run the subcommand as if `<subcommand> help [more…]` had been typed, so what it
@@ -268,6 +314,10 @@ pub fn dispatch() {
             exit(1);
         }
     };
+    if raw_argv.get(1).is_some_and(|arg| arg == "--capabilities") {
+        print_line(&capabilities().to_string());
+        exit(0);
+    }
     if raw_argv
         .get(1)
         .is_some_and(|arg| arg == "--recovery-capabilities")
@@ -324,7 +374,7 @@ pub fn dispatch() {
             "{}\n",
             i18n::tr(lang, "cli.seeAgentHelp").replace("{prog}", &help::program_name())
         );
-        print_line(&help::help_text(lang, notes_on()));
+        print_line(&help::help_text(lang, notes_on(), collab_on()));
         // A person at a terminal who has not connected any Agent yet gets one line pointing to
         // `setup`; an Agent's call (no terminal) never sees it. The exit code stays 1.
         setup_cmd::print_welcome_if_due(lang);
@@ -431,7 +481,7 @@ pub fn dispatch() {
             }
         }
         "--help" | "-h" => {
-            print_line(&help::help_text(lang, notes_on()));
+            print_line(&help::help_text(lang, notes_on(), collab_on()));
             exit(0);
         }
         "--version" | "-v" => {
@@ -439,25 +489,27 @@ pub fn dispatch() {
             exit(0);
         }
         "--agent-help" => {
-            print_line(&help::agent_help_text(lang, notes_on()));
+            print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
             exit(0);
         }
         "--show-last" => {
-            let (count, full) = match parse_show_last(&argv[2..]) {
+            let notes = notes_on();
+            let request = match parse_show_last(&argv[2..], notes) {
                 Ok(ShowLastArgs::Help) => {
-                    print_line(&help::show_last_usage(lang));
+                    print_line(&help::show_last_usage(lang, notes));
                     exit(0);
                 }
-                Ok(ShowLastArgs::Recover { count, full }) => (count, full),
+                Ok(request) => request,
                 Err(error) => {
                     eprintln!(
                         "{}{error}\n{}",
                         i18n::err_prefix(lang),
-                        help::show_last_usage(lang)
+                        help::show_last_usage(lang, notes)
                     );
                     exit(1);
                 }
             };
+            guard_silent("cli_show_last", "show_last");
             if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
                 let agent = caller_agent_hint()
                     .or_else(crate::agents::detect::detect_invoking_agent)
@@ -494,13 +546,20 @@ pub fn dispatch() {
                         exit(1);
                     }
                 };
-            match crate::show_last::recover(
-                &scope,
-                count,
-                crate::show_last::Surface::Cli,
-                transcript.as_ref(),
-                full,
-            ) {
+            let result = match request {
+                ShowLastArgs::Help => unreachable!(),
+                ShowLastArgs::Recover { count, full } => crate::show_last::recover(
+                    &scope,
+                    count,
+                    crate::show_last::Surface::Cli,
+                    transcript.as_ref(),
+                    full,
+                ),
+                ShowLastArgs::RecoverNote { note_id, full } => {
+                    crate::show_last::recover_note(&scope, &note_id, full)
+                }
+            };
+            match result {
                 Ok(output) => {
                     print_line(&output);
                     exit(0);
@@ -784,6 +843,7 @@ pub fn dispatch() {
         "__dsh-host" => {
             exit(crate::dsh_host::bridge_main(&argv[2..]));
         }
+        "__pi-host" => exit(crate::pi_host::bridge_main(&argv[2..])),
         "__ask-question-hook" => {
             crate::ask_question::run(argv.get(2).map(String::as_str));
             exit(0);
@@ -849,11 +909,19 @@ pub fn dispatch() {
                 i18n::err_prefix(lang),
                 i18n::tr(lang, "cli.unknownOption").replace("{opt}", first)
             );
-            print_line(&help::agent_help_text(lang, notes_on()));
+            print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
             exit(1);
         }
         _ => match parse_ask_with_stdin(&argv[1..], lang) {
             Ok(parsed) => {
+                guard_silent(
+                    "cli_ask",
+                    if parsed.whats_next {
+                        "whats_next"
+                    } else {
+                        "ask"
+                    },
+                );
                 if let Some(reason) = crate::agents::external_host::env_delegated_reason() {
                     let agent = caller_agent_hint()
                         .or_else(crate::agents::detect::detect_invoking_agent)
@@ -1017,6 +1085,7 @@ pub fn dispatch() {
                     perf_autodismiss: crate::perf::autodismiss(),
                     whats_next: parsed.whats_next,
                     r#async: parsed.is_async,
+                    note_id: None,
                     ask_user_question: false,
                     escalate: parsed.escalate,
                     escalation_reason: parsed.escalation_reason,
@@ -1029,7 +1098,7 @@ pub fn dispatch() {
             }
             Err(e) => {
                 eprintln!("{}{}\n", i18n::err_prefix(lang), e);
-                print_line(&help::agent_help_text(lang, notes_on()));
+                print_line(&help::agent_help_text(lang, notes_on(), collab_on()));
                 exit(1);
             }
         },
@@ -1345,6 +1414,20 @@ fn read_stdin_message(lang: Lang) -> String {
     buf
 }
 
+pub(crate) fn capabilities() -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "features": {
+            "silentSession": {
+                "env": crate::agents::silent::SILENT_ENV,
+                "parentSessionIdEnv": crate::agents::silent::PARENT_SESSION_ID_ENV,
+                "subLabelEnv": crate::agents::silent::SUB_LABEL_ENV,
+                "retainsLifecycle": true,
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1489,7 +1572,16 @@ mod tests {
     #[test]
     fn show_last_accepts_one_count_and_full_in_either_order_and_help_anywhere() {
         let parse = |args: &[&str]| {
-            parse_show_last(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            parse_show_last(
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                true,
+            )
+        };
+        let parse_off = |args: &[&str]| {
+            parse_show_last(
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                false,
+            )
         };
         for (args, count, full) in [
             (vec![], 1, false),
@@ -1499,6 +1591,34 @@ mod tests {
             (vec!["--full", "3"], 3, true),
         ] {
             assert_eq!(parse(&args), Ok(ShowLastArgs::Recover { count, full }));
+            assert_eq!(parse_off(&args), Ok(ShowLastArgs::Recover { count, full }));
+        }
+        let id = "note-8632f77c";
+        assert!(parse_off(&["--note", id]).is_err());
+        assert!(parse_off(&["--note=note-8632f77c"]).is_err());
+        for (args, full) in [
+            (vec!["--note", id], false),
+            (vec!["--note=NOTE-8632F77C", "--full"], true),
+            (vec!["--full", "--note", id], true),
+        ] {
+            assert_eq!(
+                parse(&args),
+                Ok(ShowLastArgs::RecoverNote {
+                    note_id: id.into(),
+                    full
+                })
+            );
+        }
+        assert_eq!(parse(&["--note", "--help"]), Ok(ShowLastArgs::Help));
+        for args in [
+            vec!["--note"],
+            vec!["--note", "--full"],
+            vec!["--note=bad"],
+            vec!["--note", id, "--note", id],
+            vec!["1", "--note", id],
+            vec!["--note", id, "1"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
         }
         for flag in ["--help", "-h"] {
             assert_eq!(parse(&["bad", flag, "--full"]), Ok(ShowLastArgs::Help));
@@ -2073,5 +2193,23 @@ mod antigravity_identity_tests {
         assert_eq!(context.agent_kind.as_deref(), Some("antigravity"));
         assert_eq!(context.agent_session_id, None);
         assert_eq!(context.agent_session_candidate, None);
+    }
+
+    #[test]
+    fn capabilities_declares_silent_session_contract_and_help_lists_it() {
+        let caps = capabilities();
+        assert_eq!(caps["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            caps["features"]["silentSession"],
+            serde_json::json!({
+                "env": "ASKHUMAN_SILENT",
+                "parentSessionIdEnv": "ASKHUMAN_PARENT_SESSION_ID",
+                "subLabelEnv": "ASKHUMAN_SUB_LABEL",
+                "retainsLifecycle": true,
+            })
+        );
+        for lang in [Lang::En, Lang::Zh] {
+            assert!(help::help_text(lang, false, false).contains("--capabilities"));
+        }
     }
 }

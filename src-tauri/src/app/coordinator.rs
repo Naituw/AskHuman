@@ -31,17 +31,34 @@ pub(crate) struct HistoryBinding {
 /// The messages a human queued for the Agent session that is waiting on a request, so the answer
 /// can carry them (spec agent-notes D19).
 pub(crate) trait PendingInterjectionSource: Send + Sync {
-    /// Reserve the queued messages against concurrent hooks for the lifetime of this answer.
+    /// Claim individual entries against concurrent hooks. On recovery only saved IDs are eligible.
     fn snapshot(
         &self,
         owner: std::sync::Weak<()>,
         saved_ids: Option<&[String]>,
     ) -> crate::agents::interject::AnswerSnapshot;
-    /// Checkpoint every rendered entry when the answer includes numbered input.
+    /// Keep all claimed entries recoverable until the terminal answer commits.
     fn prepare(&self, owner: &std::sync::Weak<()>, ids: &[String], request_id: &str) -> bool;
     fn abandon(&self, owner: &std::sync::Weak<()>);
     /// Drops the entries whose answer has been delivered; later arrivals stay queued.
     fn remove_delivered(&self, ids: &[String]);
+}
+
+/// The supervisor answers through the collaboration API. No external card needs finalization.
+pub(crate) struct SupervisorChannel;
+
+impl Channel for SupervisorChannel {
+    fn id(&self) -> &str {
+        "supervisor"
+    }
+    fn start(
+        &self,
+        _: &AskRequest,
+        _: &crate::channels::ConversationOrigin,
+        _: crate::channels::ResultSink,
+    ) {
+    }
+    fn interrupt(&self, _: &Interruption) {}
 }
 
 pub struct Coordinator {
@@ -110,9 +127,9 @@ struct Inner {
 }
 
 struct AcceptedAnswer {
+    attribution: Option<String>,
     result: ChannelResult,
     interjection_ids: Vec<String>,
-    numbered_ids: Vec<String>,
     interjection_guard: Arc<()>,
     note_reply: Option<crate::history::NoteReply>,
 }
@@ -137,33 +154,38 @@ impl RenderedInterjections {
 
 struct SavedInterjections {
     ids: Vec<String>,
-    numbered: bool,
+    legacy: bool,
 }
 
 impl SavedInterjections {
     fn restore(
         self,
         saved: Vec<Interjection>,
-        entries: Vec<(String, Interjection)>,
+        snapshot: crate::agents::interject::AnswerSnapshot,
     ) -> (Vec<String>, Vec<Interjection>) {
-        // A hook may already have taken the message, or the one recovery attempt
-        // may have been spent. Only the current queue can supply a numbered item
-        // and determine whether it needs a warning. A mixed batch stays in the
-        // queue through the terminal commit, so missing companions have also
-        // been consumed or withdrawn.
-        let mut pending: HashMap<_, _> = entries.into_iter().collect();
-        self.ids
+        // Current decisions retain the whole batch until the terminal commit.
+        // A missing ID may have been delivered by a hook during startup.
+        if !self.legacy || !snapshot.numbered_ids.is_empty() {
+            return snapshot.entries.into_iter().unzip();
+        }
+        // Older answers could remove their ordinary input before committing.
+        // Keep that text and its attachments unless another reader owns it.
+        let mut pending: HashMap<_, _> = snapshot.entries.into_iter().collect();
+        let mut claimed = Vec::with_capacity(pending.len());
+        let messages = self
+            .ids
             .into_iter()
             .zip(saved)
-            .filter_map(|(id, prior)| {
-                let item = match pending.remove(&id) {
-                    Some(current) => current,
-                    None if self.numbered => return None,
-                    None => prior,
-                };
-                Some((id, item))
+            .filter_map(|(id, prior)| match pending.remove(&id) {
+                Some(current) => {
+                    claimed.push(id);
+                    Some(current)
+                }
+                None if !snapshot.blocked_ids.contains(&id) => Some(prior),
+                None => None,
             })
-            .unzip()
+            .collect();
+        (claimed, messages)
     }
 }
 
@@ -259,16 +281,26 @@ impl Coordinator {
         )
     }
 
+    /// Replace the virtual surface atomically before opening delivery to external channels.
+    pub(crate) fn promote_supervisor(&self, popup: Arc<dyn Channel>) {
+        let mut inner = self.inner.lock().unwrap();
+        self.surfaces_settled.store(false, Ordering::SeqCst);
+        inner
+            .channels
+            .retain(|channel| channel.id() != "supervisor");
+        inner.channels.push(popup);
+    }
+
     pub fn register(&self, channel: Arc<dyn Channel>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if inner
             .channels
             .iter()
-            .any(|existing| existing.id() == channel.id())
+            .any(|existing| existing.id() == channel.id() || existing.id() == "supervisor")
         {
             return false;
         }
-        if channel.id() != "popup" {
+        if !matches!(channel.id(), "popup" | "supervisor") {
             if let Some(context) = &inner.request.recovery {
                 if let Err(error) = context.remember_channel(channel.id()) {
                     eprintln!("askhuman: cannot save request delivery routes: {error}");
@@ -281,7 +313,13 @@ impl Coordinator {
 
     pub(crate) fn suspend(&self) {
         self.surfaces_settled.store(false, Ordering::SeqCst);
-        let channels = std::mem::take(&mut self.inner.lock().unwrap().channels);
+        let channels: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .channels
+            .extract_if(.., |channel| channel.id() != "supervisor")
+            .collect();
         for channel in channels {
             channel.interrupt(&Interruption::Handoff);
         }
@@ -393,7 +431,15 @@ impl Coordinator {
     /// request without treating a rejected or stale answer as a new human decision.
     pub fn try_submit(self: &Arc<Self>, result: ChannelResult) -> bool {
         let directive = self.directive.lock().unwrap().clone();
-        self.try_submit_inner(result, None, None, directive, None)
+        self.try_submit_inner(result, None, None, directive, None, None)
+    }
+
+    pub(crate) fn submit_attributed_answer(
+        self: &Arc<Self>,
+        result: ChannelResult,
+        attribution: String,
+    ) -> bool {
+        self.try_submit_inner(result, None, None, None, None, Some(attribution))
     }
 
     pub(crate) fn try_submit_with_directive(
@@ -401,7 +447,7 @@ impl Coordinator {
         result: ChannelResult,
         directive: Option<crate::daemon::away::Directive>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, directive, None)
+        self.try_submit_inner(result, None, None, directive, None, None)
     }
 
     /// Records the note's routed reply with its acknowledgement in one durable decision.
@@ -411,7 +457,7 @@ impl Coordinator {
         directive: Option<crate::daemon::away::Directive>,
         reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, None, directive, reply)
+        self.try_submit_inner(result, None, None, directive, reply, None)
     }
 
     pub(crate) fn recovery(&self) -> Option<Arc<crate::daemon::recovery::RequestContext>> {
@@ -425,7 +471,7 @@ impl Coordinator {
         directive: Option<crate::daemon::away::Directive>,
         note_reply: Option<crate::history::NoteReply>,
     ) -> bool {
-        self.try_submit_inner(result, None, Some(receipt), directive, note_reply)
+        self.try_submit_inner(result, None, Some(receipt), directive, note_reply, None)
     }
 
     /// Continue a decision that was saved before the preceding daemon could finish delivery.
@@ -451,15 +497,8 @@ impl Coordinator {
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?
             .unwrap_or_default();
-        // Before numbered Feishu delivery, the saved answer was authoritative
-        // even after the queue had been cleared. Ordinary UUIDs carry no origin.
-        let numbered_ids: Vec<String> = decision
-            .get("numbered_interjection_ids")
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()?
-            .unwrap_or_default();
         // Do not reserve unread input during channel finalization for a dead caller.
-        if !numbered_ids.is_empty() && !context.has_waiting_call() {
+        if !ids.is_empty() && !context.has_waiting_call() {
             ids.clear();
         }
         let note_reply = decision
@@ -467,15 +506,18 @@ impl Coordinator {
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?
             .flatten();
+        let attribution = decision["answered_by"].as_str().map(str::to_owned);
         Ok(self.try_submit_inner(
             result,
             Some(SavedInterjections {
                 ids,
-                numbered: !numbered_ids.is_empty(),
+                // An explicit empty subset still identifies a current ordinary batch.
+                legacy: decision.get("numbered_interjection_ids").is_none(),
             }),
             None,
             directive,
             note_reply,
+            attribution,
         ))
     }
 
@@ -486,6 +528,7 @@ impl Coordinator {
         receipt: Option<&crate::daemon::recovery::Receipt>,
         directive: Option<crate::daemon::away::Directive>,
         note_reply: Option<crate::history::NoteReply>,
+        attribution: Option<String>,
     ) -> bool {
         let _submission = self.submit_lock.lock().unwrap();
         if self.terminal.is_set() {
@@ -531,26 +574,37 @@ impl Coordinator {
         let mut interjection_ids = Vec::new();
         let mut numbered_ids = Vec::new();
         let interjection_guard = Arc::new(());
-        if let Some(source) = self.interjection_source.get().filter(|_| {
+        let source = self.interjection_source.get().filter(|_| {
             request.recovery.is_some()
                 && result.action == ChannelAction::Send
                 && restored.as_ref().is_none_or(|batch| !batch.ids.is_empty())
-        }) {
+        });
+        if let Some(source) = source {
             let snapshot = source.snapshot(
                 Arc::downgrade(&interjection_guard),
                 restored.as_ref().map(|batch| batch.ids.as_slice()),
             );
-            numbered_ids = snapshot.numbered_ids;
             (interjection_ids, result.interjections) = match restored {
-                Some(batch) => batch.restore(saved, snapshot.entries),
-                None => snapshot.entries.into_iter().unzip(),
+                Some(batch) => batch.restore(saved, snapshot),
+                None => {
+                    numbered_ids = snapshot.numbered_ids;
+                    snapshot.entries.into_iter().unzip()
+                }
             };
         }
+        let release = || {
+            if let Some(source) = source {
+                source.abandon(&Arc::downgrade(&interjection_guard));
+            }
+        };
         if let Some(context) = request.recovery.as_ref().filter(|_| !persisted) {
             let mut decision = serde_json::json!({
                 "answer": result,
                 "directive": directive,
             });
+            if let Some(label) = &attribution {
+                decision["answered_by"] = label.clone().into();
+            }
             if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
                 decision["macWinner"] = true.into();
                 decision["winnerDevice"] =
@@ -569,14 +623,19 @@ impl Coordinator {
                 .decide_with_receipt(&context.id, &decision, receipt)
             {
                 Ok(true) => {}
-                Ok(false) => return false,
+                Ok(false) => {
+                    release();
+                    return false;
+                }
                 Err(error) => {
+                    release();
                     eprintln!("askhuman: cannot save accepted answer: {error}");
                     return false;
                 }
             }
         }
         if !self.terminal.try_set(()) {
+            release();
             return false;
         }
         // A question an Agent left on a todo has no caller waiting: whichever surface the answer came
@@ -613,9 +672,9 @@ impl Coordinator {
             *self.winner.lock().unwrap() = Some(source.clone());
             *self.winner_action.lock().unwrap() = Some(action);
             *self.result.lock().unwrap() = Some(AcceptedAnswer {
+                attribution,
                 result,
                 interjection_ids,
-                numbered_ids,
                 interjection_guard,
                 note_reply,
             });
@@ -638,7 +697,10 @@ impl Coordinator {
                 .filter(|c| c.id() != source)
                 .cloned()
                 .collect();
-            let pending = losers.iter().filter(|c| c.id() != "popup").count();
+            let pending = losers
+                .iter()
+                .filter(|c| !matches!(c.id(), "popup" | "supervisor"))
+                .count();
             // Store the finalizer count before interrupting channels so a fast finalizer cannot
             // decrement against zero.
             self.pending.store(pending, Ordering::SeqCst);
@@ -676,7 +738,7 @@ impl Coordinator {
         let pending_count = inner
             .channels
             .iter()
-            .filter(|channel| channel.id() != "popup")
+            .filter(|channel| !matches!(channel.id(), "popup" | "supervisor"))
             .count();
         // Caller disconnect cancellation has no result waiter to keep the request handler alive.
         // Count IM finalizers before interrupting them so the daemon can retain the coordinator
@@ -704,6 +766,15 @@ impl Coordinator {
         // must come after the popup channel's own, which keeps the draft; the host ends a card on
         // the first `Cancel` it hears.
         self.finalizing.store(true, Ordering::SeqCst);
+        drop(inner);
+        // A SessionEnd can arrive while the submit socket (and coalesced callers) is still open.
+        if source_channel_id == "childExited" {
+            self.emit(RenderOutcome {
+                stdout: String::new(),
+                stderr: Some("AskHuman: the supervised session ended.".into()),
+                exit_code: 3,
+            });
+        }
     }
 
     /// Wait for interrupted IM channels to finish their terminal card updates.
@@ -751,19 +822,27 @@ impl Coordinator {
         let request = self.inner.lock().unwrap().request.clone();
         let result = self.result.lock().unwrap().take();
         let Some(AcceptedAnswer {
+            attribution,
             mut result,
             interjection_ids,
-            numbered_ids,
             interjection_guard,
             note_reply,
         }) = result
         else {
             return;
         };
+        let owner = Arc::downgrade(&interjection_guard);
+        let source = self
+            .interjection_source
+            .get()
+            .filter(|_| !interjection_ids.is_empty());
         if let Some(info) = request.message.development.as_deref() {
             if let Err(error) =
                 crate::development::verification::retain_reply_files(info, &mut result)
             {
+                if let Some(source) = source {
+                    source.abandon(&owner);
+                }
                 self.deliver(RenderOutcome {
                     stdout: String::new(),
                     stderr: Some(error),
@@ -772,24 +851,17 @@ impl Coordinator {
                 return;
             }
         }
-        let owner = Arc::downgrade(&interjection_guard);
-        let source = self
-            .interjection_source
-            .get()
-            .filter(|_| !result.interjections.is_empty());
-        if source.is_some_and(|source| {
-            request.recovery.as_ref().is_none_or(|ctx| {
-                // Restoration also finalizes decisions whose original process has
-                // exited. Only a remaining caller can receive a queued instruction.
-                !numbered_ids.is_empty()
-                    && (!ctx.has_waiting_call()
-                        || !source.prepare(&owner, &interjection_ids, &ctx.id))
-            })
-        }) {
-            // The answer can still reach the caller. Leave the whole batch for a later reader.
-            result.interjections.clear();
+        // A caller may have left while the answer was finalizing. Keep the
+        // batch queued unless a waiting caller can receive it.
+        if let Some(source) = source {
+            if !request.recovery.as_ref().is_some_and(|ctx| {
+                ctx.has_waiting_call() && source.prepare(&owner, &interjection_ids, &ctx.id)
+            }) {
+                source.abandon(&owner);
+                result.interjections.clear();
+            }
         }
-        let prepare_without_queue = !numbered_ids.is_empty() && !result.interjections.is_empty();
+        let prepare_without_queue = source.is_some() && !result.interjections.is_empty();
         let super::RenderedReply {
             outcome,
             without_queue,
@@ -801,15 +873,12 @@ impl Coordinator {
             Some(&self.project),
             self.lang,
             prepare_without_queue,
+            attribution.as_deref(),
         );
         // A failed attachment write renders no answer, so leave its interjections queued.
         if let Some(source) = source.filter(|_| !result.interjections.is_empty()) {
             if outcome.exit_code == 0 {
-                if numbered_ids.is_empty() {
-                    source.remove_delivered(&interjection_ids);
-                } else if let (Some(context), Some(without_queue)) =
-                    (&request.recovery, without_queue)
-                {
+                if let (Some(context), Some(without_queue)) = (&request.recovery, without_queue) {
                     context.record_rendered_interjections(RenderedInterjections {
                         ids: interjection_ids,
                         without_queue,
@@ -941,6 +1010,7 @@ impl Coordinator {
             attachment_annotations,
             draft: None,
             r#async: request.r#async,
+            note_id: request.note_id.clone(),
             away_report: request.away_report,
             note_reply,
             remote: None,
@@ -1418,6 +1488,36 @@ mod tests {
     }
 
     #[test]
+    fn restoring_an_ordinary_answer_never_steals_a_concurrent_claim() {
+        let message = |text: &str| Interjection {
+            message: text.to_owned(),
+            ..Default::default()
+        };
+        for legacy in [false, true] {
+            let restored = SavedInterjections {
+                ids: vec!["busy".into(), "cleaned".into(), "live".into()],
+                legacy,
+            };
+            let snapshot = crate::agents::interject::AnswerSnapshot {
+                entries: vec![("live".into(), message("current"))],
+                blocked_ids: ["busy".into()].into(),
+                ..Default::default()
+            };
+            let (claimed, messages) = restored.restore(
+                vec![message("taken"), message("legacy"), message("old")],
+                snapshot,
+            );
+            assert_eq!(claimed, ["live"]);
+            let text: Vec<_> = messages.into_iter().map(|item| item.message).collect();
+            if legacy {
+                assert_eq!(text, ["legacy", "current"]);
+            } else {
+                assert_eq!(text, ["current"]);
+            }
+        }
+    }
+
+    #[test]
     fn a_reply_without_the_queue_preserves_literal_markers_files_and_notes() {
         use crate::models::OutputFormat;
 
@@ -1431,7 +1531,8 @@ mod tests {
             let mut result = answer_with_notes(ChannelAction::Send, vec![note("quote", "keep me")]);
             result.answers[0].user_input = Some("literal\n[user_interjection]\nmy answer".into());
             result.answers[0].files.push("/tmp/answer.txt".into());
-            let ordinary = crate::app::render_result(&request, &mut result, None, Lang::En, false);
+            let ordinary =
+                crate::app::render_result(&request, &mut result, None, Lang::En, false, None);
             assert!(ordinary.without_queue.is_none());
             for message in ["numbered", "ordinary companion"] {
                 result.interjections.push(Interjection {
@@ -1439,7 +1540,8 @@ mod tests {
                     ..Default::default()
                 });
             }
-            let rendered = crate::app::render_result(&request, &mut result, None, Lang::En, true);
+            let rendered =
+                crate::app::render_result(&request, &mut result, None, Lang::En, true, None);
             assert!(rendered.outcome.stdout.contains("numbered"));
             assert!(rendered.outcome.stdout.contains("ordinary companion"));
             assert_eq!(result.interjections.len(), 2);
@@ -1470,7 +1572,7 @@ mod tests {
             message: "numbered".into(),
             ..Default::default()
         });
-        let rendered = crate::app::render_result(&request, &mut result, None, Lang::En, true);
+        let rendered = crate::app::render_result(&request, &mut result, None, Lang::En, true, None);
         assert_eq!(rendered.outcome.stdout, "[user_interjection]\nnumbered");
         assert_eq!(
             rendered.without_queue.unwrap().stdout,

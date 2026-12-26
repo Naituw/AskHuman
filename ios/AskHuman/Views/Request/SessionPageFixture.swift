@@ -72,9 +72,14 @@ final class SessionPageFixture {
         case "listReady": await backend.releaseProjectList()
         case "route": await backend.setSessionNoteRoute(parts[2])
         case "link": await backend.setLink(parts[2] == "on" ? .online : .macOffline, for: MockData.homeMacId)
+        case "ackBatch":
+            await backend.simulateBatchAcknowledgement(containing: parts[2])
         case "ack":
-            let envelope = await backend.submissions.last { $0.requestId == parts[2] }!
-            await backend.simulateFinished(requestId: parts[2], outcome: envelope.action == "cancel" ? .cancelled : .answered)
+            if let envelope = await backend.submissions.last(where: { $0.requestId == parts[2] }) {
+                await backend.simulateFinished(requestId: parts[2], outcome: envelope.action == "cancel" ? .cancelled : .answered)
+            } else {
+                await backend.simulateBatchAcknowledgement(containing: parts[2])
+            }
         case "refuse": await backend.failSubmission(id: CachedRequest.key(MockData.homeMacId, parts[2]), reason: parts[3])
         case "draft":
             let item = store.state.inbox.first { $0.requestId == parts[2] }!
@@ -98,6 +103,7 @@ final class SessionPageFixture {
             result["addCount"] = store.discardSummary(for: frozen).counts[.addTodoDraft] ?? 0
         case "trace":
             let submissions = await backend.submissions
+            result["batches"] = await backend.noteAckBatches.map(\.requestIds)
             result["ids"] = submissions.map(\.requestId)
             result["actions"] = submissions.map(\.action)
             result["ready"] = store.state.requestConnection(macId: MockData.homeMacId) == .ready

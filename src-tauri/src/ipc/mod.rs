@@ -122,6 +122,9 @@ pub struct StatusInfo {
     /// True when the active Popup Host supports lossless draft-preserving reload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub popup_host_reloadable: bool,
+    /// Unique identifier generated once per running daemon process image (omitted by older daemons).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 /// Two differently built AskHuman binaries keep replacing each other's daemon, so the daemon now
@@ -251,6 +254,10 @@ pub struct TaskRequest {
     /// (`docs/specs/agent-notes.md`). Older CLIs never send it → false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Canonical short note ID (`note-<8hex>`) assigned on note acceptance and persisted on the
+    /// daemon-owned card so replies reference the ID without quoting the note body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The Claude AskUserQuestion hook receives a picker decision.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_user_question: bool,
@@ -570,6 +577,10 @@ pub struct TrayAgentInfo {
     pub cwd: Option<String>,
     /// working / idle。
     pub state: String,
+    /// Whether the unified AgentMessenger can deliver a message right now. `None` from older
+    /// daemons falls back to `state == "working"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_send: Option<bool>,
     /// 有待送达的插话消息。
     #[serde(default)]
     pub pending_interject: bool,
@@ -724,6 +735,10 @@ pub enum ClientMsg {
     DshHost {
         frame: crate::dsh_host::Up,
     },
+    /// The Pi extension bridge checks in without Hello and never keeps the daemon alive.
+    PiHost {
+        frame: crate::pi_host::Up,
+    },
     /// The New Task window, which is not the process the DeepSeek Harness hosts are connected to,
     /// asks the daemon to create a task on a host or to list what a host offers
     /// (docs/specs/deepseek-harness-integration.md §6.8); answered with `ServerMsg::DshOperation`.
@@ -874,11 +889,12 @@ pub enum ClientMsg {
         /// 旧 daemon 忽略此字段（`default`）；旧 report 不带 → `None`。用于 `/status <编号>` 实时「当前工具」。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool: Option<ToolReport>,
-        /// 插话轮询（spec agent-interject D4）：hook 侧仅在 **PreToolUse** 且通过去重的那次上报置 true，
-        /// daemon 须立即回一帧 `InterjectDecision`（none/message/hold）。旧 daemon 忽略此字段不回帧 →
-        /// hook 侧 300ms 超时放行（fail-open）；旧 report 不带 → false（保持即发即走）。
+        /// Request one immediate decision from the hook queue.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         interject_poll: bool,
+        /// At a natural Stop only messages that may continue the turn are eligible.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stop_drain: bool,
         /// A `turn-end` that ended in an error (API failure, aborted by a crash) rather than a
         /// normal finish. Drives the iOS "task failed" notification; nothing else reads it. An
         /// old hook never sets it and an old daemon ignores it, so it needs no protocol bump.
@@ -908,6 +924,12 @@ pub enum ClientMsg {
         /// silently drop codexResult, so an absent flag selects the installed CLI.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mcp_codex_result: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_label: Option<String>,
     },
     /// Register one long-lived AskHuman MCP server process for the best-effort session binding of
     /// the agents that cannot rewrite MCP tool input (Grok, DeepSeek Harness).
@@ -967,26 +989,29 @@ pub enum ClientMsg {
     AgentForceIdle {
         session_id: String,
     },
-    /// 插话 composer 窗口连接登记（spec agent-interject D7）：daemon 接管该连接并把该 session 标记
-    /// 「composer 打开中」（此后到来的 PreToolUse poll 会挂起等待）；**连接断开＝关闭**（杜绝宿主
-    /// 崩溃后的僵尸状态挂起 hook）。同连接上可继续收 `InterjectSubmit` / `InterjectQuery`。非保活。
+    /// Legacy composer stream. Opening it has no effect on hook delivery.
     InterjectComposer {
         session_id: String,
     },
-    /// 插话提交（整体覆盖该 session 的待送达队列，D2）：空文本＝清空。有等待中的 hook 时立即交付。
-    /// 可在 composer 连接上发，也可独立连接即发即走。
+    /// Replace pending ordinary messages. An empty submission clears them.
     InterjectSubmit {
         session_id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<u64>,
     },
-    /// 插话追加：不覆盖已有待送达条目；有等待中的 hook 时立即交付。用于一键快捷插话。
+    /// Append a message without replacing existing entries.
     InterjectAppend {
         session_id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
     },
     /// 撤回：清空该 session 的待送达队列（AgentsView 撤回按钮 / IM `/msg-clear`）。即发即走。
     InterjectClear {
@@ -995,6 +1020,8 @@ pub enum ClientMsg {
     /// 查询该 session 的待送达全文（composer 预填 / IM 回显）。回一帧 `InterjectState`。
     InterjectQuery {
         session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        editable: bool,
     },
     /// 权限授权管理面板操作（设置进程，§6.3）。回一帧 `PermissionRules`。
     PermissionRules {
@@ -1055,11 +1082,11 @@ pub enum ToolPhase {
 pub enum InterjectAction {
     /// 无消息、无等待 → hook 立即放行（首帧）。
     None,
-    /// 交付消息 → hook 输出 deny+消息（首帧或 Hold 后二帧）。
+    /// One batch for the host-specific hook response.
     Message,
-    /// composer 打开中 → hook 保持连接等待二帧（首帧）。
+    /// Antigravity is waiting on its sub-agents.
     Hold,
-    /// 放行（Hold 后二帧：composer 取消/关窗，或消息被并发的另一个 hook 拿走）。
+    /// The waiting Stop hook may raise a confirmation card.
     Release,
     /// Answer to a `stop_gate` query only: this Stop must not raise a card (the conversation is a
     /// sub-agent, or the agent only paused for work that is still running). No peer is ever sent
@@ -1096,6 +1123,10 @@ pub enum ServerMsg {
     /// command. Only a bridge that sent `ClientMsg::DshHost` ever receives it.
     DshHost {
         frame: crate::dsh_host::Down,
+    },
+    /// Only the Pi bridge that checked in receives these commands and replies.
+    PiHost {
+        frame: crate::pi_host::Down,
     },
     /// The answer to `ClientMsg::DshOperation`: the operation's result, or the reason in the
     /// user's language.
@@ -1321,6 +1352,8 @@ pub enum ServerMsg {
         entries: usize,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     /// 权限授权管理面板回帧（D→设置进程，§6.3）。
     PermissionRules {
@@ -1339,6 +1372,34 @@ pub enum ServerMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interject_revision_fields_are_optional_on_v7() {
+        use serde_json::{from_value, json, to_value};
+        for body in [
+            json!({"kind":"query"}),
+            json!({"kind":"query","editable":true}),
+            json!({"kind":"replace","text":"draft"}),
+            json!({"kind":"replace","text":"edit","files":["file"],"expectedRevision":42}),
+        ] {
+            assert_eq!(
+                to_value(from_value::<InterjectOp>(body.clone()).unwrap()).unwrap(),
+                body
+            );
+        }
+        for kind in ["interjectSubmit", "interjectAppend"] {
+            let body = json!({"type":kind,"session_id":"s","text":"draft"});
+            assert_eq!(
+                to_value(from_value::<ClientMsg>(body.clone()).unwrap()).unwrap(),
+                body
+            );
+        }
+        let old = json!({"type":"interjectState","text":"draft","entries":1});
+        assert_eq!(
+            to_value(from_value::<ServerMsg>(old.clone()).unwrap()).unwrap(),
+            old
+        );
+    }
 
     #[test]
     fn task_request_history_flag_defaults_true_and_false_is_transmitted() {
@@ -1577,6 +1638,7 @@ mod tests {
         assert!(info.exe_path.is_empty());
         assert!(info.fingerprint.is_none());
         assert!(info.binary_conflict.is_none());
+        assert!(info.instance_id.is_none());
     }
 
     /// The binary facts survive a round trip, and a payload from a newer daemon with fields this
@@ -1610,13 +1672,16 @@ mod tests {
             }),
             popup_host_adopted: false,
             popup_host_reloadable: false,
+            instance_id: Some("inst-1".into()),
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains(r#""exePath":"/bin/AskHuman""#));
         assert!(json.contains(r#""binaryConflict":{"sinceMs":1"#));
+        assert!(json.contains(r#""instanceId":"inst-1""#));
         let back: StatusInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back.fingerprint, Some(Fingerprint { size: 5, hash: 9 }));
         assert_eq!(back.binary_conflict.unwrap().client_pid, 11);
+        assert_eq!(back.instance_id.as_deref(), Some("inst-1"));
 
         let newer = json.replacen('{', r#"{"somethingNew":true,"#, 1);
         assert!(serde_json::from_str::<StatusInfo>(&newer).is_ok());
@@ -1745,6 +1810,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pi_host_messages_have_a_stable_wire_form() {
+        use crate::pi_host::{Down, Up};
+        let check_in = r#"{"type":"piHost","frame":{"type":"checkIn","id":"host-1","linkVersion":1,"version":"1.0.0","pid":7,"bridgePid":8,"sessionId":"s","generation":"g","idle":true}}"#;
+        let msg = serde_json::from_str::<ClientMsg>(check_in).unwrap();
+        assert!(matches!(
+            msg,
+            ClientMsg::PiHost {
+                frame: Up::CheckIn(_)
+            }
+        ));
+        assert_eq!(serde_json::to_string(&msg).unwrap(), check_in);
+        let event = ClientMsg::PiHost {
+            frame: Up::Event {
+                session_id: "s".into(),
+                operation_id: "op".into(),
+                status: "delivered".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"type":"piHost","frame":{"type":"event","sessionId":"s","operationId":"op","status":"delivered"}}"#
+        );
+        let welcome = ServerMsg::PiHost {
+            frame: Down::Welcome,
+        };
+        assert_eq!(
+            serde_json::to_string(&welcome).unwrap(),
+            r#"{"type":"piHost","frame":{"type":"welcome"}}"#
+        );
+        let run = r#"{"type":"piHost","frame":{"type":"run","commandId":"c","command":{"kind":"send","sessionId":"s","operationId":"op","text":"hello","files":[],"mode":"steer"}}}"#;
+        let msg = serde_json::from_str::<ServerMsg>(run).unwrap();
+        assert!(matches!(
+            msg,
+            ServerMsg::PiHost {
+                frame: Down::Run { .. }
+            }
+        ));
+        assert_eq!(serde_json::to_string(&msg).unwrap(), run);
+    }
+
     /// A DeepSeek Harness host's link rides in the ordinary envelope too: the bridge's frames
     /// inside `ClientMsg::DshHost`, the daemon's inside `ServerMsg::DshHost`. Neither is ever sent
     /// to a peer that did not start the conversation (the bridge sends no `Hello` and the daemon
@@ -1789,7 +1895,7 @@ mod tests {
         );
         // What another process asks the daemon to do with the hosts, and the answer.
         let ask = serde_json::to_string(&ClientMsg::DshOperation {
-            operation: crate::dsh_host::Operation::Catalog,
+            operation: crate::dsh_host::Operation::Catalog { timeout_ms: None },
         })
         .unwrap();
         assert_eq!(
@@ -1812,6 +1918,23 @@ mod tests {
         assert_eq!(json, r#"{"type":"refreshUpdateState"}"#);
         let back: ClientMsg = serde_json::from_str(&json).unwrap();
         assert!(matches!(back, ClientMsg::RefreshUpdateState));
+    }
+
+    #[test]
+    fn tray_agent_send_capability_is_optional_on_the_wire() {
+        let mut payload = serde_json::json!({"sessionId":"s","kind":"claude","state":"idle"});
+        let legacy: TrayAgentInfo = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(legacy.can_send, None);
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("canSend")
+            .is_none());
+        for can in [true, false] {
+            payload["canSend"] = can.into();
+            let info: TrayAgentInfo = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(info.can_send, Some(can));
+            assert_eq!(serde_json::to_value(info).unwrap()["canSend"], can);
+        }
     }
 
     /// TrayState 序列化往返（变体名 camelCase、字段 snake_case）。
@@ -1847,6 +1970,7 @@ mod tests {
                 project_name: "proj".to_string(),
                 cwd: Some("/w/proj".to_string()),
                 state: "working".to_string(),
+                can_send: None,
                 pending_interject: true,
                 focusable: true,
                 forkable: false,
@@ -1979,7 +2103,13 @@ mod tests {
         let json = r#"{"type":"agentEvent","agent":"claude","event":"activity","session_id":"s1"}"#;
         let msg: ClientMsg = serde_json::from_str(json).unwrap();
         match msg {
-            ClientMsg::AgentEvent { interject_poll, .. } => assert!(!interject_poll),
+            ClientMsg::AgentEvent {
+                interject_poll,
+                silent: false,
+                parent_session_id: None,
+                sub_label: None,
+                ..
+            } => assert!(!interject_poll),
             other => panic!("unexpected: {:?}", other),
         }
         let out = serde_json::to_string(&ClientMsg::AgentEvent {
@@ -1997,14 +2127,19 @@ mod tests {
             interject_poll: false,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(!out.contains("interject_poll"));
+        assert!(!out.contains("stop_drain"));
         assert!(!out.contains("failed"));
         assert!(!out.contains("clear_title"));
         assert!(!out.contains("session_candidate"));
@@ -2024,11 +2159,15 @@ mod tests {
             interject_poll: true,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(out.contains(r#""interject_poll":true"#));
@@ -2063,11 +2202,15 @@ mod tests {
             interject_poll: false,
             failed: true,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: None,
             clear_title: false,
             session_candidate: None,
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         })
         .unwrap();
         assert!(out.contains(r#""failed":true"#));
@@ -2104,17 +2247,24 @@ mod tests {
             interject_poll: false,
             failed: false,
             observation: None,
+            stop_drain: false,
             stop_gate: false,
             title: Some("Refactor IPC".into()),
             clear_title: false,
             session_candidate: Some("cand-1".into()),
             mcp_codex_result: false,
+            silent: false,
+            parent_session_id: None,
+            sub_label: None,
         };
         let wire = serde_json::to_string(&msg).unwrap();
         assert!(wire.contains(r#""title":"Refactor IPC""#));
         assert!(wire.contains(r#""session_candidate":"cand-1""#));
         assert!(!wire.contains("clear_title"));
         assert!(!wire.contains("mcp_codex_result"));
+        assert!(!wire.contains("silent"));
+        assert!(!wire.contains("parent_session_id"));
+        assert!(!wire.contains("sub_label"));
     }
 
     /// 插话裁决帧序列化往返（action 小写；text 缺省为空串）。
@@ -2208,11 +2358,16 @@ mod tests {
                 session_id: "s1".into(),
             },
             ClientMsg::InterjectSubmit {
+                operation_id: None,
+                expected_revision: None,
+
                 session_id: "s1".into(),
                 text: "调整方向".into(),
                 attachments: Vec::new(),
             },
             ClientMsg::InterjectAppend {
+                operation_id: None,
+
                 session_id: "s1".into(),
                 text: "马上提问".into(),
                 attachments: Vec::new(),
@@ -2221,6 +2376,7 @@ mod tests {
                 session_id: "s1".into(),
             },
             ClientMsg::InterjectQuery {
+                editable: false,
                 session_id: "s1".into(),
             },
         ];
@@ -2537,6 +2693,7 @@ mod tests {
             "AntigravityDesktop",
             "AntigravitySidecar",
             "DshHost",
+            "PiHost",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",
@@ -2593,6 +2750,7 @@ mod tests {
             "AntigravityDesktop",
             "AntigravitySidecar",
             "DshHost",
+            "PiHost",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",

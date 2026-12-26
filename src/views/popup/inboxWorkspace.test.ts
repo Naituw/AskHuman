@@ -4,6 +4,20 @@ import { compactList, workspaceTitleDrag } from "./inboxWorkspace";
 import { groupPages } from "./requestPageProjection";
 import { awayReport, note, permission, question, PROJECT } from "./pageProjection.testkit";
 
+const rowsOf = (...requests: ReturnType<typeof note>[]) =>
+  compactList(groupPages(requests, [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() }).projects, new Set()).rows;
+
+it("carries the agent and device icon but only labels remote rows in mixed-host projects", () => {
+  const remote = note("a", 1, { agentKind: "claude", origin: {
+    kind: "remote", hostId: "mac", hostName: "Studio", hostIcon: "macbook", originProjectKey: PROJECT,
+    displayProject: "App", originRequestId: "a", popupKind: "note", bodyState: "ready",
+  } });
+  expect(rowsOf(remote)[0]).toMatchObject({ host: "Studio", hostIcon: "macbook", showHost: false, agentKind: "claude" });
+  const [first, second] = rowsOf(remote, note("b", 2));
+  expect(first).toMatchObject({ host: "Studio", hostIcon: "macbook", showHost: true });
+  expect(second).toMatchObject({ host: null, hostIcon: null, showHost: false });
+});
+
 it("keeps the same title and mini preview before and after a remote message arrives", () => {
   const item = note("a", 1);
   if (item.interaction.type !== "ask") throw new Error("Expected an ask interaction");
@@ -13,7 +27,7 @@ it("keeps the same title and mini preview before and after a remote message arri
       displayProject: "App", originRequestId: "a", popupKind: "note", bodyState };
     item.interaction.request.message.text = bodyState === "loading" ? preview : "首页<br>Home `甲<br>乙` List<T>";
     const { projects } = groupPages([item], [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() });
-    expect(compactList(projects, new Set()).rows[0]).toMatchObject({ title: preview, body: preview });
+    expect(compactList(projects, new Set()).rows[0]).toMatchObject({ title: preview, body: preview, summary: preview, summaryClipped: false });
   }
 });
 
@@ -23,13 +37,12 @@ it("counts a mixed page once, groups later notes and keeps permission prompts se
   ], [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() });
   const list = compactList(projects, new Set());
   expect([list.pending, list.notes]).toEqual([2, 1]);
+  expect(list.rows.map(row => [row.noteCount, row.reportCount])).toEqual([[2, 0], [2, 1], [0, 0]]);
   expect(list.rows.map(row => row.members)).toEqual([["a", "b", "q"], ["c", "d"], ["p"]]);
 });
 
 describe("session marks in the rows of the small window", () => {
   afterEach(resetSessionMarksForTest);
-  const rowsOf = (...requests: ReturnType<typeof note>[]) =>
-    compactList(groupPages(requests, [PROJECT], null, { visited: new Set(), drafts: new Set(), secondary: new Set() }).projects, new Set()).rows;
 
   it("hands the mark of a row's session to the small window, which has no store of its own", () => {
     sessionMarks.value = { "codex:s1": { glyph: "F", color: "blue", label: "前端", updatedAtMs: 1 } };

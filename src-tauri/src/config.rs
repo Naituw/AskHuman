@@ -682,6 +682,12 @@ impl AppConfig {
     pub fn agent_notes_enabled() -> bool {
         Self::load_without_secrets().experimental.agent_notes
     }
+
+    /// Whether the Labs Agent-collaboration switch is on. Read straight from the config file for
+    /// CLI help/subcommands and the MCP server without touching the keychain.
+    pub fn agent_collaboration_enabled() -> bool {
+        Self::load_without_secrets().agent_collaboration.enabled
+    }
 }
 
 /// Terminal application used for CLI Agent launches and popup "open in terminal" (macOS supports Rex).
@@ -926,6 +932,182 @@ impl SessionTitleConfig {
     }
 }
 
+/// Authorization stance for Agent-to-Agent collaboration (spawn / wake / adopt).
+/// All 7 Agent families share the same uniform default (`Ask`) with zero per-agent special cases.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CollabPolicy {
+    Allow,
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl CollabPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// Default placement mode when a Rex parent spawns a child Agent (spec D11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RexPlacementMode {
+    /// 1-2 active children split right/below (parent keeps 60% left); 3+ switch to floating layers.
+    #[default]
+    Auto,
+    Split,
+    Float,
+    Tab,
+}
+
+impl RexPlacementMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "split" => Some(Self::Split),
+            "float" => Some(Self::Float),
+            "tab" => Some(Self::Tab),
+            _ => None,
+        }
+    }
+}
+
+fn default_collab_enabled() -> bool {
+    false
+}
+
+fn default_collab_max_depth() -> u8 {
+    4
+}
+
+fn default_collab_max_children() -> u8 {
+    16
+}
+
+/// Agent Collaboration API configuration (docs/specs/agent-collaboration-api.md D6/D7/D9/D11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentCollaborationConfig {
+    /// Master switch for Agent Collaboration CLI/MCP endpoints and MCP `agents` tool listing.
+    #[serde(default = "default_collab_enabled")]
+    pub enabled: bool,
+    /// Fallback policy when neither `pairs["from->to"]` nor `targets[to]` matches. Uniformly `ask`.
+    #[serde(default)]
+    pub default_policy: CollabPolicy,
+    /// Per-target overrides keyed by canonical AgentKind string (`claude`, `codex`, ...).
+    #[serde(default)]
+    pub targets: std::collections::BTreeMap<String, CollabPolicy>,
+    /// Per-pair overrides keyed by `"<from>-><to>"` (canonical AgentKind strings).
+    #[serde(default)]
+    pub pairs: std::collections::BTreeMap<String, CollabPolicy>,
+    /// Policy for dynamic supervision takeover (`agents adopt`). Defaults to `ask`.
+    #[serde(default)]
+    pub adopt_policy: CollabPolicy,
+    /// Maximum spawn nesting depth (default 4, clamped 1..=16).
+    #[serde(default = "default_collab_max_depth")]
+    pub max_depth: u8,
+    /// Maximum concurrent active children per parent (default 16, clamped 1..=64).
+    #[serde(default = "default_collab_max_children")]
+    pub max_children_per_parent: u8,
+    /// Whether non-YOLO parents may spawn YOLO children without privilege match (default false).
+    #[serde(default)]
+    pub allow_yolo_spawn: bool,
+    /// Default Rex same-tab placement strategy for spawned children (default `auto`).
+    #[serde(default)]
+    pub rex_placement: RexPlacementMode,
+}
+
+impl Default for AgentCollaborationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_collab_enabled(),
+            default_policy: CollabPolicy::Ask,
+            targets: std::collections::BTreeMap::new(),
+            pairs: std::collections::BTreeMap::new(),
+            adopt_policy: CollabPolicy::Ask,
+            max_depth: default_collab_max_depth(),
+            max_children_per_parent: default_collab_max_children(),
+            allow_yolo_spawn: false,
+            rex_placement: RexPlacementMode::Auto,
+        }
+    }
+}
+
+impl AgentCollaborationConfig {
+    /// Apply only the rule edits made in Settings to the latest remembered policies.
+    pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
+        for (disk, before, edited) in [
+            (&mut self.pairs, &previous.pairs, &mut next.pairs),
+            (&mut self.targets, &previous.targets, &mut next.targets),
+        ] {
+            // Unchanged keys follow disk, including additions and deletions on either side.
+            disk.retain(|key, _| before.get(key) == edited.get(key));
+            edited.retain(|key, value| before.get(key) != Some(value));
+            edited.append(disk);
+        }
+        *self = next.sanitize();
+    }
+
+    /// Normalize keys and clamp numeric guardrails so persisted config stays valid.
+    pub fn sanitize(mut self) -> Self {
+        self.max_depth = self.max_depth.clamp(1, 16);
+        self.max_children_per_parent = self.max_children_per_parent.clamp(1, 64);
+        self.targets = self
+            .targets
+            .into_iter()
+            .filter_map(|(k, v)| {
+                crate::agents::AgentKind::parse(&k).map(|kind| (kind.as_str().to_string(), v))
+            })
+            .collect();
+        self.pairs = self
+            .pairs
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let (from, to) = k.split_once("->")?;
+                let from_kind = crate::agents::AgentKind::parse(from)?;
+                let to_kind = crate::agents::AgentKind::parse(to)?;
+                Some((format!("{}->{}", from_kind.as_str(), to_kind.as_str()), v))
+            })
+            .collect();
+        self
+    }
+
+    /// Resolve effective policy for an action from optional `from_kind` targeting `to_kind`.
+    /// Resolution order: `pairs["from->to"]` -> `targets[to]` -> `default_policy`.
+    pub fn resolve_policy(
+        &self,
+        from_kind: Option<crate::agents::AgentKind>,
+        to_kind: crate::agents::AgentKind,
+    ) -> CollabPolicy {
+        if let Some(from) = from_kind {
+            let pair_key = format!("{}->{}", from.as_str(), to_kind.as_str());
+            if let Some(policy) = self.pairs.get(&pair_key) {
+                return *policy;
+            }
+        }
+        if let Some(policy) = self.targets.get(to_kind.as_str()) {
+            return *policy;
+        }
+        self.default_policy
+    }
+
+    pub fn resolve_adopt_policy(
+        &self,
+        from: crate::agents::AgentKind,
+        to: crate::agents::AgentKind,
+    ) -> CollabPolicy {
+        self.pairs
+            .get(&format!("{}->{}", from.as_str(), to.as_str()))
+            .copied()
+            .unwrap_or(self.adopt_policy)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
@@ -944,9 +1126,23 @@ pub struct AppConfig {
     pub todo_sync: TodoSyncConfig,
     /// Session title history and sync.
     pub session_title: SessionTitleConfig,
+    /// Agent-to-Agent collaboration policy, guardrails and placement defaults.
+    pub agent_collaboration: AgentCollaborationConfig,
 }
 
 impl AppConfig {
+    /// Serialize collaboration edits with other config writers across the daemon and GUI.
+    pub fn update_agent_collaboration(
+        edit: impl FnOnce(&mut AgentCollaborationConfig),
+    ) -> std::io::Result<AgentCollaborationConfig> {
+        let path = paths::config_file();
+        let _lock = crate::file_lock::FileLock::exclusive(&path.with_extension("lock"))?;
+        let mut config = Self::try_load_without_secrets()?;
+        edit(&mut config.agent_collaboration);
+        config.save_to(&path)?;
+        Ok(config.agent_collaboration)
+    }
+
     /// Read from `path`, returning I/O errors (such as sandbox `PermissionDenied`) to the caller
     /// while falling back to defaults on malformed JSON.
     pub fn try_load_from(path: &Path) -> std::io::Result<Self> {
@@ -1799,6 +1995,19 @@ mod tests {
         let legacy = dir.path().join("legacy-missing.json");
         let cfg = AppConfig::try_load_without_secrets_from(&primary, Some(&legacy)).unwrap();
         assert!(!cfg.session_title.enabled());
+        assert!(!cfg.agent_collaboration.enabled);
+    }
+
+    #[test]
+    fn agent_collaboration_defaults_off_independently_of_labs_visibility() {
+        assert!(!AppConfig::default().agent_collaboration.enabled);
+        let labs_only: AppConfig =
+            serde_json::from_str(r#"{"experimental":{"enabled":true}}"#).unwrap();
+        assert!(labs_only.experimental.enabled);
+        assert!(!labs_only.agent_collaboration.enabled);
+        let explicit_on: AppConfig =
+            serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
+        assert!(explicit_on.agent_collaboration.enabled);
     }
 
     #[cfg(unix)]

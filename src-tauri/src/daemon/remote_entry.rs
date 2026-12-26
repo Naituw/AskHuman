@@ -119,7 +119,14 @@ impl RemoteEntry {
                             .visible_when_index
                             .map(action)
                             .unwrap_or_default(),
-                        always_visible: i.visible_when_index.is_none(),
+                        visible_when_action_ids: i
+                            .visible_when_indices
+                            .iter()
+                            .copied()
+                            .map(action)
+                            .collect(),
+                        always_visible: i.visible_when_index.is_none()
+                            && i.visible_when_indices.is_empty(),
                         required: i.required,
                         prefix_chars_by_action_id: Default::default(),
                         label: i.label.clone(),

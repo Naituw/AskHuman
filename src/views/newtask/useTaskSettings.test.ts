@@ -29,6 +29,32 @@ async function composer(kind: AgentKind = "codex") {
 beforeEach(() => { localStorage.clear(); api.options.mockReset().mockResolvedValue(catalog()); });
 afterEach(() => { for (const scope of scopes.splice(0)) scope.stop(); });
 
+it("only forces model discovery on explicit reload", async () => {
+  const { state } = await composer();
+  api.options.mockClear();
+  await state.reload();
+  await state.reload(true);
+  expect(api.options.mock.calls).toEqual([["codex"], ["codex", true]]);
+});
+
+it("keeps the forced result when window focus requests a passive reload", async () => {
+  const { state } = await composer();
+  api.options.mockClear();
+  let finish!: (value: NewTaskOptions) => void;
+  api.options.mockReturnValueOnce(new Promise<NewTaskOptions>((resolve) => { finish = resolve; }));
+  const refresh = state.reload(true);
+  await state.reload();
+  expect(api.options.mock.calls).toEqual([["codex", true]]);
+  expect(state.loading.value).toBe(true);
+  const updated = catalog({ models: [{ id: "new", label: "New", efforts: [] }] });
+  finish(updated);
+  await refresh;
+  expect(state.options.value).toEqual(updated);
+  expect(state.loading.value).toBe(false);
+  await state.reload();
+  expect(api.options).toHaveBeenLastCalledWith("codex");
+});
+
 it("starts at default with explicit standard speed and cannot infer Fast from a default label", async () => {
   const { state } = await composer();
   expect(state.modelId.value).toBeNull();

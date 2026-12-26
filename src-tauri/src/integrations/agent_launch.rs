@@ -133,6 +133,10 @@ pub struct LaunchRecord {
     pub cwd: String,
     pub kind: AgentKind,
     pub permission: LaunchPermission,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_open_on_error: bool,
     pub executable: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_args: Vec<String>,
@@ -241,6 +245,8 @@ impl LaunchRecord {
             prefix_args: Vec::new(),
             launch_env: BTreeMap::new(),
             custom_launch: false,
+            read_only: false,
+            keep_open_on_error: false,
             powershell_executable: None,
             askhuman_executable: crate::development::routing::program_path()
                 .context("failed to resolve AskHuman executable")?
@@ -255,7 +261,9 @@ impl LaunchRecord {
     }
 
     fn requires_v2(&self) -> bool {
-        self.custom_launch
+        self.read_only
+            || self.keep_open_on_error
+            || self.custom_launch
             || self.powershell_executable.is_some()
             || !self.prefix_args.is_empty()
             || !self.launch_env.is_empty()
@@ -293,6 +301,17 @@ impl LaunchRecord {
                 &choice,
                 self.allow_max,
             )
+        };
+        let hash = if self.read_only || self.keep_open_on_error {
+            sha256(
+                format!(
+                    "spawn-v1:{hash}:{}:{}",
+                    self.read_only, self.keep_open_on_error
+                )
+                .as_bytes(),
+            )
+        } else {
+            hash
         };
         bind_development_hash(hash, &self.source)
     }
@@ -1258,7 +1277,7 @@ pub fn create_record_with_options(
     choice: &ModelChoice,
     allow_max: bool,
 ) -> Result<LaunchRecord> {
-    create_record_internal(
+    prepare_record(
         source,
         cwd,
         kind,
@@ -1270,6 +1289,42 @@ pub fn create_record_with_options(
         choice,
         allow_max,
     )
+    .and_then(persist_task_record)
+}
+
+/// The daemon adds lineage and exit options before open_spawn_terminal persists this record.
+pub fn create_spawn_record(
+    source: LaunchSource,
+    cwd: &Path,
+    kind: AgentKind,
+    permission: crate::agents::collab::SpawnPermission,
+    task: &str,
+    choice: &ModelChoice,
+) -> Result<LaunchRecord> {
+    use crate::agents::collab::SpawnPermission;
+    let launch_permission = match permission {
+        SpawnPermission::Yolo => LaunchPermission::Yolo,
+        SpawnPermission::AgentDefault | SpawnPermission::ReadOnly => LaunchPermission::AgentDefault,
+    };
+    let mut record = prepare_record(
+        source,
+        cwd,
+        kind,
+        launch_permission,
+        task,
+        &[],
+        &[],
+        LaunchMode::New,
+        choice,
+        false,
+    )?;
+    record.read_only = permission == SpawnPermission::ReadOnly;
+    record.keep_open_on_error = true;
+    Ok(record)
+}
+
+pub(super) fn write_spawn_record(record: &LaunchRecord) -> Result<()> {
+    persist_task_record(record.clone()).map(|_| ())
 }
 
 pub(crate) fn validate_task_body(body: &str, has_skills: bool) -> Result<(), String> {
@@ -1307,7 +1362,7 @@ pub fn create_fork_record(
     if crate::agents::transcript_full::transcript_mtime(kind, source_session_id).is_none() {
         return Err(anyhow!("source session transcript is unavailable"));
     }
-    create_record_internal(
+    prepare_record(
         source,
         cwd,
         kind,
@@ -1322,10 +1377,11 @@ pub fn create_fork_record(
         &ModelChoice::default(),
         false,
     )
+    .and_then(persist_task_record)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_record_internal(
+fn prepare_record(
     source: LaunchSource,
     cwd: &Path,
     kind: AgentKind,
@@ -1436,8 +1492,22 @@ fn create_record_internal(
     record.effort = choice.effort.clone();
     record.speed = choice.speed;
     record.allow_max = allow_max_record;
-    let record = write_private_record(record, custom)?;
-    if kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
+    apply_custom_launch(&mut record, custom);
+    Ok(record)
+}
+
+fn apply_custom_launch(record: &mut LaunchRecord, custom: Option<ResolvedLaunchCommand>) {
+    if let Some(custom) = custom {
+        record.prefix_args = custom.prefix_args;
+        record.launch_env = custom.env;
+        record.powershell_executable = custom.powershell_executable;
+        record.custom_launch = true;
+    }
+}
+
+fn persist_task_record(record: LaunchRecord) -> Result<LaunchRecord> {
+    let record = write_private_record(record)?;
+    if record.kind == AgentKind::Dsh && record.launch_mode == LaunchMode::New {
         // `dsh web` takes no prompt: the task is written down for the host that is about to
         // start, and the daemon creates it there once the host has connected.
         if let Err(error) = crate::dsh_host::stage(&record) {
@@ -1527,7 +1597,7 @@ pub(crate) fn create_development_record(
         mode,
         profile.executable.clone(),
     )?;
-    write_private_record(record, None)
+    write_private_record(record)
 }
 
 /// Start the CLI alone, even before tracking or integration has been configured.
@@ -1563,7 +1633,7 @@ pub fn create_test_record(
     }
     .canonicalize()
     .context("failed to resolve test working directory")?;
-    let record = LaunchRecord::new(
+    let mut record = LaunchRecord::new(
         LaunchSource {
             channel: "gui-test".into(),
             target: String::new(),
@@ -1575,7 +1645,8 @@ pub fn create_test_record(
         LaunchMode::Test,
         executable,
     )?;
-    write_private_record(record, custom)
+    apply_custom_launch(&mut record, custom);
+    write_private_record(record)
 }
 
 /// Open a new terminal window/tab for an existing launch record (Terminal.app or Rex on macOS).
@@ -1586,31 +1657,190 @@ pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
-    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
-    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
-        // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
-        // focus the new tab and bring Rex to the front.
-        let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
-        crate::integrations::rex::open_task_terminal(record, agent_tasks.rex_session_mode, focus)?;
-        return Ok("Rex");
-    }
-    let command = terminal_helper_command(&record.askhuman_executable, &record.id);
-    // `do script <command>` can inject before a newly created login shell has finished enabling
-    // job control. A long-running TUI may then be treated as a background job and receive SIGTTOU
-    // on its first terminal write. Create the tab first and wait for its startup command to become
-    // idle before sending the one-time helper command.
-    let script = r#"on run argv
+const TERMINAL_SDEF_PATHS: [&str; 2] = [
+    "/System/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.sdef",
+    "/Applications/Utilities/Terminal.app/Contents/Resources/Terminal.sdef",
+];
+
+/// Pure check on Terminal.app's scripting dictionary (`Terminal.sdef`) for the native
+/// `do script in new tab ... next to` command (AppleEvent code `trmxdstb`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn terminal_sdef_supports_new_tab(sdef: &str) -> bool {
+    sdef.contains("do script in new tab") || sdef.contains("trmxdstb")
+}
+
+/// Cached runtime probe: true when the installed Terminal.app exposes `do script in new tab`.
+#[cfg(target_os = "macos")]
+pub(crate) fn terminal_supports_new_tab() -> bool {
+    static SUPPORTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTS.get_or_init(|| {
+        TERMINAL_SDEF_PATHS
+            .iter()
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|sdef| terminal_sdef_supports_new_tab(&sdef))
+    })
+}
+
+// `do script <command>` can inject before a newly created login shell has finished enabling
+// job control. A long-running TUI may then be treated as a background job and receive SIGTTOU
+// on its first terminal write. Create the tab first and wait for its startup command to become
+// idle before sending the one-time helper command.
+#[cfg(any(target_os = "macos", test))]
+const LEGACY_TERMINAL_LAUNCH_SCRIPT: &str = r#"on run argv
 tell application "Terminal"
   set launchTab to do script ""
-  if (count of argv) > 1 then set custom title of launchTab to (item 2 of argv)
-  repeat while busy of launchTab
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
     delay 0.05
+    set attempts to attempts + 1
   end repeat
   delay 0.1
   do script (item 1 of argv) in launchTab
 end tell
 end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+const NEW_TAB_TERMINAL_LAUNCH_SCRIPT_FOCUS: &str = r#"on run argv
+set wasRunning to (application "Terminal" is running)
+tell application "Terminal"
+  set targetWin to missing value
+  if wasRunning then
+    repeat with w in windows
+      try
+        if class of w is window and (count of tabs of w) > 0 then
+          if frontmost of w then
+            set targetWin to w
+            exit repeat
+          end if
+          if targetWin is missing value then set targetWin to w
+        end if
+      end try
+    end repeat
+  end if
+  if targetWin is not missing value then
+    set launchTab to do script in new tab "" next to targetWin
+  else
+    set launchTab to do script ""
+  end if
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
+    delay 0.05
+    set attempts to attempts + 1
+  end repeat
+  delay 0.1
+  do script (item 1 of argv) in launchTab
+end tell
+end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+const NEW_TAB_TERMINAL_LAUNCH_SCRIPT_BACKGROUND: &str = r#"on run argv
+set wasRunning to (application "Terminal" is running)
+tell application "Terminal"
+  set targetWin to missing value
+  set prevWinId to missing value
+  set prevTab to missing value
+  if wasRunning then
+    repeat with w in windows
+      try
+        if class of w is window and (count of tabs of w) > 0 then
+          if frontmost of w then
+            set targetWin to w
+            set prevWinId to id of w
+            try
+              set prevTab to selected tab of w
+            end try
+            exit repeat
+          end if
+          if targetWin is missing value then
+            set targetWin to w
+            set prevWinId to id of w
+            try
+              set prevTab to selected tab of w
+            end try
+          end if
+        end if
+      end try
+    end repeat
+  end if
+  if targetWin is not missing value then
+    set launchTab to do script in new tab "" next to targetWin
+    if prevTab is not missing value then
+      try
+        set selected of prevTab to true
+      end try
+    end if
+    if prevWinId is not missing value then
+      try
+        set frontmost of window id prevWinId to true
+      end try
+    end if
+  else
+    set launchTab to do script ""
+  end if
+  if (count of argv) > 1 then
+    try
+      set custom title of launchTab to (item 2 of argv)
+    end try
+  end if
+  set attempts to 0
+  repeat while busy of launchTab and attempts < 200
+    delay 0.05
+    set attempts to attempts + 1
+  end repeat
+  delay 0.1
+  do script (item 1 of argv) in launchTab
+end tell
+end run"#;
+
+#[cfg(any(target_os = "macos", test))]
+fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
+    if !supports_new_tab {
+        LEGACY_TERMINAL_LAUNCH_SCRIPT
+    } else if focus {
+        NEW_TAB_TERMINAL_LAUNCH_SCRIPT_FOCUS
+    } else {
+        NEW_TAB_TERMINAL_LAUNCH_SCRIPT_BACKGROUND
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
+    use crate::integrations::rex::RexLaunchFocus;
+    if record.launch_mode == LaunchMode::Test {
+        RexLaunchFocus::ActivateApp
+    } else if record.source.channel == "gui" {
+        RexLaunchFocus::SelectInPlace
+    } else {
+        RexLaunchFocus::Background
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
+    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+        crate::integrations::rex::open_task_terminal(
+            record,
+            agent_tasks.rex_session_mode,
+            rex_launch_focus(record),
+        )?;
+        return Ok("Rex");
+    }
+    // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
+    // select the new tab inside Terminal.app without activating it over AskHuman.
+    let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
+    let command = terminal_helper_command(&record.askhuman_executable, &record.id);
+    let script = terminal_launch_script(terminal_supports_new_tab(), focus);
     let title = if record.launch_mode == LaunchMode::Test {
         "Test · AskHuman"
     } else if record.source.channel == crate::development::session::SOURCE_CHANNEL {
@@ -1688,7 +1918,7 @@ fn open_terminal_in_console(record: &LaunchRecord) -> Result<()> {
     .context("failed to open a Windows console window for the Agent task")
 }
 
-fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String {
+pub(crate) fn terminal_helper_command(askhuman_executable: &str, launch_id: &str) -> String {
     // Terminal.app can accept the second `do script` during the short handoff from the login
     // shell to its line editor. In that race it may discard the first injected character. Keep
     // sacrificial shell whitespace ahead of the quoted executable so either outcome is valid.
@@ -1824,6 +2054,18 @@ fn run_claimed(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        if record.keep_open_on_error {
+            match command.status() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => eprintln!("AskHuman: Agent exited with {status}"),
+                Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
+            }
+            let shell = std::env::var_os("SHELL")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/zsh".into());
+            return Err(Command::new(shell).arg("-i").exec())
+                .context("failed to open interactive shell");
+        }
         Err(command.exec()).context("failed to start Agent")
     }
     #[cfg(windows)]
@@ -1918,16 +2160,7 @@ fn check_windows_batch_cwd(cwd: &Path, executable: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_private_record(
-    mut record: LaunchRecord,
-    custom: Option<ResolvedLaunchCommand>,
-) -> Result<LaunchRecord> {
-    if let Some(custom) = custom {
-        record.prefix_args = custom.prefix_args;
-        record.launch_env = custom.env;
-        record.powershell_executable = custom.powershell_executable;
-        record.custom_launch = true;
-    }
+fn write_private_record(mut record: LaunchRecord) -> Result<LaunchRecord> {
     record.payload_sha256 = record.payload_sha256();
     #[cfg(windows)]
     check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
@@ -2192,15 +2425,29 @@ fn assemble_command(
             .map_err(anyhow::Error::msg)?;
         command.env(LAUNCH_ID_ENV, &record.id);
     }
+    let permission = if record.read_only {
+        match record.kind {
+            AgentKind::Codex => {
+                command.args(["--sandbox", "read-only"]);
+            }
+            AgentKind::Claude => {
+                command.args(["--permission-mode", "plan"]);
+            }
+            _ => {}
+        }
+        LaunchPermission::AgentDefault
+    } else {
+        record.permission
+    };
     let mut args = agent_args(
         record.kind,
-        record.permission,
+        permission,
         &record.launch_mode,
         &record.choice(),
         &task_with_attachments(&record.task, &record.files, &record.warnings),
     );
     if record.kind == AgentKind::Cursor
-        && record.permission == LaunchPermission::Yolo
+        && permission == LaunchPermission::Yolo
         && args.first().map(String::as_str) == Some("--yolo")
     {
         args[0] = cursor_effective_yolo_flag(record).into();
@@ -4541,6 +4788,35 @@ mod tests {
         }
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn spawn_flags_preserve_old_payloads_and_precede_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, flags) in [
+            (AgentKind::Codex, &["--sandbox", "read-only"][..]),
+            (AgentKind::Claude, &["--permission-mode", "plan"][..]),
+            (AgentKind::Pi, &[][..]),
+        ] {
+            let mut record = stub_record(dir.path(), kind, &ModelChoice::default());
+            let old = serde_json::to_value(&record).unwrap();
+            assert!(old.get("readOnly").is_none() && old.get("keepOpenOnError").is_none());
+            let legacy: LaunchRecord = serde_json::from_value(old).unwrap();
+            assert_eq!(legacy.payload_sha256(), record.payload_sha256);
+            record.keep_open_on_error = true;
+            let hash = record.payload_sha256();
+            assert_ne!(hash, record.payload_sha256);
+            record.read_only = true;
+            assert_ne!(hash, record.payload_sha256());
+            let command = assemble_command(&record, None, None).unwrap();
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert!(args.starts_with(flags));
+            assert_eq!(args.last().copied(), Some(record.task.as_str()));
+        }
+    }
+
     /// A claimable record with a local stand-in for the Agent.
     #[cfg(any(unix, windows))]
     fn stub_record(dir: &Path, kind: AgentKind, choice: &ModelChoice) -> LaunchRecord {
@@ -4583,6 +4859,8 @@ mod tests {
             prefix_args: Vec::new(),
             launch_env: BTreeMap::new(),
             custom_launch: false,
+            read_only: false,
+            keep_open_on_error: false,
             powershell_executable: None,
             executable: fs::canonicalize(&executable)
                 .unwrap()
@@ -5634,5 +5912,93 @@ mod custom_launch_tests {
             assert!(validate_claim(&bad, &bad.id).is_err());
         }
         assert!(!home.join("my cli.ran").exists());
+    }
+
+    #[test]
+    fn terminal_sdef_probe_and_launch_scripts_match_capabilities() {
+        assert!(terminal_sdef_supports_new_tab(
+            r#"<command name="do script in new tab" code="trmxdstb">"#
+        ));
+        assert!(terminal_sdef_supports_new_tab(r#"code="trmxdstb""#));
+        assert!(!terminal_sdef_supports_new_tab(
+            r#"<command name="do script" code="trmxdosc">"#
+        ));
+        assert!(!terminal_sdef_supports_new_tab(""));
+
+        let legacy = terminal_launch_script(false, false);
+        assert!(!legacy.contains("do script in new tab"));
+        assert!(legacy.contains(r#"set launchTab to do script """#));
+        assert!(legacy.contains("attempts < 200"));
+        assert!(legacy.contains("delay 0.1"));
+
+        let focus = terminal_launch_script(true, true);
+        assert!(focus.contains(r#"application "Terminal" is running"#));
+        assert!(focus.contains(r#"do script in new tab "" next to targetWin"#));
+        assert!(!focus.contains("set frontmost of window id prevWinId to true"));
+
+        let background = terminal_launch_script(true, false);
+        assert!(background.contains(r#"application "Terminal" is running"#));
+        assert!(background.contains(r#"do script in new tab "" next to targetWin"#));
+        assert!(background.contains("set frontmost of window id prevWinId to true"));
+        assert!(background.contains("count of tabs of w"));
+
+        for script in [legacy, focus, background] {
+            for forbidden in ["System Events", "keystroke", "activate"] {
+                assert!(!script.contains(forbidden), "{forbidden} in script");
+            }
+        }
+    }
+
+    #[test]
+    fn rex_launch_focus_keeps_gui_new_and_fork_in_place_without_activating_app() {
+        use crate::integrations::rex::RexLaunchFocus;
+        let make = |channel: &str, mode: LaunchMode| {
+            LaunchRecord::new(
+                LaunchSource {
+                    channel: channel.into(),
+                    target: String::new(),
+                },
+                Path::new("/Users/me/SampleApp"),
+                AgentKind::Codex,
+                LaunchPermission::AgentDefault,
+                "check focus",
+                mode,
+                "/usr/local/bin/codex".into(),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            rex_launch_focus(&make("gui", LaunchMode::New)),
+            RexLaunchFocus::SelectInPlace
+        );
+        assert_eq!(
+            rex_launch_focus(&make(
+                "gui",
+                LaunchMode::Fork {
+                    source_session_id: "sess-1".into(),
+                }
+            )),
+            RexLaunchFocus::SelectInPlace
+        );
+        assert_eq!(
+            rex_launch_focus(&make("gui", LaunchMode::Test)),
+            RexLaunchFocus::ActivateApp
+        );
+        assert_eq!(
+            rex_launch_focus(&make("ios", LaunchMode::New)),
+            RexLaunchFocus::Background
+        );
+        assert_eq!(
+            rex_launch_focus(&make("feishu", LaunchMode::New)),
+            RexLaunchFocus::Background
+        );
+        assert_eq!(
+            rex_launch_focus(&make(
+                crate::development::session::SOURCE_CHANNEL,
+                LaunchMode::New
+            )),
+            RexLaunchFocus::Background
+        );
     }
 }

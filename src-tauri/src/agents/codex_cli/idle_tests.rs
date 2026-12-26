@@ -8,6 +8,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 const BODY: &str = "Continue\n\n下一步";
 const SID: &str = "cli";
+const OPERATION: &str = "00000000-0000-4000-8000-000000000001";
 type Step = (&'static str, Value);
 
 async fn inspect_threads(homes: &[PathBuf], ids: &[String]) -> HashMap<String, ThreadState> {
@@ -27,14 +28,16 @@ async fn inspect_threads(homes: &[PathBuf], ids: &[String]) -> HashMap<String, T
 async fn submit_idle(
     homes: &[PathBuf],
     sid: &str,
+    input_id: &str,
     body: &str,
     mut still_allowed: impl FnMut() -> Result<(), SubmitOutcome>,
 ) -> Result<Confirmation, SubmitOutcome> {
     super::submit_idle(
         homes,
         sid,
+        input_id,
         body,
-        || (),
+        |_| (),
         |(), state, _| {
             if state == ThreadState::Idle {
                 still_allowed()?;
@@ -127,11 +130,21 @@ fn fixture_with_pause(
         let (socket, _) = server.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
         let mut input = Value::Null;
+        let mut steer_operation = Value::Null;
         let mut cursor = Value::Null;
         let mut steps = std::collections::VecDeque::<Step>::from(steps);
         steps.push_front(("initialized", Value::Null));
         steps.push_front(("initialize", json!({"userAgent":"codex/0.177.4"})));
         while let Some((method, mut result)) = steps.pop_front() {
+            if method == "reconnect" {
+                assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+                let (socket, _) = server.accept().await.unwrap();
+                ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                steer_operation = result;
+                steps.push_front(("initialized", Value::Null));
+                steps.push_front(("initialize", json!({"userAgent":"codex/0.177.4"})));
+                continue;
+            }
             let frame = ws.next().await.unwrap().unwrap();
             let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
             assert_eq!(request["method"], method);
@@ -174,6 +187,20 @@ fn fixture_with_pause(
                         }
                     }
                 }
+                "turn/steer" => {
+                    assert!(input.is_null());
+                    assert!(steer_operation.is_string());
+                    assert_eq!(
+                        params,
+                        &json!({
+                            "threadId":SID, "clientUserMessageId":steer_operation, "expectedTurnId":"new",
+                            "input":[{"type":"text","text":BODY,"text_elements":[]}]
+                        })
+                    );
+                    if result.is_null() {
+                        return;
+                    }
+                }
                 "turn/start" => {
                     assert!(input.is_null());
                     input = params["clientUserMessageId"].clone();
@@ -192,7 +219,13 @@ fn fixture_with_pause(
                 other => panic!("unexpected method {other}"),
             }
             if let Some((target, sync)) = &pause {
-                if method == *target || (method == "thread/read" && params["threadId"] == *target) {
+                let steer_history = *target == "steer-history"
+                    && method == "thread/turns/list"
+                    && steer_operation.is_string();
+                if method == *target
+                    || steer_history
+                    || (method == "thread/read" && params["threadId"] == *target)
+                {
                     sync.wait().await;
                     sync.wait().await;
                 }
@@ -235,9 +268,33 @@ pub(crate) fn running_target_fixture(
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn steer_target_fixture(
+    operation: &str,
+    reply: Option<Value>,
+    pause: Option<std::sync::Arc<tokio::sync::Barrier>>,
+) -> (TempDir, JoinHandle<()>, &'static str, &'static str) {
+    let mut target = metadata();
+    target.1["thread"]["status"] = json!({"type":"active","activeFlags":[]});
+    let mut steps = vec![
+        loaded(),
+        target,
+        history(json!([])),
+        ("reconnect", json!(operation)),
+        history(json!([])),
+    ];
+    // No reply means no write is allowed. A null reply simulates a lost acknowledgement.
+    if let Some(reply) = reply {
+        steps.push(("turn/steer", reply));
+    }
+    let (dir, server) = fixture_with_pause(steps, pause.map(|barrier| ("steer-history", barrier)));
+    (dir, server, SID, BODY)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn active_target_fixture() -> (TempDir, JoinHandle<()>, &'static str) {
     let mut target = metadata();
     target.1["thread"]["status"]["type"] = json!("active");
+    target.1["thread"]["canAcceptDirectInput"] = json!(false);
     let (dir, server) = fixture(vec![loaded(), target]);
     (dir, server, SID)
 }
@@ -452,6 +509,38 @@ async fn duplicate_input_ends_the_exchange_without_another_read_or_submission() 
 }
 
 #[tokio::test]
+async fn identical_text_is_written_once_per_operation_and_confirmed_by_its_id() {
+    let second = "00000000-0000-4000-8000-000000000002";
+    let mut first_item = ours();
+    first_item["clientId"] = json!(OPERATION);
+    for (operation, items, expected) in [
+        (OPERATION, json!([ours()]), SubmitOutcome::Started),
+        (
+            second,
+            json!([first_item, ours()]),
+            SubmitOutcome::Interjected,
+        ),
+    ] {
+        // The fixture echoes the ID actually sent on the wire in place of $input.
+        let (home, server) = fixture(vec![
+            loaded(),
+            metadata(),
+            previous(),
+            submitted(),
+            history(items),
+        ]);
+        let pending = submit_idle(&[home.path().to_owned()], SID, operation, BODY, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(pending.input_id, operation);
+        assert_eq!(pending.turn_id(), "new");
+        let outcome = pending.confirm().await;
+        server.await.unwrap();
+        assert_eq!(outcome, expected);
+    }
+}
+
+#[tokio::test]
 async fn a_late_input_needs_one_submission_and_only_reads_after_acknowledgment() {
     let (home, server) = fixture(vec![
         loaded(),
@@ -461,7 +550,7 @@ async fn a_late_input_needs_one_submission_and_only_reads_after_acknowledgment()
         history(json!([])),
         history(json!([ours()])),
     ]);
-    let pending = submit_idle(&[home.path().to_owned()], SID, BODY, || Ok(()))
+    let pending = submit_idle(&[home.path().to_owned()], SID, OPERATION, BODY, || Ok(()))
         .await
         .unwrap();
     let result = pending.confirm().await;
@@ -472,7 +561,7 @@ async fn a_late_input_needs_one_submission_and_only_reads_after_acknowledgment()
 async fn check(steps: Vec<Step>, expected: SubmitOutcome) {
     let accepted = steps.contains(&submitted());
     let (dir, server) = fixture(steps);
-    let result = submit_idle(&[dir.path().to_owned()], SID, BODY, || Ok(())).await;
+    let result = submit_idle(&[dir.path().to_owned()], SID, OPERATION, BODY, || Ok(())).await;
     assert_eq!(result.is_ok(), accepted);
     let outcome = match result {
         Ok(pending) => pending.confirm().await,
@@ -504,10 +593,39 @@ async fn an_enabled_extra_home_can_be_the_only_owner_for_list_and_send() {
         history(json!([ours()])),
     ]);
     let homes = [daily.path().to_owned(), extra.path().to_owned()];
-    let accepted = submit_idle(&homes, SID, BODY, || Ok(())).await.unwrap();
+    let accepted = submit_idle(&homes, SID, OPERATION, BODY, || Ok(()))
+        .await
+        .unwrap();
     assert_eq!(accepted.confirm().await, SubmitOutcome::Started);
     primary.await.unwrap();
     secondary.await.unwrap();
+}
+
+#[tokio::test]
+async fn working_handoff_names_the_unique_loaded_profile_even_after_a_missing_socket() {
+    let offline = tempfile::tempdir_in("/tmp").unwrap();
+    let (other, service) = fixture(vec![("thread/loaded/list", json!({"data":["unrelated"]}))]);
+    let (owner, server) = fixture(vec![loaded(), metadata(), history(json!([]))]);
+    let homes = [
+        offline.path().to_owned(),
+        other.path().to_owned(),
+        owner.path().to_owned(),
+    ];
+    let mut selected = None;
+    let result = super::submit_idle(
+        &homes,
+        SID,
+        OPERATION,
+        BODY,
+        |home| selected = home.map(Path::to_owned),
+        |(), _, _| Ok(()),
+        |(), _| panic!("a running turn cannot start another idle turn"),
+    )
+    .await;
+    service.await.unwrap();
+    server.await.unwrap();
+    assert!(matches!(result, Err(SubmitOutcome::Working)));
+    assert_eq!(selected.as_deref(), Some(owner.path()));
 }
 
 #[tokio::test]
@@ -549,7 +667,7 @@ async fn duplicate_loaded_ids_or_an_unreadable_service_prevent_a_start() {
                 );
             } else {
                 assert!(matches!(
-                    submit_idle(&homes, SID, BODY, || Ok(())).await,
+                    submit_idle(&homes, SID, OPERATION, BODY, || Ok(())).await,
                     Err(SubmitOutcome::Ambiguous)
                 ));
             }
@@ -648,6 +766,58 @@ async fn a_live_turn_overrides_an_idle_metadata_snapshot_in_status() {
 }
 
 #[tokio::test]
+async fn active_metadata_needs_the_exact_live_turn_for_native_steering() {
+    for (turns, expected) in [
+        (
+            json!([{"id":"current","status":"inProgress"}]),
+            Some("current"),
+        ),
+        (json!([]), None),
+        (json!([{"id":"current","status":"completed"}]), None),
+        (
+            json!([{"id":"current","status":"inProgress","threadId":"other"}]),
+            None,
+        ),
+    ] {
+        let mut target = metadata();
+        target.1["thread"]["status"] = json!({"type":"active","activeFlags":[]});
+        let (home, server) = fixture(vec![
+            loaded(),
+            target,
+            ("thread/turns/list", json!({"data":turns})),
+        ]);
+        let mut observations = Vec::new();
+        let result = super::submit_idle(
+            &[home.path().to_owned()],
+            SID,
+            OPERATION,
+            BODY,
+            |_| (),
+            |(), state, turn_id| {
+                observations.push((state, turn_id.map(str::to_owned)));
+                Ok(())
+            },
+            |(), _| panic!("active metadata cannot authorize a start"),
+        )
+        .await;
+        server.await.unwrap();
+        if let Some(id) = expected {
+            assert_eq!(observations, [(ThreadState::Working, Some(id.to_owned()))]);
+        } else {
+            assert!(observations.is_empty());
+        }
+        assert_eq!(
+            result.err(),
+            Some(if expected.is_some() {
+                SubmitOutcome::Working
+            } else {
+                SubmitOutcome::Unavailable
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn preflight_identifies_intervening_work_only_with_valid_history() {
     for (data, expected) in [
         (json!([]), SubmitOutcome::Unavailable),
@@ -665,8 +835,9 @@ async fn preflight_identifies_intervening_work_only_with_valid_history() {
         let result = super::submit_idle(
             &[home.path().to_owned()],
             SID,
+            OPERATION,
             BODY,
-            || (),
+            |_| (),
             |(), status, id| {
                 observations.push((status, id.map(str::to_owned)));
                 Ok(())
@@ -702,8 +873,9 @@ async fn an_interrupted_idle_check_has_a_terminal_observation_but_cannot_send() 
         let result = super::submit_idle(
             &[home.path().to_owned()],
             SID,
+            OPERATION,
             BODY,
-            || 7,
+            |_| 7,
             |check, state, id| {
                 assert!(id.is_none());
                 seen.push((check, state));
@@ -784,7 +956,7 @@ async fn a_single_text_input_starts_a_new_turn_or_joins_the_local_turn() {
 async fn stale_or_ineligible_threads_are_never_submitted() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     assert!(matches!(
-        submit_idle(&[dir.path().to_owned()], SID, BODY, || Ok(())).await,
+        submit_idle(&[dir.path().to_owned()], SID, OPERATION, BODY, || Ok(())).await,
         Err(SubmitOutcome::Unavailable)
     ));
     check(
@@ -812,29 +984,30 @@ async fn stale_or_ineligible_threads_are_never_submitted() {
     let mut running = previous();
     running.1["data"][0]["status"] = json!("inProgress");
     check(vec![loaded(), metadata(), running], SubmitOutcome::Working).await;
-    for flags in [
-        json!([]),
-        json!(["waitingOnApproval"]),
-        json!(["waitingOnUserInput"]),
-    ] {
+    for flags in [json!(["waitingOnApproval"]), json!(["waitingOnUserInput"])] {
         let mut target = metadata();
         target.1["thread"]["status"] = json!({"type":"active","activeFlags":flags});
         check(vec![loaded(), target], SubmitOutcome::Working).await;
     }
     for refusal in [SubmitOutcome::Rejected, SubmitOutcome::Working] {
         let (home, server) = fixture(vec![loaded(), metadata(), previous()]);
-        let result = submit_idle(&[home.path().to_owned()], SID, BODY, || Err(refusal)).await;
+        let result = submit_idle(&[home.path().to_owned()], SID, OPERATION, BODY, || {
+            Err(refusal)
+        })
+        .await;
         assert!(matches!(result, Err(reason) if reason == refusal));
         server.await.unwrap();
     }
 }
 
 #[tokio::test]
-async fn a_blank_session_id_is_rejected_before_opening_a_profile() {
-    assert!(matches!(
-        submit_idle(&[], " \t", BODY, || Ok(())).await,
-        Err(SubmitOutcome::Rejected)
-    ));
+async fn blank_session_or_operation_ids_are_rejected_before_opening_a_profile() {
+    for (sid, input_id) in [(" \t", OPERATION), (SID, ""), (SID, " \t")] {
+        assert!(matches!(
+            submit_idle(&[], sid, input_id, BODY, || Ok(())).await,
+            Err(SubmitOutcome::Rejected)
+        ));
+    }
 }
 
 #[tokio::test]

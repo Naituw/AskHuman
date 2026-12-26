@@ -23,21 +23,20 @@ final class Harness: @unchecked Sendable {
 
     init(
         relay: FakeRelay = FakeRelay(), collectEvents: Bool = true,
-        trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval
+        trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval, stateBufferSize: Int = 1
     ) {
         self.relay = relay
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ah-core-\(UUID().uuidString)")
         phone = broker.makeClient()
         vault = Vault(secrets: secrets)
         store = LocalStore(root: root.appendingPathComponent("store"))
-        engine = PhoneEngine(
-            vault: vault, store: store, broker: phone, clock: clock, relay: relay,
-            config: EngineConfig(
-                deviceName: "Test iPhone", appVersion: "1.0", bundleId: "com.example.app", pushEnv: "dev",
-                allowPlainLoopback: false, assetDirectory: root.appendingPathComponent("assets"),
-                trafficInterval: trafficInterval
-            )
+        var config = EngineConfig(
+            deviceName: "Test iPhone", appVersion: "1.0", bundleId: "com.example.app", pushEnv: "dev",
+            allowPlainLoopback: false, assetDirectory: root.appendingPathComponent("assets"),
+            trafficInterval: trafficInterval
         )
+        config.stateBufferSize = stateBufferSize
+        engine = PhoneEngine(vault: vault, store: store, broker: phone, clock: clock, relay: relay, config: config)
         mac = TestMac(broker: broker, user: "u1", clock: clock)
         if collectEvents {
             eventTask = Task { [engine, weak self] in

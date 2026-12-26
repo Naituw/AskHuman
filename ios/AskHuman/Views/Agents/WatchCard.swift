@@ -9,10 +9,27 @@ struct WatchCard: View {
     /// The Mac is reachable and still lists the session, so frames can arrive.
     let live: Bool
 
+    private var showsResultBanner: Bool {
+        item.showsLastResult && item.resultTitle != nil && !item.isCompletedResult
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if showsResultBanner, let title = item.resultTitle {
+                ResultBanner(item: item, title: title)
+            }
             if let frame = watch?.frame {
+                let hasText = !(frame.latestText?.text ?? frame.text ?? "").isEmpty
+                if hasText, let label = item.lastOutputLabel {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Divider()
+                        Text(label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("watch-last-output-label")
+                    }
+                }
                 WatchText(frame: frame).id(item.id)
                 if !frame.todos.isEmpty {
                     TodoList(todos: frame.todos)
@@ -20,7 +37,7 @@ struct WatchCard: View {
                 if !frame.steps.isEmpty || frame.stepsOmitted > 0 {
                     StepTimeline(steps: frame.steps, omitted: frame.stepsOmitted)
                 }
-                if (frame.latestText?.text ?? frame.text ?? "").isEmpty, frame.todos.isEmpty, frame.steps.isEmpty {
+                if !hasText, frame.todos.isEmpty, frame.steps.isEmpty, !showsResultBanner {
                     Text("Nothing to show yet.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -57,7 +74,7 @@ struct WatchCard: View {
                 .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            if live, watch?.closed == nil, let frame = watch?.frame, frame.phase != "ended" {
+            if live, watch?.closed == nil, !item.showsLastResult, let frame = watch?.frame, frame.phase == "working" || frame.phase == "waiting" {
                 HStack(spacing: 4) {
                     Circle().fill(Color.red).frame(width: 6, height: 6)
                     Text("Live")
@@ -69,6 +86,22 @@ struct WatchCard: View {
                 .background(Color.red.opacity(0.12), in: Capsule())
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("watch-live")
+            } else if item.showsLastResult, item.isCompletedResult, let title = item.resultTitle {
+                HStack(spacing: 4) {
+                    Image(systemName: item.resultIcon)
+                        .imageScale(.small)
+                    Text(title)
+                        .accessibilityIdentifier("agent-last-result")
+                    if let date = item.resultDate {
+                        Text("·")
+                        RelativeTimeText(date: date)
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(.tertiarySystemFill), in: Capsule())
             }
         }
     }
@@ -212,6 +245,57 @@ private struct TodoList: View {
         case "completed": "checkmark.circle.fill"
         case "inProgress": "circle.dotted.circle"
         default: "circle"
+        }
+    }
+}
+
+// MARK: last turn result
+
+private struct ResultBanner: View {
+    let item: AgentItem
+    let title: LocalizedStringKey
+
+    private var tint: Color? {
+        item.lastTurnFellShort ? item.resultColor : nil
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: item.resultIcon)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(item.resultColor)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(item.resultColor)
+                    .accessibilityIdentifier("agent-last-result")
+                Spacer(minLength: 8)
+                if let date = item.resultDate {
+                    RelativeTimeText(date: date)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            if let reason = item.resultReason {
+                Text(verbatim: reason)
+                    .font(item.hasDetailedResultReason ? .footnote.monospaced() : .subheadline)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if let tint {
+                shape.fill(tint.opacity(0.10))
+                    .overlay { shape.strokeBorder(tint.opacity(0.24)) }
+            } else {
+                shape.fill(Color(.tertiarySystemFill))
+            }
         }
     }
 }

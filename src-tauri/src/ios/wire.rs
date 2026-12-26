@@ -44,6 +44,7 @@ pub const ASSET_CHUNK_BYTES: usize = 192 * 1024;
 /// Number of consecutive upload chunks the receiving Mac acknowledges together (and always on the final chunk).
 pub const UPLOAD_ACK_EVERY_CHUNKS: u64 = 4;
 pub const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_NOTE_ACK_BATCH: usize = 64;
 pub const MAX_REPLY_ATTACHMENTS: usize = 5;
 pub const MAX_IMAGE_EDGE: u32 = 2048;
 pub const MAX_ASSET_CHUNKS_PER_GET: usize = 8;
@@ -190,6 +191,8 @@ pub mod t {
     pub const REQUEST_RESOLVED: &str = "request.resolved";
     pub const ANSWER_SUBMIT: &str = "answer.submit";
     pub const ANSWER_ACK: &str = "answer.ack";
+    pub const NOTE_ACK_BATCH: &str = "note.ackBatch";
+    pub const NOTE_ACK_BATCH_ACK: &str = "note.ackBatchAck";
     pub const CONFIRM_DECIDE: &str = "confirm.decide";
     pub const CONFIRM_ACK: &str = "confirm.ack";
 
@@ -377,6 +380,8 @@ pub struct Caps {
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub batch_note_ack: bool,
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -743,6 +748,10 @@ pub struct ConfirmInputView {
     /// Choice index that makes the input visible; `None` means always visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_when_index: Option<usize>,
+    /// Optional list of choice indices that make the input visible. Additive: older phones ignore
+    /// this field and fall back to `visible_when_index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_indices: Vec<usize>,
     /// Whether a non-empty value is required when the input is visible.
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
@@ -1151,6 +1160,33 @@ msg!(AnswerAck, t::ANSWER_ACK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NoteAckBatch {
+    pub client_msg_id: String,
+    pub request_ids: Vec<String>,
+}
+msg!(NoteAckBatch, t::NOTE_ACK_BATCH);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchItem {
+    pub request_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchAck {
+    pub client_msg_id: String,
+    pub results: Vec<NoteAckBatchItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+}
+msg!(NoteAckBatchAck, t::NOTE_ACK_BATCH_ACK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfirmDecide {
     pub client_msg_id: String,
     pub request_id: String,
@@ -1210,12 +1246,26 @@ pub struct AgentView {
     pub waiting_preview: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pending_interject: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_interject: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub last_turn_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_result: Option<crate::agents::result::TurnResult>,
     pub can_interject: CanInterject,
     pub followed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting_supervisor: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1307,6 +1357,8 @@ pub struct InterjectSend {
     pub text: String,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
 }
 msg!(InterjectSend, t::INTERJECT_SEND);
 
@@ -1336,18 +1388,32 @@ msg!(InterjectClear, t::INTERJECT_CLEAR);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
     pub agent_key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take: bool,
 }
 msg!(InterjectQuery, t::INTERJECT_QUERY);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
     pub agent_key: String,
     pub pending: u64,
     /// Full text of the queued interjections (for recall), when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled: Option<u64>,
 }
 msg!(InterjectState, t::INTERJECT_STATE);
 
@@ -1361,7 +1427,15 @@ msg!(InterjectConsumed, t::INTERJECT_CONSUMED);
 // ---------------------------------------------------------------- tasks and slot
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TaskOptionsGet {}
+#[serde(rename_all = "camelCase")]
+pub struct TaskOptionsGet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_reload: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
+}
 msg!(TaskOptionsGet, t::TASK_OPTIONS_GET);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1444,6 +1518,8 @@ pub struct AgentOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments_supported: Option<bool>,
     pub enabled: bool,
@@ -2709,6 +2785,8 @@ registry!(
     RequestResolved,
     AnswerSubmit,
     AnswerAck,
+    NoteAckBatch,
+    NoteAckBatchAck,
     ConfirmDecide,
     ConfirmAck,
     AgentsSnapshot,
@@ -2854,6 +2932,23 @@ impl PairCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_silent_defaults_to_false_and_round_trips_when_true() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ios/Fixtures/wire-v1/messages.json"))
+                .unwrap();
+        let sample = fixtures["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|sample| sample["name"] == "silent-child")
+            .unwrap();
+        let snapshot: AgentsSnapshot = serde_json::from_value(sample["body"].clone()).unwrap();
+        assert!(!snapshot.agents[0].silent);
+        assert!(snapshot.agents[1].silent);
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), sample["body"]);
+    }
 
     #[test]
     fn topics_have_the_documented_layout() {
@@ -3107,6 +3202,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3233,6 +3329,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3398,6 +3495,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3670,6 +3768,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3827,6 +3926,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,

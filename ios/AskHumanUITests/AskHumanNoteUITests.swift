@@ -8,11 +8,11 @@ final class AskHumanNoteUITests: XCTestCase {
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(_ scene: String, open: String? = nil, webMarkdown: Bool = false,
+    private func launch(_ scene: String, open: String? = nil, webMarkdown: Bool = false, autoAdvance: Bool = false,
                         environment: [String: String] = [:], extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = [
-            "-AHMock", "YES", "-AHScenario", scene, "-AHLatency", "0.05", "-AHAutoAdvance", "NO",
+            "-AHMock", "YES", "-AHScenario", scene, "-AHLatency", "0.05", "-AHAutoAdvance", autoAdvance ? "YES" : "NO",
             "-AHWebMarkdown", webMarkdown ? "YES" : "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN",
         ] + (open.map { ["-AHOpen", $0] } ?? []) + extra
         app.launchEnvironment = environment
@@ -289,11 +289,39 @@ final class AskHumanNoteUITests: XCTestCase {
         shot("session-thread")
     }
 
+    func testAcknowledgingANoteShowsReceivedReceiptAndPill() {
+        launch("noteInterject", open: "req-note-interject", autoAdvance: true,
+               extra: ["-AHAdvanceHold", "1.5", "-AHArrival", "Next question", "-AHArrivalDelay", "0"])
+        action("Received", "已收到").tap()
+        let receipt = element("sent-receipt")
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10))
+        let label = receipt.label
+        XCTAssertTrue(label.contains(localized("Received", "已收到")))
+        XCTAssertFalse(label.contains(localized("Sent", "已发送")))
+        shot("receipt-received")
+        let pill = element("sent-pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        XCTAssertTrue(pill.label.contains(localized("Received · 1 left", "已收到 · 还剩 1 条")))
+        shot("pill-received")
+    }
+
+    func testInterjectingOnANoteShowsSentReceipt() {
+        launch("noteInterject", open: "req-note-interject", extra: ["-AHAdvanceHold", "1.5"])
+        typeReply()
+        action("Interject", "插话").tap()
+        let receipt = element("sent-receipt")
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10))
+        let label = receipt.label
+        XCTAssertTrue(label.contains(localized("Sent", "已发送")))
+        XCTAssertFalse(label.contains(localized("Received", "已收到")))
+        shot("receipt-sent")
+    }
+
     func testAcknowledgingANoteShowsReceivedInLocalHistory() {
         launch("notes", open: "req-note-interject")
         action("Received", "已收到").tap()
         XCTAssertTrue(element("inbox-row-req-migration").waitForExistence(timeout: 10))
-        let row = openNoteHistory()
+        let row = openNoteHistory(receivedOnly: true)
         shot("history-row")
         row.tap()
 
@@ -301,9 +329,12 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertTrue(received.waitForExistence(timeout: 10))
         XCTAssertEqual(received.label, localized("Received", "已收到"))
         XCTAssertTrue(app.staticTexts[localized("Note", "留言")].exists)
-        // The pill's own text is the only "Received": the fallback option is not drawn beside it.
-        let receivedTexts = app.staticTexts.matching(NSPredicate(format: "label == %@", localized("Received", "已收到")))
-        XCTAssertEqual(receivedTexts.count, 1)
+        let status = element("history-outcome")
+        XCTAssertTrue(status.exists)
+        XCTAssertEqual(status.label, localized("Received", "已收到"))
+        XCTAssertFalse(status.label.contains(localized("Answered", "已回答")))
+        // The fallback option card must not be drawn beside the note's Received pill.
+        XCTAssertFalse(element("history-question-option-0-0").exists)
         shot("history-detail-received")
     }
 
@@ -313,7 +344,7 @@ final class AskHumanNoteUITests: XCTestCase {
         typeReply()
         action("Interject", "插话").tap()
         XCTAssertTrue(app.staticTexts[localized("All caught up", "已全部处理")].waitForExistence(timeout: 10))
-        openNoteHistory().tap()
+        openNoteHistory(receivedOnly: false).tap()
 
         XCTAssertTrue(app.staticTexts[localized("Your reply", "你的回复")].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Can we retry writes too?"].exists)
@@ -334,13 +365,14 @@ final class AskHumanNoteUITests: XCTestCase {
         XCTAssertFalse(element("history-note-reply").exists)
     }
 
-    private func openNoteHistory() -> XCUIElement {
+    private func openNoteHistory(receivedOnly: Bool) -> XCUIElement {
         app.tabBars.buttons[localized("History", "历史")].tap()
         let row = element("history-row-req-note-interject")
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains(localized("Note", "留言")))
         XCTAssertTrue(row.label.contains("The pairing timeout is reported as a TimeoutError."))
-        XCTAssertTrue(row.label.contains(localized("Answered", "已回答")))
+        XCTAssertEqual(row.label.contains(localized("Received", "已收到")), receivedOnly)
+        XCTAssertEqual(row.label.contains(localized("Answered", "已回答")), !receivedOnly)
         return row
     }
 }

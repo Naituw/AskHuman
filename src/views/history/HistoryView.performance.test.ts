@@ -353,3 +353,42 @@ it("deletes the frozen set of matching IDs, including unmounted rows and excludi
   expect(mocks.remove).toHaveBeenCalledWith(records.map(e => e.id));
   expect(view.get(".detail-id").text()).toBe("71");
 });
+
+it("refreshes mounted relative timestamps on history updates and uses live time for newly rendered rows", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const base = 1_700_000_000_000;
+  let now = base;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const records = Array.from({ length: 40 }, (_, i) => ({ ...entry(i), timestampMs: base }));
+  const newer = { ...entry(99), timestampMs: base + 5 * 60_000 };
+  mocks.read.mockResolvedValueOnce(records).mockResolvedValueOnce([newer, ...records.map(e => ({ ...e }))]);
+  mocks.search.mockResolvedValueOnce([{ ...hit("Orchid session", "title-only"), lastActiveMs: base }]);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(640);
+  render();
+  await flushPromises();
+  expect(view.findAll(".entry-time")[0].text()).toBe("just now");
+
+  // Scroll away and back after 5 minutes without a reload: remounted rows read live Date.now().
+  now = base + 5 * 60_000;
+  const list = view.get(".entry-list");
+  list.element.scrollTop = 3200;
+  await list.trigger("scroll");
+  list.element.scrollTop = 0;
+  await list.trigger("scroll");
+  expect(view.findAll(".entry-time")[0].text()).toBe("5m ago");
+
+  // Fresh title-search hits also use live Date.now() without waiting for a reload.
+  const input = view.get<HTMLInputElement>(".search-input");
+  await input.setValue("orchid");
+  await vi.advanceTimersByTimeAsync(150);
+  await flushPromises();
+  expect(view.get(".session-row .entry-time").text()).toBe("5m ago");
+  await input.setValue("");
+  await nextTick();
+
+  // Advancing further and receiving history-updated invalidates mounted row timestamps.
+  now = base + 10 * 60_000;
+  emit("history-updated");
+  await flushPromises();
+  expect(view.findAll(".entry-time").slice(0, 2).map(node => node.text())).toEqual(["5m ago", "10m ago"]);
+});

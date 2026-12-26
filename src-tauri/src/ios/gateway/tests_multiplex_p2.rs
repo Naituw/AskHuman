@@ -134,6 +134,54 @@ async fn large_compressible_request_survives_a_dropped_and_duplicate_body_chunk(
 }
 
 #[tokio::test(start_paused = true)]
+async fn thumbnails_survive_chunked_mac_delivery() {
+    use crate::ios::crypto::{b64u, random_bytes};
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let (ask, mut request) = sample_ask("pictures");
+    let file = serde_json::from_value(json!({
+        "assetId": "picture", "name": "p.jpg", "mime": "image/jpeg",
+        "isImage": true, "size": 8, "thumb": "dGh1bWI"
+    }))
+    .unwrap();
+    request.ask.as_mut().unwrap().message.files.push(file);
+    assert!(view::MacView::new(request.clone()).inline);
+    // Independent, incompressible thumbnails exceed the packed limit alone.
+    for i in 0..=wire::INLINE_REQUEST_BYTES / wire::THUMB_MAX_BYTES {
+        let name = format!("inline-{i}.jpg");
+        let thumb = b64u(&random_bytes::<{ wire::THUMB_MAX_BYTES }>());
+        request.inline_assets.push(
+            serde_json::from_value(json!({
+                "refKeys": [name], "status": "file", "asset": {
+                    "assetId": name, "name": name, "mime": "image/jpeg", "isImage": true,
+                    "size": wire::THUMB_MAX_BYTES, "thumb": thumb
+                }
+            }))
+            .unwrap(),
+        );
+    }
+    let mac = view::MacView::new(request.clone());
+    assert!(mac.bytes.len() <= wire::MAX_PLAIN_BYTES);
+    assert!(envelope::compress(&mac.bytes).len() > wire::INLINE_REQUEST_BYTES);
+    assert!(!mac.inline);
+    assert!(mac.metadata().inline_assets.is_empty());
+    let expected = serde_json::to_value(&request.inline_assets).unwrap();
+    net.nodes["origin"].gateway.deliver(DeliverRequest {
+        view: request,
+        ask: Some(ask),
+        sink: Sink::Ask(FakeAsk::new()),
+        assets: vec![],
+        deadline_ms: None,
+    });
+    let peer = &net.nodes["peer"];
+    net.settle_until(|| !peer.host.remote_values("body").is_empty())
+        .await;
+    let body = &peer.host.remote_values("body")[0];
+    assert_eq!(body["ask"]["message"]["files"][0]["thumb"], "dGh1bWI");
+    assert_eq!(body["inlineAssets"], expected);
+}
+
+#[tokio::test(start_paused = true)]
 async fn note_flags_attachment_references_and_permission_indices_survive_delivery() {
     let net = TestMultiplex::new(&["origin", "peer"]).await;
     net.ready_pair("origin", "peer").await;
@@ -186,7 +234,7 @@ async fn note_flags_attachment_references_and_permission_indices_survive_deliver
     assert_eq!(ask["quickReply"], false);
     let file = &ask["message"]["files"][0];
     assert_eq!(file["assetId"], "picture");
-    assert!(file.get("thumb").is_none());
+    assert_eq!(file["thumb"], "dGh1bWI");
     let permission = views.iter().find(|v| v["id"] == "permission").unwrap();
     assert_eq!(permission["popupKind"], "confirm");
     assert_eq!(permission["confirm"]["choices"][1]["wireIndex"], 2);
@@ -691,6 +739,7 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
         "peer",
         "origin",
         &wire::InterjectSend {
+            expected_revision: None,
             client_msg_id: "i".into(),
             agent_key: agent.into(),
             text: "run tests".into(),
@@ -698,10 +747,18 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
         },
     )
     .await;
-    net.command("peer", "origin", &wire::TaskOptionsGet {})
-        .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::TaskOptionsGet {
+            req_id: Some("r2".into()),
+            ..Default::default()
+        },
+    )
+    .await;
     net.settle_until(|| !p.host.remote_values(t::TASK_OPTIONS).is_empty())
         .await;
+    assert_eq!(p.host.remote_values(t::TASK_OPTIONS)[0]["reqId"], "r2");
     let skill = wire::SkillOption {
         name: "origin-only".into(),
         display_name: None,
@@ -812,6 +869,7 @@ async fn paired_mac_retries_a_send_to_a_messageable_idle_agent_with_one_upload()
     .await;
 
     let send = wire::InterjectSend {
+        expected_revision: None,
         client_msg_id: "continue".into(),
         agent_key: key.into(),
         text: "check logs".into(),
@@ -844,6 +902,7 @@ async fn paired_mac_append_is_refused_for_an_idle_agent_without_a_message_channe
             &origin.mac_id,
             QueueEdit::Append,
             wire::InterjectSend {
+                expected_revision: None,
                 client_msg_id: "append".into(),
                 agent_key: key.into(),
                 text: "check logs".into(),

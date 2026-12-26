@@ -20,7 +20,7 @@ use crate::config::IosChannelConfig;
 use crate::ios::crypto::{self, KeyPair, PairContext};
 use crate::ios::envelope::{self, Format, Opened, Plain, Scope};
 use crate::ios::push::{PushClient, PushOutcome};
-use crate::ios::store::{PhoneKeys, Store};
+use crate::ios::store::{JournalLookup, JournalResult, PhoneKeys, Store};
 use crate::ios::transport::{
     BrokerTransport, LoopbackBroker, LoopbackTransport, TransportEvent, Will,
 };
@@ -37,9 +37,13 @@ pub const USER: &str = "u1";
 
 // ---------------------------------------------------------------- host and push
 
+type SubmissionReceipts = HashMap<(String, String), (String, JournalResult)>;
+
 /// Clock follows tokio's (pausable) time, so tests run instantly and deterministically. The
 /// scripted fields stand in for the daemon's Agent registry, terminal and interject queue.
 pub struct TestHost {
+    pub batch_note_ack: bool,
+    pub submission_receipts: Mutex<SubmissionReceipts>,
     pub recovery: Mutex<Option<Value>>,
     pub updating: std::sync::atomic::AtomicBool,
     pub pending_ios: Mutex<Vec<String>>,
@@ -68,6 +72,7 @@ pub struct TestHost {
     pub staged: Mutex<Vec<StagedFile>>,
     pub cleared: Mutex<Vec<String>>,
     pub choices: Mutex<TaskChoices>,
+    pub options_requests: Mutex<Vec<wire::TaskOptionsGet>>,
     pub todos: Mutex<TodoChoices>,
     pub task_skills_reply: Mutex<TaskSkillsReply>,
     pub task_skills_calls: Mutex<Vec<(String, String, bool)>>,
@@ -223,6 +228,8 @@ impl TestHost {
     pub fn at(name: &str, start: tokio::time::Instant) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            batch_note_ack: true,
+            submission_receipts: Mutex::default(),
             remote: Default::default(),
             muted: AtomicBool::new(false),
             mac_requests: Mutex::default(),
@@ -249,6 +256,7 @@ impl TestHost {
             staged: Mutex::new(Vec::new()),
             cleared: Mutex::new(Vec::new()),
             choices: Mutex::new(sample_choices()),
+            options_requests: Mutex::default(),
             todos: Mutex::new(TodoChoices::default()),
             task_skills_reply: Mutex::new(TaskSkillsReply::failed()),
             task_skills_calls: Mutex::new(Vec::new()),
@@ -429,6 +437,9 @@ impl Host for TestHost {
     fn on_remote_transcript(&self, id: &str, page: &super::mx::TranscriptPage) {
         self.remote_event(id, super::mx::TranscriptPage::TYPE, page.to_value());
     }
+    fn on_remote_asset_link(&self, id: &str, link: &wire::AssetLink) {
+        self.remote_event(id, t::ASSET_LINK, link.to_value());
+    }
     fn on_remote_session_history(&self, id: &str, page: &wire::SessionHistory) {
         self.remote_event(id, t::HISTORY_SESSION, page.to_value());
     }
@@ -499,6 +510,20 @@ impl Host for TestHost {
         self.name.clone()
     }
 
+    fn submission_receipt(
+        &self,
+        id: &str,
+        phone: &str,
+        hash: &str,
+    ) -> Result<JournalLookup, String> {
+        let receipts = self.submission_receipts.lock().unwrap();
+        Ok(match receipts.get(&(phone.into(), id.into())) {
+            Some((stored, _)) if stored != hash => JournalLookup::Conflict,
+            Some((_, result)) => JournalLookup::Replay(Some(result.clone())),
+            None => JournalLookup::New,
+        })
+    }
+
     fn caps(&self) -> Caps {
         Caps {
             traffic_usage: true,
@@ -523,6 +548,7 @@ impl Host for TestHost {
             attachment_images: true,
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
+            batch_note_ack: self.batch_note_ack,
             inline_assets: true,
             message_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),
@@ -690,11 +716,26 @@ impl Host for TestHost {
         true
     }
 
-    fn interject_state(&self, _agent_key: &str) -> (u64, String) {
-        self.interject_pending.lock().unwrap().clone()
+    fn interject_query(&self, agent_key: &str, editable: bool, take: bool) -> wire::InterjectState {
+        let mut queue = self.interject_pending.lock().unwrap();
+        let (count, text) = if editable && take {
+            std::mem::take(&mut *queue)
+        } else {
+            queue.clone()
+        };
+        wire::InterjectState {
+            client_msg_id: None,
+            agent_key: agent_key.into(),
+            pending: queue.0,
+            text: Some(text),
+            editable: Some(queue.0),
+            recalled: (editable && take).then_some(count),
+            revision: None,
+        }
     }
 
-    async fn task_choices(&self) -> TaskChoices {
+    async fn task_choices(&self, request: wire::TaskOptionsGet) -> TaskChoices {
+        self.options_requests.lock().unwrap().push(request);
         self.choices.lock().unwrap().clone()
     }
 
@@ -843,7 +884,14 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         current_tool: None,
         waiting_request_id: None,
         waiting_preview: None,
+        parent_session_id: None,
+        spawn_label: None,
+        supervisor_session_id: None,
+        waiting_supervisor: false,
+        silent: false,
+        placement_label: None,
         pending_interject: 0,
+        editable_interject: Some(0),
         last_turn_failed: false,
         last_turn_result: None,
         can_interject: CanInterject {
@@ -858,6 +906,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
 pub fn sample_choices() -> TaskChoices {
     TaskChoices {
         options: wire::TaskOptions {
+            req_id: None,
             attachments_supported: Some(true),
             enabled: true,
             blocked: None,
@@ -1075,6 +1124,7 @@ pub fn sample_ask(id: &str) -> (Arc<AskRequest>, RequestView) {
         output_format: Default::default(),
         whats_next: false,
         r#async: false,
+        note_id: None,
         note_alert: false,
         reply_mode: None,
         away_report: false,

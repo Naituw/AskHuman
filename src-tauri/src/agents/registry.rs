@@ -16,13 +16,18 @@ use super::codex_cli::ThreadState;
 use std::collections::{HashMap, VecDeque};
 #[cfg(target_os = "macos")]
 use std::sync::Arc;
-use std::sync::{Mutex, Weak};
+use std::sync::{Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(not(test))]
+use super::antigravity_presence::inspect as inspect_presence;
+use super::antigravity_presence::Ownership;
 use super::detect::pid_alive;
+#[cfg(not(test))]
+use super::detect::pid_alive as presence_pid_alive;
 use super::result::{Observation, TurnResult};
 use super::title::clean_title;
 #[cfg(test)]
@@ -97,6 +102,25 @@ pub struct AgentRecord {
     /// Direct parent session when this record was created by AskHuman's native Fork flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
+    /// Immutable birth parent from a spawn or a silent session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_kind: Option<AgentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_depth: Option<u8>,
+    /// Dynamic hot-swappable AskHuman supervision pointer (`Some` = supervised by that Agent, D3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_kind: Option<AgentKind>,
+    /// Short terminal placement hint for Console UI (e.g. `Rex · split`, `Terminal.app · tab`, D11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_label: Option<String>,
     /// Inherited UUID for a task created through AskHuman's terminal launch bridge. Windows uses
     /// it as the only stable terminal-focus identity; arbitrary lifecycle sessions leave it empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,10 +163,20 @@ pub struct AgentRecord {
     pub closed_turn_ids: VecDeque<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalOwnerSnapshot {
+    pub state: AgentState,
+    pub pid: Option<u32>,
+    pub shares_process: bool,
+    pub valid_failure_result: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedObservation {
     pub accepted: bool,
     pub changed: bool,
+    /// Sessions displaced by PID reuse, with their pre-exit working state.
+    pub rotated: Vec<(AgentKind, String, bool)>,
 }
 
 /// 实时「当前工具」快照：跨进程只存原始工具名 + 已归一化的短对象 + 上报时间（秒）。
@@ -195,6 +229,11 @@ struct RetiredCodexCli {
     title: Option<String>,
     cwd: Option<String>,
     forked_from_session_id: Option<String>,
+    silent: bool,
+    parent_session_id: Option<String>,
+    parent_kind: Option<AgentKind>,
+    supervisor_session_id: Option<String>,
+    supervisor_kind: Option<AgentKind>,
 }
 
 #[cfg(target_os = "macos")]
@@ -210,6 +249,11 @@ impl RetiredCodexCli {
             title: record.title.clone(),
             cwd: record.cwd.clone(),
             forked_from_session_id: record.forked_from_session_id.clone(),
+            silent: record.silent,
+            parent_session_id: record.parent_session_id.clone(),
+            parent_kind: record.parent_kind,
+            supervisor_session_id: record.supervisor_session_id.clone(),
+            supervisor_kind: record.supervisor_kind,
         })
     }
 }
@@ -232,9 +276,8 @@ impl CodexChecks {
     }
 }
 
-// Only the registry owns these lifetimes. A suspended tool can wait for
-// input through later polls of the same turn, but its delayed metadata must
-// not replace a newer tool display.
+// Only the registry owns these lifetimes. Successive polls can share one
+// turn, but a delayed response must never replace a newer tool display.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct CodexPolls {
@@ -453,6 +496,16 @@ pub struct AgentRegistry {
     pid_cache: Mutex<std::collections::HashMap<(String, u32), Option<u32>>>,
 }
 
+#[cfg(test)]
+fn inspect_presence(_: u32, _: &str) -> Ownership {
+    Ownership::Unknown
+}
+
+#[cfg(test)]
+fn presence_pid_alive(_: u32) -> bool {
+    false
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -535,20 +588,48 @@ fn clear_process_terminal(rec: &mut AgentRecord) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PidBinding {
+    Keep(Option<u32>),
+    Strip,
+}
+
+impl PidBinding {
+    fn pid(self) -> Option<u32> {
+        match self {
+            Self::Keep(pid) => pid,
+            Self::Strip => None,
+        }
+    }
+
+    // Activity and tool reports can fill a missing PID, but only lifecycle events
+    // transfer a session from one process to another.
+    fn fill_or_strip(self, record: &mut AgentRecord) -> bool {
+        match self {
+            Self::Keep(Some(pid)) if record.pid.is_none() => record.pid = Some(pid),
+            Self::Strip if record.pid.is_some() => {
+                record.pid = None;
+                clear_process_terminal(record);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 /// Revives an ended `(kind, session_id)` record into `active`, sanitizing its PID so revival never
-/// re-attaches a process already owned by another session (and, for `upsert_working`, never keeps
-/// a dead process while awaiting async PID resolution).
+/// keeps a dead process or one exclusively owned by another session.
 #[allow(clippy::too_many_arguments)]
 fn revive_ended(
     inner: &mut Inner,
     kind: AgentKind,
     session_id: &str,
-    pid: Option<u32>,
+    binding: PidBinding,
     cwd: Option<String>,
     now: u64,
     reason: &str,
     overwrite_cwd: bool,
-    clear_dead_pid: bool,
+    reuse_pid: impl Fn(u32) -> bool,
 ) -> Option<usize> {
     let pos = inner
         .ended
@@ -560,7 +641,7 @@ fn revive_ended(
     r.ended_at = None;
     r.active_since = None;
     let prev_pid = r.pid;
-    if let Some(new_pid) = pid {
+    if let Some(new_pid) = binding.pid() {
         r.pid = Some(new_pid);
     } else if let Some(old_pid) = r.pid {
         // DeepSeek Harness shares one host PID across live sessions; other agents own one PID.
@@ -569,7 +650,7 @@ fn revive_ended(
                 .active
                 .iter()
                 .any(|active| active.pid == Some(old_pid) && active.session_id != session_id);
-        if owned_elsewhere || (clear_dead_pid && !pid_alive(old_pid)) {
+        if matches!(binding, PidBinding::Strip) || owned_elsewhere || !reuse_pid(old_pid) {
             r.pid = None;
         }
     }
@@ -933,11 +1014,174 @@ impl AgentRegistry {
         observation: Option<&Observation>,
         display: Option<&Weak<()>>,
     ) -> AppliedObservation {
+        self.apply_observed_with_presence(
+            kind,
+            event,
+            session_id,
+            pid,
+            cwd,
+            ts,
+            observation,
+            display,
+            inspect_presence,
+            presence_pid_alive,
+        )
+    }
+
+    // Keep the guard on the common path so the binding cannot change before the update.
+    // Only ambiguous Antigravity bindings need OS inspection, always outside the lock.
+    fn lock_for_event(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+        inspect_presence: impl Fn(u32, &str) -> Ownership,
+        pid_alive: impl Fn(u32) -> bool,
+    ) -> Option<(MutexGuard<'_, Inner>, PidBinding)> {
+        let mut inner = self.inner.lock().unwrap();
+        let keep = PidBinding::Keep(pid);
+        let Some(event_pid) = pid.filter(|_| kind == AgentKind::Antigravity) else {
+            return Some((inner, keep));
+        };
+        let current_pid = |inner: &Inner| {
+            inner
+                .active
+                .iter()
+                .find(|r| r.kind == kind && r.session_id == session_id)
+                .and_then(|r| r.pid)
+        };
+        let others_on_pid = |inner: &Inner| {
+            inner
+                .active
+                .iter()
+                .filter(|r| r.pid == pid && (r.kind != kind || r.session_id != session_id))
+                .map(|r| (r.kind, r.session_id.clone()))
+                .collect::<Vec<_>>()
+        };
+        let short_id = || session_id.chars().take(8).collect::<String>();
+        for _ in 0..4 {
+            let before_self = current_pid(&inner);
+            let before_others = others_on_pid(&inner);
+            if before_self == pid && before_others.is_empty() {
+                return Some((inner, keep));
+            }
+            drop(inner);
+            let ownership = inspect_presence(event_pid, session_id);
+            let previous_alive = matches!(
+                ownership,
+                Ownership::PidOwnsOther {
+                    session_locked_elsewhere: false,
+                    ..
+                } | Ownership::OwnedBySharedServer(_)
+            ) && before_self
+                .filter(|&p| p != event_pid)
+                .is_some_and(&pid_alive);
+
+            inner = self.inner.lock().unwrap();
+            if current_pid(&inner) != before_self || others_on_pid(&inner) != before_others {
+                continue;
+            }
+            return match ownership {
+                Ownership::OwnedByPid | Ownership::Unknown => Some((inner, keep)),
+                Ownership::OwnedBySharedServer(_) => {
+                    if before_others.is_empty() && !previous_alive {
+                        Some((inner, keep))
+                    } else if previous_alive {
+                        drop(inner);
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: shared-server event from process {event_pid} ignored while session belongs to another live process",
+                            short_id()
+                        ));
+                        None
+                    } else {
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: shared-server event from process {event_pid} stripped of process binding to protect active session(s) on that PID",
+                            short_id()
+                        ));
+                        Some((inner, PidBinding::Strip))
+                    }
+                }
+                Ownership::LockedByOther => {
+                    drop(inner);
+                    note(format_args!(
+                        "antigravity:{} split_brain_detected: event from process {event_pid} ignored because another process holds its presence lock",
+                        short_id()
+                    ));
+                    None
+                }
+                Ownership::PidOwnsOther {
+                    others,
+                    session_locked_elsewhere,
+                } => {
+                    if session_locked_elsewhere || previous_alive {
+                        drop(inner);
+                        note(format_args!(
+                            "antigravity:{} split_brain_detected: event from process {event_pid} (foreground {others:?}) ignored while session belongs to another live process",
+                            short_id()
+                        ));
+                        return None;
+                    }
+                    note(format_args!(
+                        "antigravity:{} split_brain_detected: event from process {event_pid} (foreground {others:?}) stripped of process binding",
+                        short_id()
+                    ));
+                    Some((inner, PidBinding::Strip))
+                }
+            };
+        }
+        // Repeated handoffs invalidated every inspection. Never rotate on stale evidence.
+        None
+    }
+
+    fn reusable_ended_pid(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+    ) -> Option<u32> {
+        if pid.is_some() {
+            return None;
+        }
+        // Release the registry lock before checking the process.
+        let old = self
+            .inner
+            .lock()
+            .unwrap()
+            .ended
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)
+            .and_then(|r| r.pid);
+        old.filter(|&p| pid_alive(p))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_observed_with_presence(
+        &self,
+        kind: AgentKind,
+        event: LifecycleEvent,
+        session_id: &str,
+        event_pid: Option<u32>,
+        cwd: Option<String>,
+        ts: u64,
+        observation: Option<&Observation>,
+        display: Option<&Weak<()>>,
+        inspect_presence: impl Fn(u32, &str) -> Ownership,
+        pid_alive: impl Fn(u32) -> bool,
+    ) -> AppliedObservation {
         if session_id.is_empty() {
             return AppliedObservation::default();
         }
         let now = if ts == 0 { now_secs() } else { ts };
-        let mut inner = self.inner.lock().unwrap();
+        let pid = event_pid.filter(|_| observation.is_none_or(|o| !o.subagent));
+        let reusable_pid = self.reusable_ended_pid(kind, session_id, pid);
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, pid_alive)
+        else {
+            return AppliedObservation::default();
+        };
+
+        // A hook may have answered before resolving its PID. Recheck its ticket
+        // under the same lock that protects PID rotation and lifecycle changes.
         if display.is_some_and(|ticket| ticket.strong_count() == 0) {
             return AppliedObservation::default();
         }
@@ -951,8 +1195,9 @@ impl AgentRegistry {
                 // working backstop (only while the session is working, they never wake it up).
                 // A DeepSeek Harness sub-agent works while its parent waits inside the delegating
                 // tool call, so its tool calls are the parent's only sign of life too.
+                // Codex Multi-Agent V2 workers also keep a waiting root alive.
                 // Grok sub-agent events stay entirely out of the session.
-                if matches!(kind, AgentKind::Claude | AgentKind::Dsh)
+                if matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Dsh)
                     && event == LifecycleEvent::Activity
                 {
                     if let Some(record) = inner.active.iter_mut().find(|r| {
@@ -991,6 +1236,7 @@ impl AgentRegistry {
                         return AppliedObservation {
                             accepted: true,
                             changed: true,
+                            rotated: Vec::new(),
                         };
                     }
                 }
@@ -1064,11 +1310,13 @@ impl AgentRegistry {
         // nothing about one session replacing another; the host's exit still ends them all
         // through the liveness check.
         let mut changed = false;
+        let pid = binding.pid();
+        let mut rotated = Vec::new();
         if let Some(pid) = pid.filter(|_| kind != AgentKind::Dsh) {
-            let rotated: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
+            for mut r in drain_where(&mut inner.active, |r| {
                 r.pid == Some(pid) && r.session_id != session_id
-            });
-            for mut r in rotated {
+            }) {
+                rotated.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
                 note(format_args!(
                     "{} ended: process {pid} now belongs to {}:{}",
                     tag(&r),
@@ -1102,6 +1350,8 @@ impl AgentRegistry {
                         ));
                     }
                     r.pid = pid;
+                } else {
+                    changed |= binding.fill_or_strip(r);
                 }
                 if cwd.is_some() {
                     r.cwd = cwd;
@@ -1118,12 +1368,12 @@ impl AgentRegistry {
                     &mut inner,
                     kind,
                     session_id,
-                    pid,
+                    binding,
                     cwd.clone(),
                     now,
                     "an event arrived after it had ended",
                     true,
-                    false,
+                    |old| Some(old) == reusable_pid,
                 ) {
                     idx
                 } else {
@@ -1155,6 +1405,14 @@ impl AgentRegistry {
                         cwd,
                         transcript_path: None,
                         forked_from_session_id: None,
+                        silent: false,
+                        parent_session_id: None,
+                        parent_kind: None,
+                        spawn_label: None,
+                        spawn_depth: None,
+                        supervisor_session_id: None,
+                        supervisor_kind: None,
+                        placement_label: None,
                         launch_id: None,
                         started_at: now,
                         last_activity: now,
@@ -1197,53 +1455,65 @@ impl AgentRegistry {
         {
             changed |= inner.begin_codex_work(session_id);
         }
-        if let Some(observation) = observation {
-            let effective_turn_id = effective_turn_id(kind, event, observation);
-            // Bind the first real tool even when a missing end left a closed ID.
-            // Its poll may already own the turn while registration is pending.
-            let unbound_activity = event == LifecycleEvent::Activity
-                && inner.recorded_turn(&inner.active[idx]).is_none();
-            let ending_turn = if event == LifecycleEvent::TurnEnd && observation.turn_id.is_none() {
-                inner.active_turn(kind, session_id).map(str::to_owned)
-            } else {
-                None
-            };
-            let record = &mut inner.active[idx];
-            if event == LifecycleEvent::Activity && observation.tool_started {
+        // A missing end hook can leave a closed ID on the record. A first tool
+        // poll may also identify its turn before the registration arrives.
+        let unbound_activity =
+            event == LifecycleEvent::Activity && inner.recorded_turn(&inner.active[idx]).is_none();
+        let ending_turn = if event == LifecycleEvent::TurnEnd
+            && observation.is_some_and(|o| o.turn_id.is_none())
+        {
+            inner.active_turn(kind, session_id).map(str::to_owned)
+        } else {
+            None
+        };
+        let record = &mut inner.active[idx];
+        let new_local_id =
+            || (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string());
+        match (event, observation) {
+            (LifecycleEvent::TurnStart, obs) => {
+                changed |= record.last_turn_result.take().is_some();
                 changed |= record.pending_turn_result.take().is_some();
+                let id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
+                changed |= record.active_turn_id != id;
+                record.active_turn_id = id;
             }
-            if event == LifecycleEvent::TurnEnd && observation.provisional {
-                if record.pending_turn_result != observation.result {
-                    record.pending_turn_result = observation.result.clone();
-                    changed = true;
+            (LifecycleEvent::Activity, obs) => {
+                if obs.is_some_and(|o| o.tool_started) {
+                    changed |= record.pending_turn_result.take().is_some();
                 }
-                return AppliedObservation {
-                    accepted: false,
-                    changed,
-                };
-            }
-            if event == LifecycleEvent::TurnStart {
-                changed |= record.last_turn_result.take().is_some()
-                    | record.pending_turn_result.take().is_some();
-                let new_turn_id = observation.turn_id.clone().or_else(|| {
-                    (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string())
-                });
-                changed |= record.active_turn_id != new_turn_id;
-                record.active_turn_id = new_turn_id;
-            } else if unbound_activity {
-                if let Some(turn_id) = effective_turn_id {
-                    record.active_turn_id = Some(turn_id.to_string());
-                    changed = true;
-                    record.last_turn_result = None;
-                } else if observation.tool_started {
-                    changed |= record.active_turn_id.take().is_some();
-                    changed |= record.last_turn_result.take().is_some();
-                    if !uses_native_turn_ids(kind) {
-                        record.active_turn_id = Some(uuid::Uuid::new_v4().to_string());
-                        changed = true;
+                if unbound_activity {
+                    let id = obs.and_then(|o| effective_turn_id(kind, event, o));
+                    // Activity can be the first sign of a turn when its start was missed.
+                    if id.is_some() || obs.is_none_or(|o| !o.tool_finished) {
+                        changed |= record.last_turn_result.take().is_some();
+                        changed |= record.pending_turn_result.take().is_some();
+                        let id = id.map(str::to_owned).or_else(new_local_id);
+                        changed |= record.active_turn_id != id;
+                        record.active_turn_id = id;
                     }
                 }
-            } else if event == LifecycleEvent::TurnEnd {
+            }
+            (LifecycleEvent::TurnEnd, None) => {
+                changed |= record.pending_turn_result.take().is_some();
+                if let Some(id) = record.active_turn_id.take() {
+                    changed = true;
+                    if cfg!(target_os = "macos") && kind == AgentKind::Codex {
+                        remember_closed_turn(&mut record.closed_turn_ids, &id);
+                    }
+                }
+            }
+            (LifecycleEvent::TurnEnd, Some(observation)) => {
+                if observation.provisional {
+                    if record.pending_turn_result != observation.result {
+                        record.pending_turn_result = observation.result.clone();
+                        changed = true;
+                    }
+                    return AppliedObservation {
+                        accepted: false,
+                        changed,
+                        rotated,
+                    };
+                }
                 let mut result = observation.result.clone();
                 if result
                     .as_ref()
@@ -1277,12 +1547,13 @@ impl AgentRegistry {
                     changed |= record.last_turn_result.as_ref() != Some(&result);
                     record.last_turn_result = Some(result);
                 } else if cfg!(target_os = "macos") && kind == AgentKind::Codex {
-                    if let Some(id) = effective_turn_id.or(record.active_turn_id.as_deref()) {
+                    if let Some(id) = observation.turn_id.as_deref().or(ending_turn.as_deref()) {
                         remember_closed_turn(&mut record.closed_turn_ids, id);
                     }
                 }
                 record.active_turn_id = None;
             }
+            _ => {}
         }
         #[cfg(target_os = "macos")]
         if kind == AgentKind::Codex {
@@ -1304,7 +1575,11 @@ impl AgentRegistry {
                         inner.end_codex_polls(session_id);
                     }
                 }
-                LifecycleEvent::Activity if observation.is_some_and(|o| o.tool_finished) => {
+                // A guarded PostToolUse already replaced the display ticket at
+                // admission. Keep that ticket valid for the subsequent clear.
+                LifecycleEvent::Activity
+                    if display.is_none() && observation.is_some_and(|o| o.tool_finished) =>
+                {
                     if let Some(polls) = inner.codex_polls.get_mut(session_id) {
                         polls.display = Arc::new(());
                     }
@@ -1378,6 +1653,7 @@ impl AgentRegistry {
         AppliedObservation {
             accepted: true,
             changed,
+            rotated,
         }
     }
 
@@ -1477,16 +1753,18 @@ impl AgentRegistry {
             return false;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return false;
+        };
         if let Some(r) = inner
             .active
             .iter_mut()
             .find(|r| r.session_id == session_id && r.kind == kind)
         {
             r.last_activity = now;
-            if r.pid.is_none() && pid.is_some() {
-                r.pid = pid;
-            }
+            binding.fill_or_strip(r);
             true
         } else {
             false
@@ -1543,7 +1821,11 @@ impl AgentRegistry {
             return;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return;
+        };
         if display.is_some_and(|ticket| ticket.strong_count() == 0) {
             return;
         }
@@ -1553,12 +1835,14 @@ impl AgentRegistry {
             .iter_mut()
             .find(|r| r.session_id == session_id && r.kind == kind)
         {
+            if r.state != AgentState::Working && r.active_turn_id.is_none() {
+                r.last_turn_result = None;
+                r.pending_turn_result = None;
+            }
             r.state = AgentState::Working;
             r.last_activity = now;
             start_active(r, now);
-            if r.pid.is_none() && pid.is_some() {
-                r.pid = pid;
-            }
+            binding.fill_or_strip(r);
             r.current_tool = Some(CurrentTool {
                 name,
                 object,
@@ -1573,11 +1857,24 @@ impl AgentRegistry {
     }
 
     /// PostToolUse 实时上报：清除「当前工具」（工具已跑完）。找不到记录则 no-op。
+    #[cfg(test)]
     pub fn clear_current_tool(&self, kind: AgentKind, session_id: &str) {
+        self.clear_current_tool_after_poll(kind, session_id, None);
+    }
+
+    pub(crate) fn clear_current_tool_after_poll(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        display: Option<&Weak<()>>,
+    ) {
         if session_id.is_empty() {
             return;
         }
         let mut inner = self.inner.lock().unwrap();
+        if display.is_some_and(|ticket| ticket.strong_count() == 0) {
+            return;
+        }
         if let Some(r) = inner
             .active
             .iter_mut()
@@ -1601,7 +1898,12 @@ impl AgentRegistry {
             return false;
         }
         let now = now_secs();
-        let mut inner = self.inner.lock().unwrap();
+        let reusable_pid = self.reusable_ended_pid(kind, session_id, pid);
+        let Some((mut inner, binding)) =
+            self.lock_for_event(kind, session_id, pid, inspect_presence, presence_pid_alive)
+        else {
+            return false;
+        };
         #[cfg(target_os = "macos")]
         let resumed = kind == AgentKind::Codex && inner.begin_codex_work(session_id);
         #[cfg(not(target_os = "macos"))]
@@ -1616,12 +1918,12 @@ impl AgentRegistry {
                     &mut inner,
                     kind,
                     session_id,
-                    pid,
+                    binding,
                     cwd.clone(),
                     now,
                     "an AskHuman request arrived after it had ended",
                     false,
-                    true,
+                    |old| Some(old) == reusable_pid,
                 )
                 .map(|idx| (idx, true))
             });
@@ -1631,22 +1933,19 @@ impl AgentRegistry {
             r.state = AgentState::Working;
             r.last_activity = now;
             let timing_changed = start_active(r, now);
-            let mut result_cleared = false;
             // Retiring the previous round's result lets an anonymous working turn end cleanly
             // under its real TurnEnd ID without weakening stale-terminal guards.
             if !was_working && r.active_turn_id.is_none() {
-                result_cleared = r.last_turn_result.take().is_some();
+                r.last_turn_result = None;
+                r.pending_turn_result = None;
             }
-            if !revived {
-                if r.pid.is_none() && pid.is_some() {
-                    r.pid = pid;
-                }
-                if r.cwd.is_none() && cwd.is_some() {
-                    r.cwd = cwd;
-                }
+            let binding_changed = !revived && binding.fill_or_strip(r);
+            if !revived && r.cwd.is_none() && cwd.is_some() {
+                r.cwd = cwd;
             }
-            resumed || revived || !was_working || timing_changed || result_cleared
+            resumed || revived || binding_changed || !was_working || timing_changed
         } else {
+            let pid = binding.pid();
             let seq = inner.alloc_seq(kind, session_id);
             let explicit_entry =
                 crate::development::session::native_binding_allowed(kind, session_id)
@@ -1669,6 +1968,14 @@ impl AgentRegistry {
                 cwd,
                 transcript_path: None,
                 forked_from_session_id: None,
+                silent: false,
+                parent_session_id: None,
+                parent_kind: None,
+                spawn_label: None,
+                spawn_depth: None,
+                supervisor_session_id: None,
+                supervisor_kind: None,
+                placement_label: None,
                 launch_id: None,
                 started_at: now,
                 last_activity: now,
@@ -1690,7 +1997,7 @@ impl AgentRegistry {
     }
 
     /// 进程存活轮询（spec D5）：有 pid 且已死 → 结束。返回是否有变化。
-    pub fn poll_liveness(&self) -> bool {
+    pub fn poll_liveness(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let dead: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
@@ -1698,6 +2005,7 @@ impl AgentRegistry {
         });
         let changed = !dead.is_empty();
         for mut r in dead {
+            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
                 "{} ended: its process {} is gone (it was {})",
                 tag(&r),
@@ -1718,7 +2026,7 @@ impl AgentRegistry {
     }
 
     /// TTL 兜底（spec D12）：仅对**无 pid**的活动记录，超 TTL 无活动 → 结束。返回是否有变化。
-    pub fn ttl_sweep(&self) -> bool {
+    pub fn ttl_sweep(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let before = inner.ended.len();
@@ -1728,6 +2036,7 @@ impl AgentRegistry {
         });
         let changed = !expired.is_empty() || before != inner.ended.len();
         for mut r in expired {
+            ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
                 "{} ended: nothing from it for {} s and it has no process to watch",
                 tag(&r),
@@ -1874,7 +2183,7 @@ impl AgentRegistry {
     /// An explicit session end continues to clear its queue.
     pub(crate) fn prune_interjections(&self, store: &super::interject::InterjectStore) -> bool {
         let inner = self.inner.lock().unwrap();
-        store.retain_sessions(|sid, _unread| {
+        store.retain_sessions_for(|sid, _unread| {
             if inner.active.iter().any(|r| r.session_id == sid) {
                 return true;
             }
@@ -1928,6 +2237,53 @@ impl AgentRegistry {
             .any(|record| record.kind == kind && record.session_id == session_id)
     }
 
+    /// Narrow single-lock view used to validate Rex terminal ownership right before typing and
+    /// pressing Enter, without refreshing titles or serializing the full registry.
+    pub fn terminal_owner(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        expected_result_id: Option<&str>,
+    ) -> Option<TerminalOwnerSnapshot> {
+        if !crate::development::session::native_binding_allowed(kind, session_id) {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        let rec = inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|r| r.kind == kind && r.session_id == session_id)?;
+        let shares_process = rec.pid.is_some_and(|pid| {
+            inner.active.iter().any(|other| {
+                other.pid == Some(pid)
+                    && !(other.kind == rec.kind && other.session_id == rec.session_id)
+                    && other.state != AgentState::Ended
+                    && crate::development::session::native_binding_allowed(
+                        other.kind,
+                        &other.session_id,
+                    )
+            })
+        });
+        let valid_failure_result = expected_result_id.is_none_or(|id| {
+            !id.is_empty()
+                && rec.last_turn_result.as_ref().is_some_and(|res| {
+                    res.id == id
+                        && matches!(
+                            res.outcome,
+                            crate::agents::result::TurnOutcome::Failed
+                                | crate::agents::result::TurnOutcome::Incomplete
+                        )
+                })
+        });
+        Some(TerminalOwnerSnapshot {
+            state: rec.state,
+            pid: rec.pid,
+            shares_process,
+            valid_failure_result,
+        })
+    }
+
     /// Persist the direct parent of a newly matched fork. The child may have already ended by the
     /// time the lifecycle event is processed, so both active and retained ended records are valid.
     pub fn set_fork_parent(&self, session_id: &str, parent_session_id: &str) -> bool {
@@ -1949,6 +2305,317 @@ impl AgentRegistry {
         }
         record.forked_from_session_id = Some(parent_session_id.to_string());
         true
+    }
+
+    /// Maximum graph traversal hops for lineage and supervision cycle checks (D7).
+    pub const MAX_GRAPH_DEPTH: usize = 16;
+
+    pub fn set_silent(&self, kind: AgentKind, session_id: &str, silent: bool) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let Some(record) = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == kind && r.session_id == session_id)
+        else {
+            return false;
+        };
+        std::mem::replace(&mut record.silent, silent) != silent
+    }
+
+    pub fn is_silent(&self, kind: AgentKind, session_id: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .any(|r| r.kind == kind && r.session_id == session_id && r.silent)
+    }
+
+    pub fn attach_silent_parent(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        parent_session_id: &str,
+        sub_label: Option<&str>,
+    ) -> bool {
+        if session_id == parent_session_id || parent_session_id.trim().is_empty() {
+            return false;
+        }
+        let (parent_kind, parent_depth) = {
+            let inner = self.inner.lock().unwrap();
+            let mut records = inner.active.iter().chain(inner.ended.iter());
+            let Some(child) = records
+                .clone()
+                .find(|r| r.kind == kind && r.session_id == session_id)
+            else {
+                return false;
+            };
+            if child.parent_session_id.is_some() || child.supervisor_session_id.is_some() {
+                return false;
+            }
+            let Some(parent) = records.find(|r| r.session_id == parent_session_id) else {
+                return false;
+            };
+            (parent.kind, parent.spawn_depth.unwrap_or(0))
+        };
+        self.set_spawn_lineage(
+            kind,
+            session_id,
+            parent_kind,
+            parent_session_id,
+            sub_label,
+            parent_depth.saturating_add(1),
+            None,
+            None,
+        )
+    }
+
+    /// Bind immutable spawn birth lineage and optional initial supervisor to a session (D3).
+    /// Rejects self-parenting or cycles exceeding `MAX_GRAPH_DEPTH`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_spawn_lineage(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        parent_kind: AgentKind,
+        parent_session_id: &str,
+        spawn_label: Option<&str>,
+        spawn_depth: u8,
+        supervisor: Option<(AgentKind, &str)>,
+        placement_label: Option<&str>,
+    ) -> bool {
+        if session_id.trim().is_empty()
+            || parent_session_id.trim().is_empty()
+            || session_id == parent_session_id
+        {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        // Cycle check: walking parent links from `parent_session_id` must not reach `session_id`.
+        {
+            let mut cursor = Some(parent_session_id.to_string());
+            let mut hops = 0usize;
+            while let Some(id) = cursor {
+                if id == session_id || hops >= Self::MAX_GRAPH_DEPTH {
+                    return false;
+                }
+                cursor = active
+                    .iter()
+                    .chain(ended.iter())
+                    .find(|r| r.session_id == id)
+                    .and_then(|r| r.parent_session_id.clone());
+                hops += 1;
+            }
+        }
+        let Some(record) = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == kind && r.session_id == session_id)
+        else {
+            return false;
+        };
+        if record.parent_session_id.is_some() {
+            return false;
+        }
+        record.parent_session_id = Some(parent_session_id.to_string());
+        record.parent_kind = Some(parent_kind);
+        record.spawn_label = spawn_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect());
+        record.spawn_depth = Some(spawn_depth.min(Self::MAX_GRAPH_DEPTH as u8));
+        if let Some((sup_kind, sup_id)) = supervisor {
+            if sup_id != session_id {
+                record.supervisor_kind = Some(sup_kind);
+                record.supervisor_session_id = Some(sup_id.to_string());
+            }
+        }
+        if let Some(label) = placement_label.map(str::trim).filter(|s| !s.is_empty()) {
+            record.placement_label = Some(label.to_string());
+        }
+        true
+    }
+
+    /// Count active (non-ended) children directly spawned by `parent_session_id`.
+    pub fn active_children_count(&self, parent_session_id: &str) -> usize {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .filter(|r| {
+                r.state != AgentState::Ended
+                    && r.parent_session_id.as_deref() == Some(parent_session_id)
+            })
+            .count()
+    }
+
+    /// Compute the nesting depth of `session_id` along `parent_session_id` links (0 = root).
+    pub fn spawn_depth_of(&self, session_id: &str) -> u8 {
+        let inner = self.inner.lock().unwrap();
+        if let Some(depth) = inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|r| r.session_id == session_id)
+            .and_then(|r| r.spawn_depth)
+        {
+            return depth;
+        }
+        let mut depth = 0u8;
+        let mut cursor = Some(session_id.to_string());
+        while let Some(id) = cursor {
+            if (depth as usize) >= Self::MAX_GRAPH_DEPTH {
+                return Self::MAX_GRAPH_DEPTH as u8;
+            }
+            let next = inner
+                .active
+                .iter()
+                .chain(inner.ended.iter())
+                .find(|r| r.session_id == id)
+                .and_then(|r| r.parent_session_id.clone());
+            if next.is_some() {
+                depth = depth.saturating_add(1);
+            }
+            cursor = next;
+        }
+        depth
+    }
+
+    pub fn session_working(&self, kind: AgentKind, id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .any(|r| r.kind == kind && r.session_id == id && r.state == AgentState::Working)
+    }
+
+    /// Return active child session IDs supervised by `supervisor_session_id`.
+    pub fn supervised_children_of(&self, supervisor_session_id: &str) -> Vec<(AgentKind, String)> {
+        self.supervised_children(supervisor_session_id, false)
+    }
+
+    pub fn working_supervised_children_of(
+        &self,
+        supervisor_session_id: &str,
+    ) -> Vec<(AgentKind, String)> {
+        self.supervised_children(supervisor_session_id, true)
+    }
+
+    fn supervised_children(
+        &self,
+        supervisor_session_id: &str,
+        working_only: bool,
+    ) -> Vec<(AgentKind, String)> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .filter(|r| {
+                r.state != AgentState::Ended
+                    && (!working_only || r.state == AgentState::Working)
+                    && r.supervisor_session_id.as_deref() == Some(supervisor_session_id)
+            })
+            .map(|r| (r.kind, r.session_id.clone()))
+            .collect()
+    }
+
+    /// Read the active supervisor `(kind, session_id)` of a session if any.
+    pub fn supervisor_of(&self, kind: AgentKind, session_id: &str) -> Option<(AgentKind, String)> {
+        let inner = self.inner.lock().unwrap();
+        let rec = inner
+            .active
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)?;
+        Some((rec.supervisor_kind?, rec.supervisor_session_id.clone()?))
+    }
+
+    /// Dynamically attach `supervisor` to `target` (cycle-checked, D3).
+    pub fn set_supervisor(
+        &self,
+        target_kind: AgentKind,
+        target_session_id: &str,
+        supervisor_kind: AgentKind,
+        supervisor_session_id: &str,
+    ) -> Result<bool, &'static str> {
+        if target_session_id == supervisor_session_id {
+            return Err("supervisionCycle");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        // Verify supervisor is live and walking its supervisor chain never reaches target.
+        let sup_live = inner.active.iter().any(|r| {
+            r.kind == supervisor_kind
+                && r.session_id == supervisor_session_id
+                && r.state != AgentState::Ended
+        });
+        if !sup_live {
+            return Err("supervisorNotActive");
+        }
+        let mut cursor = Some(supervisor_session_id.to_string());
+        let mut hops = 0usize;
+        while let Some(id) = cursor {
+            if id == target_session_id || hops >= Self::MAX_GRAPH_DEPTH {
+                return Err("supervisionCycle");
+            }
+            cursor = inner
+                .active
+                .iter()
+                .find(|r| r.session_id == id)
+                .and_then(|r| r.supervisor_session_id.clone());
+            hops += 1;
+        }
+        let Some(rec) = inner
+            .active
+            .iter_mut()
+            .find(|r| r.kind == target_kind && r.session_id == target_session_id)
+        else {
+            return Err("sessionNotFound");
+        };
+        if rec.supervisor_kind == Some(supervisor_kind)
+            && rec.supervisor_session_id.as_deref() == Some(supervisor_session_id)
+        {
+            return Ok(false);
+        }
+        rec.supervisor_kind = Some(supervisor_kind);
+        rec.supervisor_session_id = Some(supervisor_session_id.to_string());
+        Ok(true)
+    }
+
+    /// Clear dynamic supervision on a session, returning previous supervisor if present (D3).
+    pub fn clear_supervisor(
+        &self,
+        target_kind: AgentKind,
+        target_session_id: &str,
+    ) -> Option<(AgentKind, String)> {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let rec = active
+            .iter_mut()
+            .chain(ended.iter_mut())
+            .find(|r| r.kind == target_kind && r.session_id == target_session_id)?;
+        let prev = rec.supervisor_kind.zip(rec.supervisor_session_id.clone());
+        rec.supervisor_kind = None;
+        rec.supervisor_session_id = None;
+        prev
+    }
+
+    /// Clear supervision pointers referencing an ended supervisor; returns affected child sessions.
+    pub fn detach_children_of_supervisor(
+        &self,
+        supervisor_session_id: &str,
+    ) -> Vec<(AgentKind, String)> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut detached = Vec::new();
+        for rec in inner.active.iter_mut() {
+            if rec.supervisor_session_id.as_deref() == Some(supervisor_session_id) {
+                rec.supervisor_kind = None;
+                rec.supervisor_session_id = None;
+                detached.push((rec.kind, rec.session_id.clone()));
+            }
+        }
+        detached
     }
 
     /// Bind an inherited AskHuman launch UUID to a lifecycle session. Invalid values are ignored;
@@ -2429,8 +3096,17 @@ impl AgentRegistry {
 
     /// 托盘「Agent 状态」子菜单摘要（spec agent-interject D7）：仅活动会话，**工作中在前**、
     /// 组内按最近活动倒序；ended 不含。`pending_interject` 恒 false，由 daemon 按插话队列注入。
+    #[cfg(test)]
     pub fn tray_agent_infos(&self) -> Vec<crate::ipc::TrayAgentInfo> {
-        // 标题按 TTL 重读原生名（与 snapshot 同口径）：标题用于条目文案。
+        self.tray_agent_entries()
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect()
+    }
+
+    /// Pair each active summary with the inputs needed by AgentMessenger.
+    pub fn tray_agent_entries(&self) -> Vec<(crate::ipc::TrayAgentInfo, serde_json::Value)> {
+        // Refresh titles once for both views.
         self.refresh_titles(None);
         let mut inner = self.inner.lock().unwrap();
         // 终端类型惰性补齐（与 snapshot 同口径）：终端决定「聚焦终端」显隐。
@@ -2463,43 +3139,58 @@ impl AgentRegistry {
         });
         drop(inner);
         list.into_iter()
-            .map(|r| crate::ipc::TrayAgentInfo {
-                session_id: r.session_id.clone(),
-                seq: r.seq,
-                kind: r.kind.as_str().to_string(),
-                title: r.title.clone().unwrap_or_default(),
-                forked_from_seq: r
-                    .forked_from_session_id
-                    .as_ref()
-                    .and_then(|parent_id| session_seqs.get(parent_id).copied()),
-                project_name: r
-                    .cwd
-                    .as_deref()
-                    .map(crate::project::display_name)
-                    .unwrap_or_default(),
-                cwd: r.cwd.clone(),
-                state: match r.state {
-                    AgentState::Working => "working",
-                    _ => "idle",
+            .map(|r| {
+                let info = crate::ipc::TrayAgentInfo {
+                    session_id: r.session_id.clone(),
+                    seq: r.seq,
+                    kind: r.kind.as_str().to_string(),
+                    title: r.title.clone().unwrap_or_default(),
+                    forked_from_seq: r
+                        .forked_from_session_id
+                        .as_ref()
+                        .and_then(|parent_id| session_seqs.get(parent_id).copied()),
+                    project_name: r
+                        .cwd
+                        .as_deref()
+                        .map(crate::project::display_name)
+                        .unwrap_or_default(),
+                    cwd: r.cwd.clone(),
+                    state: match r.state {
+                        AgentState::Working => "working",
+                        _ => "idle",
+                    }
+                    .to_string(),
+                    can_send: None,
+                    pending_interject: false,
+                    focusable: match r.terminal.as_deref() {
+                        Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
+                        Some("windows-terminal") => r.launch_id.is_some(),
+                        _ => false,
+                    },
+                    forkable: r
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
+                        && crate::integrations::agent_launch::fork_readiness(r.kind).ready
+                        && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
+                            .is_some(),
+                    pid: r.pid,
+                    launch_id: r.launch_id.clone(),
+                    // Filled in by the daemon from the away engine.
+                    mode: None,
+                };
+                let mut rec = serde_json::json!({
+                    "kind": info.kind, "sessionId": info.session_id, "state": info.state,
+                    "silent": r.silent,
+                    "pid": r.pid, "terminal": r.terminal, "transcriptPath": r.transcript_path,
+                });
+                if r.terminal.as_deref() == Some("codex-app") {
+                    let connected = crate::codex_desktop::shared()
+                        .session(&r.session_id)
+                        .is_some_and(|s| s.connected);
+                    rec["desktop"] = serde_json::json!({"connected": connected});
                 }
-                .to_string(),
-                pending_interject: false,
-                focusable: match r.terminal.as_deref() {
-                    Some("apple-terminal") | Some("iterm2") | Some("rex") => r.pid.is_some(),
-                    Some("windows-terminal") => r.launch_id.is_some(),
-                    _ => false,
-                },
-                forkable: r
-                    .cwd
-                    .as_deref()
-                    .is_some_and(|cwd| std::path::Path::new(cwd).is_dir())
-                    && crate::integrations::agent_launch::fork_readiness(r.kind).ready
-                    && crate::agents::transcript_full::transcript_mtime(r.kind, &r.session_id)
-                        .is_some(),
-                pid: r.pid,
-                launch_id: r.launch_id.clone(),
-                // Filled in by the daemon from the away engine.
-                mode: None,
+                (info, rec)
             })
             .collect()
     }
@@ -2734,26 +3425,47 @@ impl AgentRegistry {
         true
     }
 
-    /// Admit an interjection against the same working record as the final check.
-    /// The caller reserves the queue under this guard. Persistence and broadcasts follow
-    /// after releasing the registry lock.
+    /// A live registration can still receive ordinary working input if its
+    /// shared service was unavailable and no newer observation contradicts it.
     #[cfg(target_os = "macos")]
     pub(crate) fn with_codex_work<T>(
         &self,
         sid: &str,
-        append: impl FnOnce() -> T,
+        run: impl FnOnce() -> T,
     ) -> Result<T, ThreadState> {
-        self.with_codex_interjection(sid, None, append)
+        self.with_codex_native_work(sid, None, run)
     }
 
-    /// Only the numbered command that saw an identified running turn in its
-    /// own preflight may reserve a queue before the working hook arrives.
+    /// A silent session may receive native input but cannot consume a hook message.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_codex_native_work<T>(
+        &self,
+        sid: &str,
+        observed: Option<(u64, &str)>,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, ThreadState> {
+        self.with_current_codex_work(sid, observed, false, run)
+    }
+
+    /// Reserve a hook append against the same working record as the final
+    /// check. Persist and broadcast after releasing the registry lock.
     #[cfg(target_os = "macos")]
     pub(crate) fn with_codex_interjection<T>(
         &self,
         sid: &str,
         observed: Option<(u64, &str)>,
         append: impl FnOnce() -> T,
+    ) -> Result<T, ThreadState> {
+        self.with_current_codex_work(sid, observed, true, append)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_current_codex_work<T>(
+        &self,
+        sid: &str,
+        observed: Option<(u64, &str)>,
+        hook: bool,
+        run: impl FnOnce() -> T,
     ) -> Result<T, ThreadState> {
         let inner = self.inner.lock().unwrap();
         let latest = inner.codex_checks.get(sid).and_then(|c| c.latest);
@@ -2762,43 +3474,83 @@ impl AgentRegistry {
                 return Err(status);
             }
         }
+        let record = inner.record(AgentKind::Codex, sid);
+        let silent = if let Some(record) = record {
+            if record.terminal.as_deref() == Some("codex-app") {
+                return Err(ThreadState::Mismatched);
+            }
+            record.silent
+        } else if let Some(retired) = inner.evicted_codex_cli.get(sid) {
+            retired.silent
+        } else {
+            return Err(ThreadState::Idle);
+        };
+        if hook && silent {
+            return Err(ThreadState::Mismatched);
+        }
+        // A retired registration needs an identified running turn from the
+        // current command's preflight, even before its working hook arrives.
         if let Some((check, id)) = observed {
-            let cli = inner.record(AgentKind::Codex, sid).map_or_else(
-                || inner.evicted_codex_cli.contains_key(sid),
-                |r| {
-                    r.terminal.as_deref() != Some("codex-app")
-                        && !r.closed_turn_ids.iter().any(|closed| closed == id)
-                },
-            );
-            if !cli
-                || latest != Some((check, ThreadState::Working))
+            if latest != Some((check, ThreadState::Working))
                 || inner.active_turn(AgentKind::Codex, sid) != Some(id)
                 || inner.codex_turn_closed(sid, id)
+                || record.is_some_and(|r| r.closed_turn_ids.iter().any(|closed| closed == id))
             {
                 return Err(ThreadState::Idle);
             }
-        } else if !inner.active.iter().any(|r| {
-            r.kind == AgentKind::Codex && r.state == AgentState::Working && r.session_id == sid
-        }) {
+        } else if record.is_none_or(|r| r.state != AgentState::Working) {
             return Err(ThreadState::Idle);
         }
-        Ok(append())
+        Ok(run())
     }
 
-    /// A delayed tool poll must not consume a different turn's interjections.
-    /// Take from the in-memory queue here and answer the hook after unlocking.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn with_codex_poll<T>(
         &self,
         sid: &str,
         observation: &Observation,
         take: impl FnOnce(Weak<()>, Weak<()>) -> T,
     ) -> Option<T> {
+        self.with_codex_poll_for(sid, observation, false, take)
+    }
+
+    /// A delayed tool or Stop poll must not consume a different turn's interjections.
+    /// Take from the in-memory queue here and answer the hook after unlocking.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_codex_poll_for<T>(
+        &self,
+        sid: &str,
+        observation: &Observation,
+        stop_drain: bool,
+        take: impl FnOnce(Weak<()>, Weak<()>) -> T,
+    ) -> Option<T> {
         let mut inner = self.inner.lock().unwrap();
+        // An anonymous completion is not evidence of new work after a server
+        // check has invalidated the previous turn.
+        if (stop_drain || observation.tool_finished)
+            && observation.turn_id.is_none()
+            && inner
+                .codex_checks
+                .get(sid)
+                .is_some_and(CodexChecks::blocks_work)
+        {
+            return None;
+        }
         if !inner.accepts_work(AgentKind::Codex, LifecycleEvent::Activity, sid, observation) {
             return None;
         }
         let current = inner.active_turn(AgentKind::Codex, sid);
+        // A duplicate anonymous Stop cannot reopen an already finished turn.
+        if stop_drain
+            && observation.turn_id.is_none()
+            && current.is_none()
+            && (inner.evicted_codex_cli.contains_key(sid)
+                || inner
+                    .record(AgentKind::Codex, sid)
+                    .is_some_and(|r| r.state != AgentState::Working))
+        {
+            return None;
+        }
         let turn_id = observation
             .turn_id
             .as_deref()
@@ -2896,6 +3648,11 @@ impl AgentRegistry {
                     "title": record.title,
                     "cwd": record.cwd,
                     "forkedFromSessionId": record.forked_from_session_id,
+                    "silent": record.silent,
+                    "parentSessionId": record.parent_session_id,
+                    "parentKind": record.parent_kind,
+                    "supervisorSessionId": record.supervisor_session_id,
+                    "supervisorKind": record.supervisor_kind,
                 })
             })
             .collect();
@@ -3298,6 +4055,132 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_activity_opens_a_turn_after_a_missed_start() {
+        use super::super::result::{observation, TurnOutcome};
+        use LifecycleEvent::*;
+        let r = reg();
+        let kind = AgentKind::Antigravity;
+        let apply = |event, input| {
+            let obs = observation(kind, event, Some(&input));
+            assert!(obs.turn_id.is_none() && !obs.tool_started);
+            assert!(
+                r.apply_observed(kind, event, "s", None, None, 0, Some(&obs))
+                    .accepted
+            );
+        };
+        apply(TurnEnd, serde_json::json!({"terminationReason":"ERROR"}));
+        assert_eq!(
+            r.last_turn_result(kind, "s").unwrap().outcome,
+            TurnOutcome::Failed
+        );
+        apply(Activity, serde_json::json!({"invocationNum": 2}));
+        assert!(r.last_turn_result(kind, "s").is_none());
+        let id = r.inner.lock().unwrap().active[0]
+            .active_turn_id
+            .clone()
+            .unwrap();
+        apply(
+            TurnEnd,
+            serde_json::json!({"terminationReason":"NO_TOOL_CALL"}),
+        );
+        let result = r.last_turn_result(kind, "s").unwrap();
+        assert_eq!(result.outcome, TurnOutcome::Completed);
+        assert_eq!(result.turn_id, Some(id));
+        assert_eq!(r.idle_count(), 1);
+    }
+
+    fn after_failure(kind: AgentKind) -> AgentRegistry {
+        let r = reg();
+        let failure = observed("previous", Some(super::super::result::TurnOutcome::Failed));
+        assert!(
+            r.apply_observed(
+                kind,
+                LifecycleEvent::TurnEnd,
+                "s",
+                None,
+                None,
+                0,
+                Some(&failure)
+            )
+            .accepted
+        );
+        r
+    }
+
+    #[test]
+    fn desktop_activity_retires_failure_and_desktop_end_closes_a_native_turn() {
+        let kind = AgentKind::Codex;
+        let r = after_failure(kind);
+        r.update_desktop("s", "Task", "/repo", true);
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+        r.apply_observed(
+            kind,
+            LifecycleEvent::TurnStart,
+            "s",
+            None,
+            None,
+            0,
+            Some(&observed("next", None)),
+        );
+        assert_eq!(
+            r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
+            Some("next")
+        );
+        r.update_desktop("s", "Task", "/repo", false);
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+        assert_eq!(r.idle_count(), 1);
+    }
+
+    #[test]
+    fn unobserved_start_and_end_manage_local_turn_identity() {
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        assert!(r.apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0));
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_some());
+        assert!(r.apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0));
+        assert!(r.inner.lock().unwrap().active[0].active_turn_id.is_none());
+    }
+
+    #[test]
+    fn inferred_post_tool_activity_cannot_reopen_a_failed_turn() {
+        use super::super::result::observation;
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        let failure = r.last_turn_result(kind, "s").unwrap();
+        let event = LifecycleEvent::Activity;
+        let post = observation(
+            kind,
+            event,
+            Some(&serde_json::json!({"tool_name":"Bash","tool_response":"ok"})),
+        );
+        assert!(post.tool_finished);
+        assert!(
+            !r.apply_observed(kind, event, "s", None, None, 0, Some(&post))
+                .accepted
+        );
+        assert_eq!(r.last_turn_result(kind, "s"), Some(failure));
+        assert_eq!(r.idle_count(), 1);
+
+        let named = observation(
+            kind,
+            event,
+            Some(&serde_json::json!({"hook_event_name":"Notification","output":"ok"})),
+        );
+        assert!(!named.tool_finished);
+    }
+
+    #[test]
+    fn first_tool_after_idle_retires_the_previous_failure() {
+        let kind = AgentKind::Claude;
+        let r = after_failure(kind);
+        r.set_current_tool(kind, "s", None, "Read".into(), None);
+        assert!(r.last_turn_result(kind, "s").is_none());
+        assert_eq!(r.working_count(), 1);
+    }
+
+    #[test]
     fn a_failed_idle_turn_survives_session_end_and_serialization() {
         use super::super::result::TurnOutcome;
         let r = reg();
@@ -3328,6 +4211,29 @@ mod tests {
             restored.last_turn_result.unwrap().outcome,
             TurnOutcome::Failed
         );
+    }
+
+    #[test]
+    fn silent_lineage_is_immutable_cycle_checked_and_unsupervised() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        for id in ["parent", "child", "leaf"] {
+            r.apply_event(kind, LifecycleEvent::SessionStart, id, None, None, 100);
+        }
+        assert!(r.set_silent(kind, "child", true));
+        assert!(!r.set_silent(kind, "child", true));
+        assert!(r.is_silent(kind, "child"));
+        assert!(!r.attach_silent_parent(kind, "child", "missing", None));
+        assert!(r.attach_silent_parent(kind, "child", "parent", Some("job")));
+        assert!(!r.attach_silent_parent(kind, "child", "leaf", None));
+        assert!(!r.attach_silent_parent(kind, "parent", "child", None));
+        assert_eq!(r.supervisor_of(kind, "child"), None);
+        r.apply_event(kind, LifecycleEvent::SessionEnd, "child", None, None, 110);
+        assert!(r.is_silent(kind, "child"));
+        assert!(r.attach_silent_parent(kind, "leaf", "child", None));
+        assert_eq!(r.spawn_depth_of("leaf"), 2);
+        assert!(r.set_silent(kind, "child", false));
+        assert!(!r.is_silent(kind, "child"));
     }
 
     #[test]
@@ -3776,9 +4682,9 @@ mod tests {
             active_target_fixture, inspect_threads, missing_target_fixture, submit_idle,
             SubmitOutcome,
         };
-        use crate::agents::interject::{InterjectStore, PollOutcome, WaitOutcome};
+        use crate::agents::interject::{InterjectStore, PollOutcome};
 
-        for (held, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (polled, restart) in [(false, false), (true, false), (false, true), (true, true)] {
             let (home, server, sid) = missing_target_fixture(true);
             let file = home.path().join("agents.json");
             let mut r = AgentRegistry::load_file(&file, &[]);
@@ -3797,16 +4703,7 @@ mod tests {
                 .accepted
             );
             r.persist();
-            let waiting = held.then(|| {
-                queue.composer_opened(sid);
-                r.with_codex_poll(sid, &prior, |turn, _| {
-                    let PollOutcome::Hold(rx) = queue.poll_for_turn(sid, turn.clone()) else {
-                        panic!("the old tool should wait");
-                    };
-                    (turn, rx)
-                })
-                .unwrap()
-            });
+            let previous = polled.then(|| r.with_codex_poll(sid, &prior, |turn, _| turn).unwrap());
 
             inspect_threads(
                 &[home.path().to_owned()],
@@ -3817,10 +4714,8 @@ mod tests {
             .await;
             server.await.unwrap();
             assert_eq!(r.with_codex_work(sid, || ()), Err(ThreadState::Unloaded));
-            if let Some((turn, mut rx)) = waiting {
+            if let Some(turn) = previous {
                 assert_eq!(turn.strong_count(), 0);
-                queue.composer_closed(sid);
-                assert!(matches!(rx.try_recv(), Ok(WaitOutcome::Release)));
             }
             if restart {
                 r = AgentRegistry::load_file(&file, &[]);
@@ -3832,8 +4727,9 @@ mod tests {
             let outcome = submit_idle(
                 &[active.path().to_owned()],
                 sid,
+                "test-operation",
                 "queued",
-                || r.begin_codex_check(sid).unwrap(),
+                |_| r.begin_codex_check(sid).unwrap(),
                 |check, state, turn| {
                     assert_eq!((state, turn), (ThreadState::Working, None));
                     assert!(r.record_codex_check(sid, check, state, turn));
@@ -3847,10 +4743,9 @@ mod tests {
             let append = r
                 .with_codex_work(sid, || queue.reserve_feishu_append())
                 .unwrap();
-            let (_, ack) = append(sid, "queued", "owner").unwrap();
-            assert!(ack.is_none());
+            assert_eq!(append(sid, "queued", "owner", "test-operation").unwrap(), 1);
             let poll = |report: &Observation| {
-                r.with_codex_poll(sid, report, |turn, _| queue.poll_for_turn(sid, turn))
+                r.with_codex_poll(sid, report, |turn, _| queue.poll_for_turn(sid, turn, false))
             };
             assert!(poll(&prior).is_none());
             let mut next = observed("next", None);
@@ -4112,7 +5007,7 @@ mod tests {
         };
         let poll = |report: &Observation| {
             r.with_codex_poll(sid, report, |turn, display| {
-                (queue.poll_for_turn(sid, turn), display)
+                (queue.poll_for_turn(sid, turn, false), display)
             })
         };
         let record =
@@ -4132,11 +5027,10 @@ mod tests {
 
         let working = r.begin_codex_check(sid).unwrap();
         assert!(r.record_codex_check(sid, working, ThreadState::Working, None));
-        let (count, written) = r
+        let count = r
             .with_codex_work(sid, || queue.append_feishu(sid, "new input", "owner"))
             .unwrap();
         assert_eq!(count, 1);
-        assert!(written.is_none());
         assert!(poll(&prior).is_none());
         let Some((
             PollOutcome::Message {
@@ -4184,9 +5078,9 @@ mod tests {
     #[tokio::test]
     async fn unavailable_history_retires_the_old_hook_before_the_next_first_tool() {
         use crate::agents::codex_cli::{incomplete_idle_fixture, inspect_threads};
-        use crate::agents::interject::{InterjectStore, PollOutcome, WaitOutcome};
+        use crate::agents::interject::{InterjectStore, PollOutcome};
 
-        for (held, malformed) in [(false, false), (true, false), (true, true)] {
+        for (polled, malformed) in [(false, false), (true, false), (true, true)] {
             let (home, server, sid) = incomplete_idle_fixture(malformed);
             let r = reg();
             let queue = InterjectStore::load_from(&home.path().join("queue.json"));
@@ -4206,20 +5100,13 @@ mod tests {
                 .accepted
             );
             let poll = |report: &Observation| {
-                r.with_codex_poll(sid, report, |turn, _| queue.poll_for_turn(sid, turn))
+                r.with_codex_poll(sid, report, |turn, _| queue.poll_for_turn(sid, turn, false))
             };
-            let waiting = held.then(|| {
-                queue.composer_opened(sid);
-                let Some(PollOutcome::Hold(rx)) = poll(&prior) else {
-                    panic!("the old hook should wait");
-                };
-                rx
-            });
+            let previous = polled.then(|| r.with_codex_poll(sid, &prior, |turn, _| turn).unwrap());
             let append = r
                 .with_codex_work(sid, || queue.reserve_feishu_append())
                 .unwrap();
-            let (_, ack) = append(sid, "queued", "owner").unwrap();
-            assert_eq!(ack.is_some(), held);
+            assert_eq!(append(sid, "queued", "owner", "test-operation").unwrap(), 1);
 
             inspect_threads(
                 &[home.path().to_owned()],
@@ -4238,14 +5125,8 @@ mod tests {
                 r.with_codex_work(sid, || ()),
                 Err(ThreadState::HistoryUnavailable)
             ));
-            if let Some(mut rx) = waiting {
-                // The append already notified the hook. Its delayed wake must not take the batch.
-                let WaitOutcome::Feishu { id, turn, .. } = rx.try_recv().unwrap() else {
-                    panic!("the original append should have woken the hook");
-                };
+            if let Some(turn) = previous {
                 assert_eq!(turn.strong_count(), 0);
-                assert!(queue.take_held_feishu(sid, &id, turn).is_none());
-                queue.composer_closed(sid);
             }
             assert!(poll(&prior).is_none());
             assert!(r.with_codex_work(sid, || ()).is_err());
@@ -4264,16 +5145,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn intervening_work_retires_the_old_hook_even_if_both_turn_events_are_missing() {
-        use crate::agents::interject::{InterjectStore, PollOutcome, WaitOutcome};
+        use crate::agents::interject::{InterjectStore, PollOutcome};
 
-        for (held, identified) in [(true, true), (false, true), (true, false), (false, false)] {
+        for (polled, identified) in [(true, true), (false, true), (true, false), (false, false)] {
             let r = reg();
             let sid = "intervening-turn";
             let dir = tempfile::tempdir().unwrap();
             let queue = InterjectStore::load_from(&dir.path().join("queue.json"));
             let poll = |id| {
                 r.with_codex_poll(sid, &observed(id, None), |turn, _| {
-                    queue.poll_for_turn(sid, turn)
+                    queue.poll_for_turn(sid, turn, false)
                 })
             };
             assert!(
@@ -4288,12 +5169,9 @@ mod tests {
                 )
                 .accepted
             );
-            let old = held.then(|| {
-                queue.composer_opened(sid);
-                let Some(PollOutcome::Hold(rx)) = poll("old") else {
-                    panic!("the original tool should wait for input");
-                };
-                rx
+            let old = polled.then(|| {
+                r.with_codex_poll(sid, &observed("old", None), |turn, _| turn)
+                    .unwrap()
             });
             let check = r.begin_codex_check(sid).unwrap();
             assert!(r.record_codex_check(sid, check, ThreadState::Unverified, None));
@@ -4305,15 +5183,14 @@ mod tests {
                 let next = r.begin_codex_check(sid).unwrap();
                 assert!(r.record_codex_check(sid, next, ThreadState::Working, None));
             }
-            for body in ["one", "two"] {
-                let (_, written) = r
-                    .with_codex_work(sid, || queue.append_feishu(sid, body, "owner"))
-                    .unwrap();
-                assert!(written.is_none());
+            for (count, body) in [(1, "one"), (2, "two")] {
+                assert_eq!(
+                    r.with_codex_work(sid, || queue.append_feishu(sid, body, "owner")),
+                    Ok(count)
+                );
             }
-            if let Some(mut rx) = old {
-                assert!(matches!(rx.try_recv(), Ok(WaitOutcome::Release)));
-                queue.composer_closed(sid);
+            if let Some(turn) = old {
+                assert_eq!(turn.strong_count(), 0);
             }
             assert!(poll("old").is_none());
             if identified {
@@ -4331,9 +5208,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_new_ask_after_idle_retires_the_old_turn_before_queueing() {
-        use crate::agents::interject::{InterjectStore, PollOutcome, WaitOutcome};
+        use crate::agents::interject::{InterjectStore, PollOutcome};
 
-        for held in [true, false] {
+        for polled in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("agents.json");
             let r = load_legacy_codex_work(&file);
@@ -4341,27 +5218,23 @@ mod tests {
             let queue = InterjectStore::load_from(&dir.path().join("queue.json"));
             let poll = |id| {
                 r.with_codex_poll(sid, &observed(id, None), |turn, _| {
-                    queue.poll_for_turn(sid, turn)
+                    queue.poll_for_turn(sid, turn, false)
                 })
             };
-            let old = held.then(|| {
-                queue.composer_opened(sid);
-                let Some(PollOutcome::Hold(rx)) = poll("prior") else {
-                    panic!("the original tool should wait for input");
-                };
-                rx
+            let old = polled.then(|| {
+                r.with_codex_poll(sid, &observed("prior", None), |turn, _| turn)
+                    .unwrap()
             });
             let check = r.begin_codex_check(sid).unwrap();
             assert!(r.record_codex_check(sid, check, ThreadState::Unverified, None));
             assert!(r.upsert_working(AgentKind::Codex, sid, None, None));
             assert!(!r.record_codex_check(sid, check, ThreadState::Working, Some("prior")));
-            let (_, written) = r
-                .with_codex_work(sid, || queue.append_feishu(sid, "pending", "owner"))
-                .unwrap();
-            assert!(written.is_none());
-            if let Some(mut rx) = old {
-                assert!(matches!(rx.try_recv(), Ok(WaitOutcome::Release)));
-                queue.composer_closed(sid);
+            assert_eq!(
+                r.with_codex_work(sid, || queue.append_feishu(sid, "pending", "owner")),
+                Ok(1)
+            );
+            if let Some(turn) = old {
+                assert_eq!(turn.strong_count(), 0);
             }
             assert!(poll("prior").is_none());
             let Some(PollOutcome::Message { delivery, .. }) = poll("new") else {
@@ -4378,46 +5251,186 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_named_tool_replaces_an_anonymous_waiter_only_after_idle() {
-        use crate::agents::interject::{InterjectStore, PollOutcome, WaitOutcome};
+    fn a_late_poll_cannot_rotate_a_foreground_pid_or_overwrite_a_newer_tool() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "cli";
+        let foreground = AgentKind::Claude;
+        r.upsert_working(kind, sid, Some(46001), None);
+        r.upsert_working(foreground, "foreground", Some(46002), None);
+        let report = observed("current", None);
+        let poll = || {
+            r.with_codex_poll(sid, &report, |_, display| display)
+                .unwrap()
+        };
+        let stale = poll();
+        let current = poll();
+        r.set_current_tool_after_poll(kind, sid, None, "Read".into(), None, Some(&current));
+        let applied = r.apply_observed_after_poll(
+            kind,
+            LifecycleEvent::Activity,
+            sid,
+            Some(46002),
+            None,
+            101,
+            Some(&report),
+            Some(&stale),
+        );
+        assert_eq!(applied, AppliedObservation::default());
+        r.set_current_tool_after_poll(kind, sid, Some(46002), "Stale".into(), None, Some(&stale));
+        assert_eq!(r.pid_of(kind, sid), Some(46001));
+        assert_eq!(r.pid_of(foreground, "foreground"), Some(46002));
+        assert!(r.session_working(foreground, "foreground"));
+        let inner = r.inner.lock().unwrap();
+        let record = inner.record(kind, sid).unwrap();
+        assert_eq!(record.current_tool.as_ref().unwrap().name, "Read");
+        assert_eq!(record.turn_steps, 1);
+    }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_latest_post_poll_can_clear_a_tool_display() {
+        let r = reg();
+        let sid = "post-poll";
+        let kind = AgentKind::Codex;
+        let pre = observed("current", None);
+        let post = Observation {
+            tool_finished: true,
+            ..pre.clone()
+        };
+        r.apply_observed(
+            kind,
+            LifecycleEvent::TurnStart,
+            sid,
+            None,
+            None,
+            1,
+            Some(&pre),
+        );
+        let begin = |name: &str| {
+            let display = r.with_codex_poll(sid, &pre, |_, display| display).unwrap();
+            r.set_current_tool_after_poll(kind, sid, None, name.to_owned(), None, Some(&display));
+        };
+        let finish = || {
+            let display = r.with_codex_poll(sid, &post, |_, display| display).unwrap();
+            assert!(
+                r.apply_observed_after_poll(
+                    kind,
+                    LifecycleEvent::Activity,
+                    sid,
+                    None,
+                    None,
+                    0,
+                    Some(&post),
+                    Some(&display)
+                )
+                .accepted
+            );
+            display
+        };
+        let displayed = || {
+            r.inner.lock().unwrap().active[0]
+                .current_tool
+                .as_ref()
+                .map(|tool| tool.name.clone())
+        };
+        begin("Read");
+        let late = finish();
+        begin("Write");
+        r.clear_current_tool_after_poll(kind, sid, Some(&late));
+        assert_eq!(displayed().as_deref(), Some("Write"));
+        let current = finish();
+        r.clear_current_tool_after_poll(kind, sid, Some(&current));
+        assert!(displayed().is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_stop_and_post_polls_cannot_reopen_disproved_work() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "cli";
+        let prior = observed("prior", None);
+        assert!(
+            r.apply_observed(
+                kind,
+                LifecycleEvent::TurnStart,
+                sid,
+                None,
+                None,
+                1,
+                Some(&prior)
+            )
+            .accepted
+        );
+        let check = r.begin_codex_check(sid).unwrap();
+        assert!(r.record_codex_check(sid, check, ThreadState::Idle, Some("prior")));
+        let post = Observation {
+            tool_finished: true,
+            ..Observation::default()
+        };
+        for (stop, report) in [
+            (true, &Observation::default()),
+            (false, &post),
+            (true, &prior),
+            (true, &subagent_activity()),
+        ] {
+            assert!(r
+                .with_codex_poll_for(sid, report, stop, |_, _| ())
+                .is_none());
+        }
+        assert_eq!(r.codex_check_state(sid, check), Some(ThreadState::Idle));
+
+        let current = observed("current", None);
+        assert!(
+            r.apply_observed(
+                kind,
+                LifecycleEvent::TurnStart,
+                sid,
+                None,
+                None,
+                2,
+                Some(&current)
+            )
+            .accepted
+        );
+        assert!(r
+            .with_codex_poll_for(sid, &prior, true, |_, _| ())
+            .is_none());
+        assert!(r
+            .with_codex_poll_for(sid, &current, true, |_, _| ())
+            .is_some());
+        assert!(r.apply_event(kind, LifecycleEvent::TurnEnd, sid, None, None, 3));
+        assert!(r
+            .with_codex_poll_for(sid, &current, true, |_, _| ())
+            .is_none());
+        assert!(r
+            .with_codex_poll_for(sid, &Observation::default(), true, |_, _| ())
+            .is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_named_tool_replaces_an_anonymous_poll_only_after_idle() {
         for idle in [true, false] {
             let r = reg();
-            let sid = "anonymous-waiter";
-            let dir = tempfile::tempdir().unwrap();
-            let queue = InterjectStore::load_from(&dir.path().join("queue.json"));
+            let sid = "anonymous-poll";
             assert!(r.upsert_working(AgentKind::Codex, sid, None, None));
-            queue.composer_opened(sid);
-            let hold = |report: &Observation| {
-                r.with_codex_poll(sid, report, |turn, _| {
-                    let PollOutcome::Hold(rx) = queue.poll_for_turn(sid, turn.clone()) else {
-                        panic!("the tool should wait for input");
-                    };
-                    (turn, rx)
-                })
-                .unwrap()
+            let poll = |report: &Observation| {
+                r.with_codex_poll(sid, report, |turn, display| (turn, display))
+                    .unwrap()
             };
-            let (prior, mut first) = hold(&Observation::default());
+            let (prior, first_display) = poll(&Observation::default());
             if idle {
                 let check = r.begin_codex_check(sid).unwrap();
                 assert!(r.record_codex_check(sid, check, ThreadState::Unverified, None));
             }
-            let (current, mut second) = hold(&observed("named", None));
+            let (current, second_display) = poll(&observed("named", None));
             assert_eq!(prior.ptr_eq(&current), !idle);
-            let (_, written) = r
-                .with_codex_work(sid, || queue.append_feishu(sid, "pending", "owner"))
-                .unwrap();
-            assert!(written.is_some());
-            let (recipient, other) = if idle {
-                (&mut second, &mut first)
-            } else {
-                (&mut first, &mut second)
-            };
-            assert!(matches!(other.try_recv(), Ok(WaitOutcome::Release)));
-            assert!(matches!(
-                recipient.try_recv(),
-                Ok(WaitOutcome::Feishu { .. })
-            ));
+            assert_eq!(prior.upgrade().is_none(), idle);
+            assert!(current.upgrade().is_some());
+            assert!(first_display.upgrade().is_none());
+            assert!(second_display.upgrade().is_some());
         }
     }
 
@@ -5157,6 +6170,62 @@ mod tests {
     }
 
     #[test]
+    fn codex_subagent_activity_refreshes_working_backstop_without_touching_tool_or_waking_idle() {
+        use LifecycleEvent::{Activity, SessionEnd, TurnEnd, TurnStart};
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "00000000-0000-4000-8000-000000000001";
+        let unknown = "00000000-0000-4000-8000-000000000002";
+        r.apply_event(kind, TurnStart, sid, None, None, 1);
+        r.set_current_tool(kind, sid, None, "Shell".into(), Some("ls".into()));
+        let tool = r.snapshot()[0]["currentTool"].clone();
+        assert_eq!(tool["name"], "Shell");
+        let now = now_secs();
+        r.inner.lock().unwrap().active[0].last_activity = now - WORKING_BACKSTOP_SECS - 1;
+
+        let applied = r.apply_observed(
+            kind,
+            Activity,
+            sid,
+            None,
+            None,
+            now,
+            Some(&subagent_activity()),
+        );
+        assert!(!applied.accepted && !applied.changed);
+        assert_eq!(r.snapshot()[0]["lastActivity"], now);
+        assert_eq!(r.snapshot()[0]["currentTool"], tool);
+        assert!(!r.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        assert_eq!(r.working_count(), 1);
+
+        for event in [TurnEnd, SessionEnd] {
+            let applied = r.apply_observed(
+                kind,
+                event,
+                sid,
+                None,
+                None,
+                now,
+                Some(&subagent_activity()),
+            );
+            assert!(!applied.accepted && !applied.changed);
+            assert_eq!(r.working_count(), 1);
+            assert_eq!(r.snapshot()[0]["currentTool"], tool);
+        }
+
+        r.apply_event(kind, TurnEnd, sid, None, None, now + 1);
+        assert_eq!(r.idle_count(), 1);
+        subagent_event(&r, kind, sid, now + 2);
+        subagent_event(&r, kind, unknown, now + 2);
+        assert_eq!(r.working_count(), 0);
+        assert_eq!(r.idle_count(), 1);
+        let snapshot = r.snapshot();
+        assert_eq!(snapshot.as_array().unwrap().len(), 1);
+        assert_eq!(snapshot[0]["sessionId"], sid);
+        assert_eq!(snapshot[0]["lastActivity"], now + 1);
+    }
+
+    #[test]
     fn claude_subagent_activity_keeps_a_working_session_from_the_backstop() {
         let r = reg();
         // Working since t=1; the main agent stopped reporting when its Stop left a sub-agent running.
@@ -5418,6 +6487,261 @@ mod tests {
         assert_eq!(r.working_count(), 1);
     }
 
+    const AGY: AgentKind = AgentKind::Antigravity;
+
+    fn agy_start(r: &AgentRegistry, sid: &str, pid: u32) {
+        r.apply_event(AGY, LifecycleEvent::SessionStart, sid, Some(pid), None, 100);
+    }
+
+    fn agy_other(session_locked_elsewhere: bool) -> Ownership {
+        Ownership::PidOwnsOther {
+            others: vec!["7bab4aea".into()],
+            session_locked_elsewhere,
+        }
+    }
+
+    fn agy_turn(
+        r: &AgentRegistry,
+        sid: &str,
+        pid: u32,
+        ownership: Ownership,
+        live: Option<u32>,
+    ) -> AppliedObservation {
+        r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(pid),
+            None,
+            200,
+            None,
+            None,
+            |p, id| {
+                assert_eq!((p, id), (pid, sid));
+                assert!(r.inner.try_lock().is_ok());
+                ownership.clone()
+            },
+            |prev| {
+                assert!(r.inner.try_lock().is_ok());
+                assert_eq!(Some(prev), live);
+                true
+            },
+        )
+    }
+
+    fn assert_agy_active(
+        r: &AgentRegistry,
+        sid: &str,
+        pid: Option<u32>,
+        state: AgentState,
+        ts: u64,
+    ) {
+        let inner = r.inner.lock().unwrap();
+        let record = inner.active.iter().find(|r| r.session_id == sid).unwrap();
+        assert_eq!(
+            (record.pid, record.state, record.last_activity),
+            (pid, state, ts)
+        );
+    }
+
+    #[test]
+    fn antigravity_ghost_cannot_rotate_foreground_or_change_live_session() {
+        for (ownership, live) in [
+            (agy_other(true), None),
+            (agy_other(false), Some(15229)),
+            (Ownership::LockedByOther, None),
+        ] {
+            let r = reg();
+            agy_start(&r, "7bab4aea", 16184);
+            agy_start(&r, "8d6b04cd", 15229);
+            let applied = agy_turn(&r, "8d6b04cd", 16184, ownership, live);
+            assert_eq!(applied, AppliedObservation::default());
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+            assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Idle, 100);
+        }
+    }
+
+    #[test]
+    fn antigravity_rechecks_new_foreground_binding_before_rotation() {
+        let r = reg();
+        let calls = std::cell::Cell::new(0);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "4872d752",
+            Some(16184),
+            None,
+            200,
+            None,
+            None,
+            |pid, _| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    agy_start(&r, "7bab4aea", pid);
+                    Ownership::OwnedByPid
+                } else {
+                    agy_other(false)
+                }
+            },
+            |_| panic!("no previous owner"),
+        );
+        assert_eq!(calls.get(), 2);
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_drops_stale_event_after_repeated_session_handoffs() {
+        let r = reg();
+        let calls = std::cell::Cell::new(0);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "8d6b04cd",
+            Some(16184),
+            None,
+            200,
+            None,
+            None,
+            |_, sid| {
+                calls.set(calls.get() + 1);
+                agy_start(&r, sid, 20000 + calls.get());
+                Ownership::OwnedByPid
+            },
+            |_| panic!("confirmed ownership needs no liveness check"),
+        );
+        assert_eq!(calls.get(), 4);
+        assert_eq!(applied, AppliedObservation::default());
+        assert_agy_active(&r, "8d6b04cd", Some(20004), AgentState::Idle, 100);
+    }
+
+    #[test]
+    fn antigravity_headless_turn_clears_dead_active_pid() {
+        let r = reg();
+        agy_start(&r, "7bab4aea", 16184);
+        agy_start(&r, "8d6b04cd", 15229);
+        let applied = r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::TurnStart,
+            "8d6b04cd",
+            Some(16184),
+            None,
+            200,
+            None,
+            None,
+            |_, _| agy_other(false),
+            |prev| {
+                assert_eq!(prev, 15229);
+                false
+            },
+        );
+        assert!(applied.accepted && applied.changed && applied.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "8d6b04cd", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_shared_server_binds_thin_client_pid_without_hijacking_other_sessions() {
+        let r = reg();
+        let applied = agy_turn(
+            &r,
+            "8d6b04cd",
+            15229,
+            Ownership::OwnedBySharedServer(300),
+            None,
+        );
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Working, 200);
+
+        // An unrelated thin client hosting another session must neither rotate that foreground
+        // session nor steal 8d6b04cd's live PID.
+        agy_start(&r, "7bab4aea", 16184);
+        let ignored = agy_turn(
+            &r,
+            "8d6b04cd",
+            16184,
+            Ownership::OwnedBySharedServer(300),
+            Some(15229),
+        );
+        assert_eq!(ignored, AppliedObservation::default());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "8d6b04cd", Some(15229), AgentState::Working, 200);
+
+        // Even when a session has no prior PID, OwnedBySharedServer must not rotate an active
+        // session already bound to event_pid; it strips the process binding instead.
+        let stripped = agy_turn(
+            &r,
+            "4872d752",
+            16184,
+            Ownership::OwnedBySharedServer(300),
+            None,
+        );
+        assert!(stripped.accepted && stripped.rotated.is_empty());
+        assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+        assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+    }
+
+    #[test]
+    fn antigravity_headless_turn_has_no_process_binding_even_on_revival() {
+        for ended in [false, true] {
+            let r = reg();
+            agy_start(&r, "7bab4aea", 16184);
+            if ended {
+                agy_start(&r, "4872d752", 15229);
+                r.apply_event(
+                    AGY,
+                    LifecycleEvent::SessionEnd,
+                    "4872d752",
+                    Some(15229),
+                    None,
+                    110,
+                );
+            }
+            let applied = agy_turn(&r, "4872d752", 16184, agy_other(false), None);
+            assert!(applied.accepted && applied.rotated.is_empty());
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Idle, 100);
+            assert_agy_active(&r, "4872d752", None, AgentState::Working, 200);
+        }
+    }
+
+    #[test]
+    fn antigravity_fork_rotates_with_confirmed_or_unknown_presence() {
+        for ownership in [Ownership::OwnedByPid, Ownership::Unknown] {
+            let r = reg();
+            agy_start(&r, "4872d752", 16184);
+            let applied = agy_turn(&r, "7bab4aea", 16184, ownership, None);
+            assert_eq!(applied.rotated, [(AGY, "4872d752".into(), false)]);
+            assert_eq!(
+                r.inner.lock().unwrap().ended.back().unwrap().state,
+                AgentState::Ended
+            );
+            assert_agy_active(&r, "7bab4aea", Some(16184), AgentState::Working, 200);
+        }
+    }
+
+    #[test]
+    fn antigravity_resume_transfers_pid_and_subsequent_hooks_skip_inspection() {
+        let r = reg();
+        agy_start(&r, "8d6b04cd", 15229);
+        let applied = agy_turn(&r, "8d6b04cd", 20000, Ownership::OwnedByPid, None);
+        assert!(applied.accepted && applied.rotated.is_empty());
+        assert_agy_active(&r, "8d6b04cd", Some(20000), AgentState::Working, 200);
+        r.apply_observed_with_presence(
+            AGY,
+            LifecycleEvent::Activity,
+            "8d6b04cd",
+            Some(20000),
+            None,
+            210,
+            None,
+            None,
+            |_, _| panic!("stable binding should skip inspection"),
+            |_| panic!("stable binding should skip liveness check"),
+        );
+        assert_agy_active(&r, "8d6b04cd", Some(20000), AgentState::Working, 210);
+    }
+
     #[test]
     fn pid_rotation_ends_previous_session() {
         // spec D7：同一 pid 新 session ⇒ 旧的判结束。
@@ -5430,14 +6754,16 @@ mod tests {
             None,
             100,
         );
-        r.apply_event(
+        let applied = r.apply_observed(
             AgentKind::Codex,
             LifecycleEvent::SessionStart,
             "new",
             Some(42),
             None,
             200,
+            None,
         );
+        assert_eq!(applied.rotated, [(AgentKind::Codex, "old".into(), false)]);
         let snap = r.snapshot();
         let arr = snap.as_array().unwrap();
         let old = arr.iter().find(|x| x["sessionId"] == "old").unwrap();
@@ -5492,7 +6818,9 @@ mod tests {
             None,
             1,
         );
-        let changed = r.ttl_sweep();
+        let mut ended = Vec::new();
+        let changed = r.ttl_sweep(&mut ended);
+        assert_eq!(ended, vec![(AgentKind::Claude, "nopid".into(), true)]);
         assert!(changed);
         let arr = r.snapshot();
         let arr = arr.as_array().unwrap();
@@ -5564,6 +6892,14 @@ mod tests {
             cwd: None,
             transcript_path: None,
             forked_from_session_id: None,
+            silent: false,
+            parent_session_id: None,
+            parent_kind: None,
+            spawn_label: None,
+            spawn_depth: None,
+            supervisor_session_id: None,
+            supervisor_kind: None,
+            placement_label: None,
             launch_id: None,
             started_at: started,
             last_activity: ended_at,
@@ -5658,9 +6994,9 @@ mod tests {
         let before_expiry = r.begin_codex_check(sid).unwrap();
         let store = crate::agents::interject::InterjectStore::new();
         store.append_feishu(sid, "earlier", "owner");
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert!(!r.prune_interjections(&store));
-        assert_eq!(store.full_text(sid), "earlier");
+        assert_eq!(store.view_numbered_feishu(sid, "owner").1, "earlier");
         assert!(r.record_codex_check(sid, before_expiry, ThreadState::Idle, None));
         let candidates = r.retired_codex_cli();
         assert_eq!(candidates.len(), 1);
@@ -5685,7 +7021,7 @@ mod tests {
         assert!(!r.knows_session(AgentKind::Codex, sid));
         assert_eq!(r.retired_codex_cli(), candidates);
         assert!(!r.prune_interjections(&store));
-        assert_eq!(store.full_text(sid), "earlier");
+        assert_eq!(store.view_numbered_feishu(sid, "owner").1, "earlier");
         assert_eq!(
             r.codex_check_state(sid, before_expiry),
             Some(ThreadState::Idle)
@@ -5717,6 +7053,53 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn retired_silent_cli_requires_current_native_evidence_and_never_a_hook() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "silent-cli";
+        r.upsert_working(AgentKind::Claude, "parent", None, None);
+        r.upsert_working(kind, sid, None, None);
+        assert!(r.set_silent(kind, sid, true));
+        assert!(r.attach_silent_parent(kind, sid, "parent", None));
+        assert!(r.with_codex_work(sid, || ()).is_ok());
+        assert!(r.with_codex_interjection(sid, None, || ()).is_err());
+        r.apply_event(kind, LifecycleEvent::SessionEnd, sid, None, None, 0);
+        let candidates = r.retired_codex_cli();
+        assert_eq!(candidates[0]["silent"], true);
+        assert_eq!(candidates[0]["parentSessionId"], "parent");
+        assert_eq!(candidates[0]["parentKind"], "claude");
+        for index in 0..MAX_ENDED {
+            r.apply_event(
+                AgentKind::Claude,
+                LifecycleEvent::SessionEnd,
+                &format!("other-{index}"),
+                None,
+                None,
+                0,
+            );
+        }
+        assert!(!r.knows_session(kind, sid));
+        assert_eq!(r.retired_codex_cli(), candidates);
+        let check = r.begin_codex_check(sid).unwrap();
+        assert!(r.record_codex_check(sid, check, ThreadState::Working, Some("running")));
+        let verified = Some((check, "running"));
+        assert!(r.with_codex_work(sid, || ()).is_err());
+        assert!(r.with_codex_native_work(sid, verified, || ()).is_ok());
+        assert!(r.with_codex_interjection(sid, verified, || ()).is_err());
+        assert!(r
+            .with_codex_native_work(sid, Some((check, "other")), || ())
+            .is_err());
+        let newer = r.begin_codex_check(sid).unwrap();
+        assert!(r.record_codex_check(sid, newer, ThreadState::Working, Some("running")));
+        assert!(r.with_codex_native_work(sid, verified, || ()).is_err());
+        assert!(r
+            .with_codex_native_work(sid, Some((newer, "running")), || ())
+            .is_ok());
+        assert_eq!(r.retired_codex_cli(), candidates);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn closed_cli_candidates_exclude_desktop_other_agents_and_forgotten_sessions() {
         let r = reg();
         let codex = AgentKind::Codex;
@@ -5737,7 +7120,7 @@ mod tests {
             None,
             1,
         );
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert!(r.retired_codex_cli().is_empty());
         for i in 0..MAX_ENDED + 2 {
             r.apply_event(
@@ -6102,7 +7485,7 @@ mod tests {
             .push(failed_record("failed"));
         let deadline = now_secs().saturating_mul(1000) + 86_400_000;
         registry.retain_failure(AgentKind::Cursor, "failed", "result", deadline);
-        assert!(registry.ttl_sweep());
+        assert!(registry.ttl_sweep(&mut Vec::new()));
         let mut inner = registry.inner.lock().unwrap();
         assert_eq!(inner.ended.front().unwrap().state, AgentState::Ended);
         for i in 0..30 {
@@ -7211,7 +8594,7 @@ mod tests {
             let mut inner = r.inner.lock().unwrap();
             inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
         }
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
         let pre = observation(
             AgentKind::Cursor,
@@ -7241,6 +8624,42 @@ mod tests {
             r.inner.lock().unwrap().active[0].active_turn_id.as_deref(),
             Some("turn-2")
         );
+    }
+
+    #[test]
+    fn pidless_lifecycle_revival_keeps_only_live_process_bindings() {
+        let live = std::process::id();
+        for (pid, expected_pid, terminal) in [
+            (i32::MAX as u32, None, None),
+            (live, Some(live), Some("iterm2")),
+        ] {
+            let r = reg();
+            let kind = AgentKind::Codex;
+            let sid = "shared-server";
+            r.apply_event(
+                kind,
+                LifecycleEvent::SessionStart,
+                sid,
+                Some(pid),
+                None,
+                100,
+            );
+            r.set_terminal_for_test(sid, "iterm2");
+            r.apply_event(kind, LifecycleEvent::SessionEnd, sid, Some(pid), None, 110);
+            let seq = {
+                let inner = r.inner.lock().unwrap();
+                let ended = inner.ended.back().unwrap();
+                assert_eq!(ended.pid, Some(pid));
+                assert_eq!(ended.terminal.as_deref(), Some("iterm2"));
+                ended.seq
+            };
+            r.apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 120);
+            let inner = r.inner.lock().unwrap();
+            let revived = &inner.active[0];
+            assert_eq!(revived.seq, seq);
+            assert_eq!(revived.pid, expected_pid);
+            assert_eq!(revived.terminal.as_deref(), terminal);
+        }
     }
 
     #[test]
@@ -7290,7 +8709,7 @@ mod tests {
             let mut inner = r.inner.lock().unwrap();
             inner.active[0].last_activity = now_secs().saturating_sub(TTL_SECS + 10);
         }
-        assert!(r.ttl_sweep());
+        assert!(r.ttl_sweep(&mut Vec::new()));
         assert_eq!(r.ended_session_ids(), vec![sid.to_string()]);
 
         // Upsert revives the ended record in place instead of spawning a twin, and retires the

@@ -174,10 +174,11 @@ fn input_limit_warning(request: &crate::models::ConfirmRequest, lang: Lang) -> S
 fn final_status(entry: &ConfirmEntry, lang: Lang) -> String {
     match entry.coordinator.terminal_kind() {
         Some(ConfirmTerminalKind::Decision(result)) => {
-            // Denied = the dismiss action, not any Destructive-styled choice: broad
-            // grants (full disk, relaxed mode) reuse Destructive purely for danger
-            // styling and must not read as a denial.
-            let denied = result.action_id == entry.request.dismiss_action_id;
+            // Denied = the dismiss action or an explicit collaboration deny-pair action,
+            // not every Destructive-styled choice: broad grants (full disk, relaxed mode)
+            // reuse Destructive purely for danger styling and must not read as a denial.
+            let denied = result.action_id == entry.request.dismiss_action_id
+                || result.action_id == "deny_pair";
             let source = source_name(&result.source_channel_id, lang);
             let task_input = entry
                 .request
@@ -1526,6 +1527,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "task".into(),
                     visible_when_action_id: "start".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: true,
                     prefix_chars_by_action_id: Default::default(),

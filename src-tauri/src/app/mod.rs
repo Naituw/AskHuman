@@ -9,6 +9,7 @@ pub(crate) mod desktop_connection;
 pub mod gui_host;
 mod inbox_flight;
 mod inbox_mini_geometry;
+mod inbox_peek;
 pub mod inbox_window;
 mod inbox_zorder;
 mod invoke;
@@ -30,7 +31,7 @@ pub mod popup_preview_actions;
 pub(crate) mod popup_preview_geometry;
 mod popup_recovery;
 pub mod popup_reload;
-mod popup_remote;
+pub mod popup_remote;
 mod popup_scroll_phase;
 pub(crate) mod popup_size;
 pub(crate) mod popup_title;
@@ -48,6 +49,7 @@ use crate::i18n::{self, Lang};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, InteractionRequest};
 use crate::slack::client::SlackClient;
 use crate::telegram::TelegramClient;
+use popup_size::AuxWindow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -947,6 +949,15 @@ pub fn run_gui_helper(_endpoint: String, token: String, warm: bool) -> ! {
 /// 统一启动入口：`generate_context!` 每个二进制只能展开一次，故所有窗口共用此路径。
 /// 成功路径在内部进入事件循环并退出进程（不返回）；构建失败返回 `Err` 供调用方兜底。
 fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    if matches!(view, View::Popup | View::PopupInbox) {
+        unsafe extern "C" {
+            fn ah_preserve_popup_quotes();
+        }
+        // SAFETY: The linked Swift function takes no arguments. Run before WebKit initializes.
+        unsafe { ah_preserve_popup_quotes() };
+    }
+
     let theme = window_theme(&state.config);
     let popup_theme = state.config.general.theme;
     let raise_on_ask = state.config.experimental.inbox_raise_on_ask;
@@ -994,6 +1005,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
         .manage(state)
         .manage(Mutex::new(FileWatchRegistry::default()))
         .manage(std::sync::Mutex::new(popup_size::SizeMemory::default()))
+        .manage(std::sync::Mutex::<popup_size::AuxSizeMemories>::default())
         .manage(std::sync::Mutex::new(popup_preview::Controller::default()))
         .manage(popup_preview::HistoryController::default())
         .manage(crate::attachment_preview::ReadGeneration::default())
@@ -1025,10 +1037,11 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     .state::<crate::html_sandbox::Registry>()
                     .release_window(window.label());
             }
-            match window.label() {
+            match (window.label(), AuxWindow::from_label(window.label())) {
                 // 弹窗：关闭即取消 / 记忆尺寸。
-                "popup" => match event {
+                ("popup", _) => match event {
                     WindowEvent::CloseRequested { api, .. } => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_size::flush_pending_geometry();
                         use tauri::Emitter;
                         let app = window.app_handle();
@@ -1048,14 +1061,19 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                             let _ = app.emit("popup-close-requested", ());
                         }
                     }
-                    WindowEvent::Resized(size) => persist_popup_size(window, *size),
+                    WindowEvent::Resized(size) => {
+                        inbox_window::dismiss_peeks(window.app_handle());
+                        persist_popup_size(window, *size);
+                    }
                     WindowEvent::Moved(_) => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_preview::moved(window);
                         if let Err(e) = inbox_window::main_moved(window) {
                             stderr_redirect::eprintln_real(&format!("Failed to read inbox position: {e}"));
                         }
                     }
                     WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         persist_popup_size(window, *new_inner_size);
                         popup_preview::moved(window);
                     }
@@ -1073,6 +1091,7 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Destroyed => {
+                        inbox_window::dismiss_peeks(window.app_handle());
                         popup_size::flush_pending_geometry();
                         inbox_window::flush_main_position();
                         if window
@@ -1089,10 +1108,10 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
                     _ => {}
                 },
-                // 历史窗口：详情页与弹窗共用附件右侧面板，窗口几何在此同步（不记忆尺寸）；
-                // 关窗时先释放原生预览视图，再清 Liquid Glass（见下一分支的说明）。
-                "history" => match event {
+                // History projects attachment resizes into separate main and preview widths.
+                (_, Some(AuxWindow::History)) => match event {
                     WindowEvent::CloseRequested { .. } => {
+                        popup_size::flush_pending_geometry();
                         #[cfg(target_os = "macos")]
                         {
                             crate::macos_attachment_preview::release_window(window);
@@ -1100,30 +1119,48 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                         }
                     }
                     WindowEvent::Resized(size) => {
-                        let _ = popup_preview::resized(window, *size);
+                        persist_history_size(window, *size);
                     }
                     WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
                         popup_preview::moved(window)
                     }
                     WindowEvent::Focused(true) => popup_preview::moved(window),
-                    WindowEvent::Destroyed => attachment_owner::forget_history(window.app_handle()),
+                    WindowEvent::Destroyed => {
+                        popup_size::flush_pending_geometry();
+                        forget_aux_size(window.app_handle(), AuxWindow::History);
+                        attachment_owner::forget_history(window.app_handle());
+                    }
                     _ => {}
                 },
-                inbox_window::LABEL => {
+                (_, Some(kind)) => match event {
+                    WindowEvent::CloseRequested { .. } => {
+                        popup_size::flush_pending_geometry();
+                        #[cfg(target_os = "macos")]
+                        clear_window_glass(window);
+                    }
+                    WindowEvent::Resized(size) => {
+                        persist_aux_window_size(window, kind, *size);
+                    }
+                    WindowEvent::Destroyed => {
+                        popup_size::flush_pending_geometry();
+                        forget_aux_size(window.app_handle(), kind);
+                    }
+                    _ => {}
+                },
+                (inbox_window::LABEL, _) => {
                     if let WindowEvent::Moved(position) = event {
                         inbox_flight::moved(window.app_handle(), *position);
                     }
                 }
                 // The away-mode capsule: remember where the user drags it.
-                away_capsule::LABEL => {
+                (away_capsule::LABEL, _) => {
                     if matches!(event, WindowEvent::Moved(_)) {
                         away_capsule::moved(window);
                     }
                 }
-                // 设置窗口关闭时清掉 Liquid Glass 注册表条目：插件按 label 缓存玻璃视图，
-                // 若不清理，下次同 label 重开会走 update 分支去操作已销毁的旧视图，导致背景透明无玻璃。
+                // Release the remaining hosted windows' cached glass views before label reuse.
                 #[cfg(target_os = "macos")]
-                l if gui_host::is_hosted_label(l) => {
+                (l, _) if gui_host::is_hosted_label(l) => {
                     if matches!(event, WindowEvent::CloseRequested { .. }) {
                         clear_window_glass(window);
                     }
@@ -1132,11 +1169,6 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
             }
             if matches!(event, WindowEvent::Destroyed) && gui_host::is_hosted_label(window.label())
             {
-                // 插话窗口销毁 → 关闭其 composer 连接（daemon 视为「composer 关闭」，放行等待 hook）。
-                // 兜底路径：正常取消/提交已由命令关闭，这里覆盖直接关窗/进程内异常。
-                if window.label().starts_with("interject-") {
-                    crate::client::composer::close_by_label(window.label());
-                }
                 // 宿主模式：托管窗口销毁后重算窗口计数（驱动 daemon 续命与宿主退出判定）。
                 let app = window.app_handle();
                 if app.try_state::<gui_host::HostState>().is_some() {
@@ -1537,12 +1569,12 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     }
                 }
                 View::Settings => {
-                    // Window build only needs general (theme); get_settings() reads secrets later.
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
                     let _ = create_settings_window(app, &config, popup_pin(app, &config), None)?;
                 }
                 View::History { all } => {
-                    // History window only needs general (theme); skip keychain.
                     let config = AppConfig::load_without_secrets();
                     #[cfg(target_os = "linux")]
                     linux_dpi::initialize_page_scale(app)?;
@@ -1558,6 +1590,8 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     )?;
                 }
                 View::Todos => {
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
                     // 预选项目在 AppState.project（CLI 探测的 cwd git 根）。
                     let project = app.state::<AppState>().project.clone();
@@ -1577,8 +1611,16 @@ fn launch(state: AppState, view: View, popup_ipc: Option<PopupIpc>) -> tauri::Re
                     gui_host::setup(app, &handle.state::<AppState>().config)?;
                 }
                 View::Agents => {
+                    #[cfg(target_os = "linux")]
+                    linux_dpi::initialize_page_scale(app)?;
                     let config = AppConfig::load_without_secrets();
-                    let _ = create_agents_window(app, &config, None, None, popup_pin(app, &config))?;
+                    let _ = create_agents_window(
+                        app,
+                        &config,
+                        AgentsOpenTarget::Session(None),
+                        None,
+                        popup_pin(app, &config),
+                    )?;
                     // 订阅不在此处启动：daemon 一连上就推一帧立即快照，若现在就连，emit 会早于
                     // 前端注册 `agents-updated` 监听（Tauri 事件不缓存）而丢首帧，窗口空等到下一次
                     // 周期推送（15s 内随机）。改由前端挂载、监听就绪后经 `agents_start_subscription`
@@ -1688,6 +1730,13 @@ impl RenderedReply {
     }
 }
 
+/// Ordinary handoffs always use text. Supervisors can also return a
+/// structured handoff, using the same JSON contract as a structured ask.
+pub(crate) fn answer_uses_json(request: &AskRequest, channel: Option<&str>) -> bool {
+    request.output_format == crate::models::OutputFormat::Json
+        && (!request.whats_next || channel == Some("supervisor"))
+}
+
 /// Format both versions from the same saved files. The last caller can leave
 /// before the terminal commit. Omitting the queue can change the answer itself,
 /// including whether a whats-next reply approves ending the turn.
@@ -1697,11 +1746,12 @@ fn render_result(
     project_dir: Option<&str>,
     lang: Lang,
     prepare_without_queue: bool,
+    attribution: Option<&str>,
 ) -> RenderedReply {
-    use crate::models::OutputFormat;
+    let json = answer_uses_json(request, Some(&result.source_channel_id));
     if result.action == ChannelAction::Cancel && !request.whats_next {
         return RenderedReply::plain(RenderOutcome {
-            stdout: if request.output_format == OutputFormat::Json {
+            stdout: if json {
                 output::render_json(request, result, &[], lang)
             } else {
                 output::cancel_output(lang)
@@ -1767,7 +1817,7 @@ fn render_result(
         .collect();
 
     let format_answer = |result: &ChannelResult| {
-        let stdout = if request.whats_next {
+        let mut stdout = if request.whats_next && !json {
             let reply = output::whats_next_reply(lang, request, result);
             let files = output_image_paths_per_q
                 .iter()
@@ -1783,7 +1833,7 @@ fn render_result(
                 &result.interjections,
                 lang,
             )
-        } else if request.output_format == OutputFormat::Json {
+        } else if json {
             output::render_json_with_attachments(
                 request,
                 result,
@@ -1811,6 +1861,26 @@ fn render_result(
                 &result.interjections,
             )
         };
+        if let Some(label) = attribution {
+            if json {
+                let mut object: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&stdout).expect("rendered answer JSON");
+                object.insert("answered_by".into(), label.into());
+                // Supervisor approval carries only the End selection. As in
+                // text, queued input supersedes it until the queue is omitted.
+                if request.whats_next
+                    && matches!(
+                        output::whats_next_reply(lang, request, result),
+                        output::WhatsNextReply::NotesOnly
+                    )
+                {
+                    object.remove("answers");
+                }
+                stdout = serde_json::to_string_pretty(&object).unwrap();
+            } else {
+                stdout.insert_str(0, &format!("[answered_by: {label}]\n"));
+            }
+        }
         RenderOutcome {
             stdout,
             stderr: None,
@@ -2205,6 +2275,15 @@ pub(crate) fn set_runtime_window_effect<R: tauri::Runtime>(
 ) {
 }
 
+/// Floating transparent windows that keep their own shaped backing instead of adopting
+/// standard window materials or opaque solid backgrounds.
+fn is_transparent_overlay_window(label: &str) -> bool {
+    matches!(
+        label,
+        inbox_window::LABEL | inbox_flight::LABEL | away_capsule::LABEL
+    ) || inbox_peek::is_label(label)
+}
+
 /// 对本进程内**全部** WebView 窗口套用窗口背景效果（设置页即时切换 + ConfigChanged 热同步）。
 ///
 /// **必须 hop 到主线程**：AppKit 的 `removeFromSuperview` / `NSVisualEffectView` /
@@ -2223,7 +2302,7 @@ pub(crate) fn apply_window_effect_to_all<R: tauri::Runtime>(
             background_for(resolved_theme(&config))
         };
         for (label, w) in app2.webview_windows() {
-            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
+            if is_transparent_overlay_window(&label) {
                 continue;
             }
             #[cfg(target_os = "macos")]
@@ -2244,7 +2323,7 @@ pub(crate) fn refresh_solid_window_backgrounds<R: tauri::Runtime>(
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
         for (label, window) in app2.webview_windows() {
-            if matches!(label.as_str(), inbox_window::LABEL | inbox_flight::LABEL) {
+            if is_transparent_overlay_window(&label) {
                 continue;
             }
             if let Err(error) = window.set_background_color(Some(window_bg)) {
@@ -2352,6 +2431,42 @@ fn focus_existing_auxiliary_window<R: tauri::Runtime>(
 ///
 /// `pin_above_popup`：是否让窗口与置顶弹窗同级，确保新建获焦后浮于弹窗之上。由调用方判定——
 /// 弹窗进程内建窗时为「本进程有 popup 且弹窗置顶」（见 [`popup_pin`]）；统一 GUI 宿主里
+#[cfg(any(feature = "development-ui", test))]
+fn development_window_url(lang: Lang, theme: crate::config::ThemeMode) -> String {
+    let mut url = format!("secondary.html?view=development&lang={}", lang.code());
+    inbox_window::append_theme(&mut url, theme);
+    url
+}
+
+fn interject_window_url(
+    lang: Lang,
+    theme: crate::config::ThemeMode,
+    target: &crate::gui_host::InterjectTarget,
+    target_host: Option<&str>,
+    effective_window_effect: WindowEffect,
+) -> String {
+    let mut url = format!(
+        "secondary.html?view=interject&lang={}&session=",
+        lang.code()
+    );
+    url.push_str(&urlencode(&target.session));
+    if let Some(host) = target_host {
+        url.push_str("&targetHost=");
+        url.push_str(&urlencode(host));
+    }
+    if let Some(agent) = target.agent.as_deref() {
+        url.push_str("&kind=");
+        url.push_str(&urlencode(agent));
+    }
+    if let Some(cwd) = target.cwd.as_deref() {
+        url.push_str("&project=");
+        url.push_str(&urlencode(&crate::project::display_name(cwd)));
+    }
+    inbox_window::append_theme(&mut url, theme);
+    append_window_effect_query(&mut url, effective_window_effect);
+    url
+}
+
 /// 弹窗在**另一进程**，宿主据 daemon 在途请求数 + 置顶配置自行判定（见 `app::gui_host`）。
 pub(crate) fn create_settings_window<R, M>(
     manager: &M,
@@ -2386,11 +2501,13 @@ where
     if std::env::var(crate::development::workbench::WINDOW_ENV)
         .is_ok_and(|kind| kind == "workbench")
     {
-        url = format!("secondary.html?view=development&lang={}", lang.code());
+        url = development_window_url(lang, config.general.theme);
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::Settings;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder =
         WebviewWindowBuilder::new(manager, "settings", WebviewUrl::App(url.clone().into()))
             .title(crate::development::window_title(i18n::tr(
@@ -2399,14 +2516,19 @@ where
             )))
             // A sidebar and a page side by side: below 780 px the sidebar folds into a rail of icons
             // (see `shell.css`), which the minimum width still leaves a page to read in.
-            .inner_size(920.0, 650.0)
-            .min_inner_size(680.0, 480.0)
+            .inner_size(initial.0, initial.1)
+            .min_inner_size(minimum.0, minimum.1)
             .center()
             .always_on_top(pin_above_popup)
             .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     Ok(true)
@@ -2525,27 +2647,9 @@ where
     }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
-    #[cfg(target_os = "linux")]
-    let page_scale = linux_dpi::page_scale(manager).get();
-    #[cfg(not(target_os = "linux"))]
-    let page_scale = 1.0;
-    let initial =
-        popup_size::platform_window_size((820.0, 600.0), page_scale, cfg!(target_os = "linux"))
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "history initial size is invalid",
-                )
-            })?;
-    let minimum =
-        popup_size::platform_window_size((600.0, 440.0), page_scale, cfg!(target_os = "linux"))
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "history minimum size is invalid",
-                )
-            })?;
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::History;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder =
         WebviewWindowBuilder::new(manager, "history", WebviewUrl::App(url.clone().into()))
             .title(crate::development::window_title(i18n::tr(
@@ -2559,7 +2663,12 @@ where
             .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     // 监听 history.jsonl 变更 → 通知历史窗口实时重载（写入方在别的进程，靠文件监听跨进程感知）。
@@ -2737,10 +2846,10 @@ mod file_watch_tests {
     fn shared_watch_stops_only_after_the_last_distinct_label_and_restarts() {
         let mut registry = FileWatchRegistry::default();
         let (_, first) = registry.subscribe(WatchedFile::Todos, "todos").unwrap();
-        for label in ["todos", "newtask", "popup", "agents"] {
+        for label in ["todos", "settings", "popup", "agents"] {
             assert!(registry.subscribe(WatchedFile::Todos, label).is_none());
         }
-        for label in ["todos", "todos", "popup", "newtask"] {
+        for label in ["todos", "todos", "popup", "settings"] {
             registry.unregister(label);
             assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
         }
@@ -2812,13 +2921,79 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// 创建（或聚焦已存在的）Agent 控制台窗口（spec D13 / gui-agent-console）。
-/// `session` 为可选目标会话（R4 可寻址打开）：已开窗经 `agents-goto` 事件选中，
-/// 新建经 URL 参数传递。`pin_above_popup` 与设置/历史窗口同义，保证从置顶弹窗打开时可见。
+/// Target for opening or focusing the Agents Console window.
+pub(crate) enum AgentsOpenTarget<'a> {
+    /// Open or locate an optional session (neutral when `None`).
+    Session(Option<&'a str>),
+    /// Open the embedded New Task pane with optional preselected project and todo.
+    NewTask {
+        project: Option<&'a str>,
+        todo: Option<&'a str>,
+    },
+}
+
+/// Buffers `agents-goto` payloads emitted while the newly created `"agents"` window is still
+/// booting and has not yet registered its frontend listener via `agents_start_subscription`.
+#[derive(Default)]
+struct AgentsGotoSlot {
+    ready: bool,
+    pending: Option<serde_json::Value>,
+}
+
+impl AgentsGotoSlot {
+    fn reset(&mut self) {
+        self.ready = false;
+        self.pending = None;
+    }
+
+    fn route_or_buffer(&mut self, payload: serde_json::Value) -> Option<serde_json::Value> {
+        if self.ready {
+            Some(payload)
+        } else {
+            self.pending = Some(payload);
+            None
+        }
+    }
+
+    fn mark_ready_and_take(&mut self) -> Option<serde_json::Value> {
+        self.ready = true;
+        self.pending.take()
+    }
+}
+
+fn agents_goto_slot() -> &'static std::sync::Mutex<AgentsGotoSlot> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<AgentsGotoSlot>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(AgentsGotoSlot::default()))
+}
+
+pub(crate) fn reset_agents_goto_state() {
+    if let Ok(mut slot) = agents_goto_slot().lock() {
+        slot.reset();
+    }
+}
+
+fn emit_or_buffer_agents_goto<R: tauri::Runtime>(
+    w: &tauri::WebviewWindow<R>,
+    payload: serde_json::Value,
+) {
+    let to_emit = agents_goto_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.route_or_buffer(payload));
+    if let Some(payload) = to_emit {
+        use tauri::Emitter;
+        let _ = w.emit("agents-goto", payload);
+    }
+}
+
+/// Create or focus the Agents Console window (spec D13 / gui-agent-console).
+/// `open_target` carries an optional session or embedded New Task target: an existing window is
+/// routed via `agents-goto` (buffered until frontend listener readiness), while a new window
+/// receives it via URL query parameters. `pin_above_popup` keeps it visible over a pinned popup.
 pub(crate) fn create_agents_window<R, M>(
     manager: &M,
     config: &AppConfig,
-    session: Option<&str>,
+    open_target: AgentsOpenTarget<'_>,
     target_host: Option<&str>,
     pin_above_popup: bool,
 ) -> tauri::Result<bool>
@@ -2826,20 +3001,36 @@ where
     R: tauri::Runtime,
     M: Manager<R>,
 {
-    let session = session.filter(|s| !s.is_empty());
+    let target_host = target_host.filter(|h| !h.is_empty());
     if let Some(w) = manager.get_webview_window("agents") {
         watch_file(&w, WatchedFile::Todos);
         watch_file(&w, WatchedFile::History);
         focus_existing_auxiliary_window(&w, pin_above_popup);
-        if session.is_some() || target_host.is_some() {
-            use tauri::Emitter;
-            let _ = w.emit(
-                "agents-goto",
-                serde_json::json!({ "session": session,"targetHost":target_host }),
-            );
+        match open_target {
+            AgentsOpenTarget::Session(session) => {
+                let session = session.filter(|s| !s.is_empty());
+                if session.is_some() || target_host.is_some() {
+                    emit_or_buffer_agents_goto(
+                        &w,
+                        serde_json::json!({ "session": session, "targetHost": target_host }),
+                    );
+                }
+            }
+            AgentsOpenTarget::NewTask { project, todo } => {
+                emit_or_buffer_agents_goto(
+                    &w,
+                    serde_json::json!({
+                        "newTask": true,
+                        "targetHost": target_host,
+                        "project": project.filter(|p| !p.is_empty()),
+                        "todo": todo.filter(|t| !t.is_empty()),
+                    }),
+                );
+            }
         }
         return Ok(false);
     }
+    reset_agents_goto_state();
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
@@ -2850,19 +3041,36 @@ where
         url.push_str("&targetHost=");
         url.push_str(&urlencode(host));
     }
-    if let Some(sid) = session {
-        url.push_str("&session=");
-        url.push_str(&urlencode(sid));
+    match open_target {
+        AgentsOpenTarget::Session(session) => {
+            if let Some(sid) = session.filter(|s| !s.is_empty()) {
+                url.push_str("&session=");
+                url.push_str(&urlencode(sid));
+            }
+        }
+        AgentsOpenTarget::NewTask { project, todo } => {
+            url.push_str("&newTask=1");
+            if let Some(key) = project.filter(|p| !p.is_empty()) {
+                url.push_str("&project=");
+                url.push_str(&urlencode(key));
+            }
+            if let Some(id) = todo.filter(|t| !t.is_empty()) {
+                url.push_str("&todo=");
+                url.push_str(&urlencode(id));
+            }
+        }
     }
     append_window_effect_query(&mut url, effective_window_effect);
+    let kind = AuxWindow::Agents;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder = WebviewWindowBuilder::new(manager, "agents", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
             "title.agents",
         )))
         // 双栏控制台（spec gui-agent-console C1）：边栏 + 详情区需要更宽的默认尺寸。
-        .inner_size(980.0, 640.0)
-        .min_inner_size(760.0, 480.0)
+        .inner_size(initial.0, initial.1)
+        .min_inner_size(minimum.0, minimum.1)
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
@@ -2870,7 +3078,12 @@ where
     // The sidebar runs up to the top edge, so the traffic lights sit on its heading row as they do in the persistent window.
     #[cfg(target_os = "macos")]
     let builder = builder.traffic_light_position(workspace_traffic_lights());
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
     // The embedded New Task form follows the todo list, and the session timeline follows history/title changes.
@@ -2925,6 +3138,8 @@ where
     let effective_window_effect = effective_window_effect(window_effect);
     append_window_effect_query(&mut url, effective_window_effect);
     crate::perf::mark_env("todos.win.create");
+    let kind = AuxWindow::Todos;
+    let (restored, initial, minimum) = aux_window_sizes(manager, config, kind)?;
     let builder = WebviewWindowBuilder::new(manager, "todos", WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
@@ -2932,14 +3147,19 @@ where
         )))
         // Sidebar (about 220 px) + the todo column; below ~640 px wide the sidebar becomes a
         // drawer (spec todo-sync §9.2).
-        .inner_size(760.0, 580.0)
-        .min_inner_size(560.0, 360.0)
+        .inner_size(initial.0, initial.1)
+        .min_inner_size(minimum.0, minimum.1)
         .center()
         .always_on_top(pin_above_popup)
         .theme(theme);
     let builder = lock_window_navigation(builder, manager.config(), &url)?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
+    let win = build_aux_window(
+        manager,
+        kind,
+        restored,
+        apply_surface(builder, window_bg, effective_window_effect),
+    )?;
     crate::perf::mark_env("todos.win.built");
     #[cfg(target_os = "macos")]
     init_overlay_surface(&win, window_effect, window_bg);
@@ -2947,78 +3167,8 @@ where
     Ok(true)
 }
 
-/// Create or focus the single New Task window. Pass the project and todo via the URL on
-/// creation and via `newtask-goto` on reuse. The shared watcher keeps its todo list current.
-pub(crate) fn create_new_task_window<R, M>(
-    manager: &M,
-    config: &AppConfig,
-    project_override: Option<&str>,
-    todo_override: Option<&str>,
-    target_host: Option<&str>,
-    pin_above_popup: bool,
-) -> tauri::Result<bool>
-where
-    R: tauri::Runtime,
-    M: Manager<R>,
-{
-    if let Some(w) = manager.get_webview_window("newtask") {
-        watch_file(&w, WatchedFile::Todos);
-        focus_existing_auxiliary_window(&w, pin_above_popup);
-        // 已开窗时带新预选打开 → 通知前端整体重置到新预选（与待办窗口 goto-project 同模式）。
-        if project_override.is_some() || todo_override.is_some() || target_host.is_some() {
-            use tauri::Emitter;
-            let _ = w.emit(
-                "newtask-goto",
-                serde_json::json!({
-                    "project": project_override,
-                    "todo": todo_override,
-                    "targetHost":target_host,
-                }),
-            );
-        }
-        return Ok(false);
-    }
-    let theme = window_theme(config);
-    let lang = Lang::resolve(&config.general.language);
-    let window_bg = background_for(resolved_theme(config));
-    let mut url = format!("secondary.html?view=newtask&lang={}", lang.code());
-    if let Some(host) = target_host {
-        url.push_str("&targetHost=");
-        url.push_str(&urlencode(host));
-    }
-    if let Some(key) = project_override {
-        url.push_str("&project=");
-        url.push_str(&urlencode(key));
-    }
-    if let Some(id) = todo_override {
-        url.push_str("&todo=");
-        url.push_str(&urlencode(id));
-    }
-    let window_effect = config.general.window_effect;
-    let effective_window_effect = effective_window_effect(window_effect);
-    append_window_effect_query(&mut url, effective_window_effect);
-    let builder =
-        WebviewWindowBuilder::new(manager, "newtask", WebviewUrl::App(url.clone().into()))
-            .title(crate::development::window_title(i18n::tr(
-                lang,
-                "title.newTask",
-            )))
-            .inner_size(520.0, 640.0)
-            .min_inner_size(440.0, 520.0)
-            .center()
-            .always_on_top(pin_above_popup)
-            .theme(theme);
-    let builder = lock_window_navigation(builder, manager.config(), &url)?;
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    let win = apply_surface(builder, window_bg, effective_window_effect).build()?;
-    #[cfg(target_os = "macos")]
-    init_overlay_surface(&win, window_effect, window_bg);
-    watch_file(&win, WatchedFile::Todos);
-    Ok(true)
-}
-
-/// Create or retarget the global native-session Fork window. It is independent from `newtask`, so
-/// drafts in either workflow never overwrite the other.
+/// Create or retarget the global native-session Fork window. It is independent from the Agents
+/// window's New Task pane, so drafts in either workflow never overwrite the other.
 pub(crate) fn create_fork_task_window<R, M>(
     manager: &M,
     config: &AppConfig,
@@ -3067,7 +3217,6 @@ where
 
 /// 创建（或聚焦已存在的）插话 composer 窗口（spec agent-interject D7）：**每 session 全局唯一**
 /// （label 带 session 哈希）。URL 携带 session / agent 家族 / 项目显示名，前端据此渲染头部；
-/// 待送达预填文本由前端经 `interject_init` 向 daemon 查询（连接生命周期与窗口一致）。
 /// `pin_above_popup` 语义同 [`create_settings_window`]。
 pub(crate) fn create_interject_window<R, M>(
     manager: &M,
@@ -3088,27 +3237,15 @@ where
     let theme = window_theme(config);
     let lang = Lang::resolve(&config.general.language);
     let window_bg = background_for(resolved_theme(config));
-    let mut url = format!(
-        "secondary.html?view=interject&lang={}&session=",
-        lang.code()
-    );
-    url.push_str(&urlencode(&target.session));
-    if let Some(host) = target_host {
-        url.push_str("&targetHost=");
-        url.push_str(&urlencode(host));
-    }
-    if let Some(agent) = target.agent.as_deref() {
-        url.push_str("&kind=");
-        url.push_str(&urlencode(agent));
-    }
-    if let Some(cwd) = target.cwd.as_deref() {
-        // 预算好显示名（目录 basename），前端免再拆路径。
-        url.push_str("&project=");
-        url.push_str(&urlencode(&crate::project::display_name(cwd)));
-    }
     let window_effect = config.general.window_effect;
     let effective_window_effect = effective_window_effect(window_effect);
-    append_window_effect_query(&mut url, effective_window_effect);
+    let url = interject_window_url(
+        lang,
+        config.general.theme,
+        target,
+        target_host,
+        effective_window_effect,
+    );
     let builder = WebviewWindowBuilder::new(manager, &label, WebviewUrl::App(url.clone().into()))
         .title(crate::development::window_title(i18n::tr(
             lang,
@@ -3135,6 +3272,16 @@ where
 ///   （释放 daemon 连接，不再把 daemon 续命）。详见 `gui_host::restart_agents_subscription`。
 /// - **独立 agents 进程 / 弹窗兜底**（随窗口退出的短命进程）：一次性启动即可（进程退出即停）。
 pub(crate) fn start_agents_subscription(app: tauri::AppHandle) {
+    if let Some(pending) = agents_goto_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.mark_ready_and_take())
+    {
+        if let Some(w) = app.get_webview_window("agents") {
+            use tauri::Emitter;
+            let _ = w.emit("agents-goto", pending);
+        }
+    }
     if app.try_state::<gui_host::HostState>().is_some() {
         gui_host::restart_agents_subscription(&app);
         return;
@@ -3304,6 +3451,138 @@ mod popup_scale_tests {
     }
 }
 
+type WindowSize = (f64, f64);
+
+fn aux_window_sizes<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    config: &AppConfig,
+    kind: AuxWindow,
+) -> tauri::Result<(WindowSize, WindowSize, WindowSize)> {
+    let restored = popup_size::restored_aux_size_live(kind, &config.channels.popup);
+    let page_scale = page_scale_for(manager);
+    let fitted = manager
+        .app_handle()
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .and_then(|monitor| {
+            let scale = popup_size::persistence_scale(
+                monitor.scale_factor(),
+                page_scale,
+                cfg!(target_os = "linux"),
+            )?;
+            let area = monitor.work_area().size;
+            let work = (area.width as f64 / scale, area.height as f64 / scale);
+            (work.0.is_finite() && work.1.is_finite() && work.0 > 0. && work.1 > 0.)
+                .then(|| popup_size::fit_size_to_work_area(restored, kind.min_size(), work))
+        })
+        .unwrap_or(restored);
+    let platform = |size| {
+        popup_size::platform_window_size(size, page_scale, cfg!(target_os = "linux")).ok_or_else(
+            || {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid auxiliary window size",
+                )
+            },
+        )
+    };
+    Ok((fitted, platform(fitted)?, platform(kind.min_size())?))
+}
+
+fn build_aux_window<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    kind: AuxWindow,
+    restored: WindowSize,
+    builder: WebviewWindowBuilder<'_, R, M>,
+) -> tauri::Result<tauri::WebviewWindow<R>> {
+    manager
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .restoring(kind, restored);
+    builder
+        .build()
+        .inspect_err(|_| forget_aux_size(manager, kind))
+}
+
+fn forget_aux_size<R: tauri::Runtime, M: Manager<R>>(manager: &M, kind: AuxWindow) {
+    manager
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .forget(kind);
+}
+
+fn aux_window_size_eligible(window: &tauri::Window) -> bool {
+    if window
+        .app_handle()
+        .try_state::<gui_host::HostState>()
+        .is_some_and(|host| !host.config().channels.popup.remember_size)
+    {
+        return false;
+    }
+    popup_preview::is_live_resize(window)
+        && window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(true)
+        && !window.is_maximized().unwrap_or(true)
+        && !window.is_fullscreen().unwrap_or(true)
+}
+
+fn aux_persistence_scales(window: &tauri::Window) -> Option<(f64, f64)> {
+    if !aux_window_size_eligible(window) {
+        return None;
+    }
+    let native_scale = window.scale_factor().ok()?;
+    let page_scale = page_scale_for(window);
+    let scale = popup_size::persistence_scale(native_scale, page_scale, cfg!(target_os = "linux"))?;
+    let rounding =
+        popup_size::min_rounding_scale(native_scale, page_scale, cfg!(target_os = "linux"))?;
+    Some((scale, rounding))
+}
+
+fn persist_history_size(window: &tauri::Window, event_size: tauri::PhysicalSize<u32>) {
+    let Some(projected) = popup_preview::resized(window, event_size) else {
+        return;
+    };
+    let Some((scale, rounding)) = aux_persistence_scales(window) else {
+        return;
+    };
+    let remembered = window
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .observe(AuxWindow::History, projected.main, scale, rounding, true);
+    if remembered.is_some() || projected.preview.is_some() {
+        popup_size::schedule_aux_geometry(AuxWindow::History, remembered, projected.preview);
+    }
+}
+
+fn persist_aux_window_size(
+    window: &tauri::Window,
+    kind: AuxWindow,
+    event_size: tauri::PhysicalSize<u32>,
+) {
+    let Some((scale, rounding)) = aux_persistence_scales(window) else {
+        return;
+    };
+    let current = window.inner_size().ok() == Some(event_size);
+    let remembered = window
+        .state::<std::sync::Mutex<popup_size::AuxSizeMemories>>()
+        .lock()
+        .unwrap()
+        .observe(
+            kind,
+            (event_size.width, event_size.height),
+            scale,
+            rounding,
+            current,
+        );
+    if remembered.is_some() {
+        popup_size::schedule_aux_geometry(kind, remembered, None);
+    }
+}
+
 /// Persist normal, visible popup geometry; lifecycle events must not poison shared preferences.
 fn persist_popup_size(window: &tauri::Window, event_size: tauri::PhysicalSize<u32>) {
     let app = window.app_handle();
@@ -3391,5 +3670,98 @@ mod stderr_redirect {
     pub fn silence() {}
     pub fn eprintln_real(msg: &str) {
         eprintln!("{}", msg);
+    }
+}
+
+#[cfg(test)]
+mod material_overlay_tests {
+    use super::*;
+    use crate::config::ThemeMode;
+
+    #[test]
+    fn transparent_overlay_filter_excludes_mini_flight_and_away_capsule() {
+        assert!(is_transparent_overlay_window(inbox_window::LABEL));
+        assert!(is_transparent_overlay_window(inbox_flight::LABEL));
+        assert!(is_transparent_overlay_window(&inbox_peek::label(0)));
+        assert!(is_transparent_overlay_window(away_capsule::LABEL));
+        assert!(!is_transparent_overlay_window("popup"));
+        assert!(!is_transparent_overlay_window("settings"));
+        assert!(!is_transparent_overlay_window("agents"));
+    }
+
+    #[test]
+    fn development_and_interject_urls_include_explicit_theme_query() {
+        assert_eq!(
+            development_window_url(Lang::En, ThemeMode::Dark),
+            "secondary.html?view=development&lang=en&theme=dark"
+        );
+        assert_eq!(
+            development_window_url(Lang::Zh, ThemeMode::Light),
+            "secondary.html?view=development&lang=zh&theme=light"
+        );
+        assert_eq!(
+            development_window_url(Lang::En, ThemeMode::System),
+            "secondary.html?view=development&lang=en"
+        );
+
+        let target = crate::gui_host::InterjectTarget {
+            session: "sess-1".to_string(),
+            agent: Some("codex".to_string()),
+            cwd: Some("/Users/me/SampleApp".to_string()),
+        };
+        let dark = interject_window_url(
+            Lang::En,
+            ThemeMode::Dark,
+            &target,
+            Some("mac-a"),
+            WindowEffect::Solid,
+        );
+        assert!(dark.starts_with(
+            "secondary.html?view=interject&lang=en&session=sess-1&targetHost=mac-a&kind=codex&project=SampleApp&theme=dark"
+        ));
+        let light = interject_window_url(
+            Lang::Zh,
+            ThemeMode::Light,
+            &target,
+            None,
+            WindowEffect::Solid,
+        );
+        assert!(light.contains("&theme=light"));
+        let system = interject_window_url(
+            Lang::En,
+            ThemeMode::System,
+            &target,
+            Some("mac-a"),
+            WindowEffect::Solid,
+        );
+        assert!(!system.contains("&theme="));
+    }
+
+    #[test]
+    fn agents_goto_slot_buffers_until_listener_ready_and_flushes_latest() {
+        let mut slot = AgentsGotoSlot::default();
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true, "project": "/a" }))
+            .is_none());
+        // A newer target arriving before listener readiness supersedes the earlier buffered one.
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true, "project": "/b" }))
+            .is_none());
+
+        let flushed = slot.mark_ready_and_take();
+        assert_eq!(
+            flushed,
+            Some(serde_json::json!({ "newTask": true, "project": "/b" }))
+        );
+        assert!(slot.mark_ready_and_take().is_none());
+
+        // Once ready, subsequent payloads route immediately without buffering.
+        let immediate = slot.route_or_buffer(serde_json::json!({ "session": "s-1" }));
+        assert_eq!(immediate, Some(serde_json::json!({ "session": "s-1" })));
+
+        slot.reset();
+        assert!(slot
+            .route_or_buffer(serde_json::json!({ "newTask": true }))
+            .is_none());
     }
 }

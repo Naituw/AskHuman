@@ -11,6 +11,8 @@ vi.mock("../../lib/ipc", () => ({
     {kind:"codex",label:"Codex",ready:false,binaryReady:false,integrationReady:true,lifecycleReady:false,integrationMode:"mcp",launchSupported:true},
     {kind:"grok",label:"Grok",ready:false,binaryReady:false,integrationReady:true,lifecycleReady:false,integrationMode:"cli",launchSupported:false},
   ]),
+  agentTaskWorkspaceAdd: vi.fn(async () => ({})),
+  agentTaskWorkspacePin: vi.fn(async () => undefined),
   codexLaunchStatus: api.status,
   cursorLaunchStatus: vi.fn(async () => null),
   antigravityLaunchStatus: vi.fn(async () => null),
@@ -47,7 +49,7 @@ it("hides launch-unsupported families without hiding supported ones", async () =
 it("allows an App-only installation without a runtime selection step", async () => {
   await form();
   expect(wrapper.get(".nt-agent").classes()).not.toContain("disabled");
-  expect(wrapper.get(".nt-agent").text()).toContain("New tasks will use Desktop App");
+  expect(wrapper.get(".nt-agent").attributes("title")).toContain("New tasks will use Desktop App");
   expect(wrapper.find("#nt-target").exists()).toBe(false);
   await wrapper.get(".nt-btn-launch").trigger("click"); await flushPromises();
   expect(api.launch).toHaveBeenCalledTimes(1);

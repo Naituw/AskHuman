@@ -4,6 +4,33 @@ import XCTest
 /// The model and effort fields of `task.options` / `task.create` (`docs/specs/ios-task-model.md`):
 /// optional on both sides, so a Mac and an app of different ages still understand each other.
 final class TaskModelWireTests: XCTestCase {
+    func testTaskOptionsGetOnlyAddsRefreshFieldsWhenRequested() throws {
+        let cases: [(TaskOptionsGet, String)] = [
+            (TaskOptionsGet(), "{}"),
+            (TaskOptionsGet(reqId: "open"), #"{"reqId":"open"}"#),
+            (
+                TaskOptionsGet(reqId: "refresh", forceReload: true, agentKind: "antigravity"),
+                #"{"reqId":"refresh","forceReload":true,"agentKind":"antigravity"}"#
+            ),
+            (TaskOptionsGet(forceReload: true), #"{"forceReload":true}"#),
+            (TaskOptionsGet(forceReload: true, agentKind: "antigravity"), #"{"forceReload":true,"agentKind":"antigravity"}"#),
+        ]
+        for (request, json) in cases {
+            let data = Data(json.utf8)
+            XCTAssertEqual(try AHJSON.tree(request), try AHJSON.decoder.decode(JSONValue.self, from: data))
+            XCTAssertEqual(try AHJSON.decoder.decode(TaskOptionsGet.self, from: data), request)
+        }
+    }
+
+    func testTaskOptionsReplyHasAnOptionalRequestId() throws {
+        for id in [nil, "refresh"] {
+            let options = TaskOptions(enabled: true, permissionMode: "ask", workspaces: [], agents: [], reqId: id)
+            XCTAssertEqual(try AHJSON.tree(options)["reqId"], id.map(JSONValue.string))
+            let data = try AHJSON.encoder.encode(options)
+            XCTAssertEqual(try AHJSON.decoder.decode(TaskOptions.self, from: data), options)
+        }
+    }
+
     private func agent(_ json: String) throws -> AgentOption {
         try AHJSON.decoder.decode(AgentOption.self, from: Data(json.utf8))
     }

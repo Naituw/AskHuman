@@ -2,7 +2,11 @@
 
 > The [specification](spec.md) describes the final behavior. This chronological record includes superseded approaches and interim failures. Run and job numbers refer to the contributor's fork. The [automated results](#event-96) and [real Mac acceptance](#event-99) cover the same source revision.
 
-## Current Status
+## Integration with upstream e0115cc7
+
+The local integration uses the upstream messenger plan, per-entry queue claims and single-response hooks. It preserves direct starts and input attribution for explicitly numbered Feishu commands. The results below cover the pre-integration source at 6baebf71. The integrated tree requires its own build, review and live acceptance.
+
+## Pre-integration status
 
 - **Delivery status**: complete
 - **Current work / blockers**: All acceptance checks passed on 6baebf71.

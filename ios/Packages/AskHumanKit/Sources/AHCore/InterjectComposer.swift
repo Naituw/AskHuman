@@ -15,6 +15,9 @@ public final class InterjectComposer {
     public var text = ""
     public private(set) var attachments: [DraftAttachment] = []
     public var isSending = false
+    public var isRecalling = false
+    /// Reuse this id after a lost reply to retrieve the text already taken on the Mac.
+    public var pendingRecallId: String? = nil
     private var attachmentPreparations: Set<UUID> = []
     public var isPreparingAttachments: Bool { !attachmentPreparations.isEmpty }
     /// Shared preparation state across the attach menu, drag-and-drop, and paste.
@@ -29,10 +32,21 @@ public final class InterjectComposer {
     @ObservationIgnored public var pendingMessageId: String?
     public var needsDeliveryReview = false
 
+    /// Stable upload IDs per attachment within one submission attempt; rotated for fresh attempts.
+    @ObservationIgnored private var uploadIds: [String: String] = [:]
+
     /// Called only after the user checked the original chat and chooses a fresh submission.
     public func confirmDeliveryReviewed() {
         pendingMessageId = nil
         needsDeliveryReview = false
+        rotateUploadIds()
+    }
+
+    /// Assigns fresh upload IDs for the next submission attempt while keeping local drafts intact.
+    public func rotateUploadIds() {
+        for attachment in attachments {
+            uploadIds[attachment.id] = Bytes.newId()
+        }
     }
 
     @ObservationIgnored private let directory: URL
@@ -51,7 +65,7 @@ public final class InterjectComposer {
     public var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var overLimit: Bool { trimmedText.count > Self.maxChars }
     public var hasContent: Bool { !trimmedText.isEmpty || !attachments.isEmpty }
-    public var canSend: Bool { hasContent && !overLimit && !isSending && !isPreparingAttachments }
+    public var canSend: Bool { hasContent && !overLimit && !isSending && !isRecalling && !isPreparingAttachments }
     public var canAttachMore: Bool { attachments.count < Wire.maxReplyAttachments }
 
     // MARK: attachments
@@ -73,6 +87,7 @@ public final class InterjectComposer {
     public func removeAttachment(id: String) {
         guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: index)
+        uploadIds[id] = nil
         try? FileManager.default.removeItem(at: url(of: removed))
     }
 
@@ -83,7 +98,10 @@ public final class InterjectComposer {
     /// The files as the backend uploads them.
     public func sources() throws -> [UploadSource] {
         try attachments.map { attachment in
-            UploadSource(name: attachment.name, mime: attachment.mime, data: try Data(contentsOf: url(of: attachment)), isImage: attachment.isImage)
+            UploadSource(
+                name: attachment.name, mime: attachment.mime, data: try Data(contentsOf: url(of: attachment)),
+                isImage: attachment.isImage, draftAttachmentId: uploadIds[attachment.id] ?? attachment.id
+            )
         }
     }
 
@@ -92,8 +110,10 @@ public final class InterjectComposer {
     /// The message went out: the form is empty again.
     public func reset() {
         attachmentPreparation.cancel()
+        isRecalling = false
         text = ""
         attachments = []
+        uploadIds = [:]
         pendingMessageId = nil
         needsDeliveryReview = false
         uploadProgress = nil

@@ -682,8 +682,7 @@ fn push_full_with_limit(
 
 /// Antigravity `transcript_full.jsonl` (docs/specs/antigravity-deep-integration.md §11): the
 /// person's own requests, the model's finished reasoning and prose, and its tool calls. A call is
-/// closed by the `GENERIC` result step that follows, in order. Messages the host or AskHuman
-/// injected (`SYSTEM_SDK`, `SYSTEM_MESSAGE`) are not the person's words and are left out.
+/// closed by the following generic result. SDK user inputs include injected interjections.
 fn push_antigravity(
     v: &Value,
     out: &mut Vec<TranscriptEvent>,
@@ -692,7 +691,10 @@ fn push_antigravity(
 ) {
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
         "USER_INPUT" => {
-            if v.get("source").and_then(Value::as_str) != Some("USER_EXPLICIT") {
+            if !matches!(
+                v.get("source").and_then(Value::as_str),
+                Some("USER_EXPLICIT" | "SYSTEM_SDK")
+            ) {
                 return;
             }
             let Some(content) = v.get("content").and_then(Value::as_str) else {
@@ -755,6 +757,15 @@ fn push_pi(
     text_limit: usize,
 ) {
     match v.get("type").and_then(Value::as_str).unwrap_or("") {
+        "custom_message" if v.get("display").and_then(Value::as_bool) != Some(false) => {
+            // Keep extension messages visible without treating them as human prompts.
+            if let Some(text) = value_text(v.get("content")) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    out.push(TranscriptEvent::Meta(trunc(text, text_limit)));
+                }
+            }
+        }
         "message" => {
             let Some(message) = v.get("message") else {
                 return;
@@ -2161,6 +2172,23 @@ pub(super) fn trunc(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_includes_injected_user_inputs_but_not_system_messages() {
+        let mut events = Vec::new();
+        let mut open = OpenTools::default();
+        for source in ["USER_EXPLICIT", "SYSTEM_SDK", "SYSTEM_MESSAGE"] {
+            push_full(
+                AgentKind::Antigravity,
+                &serde_json::json!({"type":"USER_INPUT", "source":source, "content":source}),
+                &mut events,
+                &mut open,
+            );
+        }
+        assert!(
+            matches!(events.as_slice(), [TranscriptEvent::UserText {text:a,..}, TranscriptEvent::UserText {text:b,..}] if a=="USER_EXPLICIT" && b=="SYSTEM_SDK")
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -2225,8 +2253,7 @@ mod tests {
                 "thinking: The test fails on trailing whitespace. Read the test file first, then check the repository state.",
                 "tool: 读取: parser.rs",
                 "tool (failed): 运行: git status --short",
-                // The injected message and the system message are not the person's words, and
-                // the half-written step has neither prose nor reasoning yet.
+                "user: Please also add a regression test.",
                 "assistant: The parser drops trailing whitespace; I need a decision before changing it.",
                 "tool: askhuman_mcp/ask",
                 // Reasoning comes before the prose of its own step.
@@ -2410,6 +2437,25 @@ mod tests {
         assert_eq!(
             last.at_ms,
             (parse_iso8601_secs("2026-08-05T15:01:00.101Z").unwrap() as i64) * 1000
+        );
+    }
+
+    #[test]
+    fn pi_custom_messages_show_visible_text_without_becoming_user_prompts() {
+        let file = write_jsonl(&[
+            serde_json::json!({"type":"custom_message","customType":"askhuman-agent-message","display":true,
+                "content":[{"type":"text","text":"[Message from Agent codex:12345678]\nHello"},{"type":"image","data":"ignored"}]}),
+            serde_json::json!({"type":"custom_message","display":false,"content":"hidden"}),
+            serde_json::json!({"type":"custom_message","content":"  Status update  "}),
+            serde_json::json!({"type":"custom_message","content":"  "}),
+        ]);
+        let doc = load_path(AgentKind::Pi, file.path()).unwrap();
+        assert_eq!(
+            doc.events,
+            [
+                TranscriptEvent::Meta("[Message from Agent codex:12345678]\nHello".into()),
+                TranscriptEvent::Meta("Status update".into()),
+            ]
         );
     }
 

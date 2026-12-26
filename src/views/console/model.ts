@@ -1,4 +1,5 @@
 // Agent 控制台共享模型与纯函数（spec gui-agent-console）。
+import { recordSelectionKey } from "../../lib/desktopV7";
 import type { AgentRecord } from "../../lib/types";
 
 export type ConsoleFilter = "all" | "working" | "idle";
@@ -20,16 +21,60 @@ export interface ProjectGroup {
 
 export const UNKNOWN_PROJECT_KEY = "__unknown__";
 
-/** 组内排序权重：工作中 → 等待回答 → 空闲 → 已结束（C6）。 */
+/** Ordering tier inside a project group: active (working or waitingHuman) -> idle -> ended. */
 export function stateWeight(a: AgentRecord): number {
-  if (a.state === "working") return a.waitingRequestId ? 1 : 0;
-  return a.state === "idle" ? 2 : 3;
+  if (a.state === "ended") return 2;
+  if (a.state === "working" || Boolean(a.waitingRequestId)) return 0;
+  return 1;
 }
 
 /** 排序/相对时间的时间锚点（秒）。 */
 export function anchor(a: AgentRecord): number {
   if (a.state === "ended") return a.endedAt ?? a.lastActivity;
   return a.lastActivity;
+}
+
+/**
+ * Stable session order inside a project group:
+ * - Active sessions (working and waitingHuman in one tier) sort by immutable creation time ascending,
+ *   so tool calls and Q&A transitions never bounce rows around.
+ * - Idle and ended sessions sort by most recent activity / end time descending.
+ * - Deterministic selection key breaks all ties.
+ */
+export function compareSessions(x: AgentRecord, y: AgentRecord): number {
+  const weight = stateWeight(x) - stateWeight(y);
+  if (weight !== 0) return weight;
+  const time = stateWeight(x) === 0
+    ? (x.startedAt || 0) - (y.startedAt || 0)
+    : anchor(y) - anchor(x);
+  if (time !== 0) return time;
+  return recordSelectionKey(x).localeCompare(recordSelectionKey(y));
+}
+
+/** Whether a project group currently contains at least one active (working or waitingHuman) session. */
+export function groupHasActive(group: ProjectGroup): boolean {
+  return group.items.some((item) => stateWeight(item) === 0);
+}
+
+/**
+ * Stable project group order: local Mac first, remote Macs alphabetically, unknown project last,
+ * active projects before idle/ended-only projects, and alphabetical by project label within each tier.
+ */
+export function compareProjectGroups(x: ProjectGroup, y: ProjectGroup): number {
+  const xLocal = !x.hostId || x.hostId === "local";
+  const yLocal = !y.hostId || y.hostId === "local";
+  if (xLocal !== yLocal) return xLocal ? -1 : 1;
+  if ((x.hostId ?? "local") !== (y.hostId ?? "local")) {
+    return (x.hostName ?? x.hostId ?? "").localeCompare(y.hostName ?? y.hostId ?? "")
+      || (x.hostId ?? "").localeCompare(y.hostId ?? "");
+  }
+  const xUnknown = x.path === "";
+  const yUnknown = y.path === "";
+  if (xUnknown !== yUnknown) return xUnknown ? 1 : -1;
+  const xActive = groupHasActive(x);
+  const yActive = groupHasActive(y);
+  if (xActive !== yActive) return xActive ? -1 : 1;
+  return x.label.localeCompare(y.label) || x.key.localeCompare(y.key);
 }
 
 export function basename(p?: string | null): string {

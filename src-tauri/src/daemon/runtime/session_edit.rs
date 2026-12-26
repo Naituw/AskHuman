@@ -47,6 +47,28 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
         } => arm_launch_mark(state, agent, &launch_id, &mark),
         // The Mac that owns the session applies it: the answer comes back in the same shape.
         Op::OnMac { host_id, edit } => super::ios_marks::edit_on_mac(state, &host_id, *edit).await,
+        Op::DetachSession { agent, session_id } => {
+            Ok(collab::gui_detach_session(state, agent, &session_id))
+        }
+        Op::AdoptSession {
+            target_agent,
+            target_session_id,
+            supervisor_agent,
+            supervisor_session_id,
+        } => Ok(collab::gui_adopt_session(
+            state,
+            target_agent,
+            &target_session_id,
+            supervisor_agent,
+            &supervisor_session_id,
+        )),
+        Op::PromoteSupervisedRequest { request_id } => {
+            Ok(collab::gui_promote_supervised_request(state, &request_id))
+        }
+        Op::ReadSupervisorInbox { agent, session_id } => {
+            Ok(collab::gui_read_supervisor_inbox(state, agent, &session_id))
+        }
+        Op::Collab { request } => super::collab::handle(state, request).await,
     }
 }
 
@@ -348,13 +370,16 @@ async fn native_layer(
     let writer = Arc::clone(state);
     let task = tokio::spawn(async move {
         let outcome = writer.native_titles.write(request.clone()).await;
-        finish_native_write(&writer, &request, &outcome);
+        finish_native_write(&writer, &request, &outcome).await;
         outcome
     });
     match tokio::time::timeout(LAYER_BOUND, task).await {
         Ok(Ok(native_title::Outcome::Written)) => layer(LayerState::Done, "written"),
         Ok(Ok(native_title::Outcome::Queued)) => {
             layer(LayerState::Queued, "the Agent takes it up by itself")
+        }
+        Ok(Ok(native_title::Outcome::Protected(_))) => {
+            layer(LayerState::Skipped, "preserving a manual Pi title")
         }
         Ok(Ok(native_title::Outcome::Skipped(reason))) => layer(LayerState::Skipped, &reason),
         Ok(Ok(native_title::Outcome::Failed(reason))) => layer(LayerState::Failed, &reason),

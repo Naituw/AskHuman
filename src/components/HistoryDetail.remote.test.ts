@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HistoryDetail from "./HistoryDetail.vue";
 import { i18n } from "../i18n";
 import type { HistoryEntry, RemoteHistory } from "../lib/types";
-import { openPath } from "../lib/ipc";
+import MarkdownContent from "./MarkdownContent.vue";
+import { normalizeInlineHref } from "../lib/inlineRef";
+import { provideAttachmentPanel } from "../views/popup/attachmentPanelContext";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
+import { attachmentsExist, localImagePrepare, openPath } from "../lib/ipc";
 import { provideHistoryPreview, useHistoryPreview } from "../views/history/useHistoryPreview";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -53,7 +57,8 @@ let mounted: VueWrapper[] = [];
 function mountDetail(entry: HistoryEntry) {
   const wrapper = mount(defineComponent({
     setup() {
-      provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false), contentRef: ref(null) }));
+      const preview = provideHistoryPreview(useHistoryPreview({ entry: shallowRef(entry), blocked: ref(false), contentRef: ref(null) }));
+      provideAttachmentPanel(preview.panel);
       return () => h(HistoryDetail, { entry, key: entry.id });
     },
   }), { attachTo: document.body, global: { plugins: [i18n] } });
@@ -75,6 +80,58 @@ describe("a request another Mac asked, in the history detail", () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   });
   afterEach(() => { for (const wrapper of mounted) wrapper.unmount(); mounted = []; document.body.replaceChildren(); });
+
+  it("uses the origin inline assets in both the message and question Markdown", async () => {
+    const paths = ["shots/ui.png", "/tmp/ui.png"];
+    const wrapper = mountDetail(remoteEntry({
+      inlineAssets: [{
+        refKeys: paths.map(path => normalizeInlineHref(path)!.refKey),
+        status: "file",
+        asset: { assetId: "in:0", name: "ui.png", size: 1024, mime: "image/png", isImage: true, thumb: "_9j_2Q" },
+      }],
+    }, {
+      isMarkdown: true,
+      message: { text: "![message](shots/ui.png)", files: [] },
+      questions: [{ message: "![question](/tmp/ui.png)", predefinedOptions: [] }],
+    }));
+    await flushPromises();
+    expect(wrapper.findAllComponents(MarkdownContent).map(md => md.props("remote"))).toEqual([true, true]);
+    expect(wrapper.findAll("img").map(img => img.attributes("src"))).toEqual(Array(2).fill("data:image/jpeg;base64,/9j/2Q=="));
+    expect(localImagePrepare).not.toHaveBeenCalled();
+    expect(attachmentsExist).not.toHaveBeenCalled();
+  });
+
+  it("renders saved JPEGs and placeholders without treating asset IDs as local paths", async () => {
+    const wrapper = mountDetail(remoteEntry({ attachmentThumbs: { "asset:1": "_9j_2Q" } }, {
+      message: { text: "Files", files: [
+        { path: "remote:studio:asset:0", name: "notes.txt", isImage: false, size: 2048 },
+        { path: "remote:studio:asset:1", name: "chart.png", isImage: true, size: 1024 },
+        { path: "remote:studio:asset:2", name: "photo.png", isImage: true, size: 4096 },
+      ] },
+    }));
+    await flushPromises();
+    const cards = wrapper.findAll(".att-image-cards .att-image-card");
+    expect(cards[0].get("img").attributes("src")).toBe("data:image/jpeg;base64,/9j/2Q==");
+    expect(cards[1].find(".att-image-thumb svg").exists()).toBe(true);
+    expect(wrapper.get(".att-list .att-size").text()).toBe("2.0 KB");
+    expect(wrapper.find(".missing").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("The file no longer exists");
+    for (const item of wrapper.findAll(".attachment")) {
+      expect(item.attributes("title")).toBe(item.get(".att-name").text());
+      expect(item.attributes("draggable")).toBe("false");
+      await item.trigger("pointerdown");
+      await item.trigger("click");
+      await item.trigger("keydown", { key: "Enter" });
+      await item.trigger("dragstart");
+      await item.trigger("contextmenu");
+    }
+    expect(startDrag).not.toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
+    expect(localImagePrepare).not.toHaveBeenCalled();
+    expect(attachmentsExist).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("popup_preview_thumbnail");
+    expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("popup_preview_menu");
+  });
 
   it("names the Mac that asked it", () => {
     const wrapper = mountDetail(remoteEntry({}));

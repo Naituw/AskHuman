@@ -10,6 +10,11 @@ import type {
   TranscriptEventJson,
 } from "./types";
 
+export const REVIEW_REQUIRED_REMOTE_REASONS = new Set([
+  "controlUnknown", "desktopUnknown", "interrupted", "conflict", "terminalLeftover",
+]);
+export const UNRESOLVED_REMOTE_REASONS = new Set(["timeout", ...REVIEW_REQUIRED_REMOTE_REASONS]);
+
 export interface RemoteProjectRef {
   key: string;
   name: string;
@@ -35,6 +40,18 @@ export interface RemoteAgentView {
   lastTurnFailed?: boolean;
   canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
   followed?: boolean;
+  /** Optional collaboration lineage & supervision fields (D3/D13 forward compatibility). */
+  parentSessionId?: string | null;
+  parentKind?: string | null;
+  spawnLabel?: string | null;
+  silent?: boolean;
+  spawnDepth?: number | null;
+  supervisorSessionId?: string | null;
+  supervisorKind?: string | null;
+  quiescence?: AgentRecord["quiescence"] | null;
+  detached?: boolean;
+  adopted?: boolean;
+  pendingRequest?: AgentRecord["pendingRequest"] | null;
 }
 
 export interface RemoteAwayState {
@@ -152,6 +169,7 @@ export interface RemoteTaskStatus {
   stage: "accepted" | "launching" | "launched" | "watching" | "unmatched" | "failed" | string;
   reason?: string | null;
   agentKey?: string | null;
+  launchTarget?: "terminal" | "desktop" | null;
 }
 
 export type DesktopV7Event =
@@ -212,6 +230,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     endedAt: state === "ended" ? lastActivity : null,
     currentTool: view.currentTool ? { name: view.currentTool, at: lastActivity } : null,
     pendingInterject: (view.pendingInterject ?? 0) > 0,
+    pendingInterjectCount: view.pendingInterject,
     waitingRequestId: view.waitingRequestId ?? null,
     waitingPreview: view.waitingPreview ?? null,
     activeElapsedSecs: view.activeElapsedSecs ?? null,
@@ -220,12 +239,36 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     hostIcon: host.hostIcon ?? null,
     agentKey: view.key || `${view.kind}:${view.sessionId}`,
     canInterject: view.canInterject,
+    ...(view.parentSessionId !== undefined ? { parentSessionId: view.parentSessionId } : {}),
+    ...(view.parentKind !== undefined ? { parentKind: view.parentKind as AgentKind | null } : {}),
+    ...(view.spawnLabel !== undefined ? { spawnLabel: view.spawnLabel } : {}),
+    ...(view.silent !== undefined ? { silent: view.silent } : {}),
+    ...(view.spawnDepth !== undefined ? { spawnDepth: view.spawnDepth } : {}),
+    ...(view.supervisorSessionId !== undefined ? { supervisorSessionId: view.supervisorSessionId } : {}),
+    ...(view.supervisorKind !== undefined ? { supervisorKind: view.supervisorKind as AgentKind | null } : {}),
+    ...(view.quiescence !== undefined ? { quiescence: view.quiescence } : {}),
+    ...(view.detached !== undefined ? { detached: view.detached } : {}),
+    ...(view.adopted !== undefined ? { adopted: view.adopted } : {}),
+    ...(view.pendingRequest !== undefined ? { pendingRequest: view.pendingRequest } : {}),
   };
 }
 
 export function extractRemoteAgents(host: ConsoleHost): AgentRecord[] {
   if (!Array.isArray(host.agents)) return [];
   return (host.agents as RemoteAgentView[]).map((view) => remoteAgentToRecord(host, view));
+}
+
+/** Extract local Mac `AgentRecord[]` from `consoleState`'s `hostId === "local"` host entry. */
+export function extractLocalAgents(host: ConsoleHost): AgentRecord[] {
+  if (!Array.isArray(host.agents)) return [];
+  return (host.agents as AgentRecord[])
+    .filter((entry): entry is AgentRecord => Boolean(entry && typeof entry === "object" && entry.sessionId))
+    .map((entry) => ({
+      ...entry,
+      hostId: "local",
+      hostName: host.hostName || entry.hostName,
+      hostIcon: host.hostIcon ?? entry.hostIcon ?? null,
+    }));
 }
 
 export function watchFrameToDetail(
@@ -259,11 +302,11 @@ export interface DesktopV7Client {
 }
 
 export async function connectDesktopV7(): Promise<DesktopV7Client | null> {
-  if (typeof Channel !== "function") return null;
   const handlers = new Set<(event: DesktopV7Event) => void>();
   let closed = false;
   let connection: number;
   try {
+    if (typeof Channel !== "function") return null;
     const channel = new Channel<ServerMsgEnvelope>((msg) => {
       if (closed || !msg) return;
       const payload =

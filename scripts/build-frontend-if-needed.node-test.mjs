@@ -79,9 +79,12 @@ if (!process.env.SKIP_SECONDARY) writeFileSync("dist/secondary.html", "secondary
 
   for (const file of [
     "vite.attachment.config.ts",
+    "scripts/vite-inline-wasm.mjs",
     "scripts/vite-mermaid.ts",
     "public/attachment.css",
     "ios/AskHuman/Resources/WebMarkdown/link-icons.css",
+    "ios/AskHuman/Resources/WebMarkdown/LICENSE-pierre.txt",
+    "ios/AskHuman/Resources/WebMarkdown/LICENSE-t3.txt",
     "src/public/example.test.js",
     "src/app.ts",
     "dist/index.html",

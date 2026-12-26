@@ -1324,7 +1324,8 @@
   border-top-color: var(--border);
 }
 /* Header lines that are not a `.row` still push their last item to the right. */
-.ios-card .spacer {
+.ios-card .spacer,
+.ios-agent-head .spacer {
   flex: 1 1 auto;
 }
 .ios-try {

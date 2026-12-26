@@ -34,6 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::agents::{AgentsParams, AGENTS_DESCRIPTION};
 use super::todo::{
     TodoAddParams, TodoCompleteParams, TodoListParams, TodoParams, TodoUpdateParams,
     TODO_DESCRIPTION,
@@ -240,7 +241,44 @@ fn codex_session_id<'a>(
 ///
 /// `todo_list` does not call this: it only reads, and a delegated run listing todos changes nothing.
 pub(super) fn codex_thread_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
-    codex_thread_guard_with(meta, tool, &crate::agents::delegated::marker_silenced)
+    silent_session_guard(meta, tool)
+        .or_else(|| codex_thread_guard_with(meta, tool, &crate::agents::delegated::marker_silenced))
+}
+
+fn silent_error(
+    agent: Option<&str>,
+    sid: Option<&str>,
+    tool: &str,
+    reason: &str,
+) -> CallToolResult {
+    crate::agents::silent::log_suppressed("mcp_tool", agent, sid, Some(tool), reason);
+    CallToolResult::error(vec![ContentBlock::text(
+        crate::agents::silent::SILENT_MESSAGE,
+    )])
+}
+
+pub(super) fn silent_session_guard(meta: &RequestMetaObject, tool: &str) -> Option<CallToolResult> {
+    let metadata = codex_turn_metadata(meta);
+    let sid = codex_session_id(meta, metadata.as_ref());
+    let reason = crate::agents::silent::env_silent_reason().or_else(|| {
+        crate::agents::silent::marker_silenced(crate::agents::AgentKind::Codex, sid?)
+    })?;
+    Some(silent_error(sid.map(|_| "codex"), sid, tool, reason))
+}
+
+pub(super) fn silent_binding_guard(
+    binding: Option<&crate::context_binding::AgentBinding>,
+    tool: &str,
+) -> Option<CallToolResult> {
+    let binding = binding?;
+    let kind = crate::agents::AgentKind::parse(&binding.agent_kind)?;
+    let reason = crate::agents::silent::marker_silenced(kind, &binding.session_id)?;
+    Some(silent_error(
+        Some(kind.as_str()),
+        Some(&binding.session_id),
+        tool,
+        reason,
+    ))
 }
 
 fn codex_thread_guard_with(
@@ -282,6 +320,9 @@ pub(super) fn delegated_child_guard(
     binding: Option<&crate::context_binding::AgentBinding>,
     tool: &str,
 ) -> Option<CallToolResult> {
+    if let Some(blocked) = silent_binding_guard(binding, tool) {
+        return Some(blocked);
+    }
     let reason = crate::agents::external_host::env_delegated_reason().or_else(|| {
         let binding = binding?;
         let kind = crate::agents::AgentKind::parse(&binding.agent_kind)?;
@@ -488,6 +529,9 @@ pub struct ShowLastParams {
     /// How many recent completed AskHuman exchanges to recover (1–10). Defaults to 1.
     #[serde(default)]
     pub count: Option<u32>,
+    /// Specific note ID to recover (exclusive with `count`).
+    #[serde(default)]
+    pub note_id: Option<String>,
     /// Return full message text inline without truncation. Defaults to false.
     #[serde(default)]
     pub full: Option<bool>,
@@ -551,6 +595,13 @@ fn delegated_run_hides_tools(
     !allowed && nearest.is_some_and(|invocation| invocation.is_delegated_codex_command())
 }
 
+fn this_process_is_silent_env() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    crate::agents::silent::env_is_silent()
+}
+
 fn this_process_is_delegated_exec() -> bool {
     // Unit tests run wherever the developer runs them (possibly inside `codex exec` itself), so the
     // real process tree must never decide whether the test server has tools.
@@ -566,6 +617,8 @@ fn this_process_is_delegated_exec() -> bool {
         crate::agents::detect::nearest_agent_invocation(std::process::id(), DELEGATED_PROBE_HOPS),
     )
 }
+
+const SHOW_LAST_NOTE_ID_SENTENCE: &str = " Pass `note_id` to recover a note by ID.";
 
 /// The sentence of the `ask` description that offers `no_reply`; it is the last one.
 const ASK_NO_REPLY_SENTENCE: &str = " Set `no_reply: true` to send `message` (and `files`) as a non-blocking note that needs no answer; it returns immediately.";
@@ -654,17 +707,6 @@ fn check_ask_params(params: &AskParams, notes: bool) -> Result<(), McpError> {
     Ok(())
 }
 
-/// Whether this MCP process offers `set_session_title`: the "allow Agents to update the session
-/// title" switch decides at start, like `no_reply` on `ask`, so a disabled feature costs the model no
-/// tool schema. Unit tests run wherever the developer runs them, so the real config must never
-/// decide what their server offers.
-fn this_process_offers_session_title() -> bool {
-    cfg!(test)
-        || crate::config::AppConfig::load_without_secrets()
-            .session_title
-            .enabled()
-}
-
 /// Takes `set_session_title` out of the catalog.
 fn withdraw_session_title(router: &mut ToolRouter<AskServer>) {
     router.map.remove(SET_SESSION_TITLE_TOOL);
@@ -672,25 +714,37 @@ fn withdraw_session_title(router: &mut ToolRouter<AskServer>) {
 
 const SET_SESSION_TITLE_TOOL: &str = "set_session_title";
 
-/// Takes `no_reply` out of the `ask` tool: the property, the closing sentence of the description
-/// and the two clauses that name it. What is left is the tool as it was before notes existed
-/// (docs/specs/agent-notes.md D24).
+/// Hide all note parameters and their documentation when notes are off (D24).
 fn withdraw_no_reply(router: &mut ToolRouter<AskServer>) {
-    let Some(route) = router.map.get_mut("ask") else {
-        return;
-    };
-    if let Some(description) = route.attr.description.as_deref() {
-        if let Some(rest) = description.strip_suffix(ASK_NO_REPLY_SENTENCE) {
+    for (tool, property, sentence) in [
+        ("ask", "no_reply", ASK_NO_REPLY_SENTENCE),
+        ("show_last", "note_id", SHOW_LAST_NOTE_ID_SENTENCE),
+    ] {
+        let Some(route) = router.map.get_mut(tool) else {
+            continue;
+        };
+        if let Some(rest) = route
+            .attr
+            .description
+            .as_deref()
+            .and_then(|text| text.strip_suffix(sentence))
+        {
             route.attr.description = Some(rest.to_string().into());
         }
+        let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(property);
+            if tool == "ask" {
+                rewrite_property_description(properties, "message", MESSAGE_NO_REPLY_CLAUSE, ".");
+                rewrite_property_description(
+                    properties,
+                    "whats_next",
+                    WHATS_NEXT_NO_REPLY_WORDS,
+                    "",
+                );
+            }
+        }
     }
-    let mut schema = (*route.attr.input_schema).clone();
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.remove("no_reply");
-        rewrite_property_description(properties, "message", MESSAGE_NO_REPLY_CLAUSE, ".");
-        rewrite_property_description(properties, "whats_next", WHATS_NEXT_NO_REPLY_WORDS, "");
-    }
-    route.attr.input_schema = std::sync::Arc::new(schema);
 }
 
 /// Replaces `from` with `to` in the description of one schema property, if it has that text.
@@ -715,13 +769,24 @@ fn rewrite_property_description(
 impl AskServer {
     pub fn new() -> Self {
         let mut server = Self::with_features(
-            this_process_is_delegated_exec(),
+            this_process_is_silent_env() || this_process_is_delegated_exec(),
             this_process_offers_notes(),
         );
-        if !this_process_offers_session_title() {
-            withdraw_session_title(&mut server.tool_router);
+        // Apply both switches to one snapshot. Tests choose their own catalog.
+        if !cfg!(test) {
+            let config = crate::config::AppConfig::load_without_secrets();
+            if !config.session_title.enabled() {
+                withdraw_session_title(&mut server.tool_router);
+            }
+            server.configure_collaboration(config.agent_collaboration.enabled);
         }
         server
+    }
+
+    pub(super) fn configure_collaboration(&mut self, enabled: bool) {
+        if !enabled {
+            self.tool_router.map.remove("agents");
+        }
     }
 
     fn with_features(hidden: bool, notes: bool) -> Self {
@@ -910,7 +975,7 @@ instead of `questions` for the end-of-task handoff (see that field). Set `no_rep
         name = "show_last",
         description = "Recover recent AskHuman exchanges and the latest User Prompt for this session. \
 Call after context summarization/compaction or when prior details are uncertain. Optional `count` \
-(1–10, default 1) sets the number of exchanges. Set `full` to true for untruncated inline text.",
+(1–10, default 1) sets the number of exchanges. Set `full` to true for untruncated inline text. Pass `note_id` to recover a note by ID.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -925,17 +990,16 @@ Call after context summarization/compaction or when prior details are uncertain.
         if let Some(blocked) = codex_thread_guard(&context.meta, "show_last") {
             return Ok(blocked);
         }
-        let count = match params.count {
-            None => 1usize,
-            Some(n) => match crate::show_last::validate_count(n as usize) {
-                Ok(n) => n,
-                Err(error) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        error.to_string(),
-                    )]));
-                }
-            },
+        let note_id = match show_last_note_id(&params, self.notes) {
+            Ok(id) => id,
+            Err(error) => return Ok(CallToolResult::error(vec![ContentBlock::text(error)])),
         };
+        let count = params.count.unwrap_or(1) as usize;
+        if let Err(error) = crate::show_last::validate_count(count) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                error.to_string(),
+            )]));
+        }
         let public_arguments = show_last_arguments_value(&params);
         let binding = self
             .resolve_binding(
@@ -953,18 +1017,32 @@ Call after context summarization/compaction or when prior details are uncertain.
             session_id: b.session_id.clone(),
         });
         let scope = show_last_scope(binding, &self.mcp_instance_id, &self.project);
-        match crate::show_last::recover(
-            &scope,
-            count,
-            crate::show_last::Surface::Mcp,
-            transcript.as_ref(),
-            params.full.unwrap_or(false),
-        ) {
+        let full = params.full.unwrap_or(false);
+        let result = match note_id {
+            Some(id) => crate::show_last::recover_note(&scope, &id, full),
+            None => crate::show_last::recover(
+                &scope,
+                count,
+                crate::show_last::Surface::Mcp,
+                transcript.as_ref(),
+                full,
+            ),
+        };
+        match result {
             Ok(output) => Ok(CallToolResult::success(vec![ContentBlock::text(output)])),
             Err(error) => Ok(CallToolResult::error(vec![ContentBlock::text(
                 error.to_string(),
             )])),
         }
+    }
+
+    #[tool(name = "agents", description = AGENTS_DESCRIPTION)]
+    async fn agents(
+        &self,
+        Parameters(params): Parameters<AgentsParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        self.run_agents(params, &context).await
     }
 
     /// The project's todo queue (same queue as CLI `AskHuman todo`); the `action` picks what to do.
@@ -1288,6 +1366,21 @@ fn apply_session_title(
     report.lines().join("\n")
 }
 
+fn show_last_note_id(params: &ShowLastParams, notes: bool) -> Result<Option<String>, String> {
+    let Some(raw) = params.note_id.as_deref() else {
+        return Ok(None);
+    };
+    if !notes {
+        return Err("`note_id` requires Agent notes to be enabled".into());
+    }
+    if params.count.is_some() {
+        return Err("`note_id` cannot be combined with `count`".into());
+    }
+    crate::show_last::validate_note_id(raw)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 fn show_last_scope(
     binding: Option<crate::context_binding::AgentBinding>,
     mcp_instance_id: &str,
@@ -1415,6 +1508,9 @@ pub(crate) fn show_last_arguments_value(params: &ShowLastParams) -> Value {
     let mut map = serde_json::Map::new();
     if let Some(count) = params.count {
         map.insert("count".into(), Value::from(count));
+    }
+    if let Some(id) = &params.note_id {
+        map.insert("note_id".into(), Value::String(id.clone()));
     }
     if params.full == Some(true) {
         map.insert("full".into(), Value::Bool(true));
@@ -2281,7 +2377,7 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        for expected in ["ask", "show_last", "todo", "set_session_title"] {
+        for expected in ["ask", "show_last", "todo", "set_session_title", "agents"] {
             assert!(
                 names.contains(&expected),
                 "{expected} missing from {names:?}"
@@ -2853,7 +2949,23 @@ mod tests {
         // work) is 1851 bytes of the 10529 the catalog measures with it; the budget leaves about 2% of
         // room.
         const BUDGET: usize = 10750;
-        let size = listed_tools_size(&AskServer::with_features(false, true));
+        let mut server = AskServer::with_features(false, true);
+        server.configure_collaboration(true);
+        let enabled = listed_tools_size(&server);
+        let tool = server.tool_router.get("agents").unwrap();
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        assert_eq!(schema["required"], json!(["action"]));
+        assert!(!schema
+            .to_string()
+            .contains(crate::context_binding::HIDDEN_TOKEN_FIELD));
+        server.configure_collaboration(false);
+        assert!(!server
+            .listed_tools()
+            .iter()
+            .any(|tool| tool.name == "agents"));
+        let size = listed_tools_size(&server);
+        let overhead = enabled - size;
+        assert!(overhead <= 1250, "agents adds {overhead} bytes");
         assert!(
             size <= BUDGET,
             "tools/list is {size} bytes, budget {BUDGET}"
@@ -2878,6 +2990,29 @@ mod tests {
         let description = tool.description.as_deref().unwrap();
         assert!(description.contains("context summarization/compaction"));
         assert!(description.contains("`full`"));
+    }
+
+    #[test]
+    fn show_last_note_id_is_exclusive_and_requires_notes() {
+        let args = json!({"note_id":"NOTE-8632F77C","full":true});
+        let mut params: ShowLastParams = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(show_last_arguments_value(&params), args);
+        assert_eq!(
+            show_last_note_id(&params, true).unwrap().as_deref(),
+            Some("note-8632f77c")
+        );
+        assert_eq!(
+            show_last_note_id(&params, false).unwrap_err(),
+            "`note_id` requires Agent notes to be enabled"
+        );
+        params.count = Some(1);
+        assert_eq!(
+            show_last_note_id(&params, true).unwrap_err(),
+            "`note_id` cannot be combined with `count`"
+        );
+        params.count = None;
+        params.note_id = Some("invalid".into());
+        assert!(show_last_note_id(&params, true).is_err());
     }
 
     #[test]
@@ -3347,7 +3482,7 @@ tasks. NEVER include an end, stop, or no-more-work option: AskHuman adds the end
             &schema,
             "/properties/whats_next/properties/options/description",
         );
-        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true)
+        let help = crate::cli::help::agent_help_text(crate::i18n::Lang::En, true, false)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -3586,10 +3721,28 @@ becomes the single question. With `whats_next` it is your completion report."
         assert!(!off_schema.to_string().contains("no_reply"), "{off_schema}");
         assert!(!off_schema.to_string().contains("async"), "{off_schema}");
 
+        let on_last = on.tool_router.get("show_last").unwrap();
+        let off_last = off.tool_router.get("show_last").unwrap();
+        assert_eq!(
+            off_last.description.as_deref().unwrap(),
+            on_last
+                .description
+                .as_deref()
+                .unwrap()
+                .strip_suffix(SHOW_LAST_NOTE_ID_SENTENCE)
+                .unwrap()
+        );
+        let mut expected = Value::Object((*on_last.input_schema).clone());
+        assert!(expected["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("note_id")
+            .is_some());
+        assert_eq!(Value::Object((*off_last.input_schema).clone()), expected);
+
         // The other tools are untouched, including the hidden catalog of a delegated run.
         for name in [
             "whats_next",
-            "show_last",
             "todo",
             "todo_add",
             "todo_list",

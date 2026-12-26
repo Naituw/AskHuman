@@ -3,16 +3,21 @@
 // task, Mac and state filters, sessions by project, the other windows) beside a paper column (the selected session, or the
 // page of a new task). Data: the daemon snapshot subscription (agents-updated) plus the detail frame of the focused session
 // (agent-detail, pushed when its signature changes).
-import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "./console/useWindowListeners";
 import "../styles/workspace-shared.css";
 import "./console/shell.css";
 import { displayProjectPath, isInProject } from "../lib/projectPath";
 import {
+  type AgentMessageReceipt,
   agentForceIdle,
   awayApply,
   awayCached,
+  collabAdoptSession,
+  collabDetachSession,
+  collabPromoteSupervisedRequest,
+  collabReadSupervisorInbox,
   codexDesktop,
   agentsFocus,
   agentsInit,
@@ -44,10 +49,12 @@ import type {
   AgentDetailFrame,
   AgentKind,
   AgentRecord,
+  SupervisorInboxItem,
   AwaySessionSetting,
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
+import { treeParentId, withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -56,14 +63,18 @@ import InboxRowMenu from "./popup/InboxRowMenu.vue";
 import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
+import AdoptModal from "./console/AdoptModal.vue";
+import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
-import InteractSlot from "./console/InteractSlot.vue";
+import InteractSlot, { type ComposerSendState } from "./console/InteractSlot.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
   connectDesktopV7,
   extractRemoteAgents,
   recordSelectionKey,
+  REVIEW_REQUIRED_REMOTE_REASONS,
+  UNRESOLVED_REMOTE_REASONS,
   sessionSelectionKey,
   watchFrameToDetail,
   type AwayResult,
@@ -74,8 +85,9 @@ import {
 } from "../lib/desktopV7";
 import { awayMacs, emptyAway, glyphModes, ownMode, sessionChoices, sidKey } from "./console/away";
 import {
-  anchor,
   basename,
+  compareProjectGroups,
+  compareSessions,
   stateWeight,
   type ConsoleFilter,
   type ProjectGroup,
@@ -185,22 +197,23 @@ let v7ReconnectAttempt = 0;
 let unmounted = false;
 let focusGeneration = 0;
 const transcriptWaiters = new Map<string, (page: RemoteTranscriptPage) => void>();
-type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown> };
+type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown>; authoritative?: boolean };
 const interjectWaiters = new Map<string, (result: InterjectResult) => void>();
 const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
-const draftsByKey = ref<Record<string, string>>({});
-const pendingRemoteSends = new Map<string, { sig: string; opId: string; files: string[] }>();
+const sendStateByKey = reactive<Record<string, ComposerSendState>>({});
+const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[] }>());
 
-function onDraftChange(key: string, text: string): void {
-  if (!text) {
-    if (key in draftsByKey.value) {
-      const next = { ...draftsByKey.value };
-      delete next[key];
-      draftsByKey.value = next;
-    }
-  } else if (draftsByKey.value[key] !== text) {
-    draftsByKey.value = { ...draftsByKey.value, [key]: text };
-  }
+function hasUnresolvedSend(key: string): boolean {
+  const saved = sendStateByKey[key];
+  return (
+    pendingRemoteSends.has(key) ||
+    Boolean(saved?.busy || saved?.remoteUnknown || saved?.localPending || saved?.direct || saved?.pending)
+  );
+}
+
+function onSendStateChange(key: string, state: ComposerSendState | null) {
+  if (state) sendStateByKey[key] = state;
+  else delete sendStateByKey[key];
 }
 
 // ===== Away mode (docs/specs/special-replies.md D25) =====
@@ -355,19 +368,18 @@ const filter = ref<ConsoleFilter>("all");
 
 function passFilter(a: AgentRecord): boolean {
   if (filter.value === "all") return true;
-  if (filter.value === "working") return a.state === "working";
-  return a.state === "idle";
+  if (filter.value === "working") return stateWeight(a) === 0;
+  return stateWeight(a) === 1;
 }
 
 const inHostFilter = (a: AgentRecord): boolean => hostFilter.value === "all" || (a.hostId ?? "local") === hostFilter.value;
-const compareSessions = (x: AgentRecord, y: AgentRecord) => stateWeight(x) - stateWeight(y) || anchor(y) - anchor(x);
 /** The sessions under each state filter, within the chosen Mac. */
 const filterCounts = computed<Record<ConsoleFilter, number>>(() => {
   const scoped = allAgents.value.filter(inHostFilter);
   return {
     all: scoped.length,
-    working: scoped.filter((a) => a.state === "working").length,
-    idle: scoped.filter((a) => a.state === "idle").length,
+    working: scoped.filter((a) => stateWeight(a) === 0).length,
+    idle: scoped.filter((a) => stateWeight(a) === 1).length,
   };
 });
 /** The Macs of the filter menu; none while this Mac is the only one. */
@@ -397,7 +409,7 @@ const macOptions = computed<MacOption[]>(() => {
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
   const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
-  const source = allAgents.value.filter(a => inHostFilter(a) && passFilter(a));
+  const source = allAgents.value.filter(inHostFilter);
   for (const a of source) {
     const hostId = a.hostId ?? "local";
     const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
@@ -437,22 +449,11 @@ const groups = computed<ProjectGroup[]>(() => {
   const result: ProjectGroup[] = [];
   for (const { group, items } of map.values()) {
     items.sort(compareSessions);
-    group.items = items;
+    group.items = filter.value === "all" ? items : withAncestors(items, passFilter);
+    if (!group.items.length) continue;
     result.push(group);
   }
-  // Group by Mac (local first, then remote hosts in order) and within each Mac by most recent activity; unknown projects last.
-  result.sort((x, y) => {
-    const xLocal = !x.hostId || x.hostId === "local";
-    const yLocal = !y.hostId || y.hostId === "local";
-    if (xLocal !== yLocal) return xLocal ? -1 : 1;
-    if ((x.hostId ?? "local") !== (y.hostId ?? "local")) {
-      return (x.hostName ?? x.hostId ?? "").localeCompare(y.hostName ?? y.hostId ?? "");
-    }
-    const xu = x.path === "";
-    const yu = y.path === "";
-    if (xu !== yu) return xu ? 1 : -1;
-    return anchor(y.items[0]) - anchor(x.items[0]);
-  });
+  result.sort(compareProjectGroups);
   return result;
 });
 
@@ -469,8 +470,9 @@ const recent = computed(() => {
   }).slice(0, 8);
 });
 
-// 项目待办数徽标。
+// Project todo count badges.
 const todoCounts = ref<Record<string, number>>({});
+let todoCountsSeq = 0;
 
 async function loadRecentProjects(): Promise<void> {
   try {
@@ -484,14 +486,17 @@ async function loadRecentProjects(): Promise<void> {
 }
 
 async function loadTodoCounts(): Promise<void> {
+  const seq = ++todoCountsSeq;
   try {
     const infos = await todosProjects();
+    if (seq !== todoCountsSeq) return;
     const counts: Record<string, number> = {};
     for (const info of infos) {
       if (info.count > 0) counts[displayProjectPath(info.key)] = info.count;
     }
     todoCounts.value = counts;
   } catch {
+    if (seq !== todoCountsSeq) return;
     todoCounts.value = {};
   }
 }
@@ -502,6 +507,90 @@ const sel = computed<AgentRecord | null>(
   () => allAgents.value.find((a) => recordSelectionKey(a) === selectedId.value) ?? null
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
+
+const collaboration = computed(() => {
+  const current = sel.value;
+  if (!current) return null;
+  const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
+  const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
+  const children = sessionId ? peers.filter(a => treeParentId(a) === sessionId && a.state !== "ended").length : 0;
+  if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
+  const links = [];
+  for (const role of ["parent", "supervisor"] as const) {
+    const id = role === "parent" ? parentSessionId : supervisorSessionId;
+    if (!id || (role === "supervisor" && id === parentSessionId)) continue;
+    const target = peers.find(a => a.sessionId === id);
+    links.push({ role, target, label: target?.title || id.slice(0, 8) });
+  }
+  return { links, children, placementLabel };
+});
+
+const collaborationEnabled = ref(false);
+const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
+  !sel.value.silent && !sel.value.supervisorSessionId && sel.value.state !== "ended");
+const adopting = ref(false);
+const supervisionError = ref("");
+const supervisionBusy = ref(false);
+const inbox = shallowRef<SupervisorInboxItem[]>([]);
+const inboxRefresh = ref(0);
+const inboxError = ref("");
+const supervisorName = computed(() => {
+  const id = sel.value?.supervisorSessionId;
+  return agents.value.find(a => a.sessionId === id)?.title || id?.slice(0, 8) || t("console.tree.supervisor");
+});
+
+watch([selectedId, canAdopt], () => { adopting.value = false; });
+watch(selectedId, () => { supervisionError.value = ""; });
+watch([selectedId, () => sel.value?.kind, () => sel.value?.pendingInboxCount, inboxRefresh],
+  async (_, __, onCleanup) => {
+    const a = sel.value;
+    inbox.value = [];
+    inboxError.value = "";
+    if (!a || isRemoteSel.value || !a.pendingInboxCount) return;
+    let active = true;
+    onCleanup(() => { active = false; });
+    try {
+      const items = await collabReadSupervisorInbox(a.kind, a.sessionId);
+      if (active) inbox.value = items;
+    } catch (error) {
+      if (active) inboxError.value = String(error);
+    }
+  });
+
+function selectChild(kind: AgentKind, sessionId: string) {
+  const child = agents.value.find(a => a.kind === kind && a.sessionId === sessionId);
+  if (child) selectSession(recordSelectionKey(child));
+}
+
+async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
+  const a = sel.value;
+  if (!a || isRemoteSel.value || supervisionBusy.value) return;
+  supervisionBusy.value = true;
+  supervisionError.value = "";
+  try {
+    await edit(a);
+    if (selectedId.value === recordSelectionKey(a)) inboxRefresh.value++;
+  } catch (error) {
+    if (selectedId.value === recordSelectionKey(a)) supervisionError.value = String(error);
+  } finally {
+    supervisionBusy.value = false;
+  }
+}
+
+function detach() {
+  return editSupervision(a => collabDetachSession(a.kind, a.sessionId));
+}
+function overrideRequest(id: string) {
+  return editSupervision(() => collabPromoteSupervisedRequest(id));
+}
+function openAdopt() {
+  headMenu.value = null;
+  adopting.value = true;
+}
+function adopt(supervisor: AgentRecord) {
+  adopting.value = false;
+  return editSupervision(a => collabAdoptSession(a.kind, a.sessionId, supervisor.kind, supervisor.sessionId));
+}
 
 // The mark of the selected session (docs/specs/session-marks.md) and its editor, which a row's menu and the header both open.
 const { markOf } = useSessionMarks();
@@ -687,8 +776,9 @@ watch(selHostOnline, (online, wasOnline) => {
 });
 
 /** 键盘 ↑↓ 导航的可见会话平铺序（分组渲染序）。 */
-const flatVisible = computed<string[]>(() =>
-  groups.value.flatMap((g) => g.items.map((a) => recordSelectionKey(a)))
+const sidebar = ref<InstanceType<typeof Sidebar> | null>(null);
+const flatVisible = computed(() => sidebar.value?.visibleKeys ??
+  groups.value.flatMap(g => g.items.map(recordSelectionKey))
 );
 
 function navigate(delta: number): void {
@@ -700,6 +790,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (adopting.value || paneMode.value === "newtask") return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -959,11 +1050,15 @@ async function fetchRemoteTranscript(cursor: string | null, generation: number):
   });
 }
 
+function clearRemotePending(key: string) {
+  pendingRemoteSends.delete(key);
+}
+
 async function onRemoteSend(
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; unresolved?: boolean }> {
   const a = sel.value;
   if (!a || !a.hostId || a.hostId === "local" || !v7Client) {
     return { ok: false, error: "Remote host unavailable" };
@@ -978,14 +1073,18 @@ async function onRemoteSend(
   let files: string[];
   let opId: string;
   const cached = pendingRemoteSends.get(key);
-  if (cached && cached.sig === sig) {
+  const wasCached = Boolean(cached && cached.sig === sig);
+  if (wasCached && cached) {
     files = cached.files;
     opId = cached.opId;
   } else {
-    files =
-      filePaths.length || pastedImages.length
+    try {
+      files = filePaths.length || pastedImages.length
         ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
         : [];
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
     opId = crypto.randomUUID();
     pendingRemoteSends.set(key, { sig, opId, files });
   }
@@ -1012,26 +1111,26 @@ async function onRemoteSend(
         reject(err);
       });
   });
-  // Unresolved outcomes can still reach Origin or have already been delivered; keep opId for dedup retries.
-  const unresolved =
-    result.error === "timeout" ||
-    result.error === "controlUnknown" ||
-    result.error === "desktopUnknown";
-  if (pendingRemoteSends.get(key)?.opId === opId && (result.ok || !unresolved)) {
+  // Keep a timed-out operation's ID across subsequent offline/admission errors until Origin settles it.
+  const reason = result.ok ? "" : result.error ?? "";
+  const retain = !result.ok && (UNRESOLVED_REMOTE_REASONS.has(reason) || (!result.authoritative && wasCached));
+  if (pendingRemoteSends.get(key)?.opId === opId && !retain) {
     pendingRemoteSends.delete(key);
   }
   if (result.ok) {
-    if ((draftsByKey.value[key] ?? "").trim() === text) {
-      onDraftChange(key, "");
-    }
     window.setTimeout(() => void refreshPending(), 200);
   }
-  return result;
+  return { ...result, unresolved: REVIEW_REQUIRED_REMOTE_REASONS.has(reason) };
 }
 
 // A switch can change both the key and the pending flag in the same snapshot.
 watch(
-  [() => sel.value && recordSelectionKey(sel.value), () => !!sel.value?.pendingInterject, selHostOnline],
+  [
+    () => sel.value && recordSelectionKey(sel.value),
+    () => !!sel.value?.pendingInterject,
+    selHostOnline,
+    () => sel.value?.pendingInterjectCount,
+  ],
   ([key, , online], [previous]) => {
     if (key !== previous || !online) {
       pendingText.value = "";
@@ -1043,24 +1142,21 @@ watch(
 );
 
 async function onSend(
+  sessionId: string,
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<void> {
-  const a = sel.value;
-  if (!a) return;
-  const key = recordSelectionKey(a);
-  await interjectAppend(a.sessionId, text, filePaths, pastedImages);
-  if ((draftsByKey.value[key] ?? "").trim() === text) {
-    onDraftChange(key, "");
-  }
-  // daemon 广播快照会触发 refreshPending；这里再直接刷一次兜底（广播先于落队列极罕见）。
-  window.setTimeout(() => void refreshPending(), 200);
+  operationId?: string,
+): Promise<AgentMessageReceipt> {
+  const receipt = await interjectAppend(sessionId, text, filePaths, pastedImages, operationId);
+  void refreshPending();
+  return receipt;
 }
 
 async function onRevoke(): Promise<void> {
   const a = sel.value;
   if (!a) return;
+  if (hasUnresolvedSend(recordSelectionKey(a))) return;
   if (a.hostId && a.hostId !== "local" && v7Client) {
     const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
     const opId = crypto.randomUUID();
@@ -1091,85 +1187,310 @@ async function onRevoke(): Promise<void> {
 /** The column shows a session, or the page of a new task. */
 const paneMode = ref<"detail" | "newtask">("detail");
 const ntProject = ref("");
+const ntTodo = ref<string | null>(null);
 const ntHost = ref<string>("local");
 /** The page of a new task is for `ntProject` alone (a project's plus); otherwise the project is chosen on it. */
 const ntLocked = ref(false);
-/** 启动成功后 best-effort 自动选中新会话：按 host + (agentKey | cwd + 启动时间) 匹配。 */
-let pendingLaunch: { hostId: string; path: string; agentKey?: string | null; opId?: string | null; sinceSecs: number } | null = null;
+/** Neutral entries open the embedded Step-1 project picker without silently picking the first workspace. */
+const ntRequireProjectPick = ref(false);
+/** True while Step 2 (or Step 3 error) holds an unsaved draft so clicking the backdrop scrim refuses to discard it. */
+const ntScrimGuarded = ref(false);
+/** Triggers the subtle macOS guard nudge when the user clicks the scrim while a draft is guarded. */
+const ntScrimNudge = ref(false);
+let ntScrimNudgeTimer: number | null = null;
+/** Selection key of the session matched by `pendingLaunch` while Step 3 progress is on screen. */
+const ntLaunchMatchedKey = ref<string | null>(null);
+/** Dialog element reference so focus leaves any background composer the moment the Sheet opens. */
+const ntSheetEl = ref<HTMLElement | null>(null);
+/** Sessions already present when launch started, excluded from heuristic fallback matching. */
+let ntLaunchBaselineKeys: Set<string> | null = null;
+/** Bumped on explicit New Task openings so retargeting the same project/todo resets the form cleanly. */
+const ntOpenNonce = ref(0);
+/** Best-effort auto-selection of the launched session by host + (agentKey | kind + cwd + start time). */
+let pendingLaunch: {
+  hostId: string;
+  path: string;
+  agentKind?: AgentKind | null;
+  agentKey?: string | null;
+  opId?: string | null;
+  sinceSecs: number;
+  existingKeys?: ReadonlySet<string>;
+  fromActiveSheet?: boolean;
+} | null = null;
+
+watch(paneMode, (mode) => {
+  if (mode !== "newtask") return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && (!ntSheetEl.value || !ntSheetEl.value.contains(active))) {
+    active.blur();
+  }
+  void nextTick(() => {
+    const inside = document.activeElement && ntSheetEl.value?.contains(document.activeElement);
+    if (!inside) ntSheetEl.value?.focus({ preventScroll: true });
+  });
+});
+
+function clearPendingSessionJump(): void {
+  pendingSelect = null;
+  pendingLocate = false;
+}
+
+function clearPendingNavigation(): void {
+  pendingLaunch = null;
+  ntLaunchBaselineKeys = null;
+  ntLaunchMatchedKey.value = null;
+  clearPendingSessionJump();
+}
+
+function resetNewTaskSheetTransient(): void {
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
+  ntLaunchBaselineKeys = null;
+  ntLaunchMatchedKey.value = null;
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
+  }
+}
+
+function closeNewTaskSheet(): void {
+  paneMode.value = "detail";
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
+  if (pendingLaunch?.fromActiveSheet) {
+    // Keep background auto-selection alive if the user closed Step 3 while waiting for the Agent to appear.
+    pendingLaunch.fromActiveSheet = false;
+    ntLaunchMatchedKey.value = null;
+    trySelectLaunched();
+  }
+}
+
+function onSheetScrimClick(): void {
+  if (ntScrimGuarded.value) {
+    ntScrimNudge.value = false;
+    if (ntScrimNudgeTimer !== null) window.clearTimeout(ntScrimNudgeTimer);
+    window.requestAnimationFrame(() => {
+      ntScrimNudge.value = true;
+      ntScrimNudgeTimer = window.setTimeout(() => {
+        ntScrimNudge.value = false;
+        ntScrimNudgeTimer = null;
+      }, 260);
+    });
+    return;
+  }
+  closeNewTaskSheet();
+}
 
 function onPlus(projectPath: string, hostId?: string): void {
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = projectPath;
+  ntTodo.value = null;
   ntHost.value = hostId || "local";
   ntLocked.value = true;
+  ntRequireProjectPick.value = false;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
 /** The plus of a Mac's head: a new task on that Mac, with the project to be chosen. */
 function onPlusHost(hostId: string): void {
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
   ntProject.value = "";
+  ntTodo.value = null;
   ntHost.value = hostId;
   ntLocked.value = false;
+  ntRequireProjectPick.value = true;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
 function onNewTask(): void {
-  const current = sel.value;
-  // The project of the selected session comes along; that of a Mac which is off cannot take a task.
-  const usable = !current || !current.hostId || current.hostId === "local" || !!hostById.value.get(current.hostId)?.online;
-  ntProject.value = current && usable ? current.cwd || "" : "";
-  ntHost.value = current && usable ? current.hostId || "local" : "local";
+  clearPendingSessionJump();
+  if (paneMode.value === "newtask") return;
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
+  ntProject.value = "";
+  ntTodo.value = null;
+  ntHost.value = "local";
   ntLocked.value = false;
+  ntRequireProjectPick.value = true;
+  ntOpenNonce.value += 1;
   paneMode.value = "newtask";
 }
 
-function onLaunched(targetHost?: string, agentKey?: string | null, launchOpId?: string | null): void {
+function openExternalNewTask(
+  project?: string | null,
+  todo?: string | null,
+  targetHost?: string | null,
+): void {
+  // Preserve exact project path (including any trailing spaces); trim only to reject blank values.
+  const cleanProject = project && project.trim() ? project : "";
+  const cleanTodo = todo?.trim() || null;
+  const cleanHost = targetHost?.trim() || "";
+  const hasExplicitTarget = Boolean(cleanProject || cleanTodo);
+  if (!hasExplicitTarget) {
+    clearPendingSessionJump();
+    // Neutral external opens (popup popover / tray) always preserve an active New Task draft or Step-3 progress.
+    if (paneMode.value === "newtask") return;
+    clearPendingNavigation();
+    resetNewTaskSheetTransient();
+    ntProject.value = "";
+    ntTodo.value = null;
+    ntHost.value = cleanHost || "local";
+    ntLocked.value = false;
+    ntRequireProjectPick.value = true;
+    ntOpenNonce.value += 1;
+    paneMode.value = "newtask";
+    return;
+  }
+  clearPendingNavigation();
+  resetNewTaskSheetTransient();
+  ntProject.value = cleanProject;
+  ntTodo.value = cleanTodo;
+  ntHost.value = cleanHost || "local";
+  ntLocked.value = false;
+  ntRequireProjectPick.value = false;
+  ntOpenNonce.value += 1;
+  paneMode.value = "newtask";
+}
+
+function onLaunchStart(preserveBaseline = false): void {
+  // Snapshot existing sessions before the launch RPC runs so heuristic matching never picks an older session,
+  // while keeping the original baseline when retrying an unanswered remote create under the same clientMsgId.
+  if (preserveBaseline && ntLaunchBaselineKeys) return;
+  ntLaunchBaselineKeys = new Set(allAgents.value.map((a) => recordSelectionKey(a)));
+}
+
+function onLaunchTracking(info: {
+  hostId: string;
+  projectPath: string;
+  agentKind: AgentKind;
+  agentKey: string | null;
+  opId: string | null;
+  sinceSecs: number;
+}): void {
   pendingLaunch = {
-    hostId: targetHost || ntHost.value || "local",
-    path: displayProjectPath(ntProject.value),
-    agentKey: agentKey ?? null,
-    opId: launchOpId ?? null,
-    sinceSecs: Math.floor(Date.now() / 1000),
+    hostId: info.hostId || ntHost.value || "local",
+    path: displayProjectPath(info.projectPath || ntProject.value),
+    agentKind: info.agentKind,
+    agentKey: info.agentKey,
+    opId: info.opId,
+    sinceSecs: info.sinceSecs,
+    existingKeys: ntLaunchBaselineKeys ?? undefined,
+    fromActiveSheet: true,
   };
-  paneMode.value = "detail";
+  ntLaunchMatchedKey.value = null;
   trySelectLaunched();
 }
 
-/** 快照更新时消费 pendingLaunch：命中即选中新会话并清除。 */
+function onLaunched(
+  targetHost?: string,
+  agentKey?: string | null,
+  launchOpId?: string | null,
+  launchedProject?: string,
+): void {
+  const hostId = targetHost || ntHost.value || "local";
+  const effectiveAgentKey = agentKey || pendingLaunch?.agentKey || null;
+  const matchedKey = ntLaunchMatchedKey.value;
+  ntLaunchMatchedKey.value = null;
+  ntScrimGuarded.value = false;
+  ntScrimNudge.value = false;
+  paneMode.value = "detail";
+  // Prefer an authoritative agentKey from remote `watching` over any earlier heuristic match.
+  if (effectiveAgentKey) {
+    const exact = allAgents.value.find(
+      (a) =>
+        (a.hostId ?? "local") === hostId &&
+        (a.agentKey === effectiveAgentKey || `${a.kind}:${a.sessionId}` === effectiveAgentKey),
+    );
+    if (exact) {
+      pendingLaunch = null;
+      ntLaunchBaselineKeys = null;
+      selectSession(recordSelectionKey(exact));
+      return;
+    }
+    pendingLaunch = {
+      hostId,
+      path: displayProjectPath(launchedProject || ntProject.value),
+      agentKind: pendingLaunch?.agentKind ?? null,
+      agentKey: effectiveAgentKey,
+      opId: launchOpId ?? null,
+      sinceSecs: pendingLaunch?.sinceSecs ?? Math.floor(Date.now() / 1000),
+      existingKeys: ntLaunchBaselineKeys ?? undefined,
+      fromActiveSheet: false,
+    };
+    trySelectLaunched();
+    return;
+  }
+  if (matchedKey) {
+    pendingLaunch = null;
+    ntLaunchBaselineKeys = null;
+    selectSession(matchedKey);
+    return;
+  }
+  pendingLaunch = {
+    hostId,
+    path: displayProjectPath(launchedProject || ntProject.value),
+    agentKind: pendingLaunch?.agentKind ?? null,
+    agentKey: null,
+    opId: launchOpId ?? null,
+    sinceSecs: pendingLaunch?.sinceSecs ?? Math.floor(Date.now() / 1000),
+    existingKeys: ntLaunchBaselineKeys ?? undefined,
+    fromActiveSheet: false,
+  };
+  trySelectLaunched();
+}
+
+function findLaunchedMatch(p: NonNullable<typeof pendingLaunch>, now: number): AgentRecord | null {
+  if (p.agentKey) {
+    return (
+      allAgents.value.find(
+        (a) =>
+          (a.hostId ?? "local") === p.hostId &&
+          (a.agentKey === p.agentKey || `${a.kind}:${a.sessionId}` === p.agentKey),
+      ) ?? null
+    );
+  }
+  if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
+    return null;
+  }
+  const candidates = allAgents.value.filter((a) => {
+    if ((a.hostId ?? "local") !== p.hostId || a.startedAt < p.sinceSecs - 5 || !a.cwd) return false;
+    if (p.agentKind && a.kind !== p.agentKind) return false;
+    if (p.existingKeys?.has(recordSelectionKey(a))) return false;
+    const cwd = displayProjectPath(a.cwd);
+    // Remote agent summaries expose the Git root as cwd even when launched inside a subdirectory workspace.
+    return isInProject(cwd, p.path) || (p.hostId !== "local" && isInProject(p.path, cwd));
+  });
+  if (candidates.length === 0) return null;
+  candidates.sort((x, y) => y.startedAt - x.startedAt);
+  return candidates[0];
+}
+
+/** Consume pendingLaunch when a matching session appears; never interrupt an active New Task draft. */
 function trySelectLaunched(): void {
   const p = pendingLaunch;
   if (!p) return;
   const now = Math.floor(Date.now() / 1000);
   if (now - p.sinceSecs > 180) {
     pendingLaunch = null;
+    ntLaunchMatchedKey.value = null;
     return;
   }
-  if (p.agentKey) {
-    const exact = allAgents.value.find(
-      (a) =>
-        (a.hostId ?? "local") === p.hostId &&
-        (a.agentKey === p.agentKey || `${a.kind}:${a.sessionId}` === p.agentKey),
-    );
-    if (exact) {
-      pendingLaunch = null;
-      selectSession(recordSelectionKey(exact));
+  if (paneMode.value === "newtask") {
+    if (!p.fromActiveSheet || ntLaunchMatchedKey.value) return;
+    const matched = findLaunchedMatch(p, now);
+    if (matched) {
+      ntLaunchMatchedKey.value = recordSelectionKey(matched);
     }
-    // Wait for the exact agentKey rather than selecting an unrelated session in the same project.
     return;
   }
-  if (p.hostId !== "local" && p.opId && now - p.sinceSecs < 15) {
-    return;
-  }
-  const candidates = allAgents.value.filter(
-    (a) =>
-      (a.hostId ?? "local") === p.hostId &&
-      a.startedAt >= p.sinceSecs - 5 &&
-      !!a.cwd &&
-      isInProject(displayProjectPath(a.cwd), p.path)
-  );
-  if (candidates.length === 0) return;
-  candidates.sort((x, y) => y.startedAt - x.startedAt);
+  const matched = findLaunchedMatch(p, now);
+  if (!matched) return;
   pendingLaunch = null;
-  selectSession(recordSelectionKey(candidates[0]));
+  selectSession(recordSelectionKey(matched));
 }
 
 // ===== 生命周期 =====
@@ -1187,14 +1508,27 @@ const { subscribe, followAppearance } = useWindowListeners();
 let ticker: number | undefined;
 // Local and remote snapshots arrive separately. Wait for the requested session or a candidate on the chosen host.
 let pendingSelect: string | null = null;
+let pendingLocate = false;
+const locateRequest = ref<{ key: string; seq: number } | null>(null);
+let locateSeq = 0;
+
+function requestLocate(key: string) {
+  locateRequest.value = { key, seq: ++locateSeq };
+}
+
 function selectTargetOrDefault() {
   if (pendingSelect) {
-    if (allAgents.value.some(a => recordSelectionKey(a) === pendingSelect)) {
+    const found = allAgents.value.find(a => recordSelectionKey(a) === pendingSelect);
+    if (found) {
+      if (!inHostFilter(found)) hostFilter.value = found.hostId && found.hostId !== "local" ? found.hostId : "all";
+      if (!passFilter(found)) filter.value = "all";
       selectSession(pendingSelect);
+      if (pendingLocate) requestLocate(pendingSelect);
       pendingSelect = null;
+      pendingLocate = false;
     }
   } else if (!selectedId.value && paneMode.value === "detail") {
-    const first = allAgents.value.filter(a => inHostFilter(a) && passFilter(a)).sort(compareSessions)[0];
+    const first = groups.value[0]?.items[0];
     if (first) selectSession(recordSelectionKey(first));
   }
 }
@@ -1202,9 +1536,13 @@ function selectTargetOrDefault() {
 function gotoAgents(targetHost?: string | null, session?: string | null) {
   if (session) {
     if (targetHost && targetHost !== "local") hostFilter.value = targetHost;
+    else if (hostFilter.value !== "all" && hostFilter.value !== "local") hostFilter.value = "all";
+    sidebarOpen.value = true;
     pendingSelect = sessionSelectionKey(targetHost ?? "local", session);
+    pendingLocate = true;
   } else if (targetHost) {
     pendingSelect = null;
+    pendingLocate = false;
     hostFilter.value = targetHost;
     sidebarOpen.value = true;
     if (paneMode.value !== "detail") return;
@@ -1263,6 +1601,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
           ok,
           error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status,
           body: ev.body,
+          authoritative: true,
         });
       }
       break;
@@ -1307,7 +1646,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       const iw = interjectWaiters.get(ev.opId);
       if (iw) {
         interjectWaiters.delete(ev.opId);
-        iw({ ok: false, error: ev.error });
+        iw({ ok: false, error: ev.error, authoritative: false });
       }
       const aw = awayWaiters.get(ev.opId);
       if (aw) {
@@ -1324,6 +1663,10 @@ async function connectV7(): Promise<void> {
   if (v7ReconnectTimer !== null) {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
+  }
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
   }
   const client = await connectDesktopV7().catch(() => null);
   if (unmounted) {
@@ -1369,13 +1712,18 @@ function scheduleV7Reconnect(): void {
 
 onMounted(() => {
   const params = new URLSearchParams(window.location.search);
-  gotoAgents(params.get("targetHost"), params.get("session"));
+  if (params.get("newTask") === "1") {
+    openExternalNewTask(params.get("project"), params.get("todo"), params.get("targetHost"));
+  } else {
+    gotoAgents(params.get("targetHost"), params.get("session"));
+  }
   window.addEventListener("keydown", onKeydown);
   ticker = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 1000);
 
-  // The daemon pushes its first frame immediately. Only its own listeners gate the subscription.
+  // Register core snapshot and goto listeners before starting the daemon subscription so buffered
+  // agents-goto targets and the initial snapshot frame are never lost during startup.
   void Promise.all([
     subscribe<AgentRecord[]>("agents-updated", ({ payload }) => {
       agents.value = reconcileAgents(agents.value, payload);
@@ -1387,18 +1735,34 @@ onMounted(() => {
       away.value = payload ?? emptyAway();
     }),
     subscribe<AgentDetailFrame>("agent-detail", ({ payload }) => onDetail(payload)),
+    subscribe<{
+      newTask?: boolean;
+      project?: string | null;
+      todo?: string | null;
+      session?: string | null;
+      targetHost?: string | null;
+    }>("agents-goto", ({ payload }) => {
+      if (payload?.newTask) {
+        openExternalNewTask(payload.project, payload.todo, payload.targetHost);
+      } else {
+        gotoAgents(payload?.targetHost, payload?.session);
+      }
+    }),
   ]).then(() => {
     if (!unmounted) return agentsStartSubscription();
   }).catch(err => console.warn("agents subscription failed", err));
 
   const init = agentsInit();
   void Promise.all([
-    subscribe<{ session?: string | null; targetHost?: string | null }>("agents-goto", ({ payload }) => {
-      gotoAgents(payload?.targetHost, payload?.session);
-    }),
     followAppearance(init),
+    subscribe("todos-updated", () => {
+      void loadTodoCounts();
+    }),
     subscribe("history-updated", reloadTitles),
     subscribe("history-titles-updated", reloadTitles),
+    subscribe<{ enabled?: boolean }>("agent-collaboration-updated", ({ payload }) => {
+      collaborationEnabled.value = Boolean(payload?.enabled);
+    }),
   ]).catch(err => console.warn("agents listener failed", err));
 
   const initialAway = away.value;
@@ -1409,6 +1773,7 @@ onMounted(() => {
     if (unmounted) return;
     newTaskSupported.value = settings.newTaskSupported;
     submitBareEnter.value = settings.popupSubmitKey === "enter";
+    collaborationEnabled.value = Boolean(settings.agentCollaborationEnabled);
   }).catch(() => {});
   void connectV7();
   void loadRecentProjects();
@@ -1426,6 +1791,10 @@ onBeforeUnmount(() => {
     window.clearTimeout(v7ReconnectTimer);
     v7ReconnectTimer = null;
   }
+  if (ntScrimNudgeTimer !== null) {
+    window.clearTimeout(ntScrimNudgeTimer);
+    ntScrimNudgeTimer = null;
+  }
   v7Off?.();
   v7Client?.close();
   v7Client = null;
@@ -1441,7 +1810,11 @@ onBeforeUnmount(() => {
     :class="{ 'side-hidden': !sidebarOpen, 'side-resizing': sidebarDragging }"
     :style="{ '--ws-side': `${sidebarWidth}px` }"
   >
-    <aside class="ws-sidebar" :aria-hidden="!sidebarOpen ? 'true' : undefined">
+    <aside
+      class="ws-sidebar"
+      :aria-hidden="!sidebarOpen || paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <SidebarHead
         v-model:filter="filter"
         v-model:host-filter="hostFilter"
@@ -1473,9 +1846,11 @@ onBeforeUnmount(() => {
       <div v-if="sidebarLoading" class="ws-list-note"><span class="ws-spinner" /></div>
       <template v-else>
         <Sidebar
+          ref="sidebar"
           :groups="groups"
+          :locate-request="locateRequest"
           :recent="recent"
-          :selected-id="paneMode === 'newtask' ? null : selectedId"
+          :selected-id="selectedId"
           :new-task-supported="newTaskSupported"
           :todo-counts="todoCounts"
           :now-ms="nowMs"
@@ -1497,6 +1872,8 @@ onBeforeUnmount(() => {
     <div
       v-if="sidebarOpen"
       class="ws-resizer"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
       role="separator"
       aria-orientation="vertical"
       tabindex="0"
@@ -1509,7 +1886,12 @@ onBeforeUnmount(() => {
       @keydown="onSidebarKeydown"
       @dblclick="resetSidebarWidth"
     ></div>
-    <div v-if="!sidebarOpen" class="ws-reveal">
+    <div
+      v-if="!sidebarOpen"
+      class="ws-reveal"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <button
         class="ws-icon-btn"
         type="button"
@@ -1538,7 +1920,11 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <main class="ws-main">
+    <main
+      class="ws-main"
+      :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
+      :inert="paneMode === 'newtask'"
+    >
       <template v-if="!isLoading && !isEmpty">
         <AwayBanner
           v-if="away.global || awayMacList.length > 0"
@@ -1558,30 +1944,7 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <template v-if="paneMode === 'newtask'">
-        <header class="ws-head" data-tauri-drag-region="deep">
-          <h1 class="ws-head-title">{{ t("newTask.title") }}</h1>
-          <span v-if="ntLocked" class="ws-head-meta">
-            <span class="ws-meta-where ntp-proj" :title="displayProjectPath(ntProject)">{{ basename(ntProject) }}</span>
-            <span v-if="ntHost !== 'local'" class="ws-meta-mac ntp-host">{{ hostById.get(ntHost)?.hostName || ntHost }}</span>
-          </span>
-          <div class="ws-head-actions">
-            <button class="ws-icon-btn" type="button" :title="t('agents.confirmCancel')" :aria-label="t('agents.confirmCancel')" data-testid="new-task-close" @click="paneMode = 'detail'">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-            </button>
-          </div>
-        </header>
-        <NewTaskPane
-          :key="paneAttempt"
-          :project="ntProject"
-          :locked="ntLocked"
-          :host-id="ntHost"
-          :hosts="allHosts"
-          @launched="onLaunched"
-        />
-      </template>
-
-      <div v-else-if="isLoading" class="ws-place">
+      <div v-if="isLoading" class="ws-place">
         <span class="ws-spinner" />
         <p>{{ t("agents.loading") }}</p>
       </div>
@@ -1658,6 +2021,28 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <div v-if="collaboration" class="collab-strip">
+          <button
+            v-for="link in collaboration.links"
+            :key="link.role"
+            type="button"
+            :title="link.label"
+            :disabled="!link.target"
+            @click="link.target && selectSession(recordSelectionKey(link.target))"
+          >{{ t('console.tree.' + link.role) }} {{ link.label }}</button>
+          <span v-if="collaboration.placementLabel" class="placement" :title="collaboration.placementLabel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
+            <span>{{ collaboration.placementLabel }}</span>
+          </span>
+          <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
+          <button v-if="!isRemoteSel && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l-3 3a4.24 4.24 0 0 0 6 6l3-3m-2-10 3-3a4.24 4.24 0 0 1 6 6l-3 3M7 3v3M3 7h3m11 11v3m1-4h3" /></svg>
+            {{ t("console.supervision.detach") }}
+          </button>
+          <button v-else-if="canAdopt" type="button" :disabled="supervisionBusy" @click="openAdopt">
+            {{ t("console.supervision.assign") }}
+          </button>
+        </div>
         <InboxRowMenu v-if="headMenu" v-bind="headMenu" menu-class="ws-menu" :row-actions="false" @close="headMenu = null">
           <button
             v-if="sel.sessionId"
@@ -1671,6 +2056,10 @@ onBeforeUnmount(() => {
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01" /></svg>
             <span>{{ t("sessionMarks.edit") }}</span>
+          </button>
+          <button v-if="canAdopt" class="irm-item adopt" type="button" role="menuitem" :disabled="supervisionBusy" @click="openAdopt">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4" /><path d="M2 21v-2a7 7 0 0 1 13-3m4-6v8m-4-4h8" /></svg>
+            <span>{{ t("console.supervision.adopt") }}</span>
           </button>
           <button v-if="!isRemoteSel && sel.forkReady" class="irm-item" type="button" role="menuitem" data-testid="console-fork" @click="onMenuFork">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v1M6 3a2 2 0 1 0 0 .01M18 21a2 2 0 1 0 0-.01M6 21v-6" /></svg>
@@ -1725,6 +2114,8 @@ onBeforeUnmount(() => {
           </template>
         </InboxRowMenu>
 
+        <AdoptModal v-if="adopting && canAdopt" :target="sel" :candidates="agents" @choose="adopt" @close="adopting = false" />
+        <p v-if="supervisionError || inboxError" class="ws-notice warn interact-error" role="alert">{{ supervisionError || inboxError }}</p>
         <div v-if="isRemoteSel && !selHostOnline" class="ws-notice" role="status" data-testid="remote-host-offline-banner">
           <span>{{ t("console.macs.offlineReadOnly", { mac: sel.hostName || sel.hostId }) }}</span>
         </div>
@@ -1745,7 +2136,21 @@ onBeforeUnmount(() => {
           <button class="ws-btn primary" type="button" @click="onGoAnswer(sel)">{{ t("console.goAnswer") }}</button>
         </div>
 
+        <div v-else-if="!isRemoteSel && sel.waitingSupervisor && sel.waitingSupervisorRequestId" class="supervisor-wait">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4zM8 9h8m-8 4h5" /></svg>
+          <span class="ws-wait-main">
+            <span class="ws-wait-title">{{ t("console.supervision.waiting", { name: supervisorName }) }}</span>
+            <span v-if="sel.waitingSupervisorPreview" class="ws-wait-q">{{ sel.waitingSupervisorPreview }}</span>
+          </span>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="overrideRequest(sel.waitingSupervisorRequestId)">
+            {{ t("console.supervision.answer") }}
+          </button>
+          <button class="ws-btn" type="button" :disabled="supervisionBusy" @click="detach">{{ t("console.supervision.detachAnswer") }}</button>
+        </div>
+
         <div v-if="viewMode === 'latest'" class="ws-body ws-selectable">
+          <SupervisorInboxCard v-if="inbox.length" :items="inbox" :busy="supervisionBusy"
+            @select-child="selectChild" @override-request="overrideRequest" />
           <WatchPane :frame="frame" :remote="isRemoteSel" />
         </div>
         <TranscriptPane
@@ -1769,12 +2174,14 @@ onBeforeUnmount(() => {
           :pending-attachment-count="pendingAttachmentCount"
           :new-task-supported="newTaskSupported"
           :host-online="selHostOnline"
-          :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
-          :local-send="!isRemoteSel ? onSend : undefined"
+          :saved-send-state="sendStateByKey[recordSelectionKey(sel)]"
+          :revoke-disabled="hasUnresolvedSend(recordSelectionKey(sel))"
+          :local-send="!isRemoteSel ? onSend.bind(null, sel.sessionId) : undefined"
           :remote-send="isRemoteSel ? onRemoteSend : undefined"
+          @clear-remote-review="clearRemotePending"
           @revoke="onRevoke"
           @new-task="(path) => onPlus(path, sel?.hostId)"
-          @update:draft="onDraftChange"
+          @update:send-state="onSendStateChange"
         />
       </template>
 
@@ -1794,6 +2201,46 @@ onBeforeUnmount(() => {
         <p v-else>{{ t("console.selectHint") }}</p>
       </div>
     </main>
+    <Transition name="ntc-sheet-modal" :duration="{ enter: 540, leave: 260 }">
+      <div
+        v-if="paneMode === 'newtask'"
+        class="ntc-sheet-scrim"
+        data-testid="nt-sheet-scrim"
+        @click="onSheetScrimClick"
+      >
+        <div
+          ref="ntSheetEl"
+          class="ntc-sheet"
+          :class="{ 'nudge-guard': ntScrimNudge }"
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          :aria-label="t('newTask.sheetTitle')"
+          data-testid="nt-sheet"
+          @click.stop
+        >
+          <NewTaskPane
+            :key="paneAttempt"
+            :open-nonce="ntOpenNonce"
+            :project="ntProject"
+            :todo="ntTodo"
+            :locked="ntLocked"
+            :require-project-pick="ntRequireProjectPick"
+            :host-id="ntHost"
+            :hosts="allHosts"
+            :todo-counts="todoCounts"
+            :sheet-mode="true"
+            :track-session-match="true"
+            :launch-matched-key="ntLaunchMatchedKey"
+            @launch-start="onLaunchStart"
+            @launch-tracking="onLaunchTracking"
+            @launched="onLaunched"
+            @draft-guard-change="(guarded) => { ntScrimGuarded = guarded; }"
+            @cancel="closeNewTaskSheet"
+          />
+        </div>
+      </div>
+    </Transition>
     <SessionMarkEditor
       v-if="editingMark"
       :key="`${editorAttempt}:${editingMark.agentKind}:${recordSelectionKey(editingMark)}`"
@@ -1811,6 +2258,62 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.supervisor-wait {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 12px var(--ws-gutter) 6px; padding: 11px 12px; border-radius: var(--ws-radius);
+  background: color-mix(in srgb, #7375ef 12%, var(--ws-group));
+  color: color-mix(in srgb, #7375ef 65%, var(--text-primary));
+}
+.supervisor-wait .ws-wait-main { flex: 1 1 140px; }
+.supervisor-wait .ws-wait-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.supervisor-wait svg, .irm-item.adopt svg, .detach svg {
+  width: 17px; height: 17px; flex: none; stroke: currentColor; stroke-width: 1.75;
+  fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.collab-strip .detach { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.detach svg { width: 13px; height: 13px; }
+.collab-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--ws-gutter) 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.collab-strip button,
+.placement span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.collab-strip button,
+.placement {
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 5px;
+  background: var(--ws-hover);
+  color: inherit;
+  font: inherit;
+}
+.collab-strip button:enabled { cursor: pointer; }
+.collab-strip button:enabled:hover { color: var(--accent); }
+.placement {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.placement svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .ws-list-note {
   flex: 1 1 auto;
   min-height: 0;

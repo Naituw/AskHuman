@@ -597,6 +597,7 @@ let opening = false;
 let reloadAfterOpen = false;
 let initializing = true;
 // An edit followed by Clear still overrides a pending channel's default search.
+const timeRevision = ref(0);
 let queryRevision = 0;
 watch(query, () => { queryRevision++; }, { flush: "sync" });
 
@@ -620,6 +621,7 @@ async function reload(request?: HistoryOpenRequest, initial = false) {
       if (reloadAfterOpen) continue;
       projects.value = nextProjects;
       entries.value = reconcileHistoryEntries(entries.value, nextEntries);
+      timeRevision.value++;
     } while (reloadAfterOpen);
     if (request) {
       if (!initial && attachFilter.value === filterAtOpen) attach.reset();
@@ -1258,6 +1260,7 @@ onBeforeUnmount(() => {
               :alias="item.alias"
               :pattern="pattern"
               :formatter="formatter"
+              :time-revision="timeRevision"
               :active="activeId === item.row.entry.id"
               @select="selectEntry"
               @menu="openEntryMenu"

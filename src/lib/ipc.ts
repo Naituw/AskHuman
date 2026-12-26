@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PreferencesRequest, SyncView } from "./preferenceSync";
 import type { SessionMark, StoredSessionMark } from "./sessionMarks";
 import type {
+  AgentCollaborationConfig,
   AgentsInit,
   AppConfig,
   AwayOp,
@@ -17,6 +18,7 @@ import type {
   FeishuTestArgs,
   FeishuWaitArgs,
   AgentId,
+  SupervisorInboxItem,
   AgentKind,
   AgentTaskReadiness,
   AgentTaskTerminalStatus,
@@ -37,6 +39,7 @@ import type {
   IosResult,
   IosTestResult,
   NewTaskInit,
+  NewTaskOptions,
   NewTaskProject,
   ForkTaskInit,
   PopupInit,
@@ -240,6 +243,73 @@ export const openTerminalPath = (path: string) => invoke<void>("open_terminal_pa
 export const popupPreviewLink = (requestId: string, path: string) =>
   invoke<LinkedFile>("popup_preview_link", { requestId, path });
 
+export interface RemoteSavedInfo {
+  path: string;
+  fileName: string;
+}
+
+export interface RemoteAttachmentStates {
+  readyPaths: Record<number, string>;
+  savedFiles: Record<number, RemoteSavedInfo>;
+  historyReadyPaths: Record<string, string>;
+}
+
+export interface RemoteFetchResult {
+  exportPath: string;
+  name: string;
+  size: number;
+}
+
+export interface RemoteDownloadResult {
+  path: string;
+  fileName: string;
+  exportPath: string;
+}
+
+export interface RemoteDocumentImageResult {
+  index: number;
+  assetId: string;
+  name: string;
+  size: number;
+  thumbDataUrl: string | null;
+  readyExportPath: string | null;
+}
+
+export const popupRemoteAttachmentStates = (requestId: string) =>
+  invoke<RemoteAttachmentStates>("popup_remote_attachment_states", { requestId });
+
+export const popupRemoteAttachmentFetch = (requestId: string, index: number) =>
+  invoke<RemoteFetchResult>("popup_remote_attachment_fetch", { requestId, index });
+
+export const popupRemoteAttachmentDownload = (requestId: string, index: number) =>
+  invoke<RemoteDownloadResult>("popup_remote_attachment_download", { requestId, index });
+
+export const popupRemoteAttachmentSaveAs = (requestId: string, index: number) =>
+  invoke<RemoteDownloadResult | null>("popup_remote_attachment_save_as", { requestId, index });
+
+export const popupRemoteAttachmentOpen = (requestId: string, index: number) =>
+  invoke<RemoteFetchResult>("popup_remote_attachment_open", { requestId, index });
+
+export const popupRemoteAttachmentRevealSaved = (requestId: string, index: number) =>
+  invoke<void>("popup_remote_attachment_reveal_saved", { requestId, index });
+
+export const popupRemoteDocumentImage = (
+  requestId: string,
+  parentIndex: number,
+  refKey: string,
+) =>
+  invoke<RemoteDocumentImageResult>("popup_remote_document_image", {
+    requestId,
+    parentIndex,
+    refKey,
+  });
+
+export const popupRemoteCachedImage = (requestId: string, index: number) =>
+  invoke<{ token: string; width: number; height: number } | null>("popup_remote_cached_image", {
+    requestId,
+    index,
+  });
+
 export const popupSessionHistory = (
   requestId: string,
   beforeMs: number,
@@ -374,6 +444,9 @@ export const saveCollaborationStyle = (
   retry = false,
 ) => invoke<CollaborationStyleSaved>("save_collaboration_style", { agent, style, customText, retry });
 
+export const saveAgentCollaborationSettings = (settings: AgentCollaborationConfig, previous: AgentCollaborationConfig) =>
+  invoke<AgentCollaborationConfig>("save_agent_collaboration_settings", { settings, previous });
+
 export const saveSessionTitleSettings = (sessionTitle: SessionTitleConfig, retry = false) =>
   invoke<SessionTitleSaved>("save_session_title_settings", { settings: sessionTitle, retry });
 
@@ -480,17 +553,33 @@ export const openConsoleTarget = (targetHost?: string | null, session?: string |
     session: session ?? null,
   });
 
-/** 控制台输入框发消息（C3 追加语义，同 IM /msg）。 */
+export type AgentDeliveryOutcome =
+  | {
+      status: "delivered";
+      tier: "nativeProtocol" | "rexTerminal";
+      transport: string;
+      startedControl?: { phoneId: string; operationId: string; turnId: string } | null;
+    }
+  | { status: "nativeQueued"; tier: "nativeProtocol" | "rexTerminal"; transport: string }
+  | { status: "hookQueued"; tier: "losslessHook" | "hookDeny"; pending: number };
+
+type AcceptedMessage = { status: "accepted"; delivery?: AgentDeliveryOutcome };
+export type AgentMessageReceipt =
+  | AcceptedMessage
+  | { status: "rejected" | "unknown"; reason?: string; message?: string };
+
+/** Retry a lost reply with the same operation ID and payload. */
 export const interjectAppend = (
   sessionId: string,
   text: string,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = [],
-) => invoke<void>("interject_append", { sessionId, text, filePaths, pastedImages });
+  operationId?: string,
+) => invoke<AgentMessageReceipt>("interject_append", { sessionId, text, filePaths, pastedImages, operationId });
 
 /** The daemon's verdict on a message sent straight to a chat that is not working. */
 export type AgentsMessageResult =
-  | {status: "accepted"}
+  | AcceptedMessage
   /** Nothing was sent, and `id` is spent: the next attempt needs a new one. */
   | {status: "rejected"; reason: string; message: string}
   /** It may have been sent; `message` says to check the chat first. */
@@ -579,6 +668,19 @@ export const sessionMarksLoad = () => invoke<Record<string, StoredSessionMark>>(
 /** The marks on the sessions of the other paired Macs: by host id, then `{agent}:{session id}`; what each Mac last sent. */
 export const sessionMarksRemoteLoad = () =>
   invoke<Record<string, Record<string, StoredSessionMark>>>("session_marks_remote_load");
+
+export const collabDetachSession = (agent: AgentKind, sessionId: string) =>
+  invoke<unknown>("collab_detach_session", { agent, sessionId });
+
+export const collabAdoptSession = (
+  targetAgent: AgentKind, targetSessionId: string, supervisorAgent: AgentKind, supervisorSessionId: string,
+) => invoke<unknown>("collab_adopt_session", { targetAgent, targetSessionId, supervisorAgent, supervisorSessionId });
+
+export const collabPromoteSupervisedRequest = (requestId: string) =>
+  invoke<unknown>("collab_promote_supervised_request", { requestId });
+
+export const collabReadSupervisorInbox = (agent: AgentKind, sessionId: string) =>
+  invoke<SupervisorInboxItem[]>("collab_read_supervisor_inbox", { agent, sessionId });
 
 /**
  * Put a mark on a session, or take it off (`null`). Rejects with the reason when it is no valid mark. `hostId` names the
@@ -738,19 +840,24 @@ export const focusAgentTerminal = (
 export const agentForceIdle = (sessionId: string) =>
   invoke<void>("agent_force_idle", { sessionId });
 
-/** 插话窗口初始化：登记 composer 打开 + 取待送达预填全文。 */
+/** Load window settings and the editable queue snapshot. */
 export const interjectInit = (sessionId: string) =>
   invoke<InterjectInit>("interject_init", { sessionId });
 
-/** 提交插话（整体覆盖待送达队列；空文本＝清空），随后后端关连接、关窗口。 */
+/** Submit the draft or clear the queue with an empty draft. */
 export const interjectSubmit = (
   sessionId: string,
   text: string,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = [],
-) => invoke<void>("interject_submit", { sessionId, text, filePaths, pastedImages });
+  options?: { operationId?: string; expectedRevision?: number | null },
+) => invoke<AgentMessageReceipt>("interject_submit", {
+  sessionId, text, filePaths, pastedImages,
+  operationId: options?.operationId,
+  expectedRevision: options?.expectedRevision ?? undefined,
+});
 
-/** 取消插话（队列不动），后端关连接、关窗口。 */
+/** Close the window without changing the queue. */
 export const interjectCancel = (sessionId: string) =>
   invoke<void>("interject_cancel", { sessionId });
 
@@ -1029,8 +1136,11 @@ export const projectKeyOf = (dir: string) =>
   invoke<string>("project_key_of", { dir });
 
 /** Models, reasoning efforts and per-task Fast / Max controls for the current launch route. */
-export const newTaskOptions = (kind: string) =>
-  invoke<import("./types").NewTaskOptions>("new_task_options", { kind });
+export const newTaskOptions = (kind: string, forceReload?: boolean) =>
+  invoke<NewTaskOptions>(
+    "new_task_options",
+    forceReload ? { kind, forceReload: true } : { kind },
+  );
 
 export const newTaskSkills = (workspace: string, kind: AgentKind, forceReload?: boolean) =>
   invoke<TaskSkillsResult>("new_task_skills", { workspace, kind, forceReload });
@@ -1188,6 +1298,7 @@ export interface DshHost {
   launchId: string | null;
   /** What the host can do; each one it cannot is named, with why, in `missing`. */
   send: boolean;
+  steer: boolean;
   create: boolean;
   catalog: boolean;
   title: boolean;

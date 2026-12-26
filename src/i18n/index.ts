@@ -24,7 +24,7 @@ const defaultLoaders: LocaleLoaders = {
 };
 
 export function isPopupRoute(view: string | null | undefined): boolean {
-  return !view || view === "popup" || view === "popup-inbox" || view === "popup-mini" || view === "popup-flight";
+  return !view || view === "popup" || view === "popup-inbox" || view === "popup-mini" || view === "popup-flight" || view === "popup-peek";
 }
 
 export function createLocaleController(
@@ -44,6 +44,17 @@ export function createLocaleController(
   let activeScope: LocaleScope = "popup";
   let languageSeq = 0;
   let pendingSwitch: Promise<void> | null = null;
+
+  function syncDocumentLang(loc: Locale): void {
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = loc === "zh" ? "zh-CN" : "en";
+    }
+  }
+
+  function setActiveLocale(loc: Locale): void {
+    instance.global.locale.value = loc;
+    syncDocumentLang(loc);
+  }
 
   function loadChunk(locale: Locale, kind: "popup" | "secondary"): Promise<void> {
     const doneSet = kind === "popup" ? loadedPopup : loadedSecondary;
@@ -96,7 +107,7 @@ export function createLocaleController(
       console.warn(`failed to load locale chunk (${loc}/${activeScope})`, err);
     }
     if (seq === languageSeq) {
-      instance.global.locale.value = loadedPopup.has(loc) ? loc : "en";
+      setActiveLocale(loadedPopup.has(loc) ? loc : "en");
     }
     return loc;
   }
@@ -106,13 +117,13 @@ export function createLocaleController(
     const seq = ++languageSeq;
     if (isLoaded(loc, activeScope)) {
       pendingSwitch = null;
-      instance.global.locale.value = loc;
+      setActiveLocale(loc);
       return loc;
     }
     const task = ensureScope(loc, activeScope)
       .then(() => {
         if (seq === languageSeq) {
-          instance.global.locale.value = loc;
+          setActiveLocale(loc);
         }
       })
       .catch((err) => {

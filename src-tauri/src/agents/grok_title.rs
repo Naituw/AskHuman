@@ -53,7 +53,7 @@ impl Session {
         }
     }
 
-    fn socket(&self, id: &str) -> Option<PathBuf> {
+    pub(super) fn socket(&self, id: &str) -> Option<PathBuf> {
         // The lease names the pager PID and its socket. Derive the path from
         // the configured Grok home, never dial an arbitrary path from a file.
         let lease =

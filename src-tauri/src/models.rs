@@ -100,6 +100,10 @@ pub struct AskRequest {
     /// reply (`docs/specs/agent-notes.md`). Ordinary requests never carry it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#async: bool,
+    /// Stable short identifier (`note-<8hex>`) assigned when the note was accepted and returned in
+    /// the Agent's receipt. Omitted for ordinary requests and pre-upgrade pending notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     /// The originating Mac snapshots its attention setting when admitting a note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_alert: bool,
@@ -201,6 +205,7 @@ impl AskRequest {
             output_format: OutputFormat::Text,
             whats_next: false,
             r#async: false,
+            note_id: None,
             note_alert: false,
             reply_mode: None,
             away_report: false,
@@ -469,9 +474,48 @@ pub struct ChannelResult {
     pub interjections: Vec<Interjection>,
 }
 
+/// Prefix of canonical Agent note identifiers (`note-<8hex>`).
+pub const NOTE_ID_PREFIX: &str = "note-";
+
+/// Derive a deterministic canonical note identifier (`note-<8hex>`) from a durable submission ID.
+/// Standard UUIDs contribute their leading 8 hex digits; non-UUID synthetic IDs hash via SHA-256.
+pub fn note_id_from_submission(submission_id: &str) -> String {
+    let hex: String = submission_id
+        .chars()
+        .filter(|ch| ch.is_ascii_hexdigit())
+        .take(8)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    if hex.len() == 8 {
+        return format!("{NOTE_ID_PREFIX}{hex}");
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(submission_id.as_bytes());
+    let mut out = String::from(NOTE_ID_PREFIX);
+    for byte in &digest[..4] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Normalize a user/Agent-supplied note ID token and verify it matches `note-<8hex>`.
+pub fn normalize_note_id(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let suffix = normalized.strip_prefix(NOTE_ID_PREFIX)?;
+    (suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit())).then_some(normalized)
+}
+
 /// One queued message, optionally replying to an Agent's note.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interjection {
+    /// Non-human messages carry their own attribution and must not get a user wrapper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_human: bool,
+    /// Canonical short note ID (`note-<8hex>`) when replying to a note that carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    /// Legacy 200-char note excerpt used only for pre-upgrade notes without a `note_id`.
     pub in_reply_to: Option<String>,
     pub message: String,
     pub annotations: Vec<crate::annotations::UserAnnotation>,
@@ -552,6 +596,9 @@ pub struct ChoiceVariant {
 pub struct ConfirmInput {
     pub id: String,
     pub visible_when_action_id: String,
+    /// Additional action IDs (beyond `visible_when_action_id`) that also reveal this input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visible_when_action_ids: Vec<String>,
     /// Keep the input visible for every action while still using
     /// `visible_when_action_id` as the action that requires text.
     #[serde(default)]
@@ -569,6 +616,16 @@ pub struct ConfirmInput {
 }
 
 impl ConfirmInput {
+    /// Whether this optional input is shown and accepted for `action_id`.
+    pub fn is_visible_for(&self, action_id: &str) -> bool {
+        self.always_visible
+            || self.visible_when_action_id == action_id
+            || self
+                .visible_when_action_ids
+                .iter()
+                .any(|id| id == action_id)
+    }
+
     /// Preserve the original long task-input contract for older serialized requests while
     /// allowing an explicitly always-visible input to be optional for non-manual actions.
     pub fn requires_value(&self) -> bool {
@@ -745,6 +802,7 @@ pub struct ChoiceFormInput {
 pub enum ChoiceFormInputVisibility {
     Always,
     WhenIndex(usize),
+    WhenIndices(Vec<usize>),
 }
 
 impl ChoiceFormView {
@@ -822,6 +880,11 @@ impl ConfirmSpec {
             if !choice_ids.contains(input.visible_when_action_id.as_str()) {
                 return Err("confirm input action must reference a confirm choice".to_string());
             }
+            for extra_id in &input.visible_when_action_ids {
+                if !choice_ids.contains(extra_id.as_str()) {
+                    return Err("confirm input action must reference a confirm choice".to_string());
+                }
+            }
         }
 
         let mut field_ids = std::collections::HashSet::new();
@@ -876,16 +939,33 @@ impl ConfirmRequest {
             self.choices
                 .iter()
                 .position(|c| c.id == input.visible_when_action_id)
-                .map(|visible_when_index| ChoiceFormInput {
-                    id: input.id.clone(),
-                    visibility: if input.always_visible {
+                .map(|visible_when_index| {
+                    let visibility = if input.always_visible {
                         ChoiceFormInputVisibility::Always
-                    } else {
+                    } else if input.visible_when_action_ids.is_empty() {
                         ChoiceFormInputVisibility::WhenIndex(visible_when_index)
-                    },
-                    label: input.label.clone(),
-                    placeholder: input.placeholder.clone(),
-                    max_chars: input.max_chars,
+                    } else {
+                        let mut indices = vec![visible_when_index];
+                        for extra_id in &input.visible_when_action_ids {
+                            if let Some(idx) = self.choices.iter().position(|c| c.id == *extra_id) {
+                                if !indices.contains(&idx) {
+                                    indices.push(idx);
+                                }
+                            }
+                        }
+                        if indices.len() == 1 {
+                            ChoiceFormInputVisibility::WhenIndex(visible_when_index)
+                        } else {
+                            ChoiceFormInputVisibility::WhenIndices(indices)
+                        }
+                    };
+                    ChoiceFormInput {
+                        id: input.id.clone(),
+                        visibility,
+                        label: input.label.clone(),
+                        placeholder: input.placeholder.clone(),
+                        max_chars: input.max_chars,
+                    }
                 })
         });
         ChoiceFormView {
@@ -920,7 +1000,7 @@ impl ConfirmRequest {
             .get(choice_index)
             .ok_or_else(|| "confirm choice index out of range".to_string())?;
         let comment = match self.presentation.input() {
-            Some(input) if input.always_visible || input.visible_when_action_id == choice.id => {
+            Some(input) if input.is_visible_for(&choice.id) => {
                 let value = comment.unwrap_or_default().trim().to_string();
                 let prefix_chars = input
                     .prefix_chars_by_action_id
@@ -1234,6 +1314,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "reason".into(),
                     visible_when_action_id: "deny".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: false,
                     prefix_chars_by_action_id: Default::default(),
@@ -1435,6 +1516,57 @@ mod tests {
     }
 
     #[test]
+    fn confirm_input_supports_multiple_visible_action_ids() {
+        let mut spec = confirm_spec();
+        spec.choices.push(ConfirmChoice {
+            id: "deny_pair".into(),
+            label: "Always deny".into(),
+            description: String::new(),
+            role: crate::confirm::ActionRole::Destructive,
+            variant: None,
+        });
+        match &mut spec.presentation {
+            ConfirmPresentation::SingleSelectSubmit { input, .. } => {
+                input.as_mut().unwrap().visible_when_action_ids = vec!["deny_pair".into()];
+            }
+        }
+        let req = spec.into_request("req-multi".into(), 1, 2).unwrap();
+        assert_eq!(
+            req.choice_form_view().input.unwrap().visibility,
+            ChoiceFormInputVisibility::WhenIndices(vec![1, 2])
+        );
+        // Comment is accepted on both deny (1) and deny_pair (2), ignored on allow (0).
+        assert_eq!(
+            req.resolve_submission(0, Some("ignored".into()), "popup")
+                .unwrap()
+                .comment,
+            None
+        );
+        assert_eq!(
+            req.resolve_submission(1, Some("  not needed  ".into()), "popup")
+                .unwrap()
+                .comment
+                .as_deref(),
+            Some("not needed")
+        );
+        assert_eq!(
+            req.resolve_submission(2, Some("always handle locally".into()), "popup")
+                .unwrap()
+                .comment
+                .as_deref(),
+            Some("always handle locally")
+        );
+
+        let mut invalid = confirm_spec();
+        match &mut invalid.presentation {
+            ConfirmPresentation::SingleSelectSubmit { input, .. } => {
+                input.as_mut().unwrap().visible_when_action_ids = vec!["missing".into()];
+            }
+        }
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
     fn question_omitted_todos_omits_zero_and_defaults_on_legacy_json() {
         let plain = Question::new("What next?".into(), vec![]);
         let plain_json = serde_json::to_string(&plain).unwrap();
@@ -1473,5 +1605,54 @@ mod tests {
         // A request from a peer that predates the field is an ordinary question.
         let old: AskRequest = serde_json::from_value(plain).unwrap();
         assert!(old.todo_question.is_none());
+    }
+
+    #[test]
+    fn note_id_derivation_and_normalization_enforce_canonical_format() {
+        assert_eq!(
+            note_id_from_submission("8632F77C-47f7-42aa-b264-abc0e868bc83"),
+            "note-8632f77c"
+        );
+        // Deterministic SHA-256 fallback for synthetic non-UUID IDs.
+        let fallback = note_id_from_submission("synthetic-id");
+        assert_eq!(fallback, note_id_from_submission("synthetic-id"));
+        assert_eq!(normalize_note_id(&fallback), Some(fallback));
+
+        assert_eq!(
+            normalize_note_id("  NOTE-8632F77C "),
+            Some("note-8632f77c".into())
+        );
+        assert_eq!(normalize_note_id("note-1234567"), None);
+        assert_eq!(normalize_note_id("note-123456789"), None);
+        assert_eq!(normalize_note_id("note-1234567g"), None);
+        assert_eq!(normalize_note_id("8632f77c"), None);
+
+        let mut request = AskRequest::new(MessagePrompt::default(), vec![], false);
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("noteId")
+            .is_none());
+        request.note_id = Some("note-8632f77c".into());
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["noteId"], "note-8632f77c");
+        let back: AskRequest = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.note_id.as_deref(), Some("note-8632f77c"));
+
+        let interjection = Interjection {
+            note_id: Some("note-8632f77c".into()),
+            message: "reply".into(),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&interjection).unwrap();
+        assert_eq!(wire["note_id"], "note-8632f77c");
+        let old: Interjection = serde_json::from_value(serde_json::json!({
+            "in_reply_to": "legacy excerpt",
+            "message": "reply",
+            "annotations": [],
+            "attachments": []
+        }))
+        .unwrap();
+        assert_eq!(old.note_id, None);
+        assert_eq!(old.in_reply_to.as_deref(), Some("legacy excerpt"));
     }
 }

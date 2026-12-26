@@ -194,7 +194,10 @@ pub(crate) fn interjection_block(interjections: &[Interjection]) -> String {
         .iter()
         .map(|entry| {
             let mut block = MARKER_USER_INTERJECTION.to_string();
-            if let Some(quote) = &entry.in_reply_to {
+            if let Some(note_id) = &entry.note_id {
+                block.push_str("\nin_reply_to: ");
+                block.push_str(note_id);
+            } else if let Some(quote) = &entry.in_reply_to {
                 block.push_str("\n> ");
                 block.push_str(quote);
             }
@@ -584,7 +587,11 @@ pub fn render_json_with_attachments(
             .interjections
             .iter()
             .map(|entry| JsonInterjection {
-                in_reply_to: entry.in_reply_to.as_deref().unwrap_or_default(),
+                in_reply_to: entry
+                    .note_id
+                    .as_deref()
+                    .or(entry.in_reply_to.as_deref())
+                    .unwrap_or_default(),
                 message: &entry.message,
                 annotations: &entry.annotations,
                 attachments: entry
@@ -1353,6 +1360,31 @@ mod tests {
             annotations: two_notes(),
             ..wn_result(selected, input)
         }
+    }
+
+    #[test]
+    fn note_reply_ids_are_distinct_from_annotation_quotes() {
+        let mut result = wn_result(&[], None);
+        result.interjections.push(Interjection {
+            note_id: Some("note-8632f77c".into()),
+            message: "continue".into(),
+            ..Default::default()
+        });
+        let expected = "[user_interjection]\nin_reply_to: note-8632f77c\ncontinue";
+        assert_eq!(interjection_block(&result.interjections), expected);
+        result.interjections[0]
+            .annotations
+            .push(note("passage", "why?"));
+        assert_eq!(
+            interjection_block(&result.interjections),
+            format!("{expected}\n\n<user_annotations>\n> passage\nwhy?\n</user_annotations>")
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&req(vec![q(&[])]), &result, &[], Lang::En)).unwrap();
+        assert_eq!(
+            value["user_interjections"][0]["in_reply_to"],
+            "note-8632f77c"
+        );
     }
 
     #[test]

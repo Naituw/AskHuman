@@ -10,7 +10,6 @@ import { applyTheme } from "../lib/theme";
 import type { AgentRecord } from "../lib/types";
 import AgentsView from "../views/AgentsView.vue";
 import ForkTaskView from "../views/ForkTaskView.vue";
-import NewTaskView from "../views/NewTaskView.vue";
 import "./agent-window.css";
 import { detailFrame, localAgents, localHost, readinessList, remoteHosts, sampleMarks, sampleTodos, transcriptPage, type SceneId } from "./agentWindowMock";
 
@@ -174,7 +173,6 @@ applyTheme(dark ? "dark" : "light");
 void (async () => {
   await ensureLocaleReady("agents", lang);
   applyLanguage(lang);
-  // `?view=` shows the two windows that carry the new task form on their own.
   const view = params.get("view");
-  createApp(view === "newtask" ? NewTaskView : view === "fork" ? ForkTaskView : AgentsView).use(i18n).mount("#app");
+  createApp(view === "fork" ? ForkTaskView : AgentsView).use(i18n).mount("#app");
 })();

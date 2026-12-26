@@ -48,6 +48,9 @@ pub(crate) struct Live {
     /// Latest list from the host (per-phone fields left at their defaults).
     pub agents: Vec<AgentView>,
     pub agents_at: i64,
+    // Events update the visible list between polls. Only a result seen on a host read
+    // can be retired by its absence on the next read.
+    host_results: HashSet<String>,
     /// Sessions whose last turn failed (cleared by the next turn).
     pub failed: HashSet<String>,
     pub results: HashMap<String, TurnResult>,
@@ -66,6 +69,19 @@ pub(crate) struct Live {
     pub session_edit_inflight: HashSet<String>,
     /// `task.create` message → Agent session that showed up before the launcher returned.
     pub task_early: HashMap<String, String>,
+}
+
+impl Live {
+    pub(super) fn last_turn_failed(&self, key: &str, result: Option<&TurnResult>) -> bool {
+        result
+            .map(|r| r.outcome == TurnOutcome::Failed)
+            .unwrap_or_else(|| self.failed.contains(key))
+    }
+
+    fn clear_result(&mut self, key: &str) {
+        self.failed.remove(key);
+        self.results.remove(key);
+    }
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -192,6 +208,19 @@ impl Actor {
         // message that was lost on the way needs this line.
         let held: HashSet<&str> = self.live.agents.iter().map(|a| a.key.as_str()).collect();
         let read: HashSet<&str> = agents.iter().map(|a| a.key.as_str()).collect();
+        let mut resumed = Vec::new();
+        for agent in &agents {
+            if let Some(previous) = self.live.agents.iter().find(|old| old.key == agent.key) {
+                let started_work = matches!(previous.state.as_str(), "idle" | "ended")
+                    && (agent.state == "working"
+                        || (agent.state == "waiting" && agent.last_turn_result.is_none()));
+                let retired_result =
+                    self.live.host_results.contains(&agent.key) && agent.last_turn_result.is_none();
+                if started_work || retired_result {
+                    resumed.push((&agent.key, started_work));
+                }
+            }
+        }
         if held != read {
             let names = |keys: Vec<&str>| {
                 keys.iter()
@@ -203,6 +232,11 @@ impl Actor {
             let mut gone: Vec<&str> = held.difference(&read).copied().collect();
             added.sort_unstable();
             gone.sort_unstable();
+            for &key in &gone {
+                self.live.failed.remove(key);
+                self.live.results.remove(key);
+                self.live.failure_cards.remove(key);
+            }
             self.trace(format_args!(
                 "agent list from the Mac: {} now, new [{}], gone [{}]",
                 agents.len(),
@@ -210,6 +244,14 @@ impl Actor {
                 names(gone)
             ));
         }
+        for (key, started_work) in resumed {
+            self.retire_turn(key, started_work);
+        }
+        self.live.host_results = agents
+            .iter()
+            .filter(|a| a.last_turn_result.is_some())
+            .map(|a| a.key.clone())
+            .collect();
         self.live.agents = agents;
         self.live.agents_at = now;
     }
@@ -241,11 +283,9 @@ impl Actor {
             .map(|agent| {
                 let mut agent = agent.clone();
                 agent.followed = follow.contains(&agent.key);
-                agent.last_turn_failed = agent
-                    .last_turn_result
-                    .as_ref()
-                    .map(|result| result.outcome == TurnOutcome::Failed)
-                    .unwrap_or_else(|| self.live.failed.contains(&agent.key));
+                agent.last_turn_failed = self
+                    .live
+                    .last_turn_failed(&agent.key, agent.last_turn_result.as_ref());
                 agent
             })
             .collect()
@@ -432,6 +472,7 @@ impl Actor {
             phone
                 .follow_turns
                 .insert(agent_key.into(), control.turn_id.clone());
+            self.live.clear_result(agent_key);
         }
         self.store.save_state();
         self.revs.follow += 1;
@@ -507,26 +548,33 @@ impl Actor {
 
     // ------------------------------------------------------------ events
 
+    fn retire_turn(&mut self, key: &str, started_work: bool) {
+        if started_work {
+            self.live.failure_cards.remove(key);
+        }
+        self.live.done_at.remove(key);
+        self.live.clear_result(key);
+        self.drop_notices(key);
+    }
+
     pub(super) fn on_agent_event(&mut self, info: AgentEventInfo) {
         let now = self.now();
         let key = info.agent_key;
         if let Some(control) = info.started_control {
-            if self.activate_control_follow(&key, &control) {
-                self.live.results.remove(&key);
-            }
+            self.activate_control_follow(&key, &control);
         }
         match info.event {
             // The Agent works again: the result that was about to be announced is no result.
-            AgentEventKind::TurnStart => {
-                self.live.failure_cards.remove(&key);
-                self.live.done_at.remove(&key);
-                self.live.failed.remove(&key);
-                self.live.results.remove(&key);
-                self.drop_notices(&key);
-            }
-            AgentEventKind::Activity => {
-                self.live.done_at.remove(&key);
-                self.drop_notices(&key);
+            // Keep a result that the host explicitly retained (for example SessionStart on an
+            // idle conversation, which maps onto Activity without starting a new turn).
+            AgentEventKind::TurnStart | AgentEventKind::Activity => {
+                if info.event == AgentEventKind::Activity && info.result.is_some() {
+                    return;
+                }
+                if let Some(agent) = self.live.agents.iter_mut().find(|a| a.key == key) {
+                    agent.last_turn_result = None;
+                }
+                self.retire_turn(&key, info.event == AgentEventKind::TurnStart);
             }
             AgentEventKind::SessionEnd => {
                 self.live.failure_cards.remove(&key);
@@ -543,7 +591,21 @@ impl Actor {
                         } else {
                             TurnOutcome::Unknown
                         });
+                if outcome != TurnOutcome::Failed {
+                    self.live.failed.remove(&key);
+                }
+                if let Some(agent) = self.live.agents.iter_mut().find(|a| a.key == key) {
+                    agent.last_turn_result = info.result.clone();
+                }
                 if let Some(result) = info.result {
+                    if self
+                        .live
+                        .failure_cards
+                        .get(&key)
+                        .is_some_and(|id| id != &result.id)
+                    {
+                        self.live.failure_cards.remove(&key);
+                    }
                     if self.live.results.get(&key).is_some_and(|old| {
                         old.turn_id == result.turn_id
                             && old.outcome == result.outcome
@@ -553,6 +615,9 @@ impl Actor {
                         return;
                     }
                     self.live.results.insert(key.clone(), result);
+                } else {
+                    self.live.results.remove(&key);
+                    self.live.failure_cards.remove(&key);
                 }
                 self.live.done_at.remove(&key);
                 self.drop_notices(&key);
@@ -570,12 +635,10 @@ impl Actor {
                         self.announce(&key, "failed", now);
                     }
                 } else if outcome == TurnOutcome::Incomplete {
-                    self.live.failed.remove(&key);
                     if !carded {
                         self.announce(&key, "incomplete", now);
                     }
                 } else if outcome == TurnOutcome::Completed {
-                    self.live.failed.remove(&key);
                     let quiet = self
                         .live
                         .results
@@ -585,7 +648,6 @@ impl Actor {
                         self.live.done_at.insert(key, now + DONE_DEBOUNCE_MS);
                     }
                 } else if outcome == TurnOutcome::Interrupted {
-                    self.live.failed.remove(&key);
                     let turn = self
                         .live
                         .results

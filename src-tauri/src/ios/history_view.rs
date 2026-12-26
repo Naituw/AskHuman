@@ -722,6 +722,7 @@ mod tests {
             attachment_annotations: Vec::new(),
             draft: None,
             r#async: false,
+            note_id: None,
             away_report: false,
             note_reply: None,
             remote: None,

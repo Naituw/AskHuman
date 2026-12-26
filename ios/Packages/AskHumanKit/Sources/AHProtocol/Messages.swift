@@ -38,6 +38,7 @@ public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var htmlAnnotations: Bool
     /// The Mac serves non-blocking notes.
     @OmitFalse public var notes: Bool
+    @OmitFalse public var batchNoteAck: Bool
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session key
     /// with its requests (`RequestView.agentKey`; docs/specs/ios-session-history.md). A Mac without it has no
     /// history to show, so the phone offers none for it. Left out of the wire when false, like `annotations`.
@@ -79,6 +80,7 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
+        batchNoteAck: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
         self.sessionMarks = sessionMarks
@@ -104,6 +106,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.attachmentAnnotations = attachmentAnnotations
         self.htmlAnnotations = htmlAnnotations
         self.notes = notes
+        self.batchNoteAck = batchNoteAck
         self.sessionHistory = sessionHistory
         self.historyPictures = historyPictures
     }
@@ -120,6 +123,7 @@ public struct Caps: Codable, Equatable, Sendable {
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
         attachmentAnnotations = try c.decodeIfPresent(Bool.self, forKey: .attachmentAnnotations) ?? false
         htmlAnnotations = try c.decodeIfPresent(Bool.self, forKey: .htmlAnnotations) ?? false
+        batchNoteAck = try c.decodeIfPresent(Bool.self, forKey: .batchNoteAck) ?? false
         notes = try c.decodeIfPresent(Bool.self, forKey: .notes) ?? false
         trafficUsage = try c.decodeIfPresent(Bool.self, forKey: .trafficUsage) ?? false
         trafficSync = try c.decodeIfPresent(Bool.self, forKey: .trafficSync) ?? false
@@ -489,6 +493,21 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
         self.replyMode = replyMode
     }
 
+    /// Whether an accepted `send` payload is a pure note acknowledgement (no reply text,
+    /// attachments, or annotations were sent to the Agent).
+    public func isNoteReceivedOnly(
+        answers: [AnswerItem],
+        annotations: [AnnotationItem],
+        attachmentAnnotations: [AttachmentAnnotationGroup]
+    ) -> Bool {
+        guard isNote, annotations.isEmpty, attachmentAnnotations.isEmpty else { return false }
+        for answer in answers {
+            if let text = answer.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+            if !answer.images.isEmpty || !answer.files.isEmpty { return false }
+        }
+        return answers.first?.sel == [0]
+    }
+
     public var noteReplyMode: NoteReplyMode { replyMode.flatMap(NoteReplyMode.init(rawValue:)) ?? .off }
 
     /// The todos among the options are the project's live queue: What's next's, or a Stop confirmation's.
@@ -544,17 +563,21 @@ public struct ConfirmInputView: Codable, Equatable, Hashable, Sendable {
     public var maxChars: Int
     /// Choice index that makes the input visible; `nil` means always visible.
     public var visibleWhenIndex: Int?
+    /// Optional list of choice indices that make the input visible (takes precedence when non-empty).
+    public var visibleWhenIndices: [Int]?
     /// Whether a non-empty value is required when the input is visible.
     @OmitFalse public var required: Bool
 
     public init(
-        id: String, label: String, placeholder: String, maxChars: Int, visibleWhenIndex: Int? = nil, required: Bool = false
+        id: String, label: String, placeholder: String, maxChars: Int, visibleWhenIndex: Int? = nil,
+        visibleWhenIndices: [Int]? = nil, required: Bool = false
     ) {
         self.id = id
         self.label = label
         self.placeholder = placeholder
         self.maxChars = maxChars
         self.visibleWhenIndex = visibleWhenIndex
+        self.visibleWhenIndices = visibleWhenIndices
         self.required = required
     }
 }
@@ -1395,6 +1418,42 @@ public struct AnswerAck: WireMessage {
     public var reason: String?
 }
 
+public struct NoteAckBatch: WireMessage {
+    public static let type = "note.ackBatch"
+    public var clientMsgId: String
+    public var requestIds: [String]
+
+    public init(clientMsgId: String, requestIds: [String]) {
+        self.clientMsgId = clientMsgId
+        self.requestIds = requestIds
+    }
+}
+
+public struct NoteAckBatchItem: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var status: String
+    public var reason: String?
+
+    public init(requestId: String, status: String, reason: String? = nil) {
+        self.requestId = requestId
+        self.status = status
+        self.reason = reason
+    }
+}
+
+public struct NoteAckBatchAck: WireMessage {
+    public static let type = "note.ackBatchAck"
+    public var clientMsgId: String
+    public var results: [NoteAckBatchItem]
+    public var rev: UInt64?
+
+    public init(clientMsgId: String, results: [NoteAckBatchItem], rev: UInt64? = nil) {
+        self.clientMsgId = clientMsgId
+        self.results = results
+        self.rev = rev
+    }
+}
+
 public struct ConfirmDecide: WireMessage {
     public static let type = "confirm.decide"
     public var clientMsgId: String
@@ -1472,18 +1531,28 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var waitingRequestId: String?
     public var waitingPreview: String?
     @OmitZero public var pendingInterject: UInt64
+    public var editableInterject: UInt64? = nil
     @OmitFalse public var lastTurnFailed: Bool
     public var lastTurnResult: AgentTurnResult?
     public var canInterject: CanInterject
     public var followed: Bool
+    public var parentSessionId: String?
+    public var spawnLabel: String?
+    public var supervisorSessionId: String?
+    @OmitFalse public var waitingSupervisor: Bool
+    @OmitFalse public var silent: Bool
+    public var placementLabel: String?
 
     public var id: String { key }
 
     public init(
         key: String, kind: String, kindLabel: String, sessionId: String, title: String, project: ProjectRef, state: String,
         startedAt: Int64, lastActivityAt: Int64, activeElapsedSecs: UInt64 = 0, turnSteps: UInt64 = 0, currentTool: String? = nil,
-        waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, lastTurnFailed: Bool = false,
-        lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false
+        waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, editableInterject: UInt64? = nil,
+        lastTurnFailed: Bool = false,
+        lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false,
+        parentSessionId: String? = nil, spawnLabel: String? = nil, supervisorSessionId: String? = nil,
+        waitingSupervisor: Bool = false, silent: Bool = false, placementLabel: String? = nil
     ) {
         self.key = key
         self.kind = kind
@@ -1500,10 +1569,17 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.waitingRequestId = waitingRequestId
         self.waitingPreview = waitingPreview
         self.pendingInterject = pendingInterject
+        self.editableInterject = editableInterject
         self.lastTurnFailed = lastTurnFailed
         self.lastTurnResult = lastTurnResult
         self.canInterject = canInterject
         self.followed = followed
+        self.parentSessionId = parentSessionId
+        self.spawnLabel = spawnLabel
+        self.supervisorSessionId = supervisorSessionId
+        self.waitingSupervisor = waitingSupervisor
+        self.silent = silent
+        self.placementLabel = placementLabel
     }
 }
 
@@ -1594,12 +1670,14 @@ public struct InterjectSend: WireMessage {
     public var agentKey: String
     public var text: String
     @DefaultEmpty public var files: [String]
+    public var expectedRevision: UInt64? = nil
 
-    public init(clientMsgId: String, agentKey: String, text: String, files: [String] = []) {
+    public init(clientMsgId: String, agentKey: String, text: String, files: [String] = [], expectedRevision: UInt64? = nil) {
         self.clientMsgId = clientMsgId
         self.agentKey = agentKey
         self.text = text
         self.files = files
+        self.expectedRevision = expectedRevision
     }
 }
 
@@ -1628,8 +1706,16 @@ public struct InterjectClear: WireMessage {
 public struct InterjectQuery: WireMessage {
     public static let type = "interject.query"
     public var agentKey: String
+    public var editable: Bool? = nil
+    public var take: Bool? = nil
+    public var clientMsgId: String? = nil
 
-    public init(agentKey: String) { self.agentKey = agentKey }
+    public init(agentKey: String, editable: Bool? = nil, take: Bool? = nil, clientMsgId: String? = nil) {
+        self.agentKey = agentKey
+        self.editable = editable == true ? true : nil
+        self.take = take == true ? true : nil
+        self.clientMsgId = clientMsgId
+    }
 }
 
 public struct InterjectState: WireMessage {
@@ -1638,6 +1724,10 @@ public struct InterjectState: WireMessage {
     public var pending: UInt64
     /// Full text of the queued interjections (for recall), when requested.
     public var text: String?
+    public var editable: UInt64? = nil
+    public var revision: UInt64? = nil
+    public var recalled: UInt64? = nil
+    public var clientMsgId: String? = nil
 }
 
 public struct InterjectConsumed: WireMessage {
@@ -1649,7 +1739,14 @@ public struct InterjectConsumed: WireMessage {
 
 public struct TaskOptionsGet: WireMessage {
     public static let type = "task.options.get"
-    public init() {}
+    public var reqId: String?
+    public var forceReload: Bool?
+    public var agentKind: String?
+    public init(reqId: String? = nil, forceReload: Bool? = nil, agentKind: String? = nil) {
+        self.reqId = reqId
+        self.forceReload = forceReload
+        self.agentKind = agentKind
+    }
 }
 
 public struct WorkspaceOption: Codable, Equatable, Hashable, Sendable, Identifiable {
@@ -1785,6 +1882,7 @@ private struct Lossy<Value: Decodable>: Decodable {
 
 public struct TaskOptions: WireMessage {
     public static let type = "task.options"
+    public var reqId: String?
     public var attachmentsSupported: Bool?
     public var enabled: Bool
     public var blocked: String?
@@ -1793,7 +1891,8 @@ public struct TaskOptions: WireMessage {
     public var workspaces: [WorkspaceOption]
     public var agents: [AgentOption]
 
-    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], agents: [AgentOption], attachmentsSupported: Bool? = nil) {
+    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], agents: [AgentOption], attachmentsSupported: Bool? = nil, reqId: String? = nil) {
+        self.reqId = reqId
         self.attachmentsSupported = attachmentsSupported
         self.enabled = enabled
         self.blocked = blocked
@@ -3091,7 +3190,8 @@ public enum MessageRegistry {
         Hello.self, HelloAck.self, ErrorBody.self, Resync.self, Ping.self, Pong.self, MacInfo.self,
         Unpair.self, Unpaired.self, PushRegister.self, PushState.self, InboxSnapshot.self,
         RequestNew.self, RequestGet.self, RequestFull.self, RequestAck.self, RequestSeen.self,
-        RequestResolved.self, AnswerSubmit.self, AnswerAck.self, ConfirmDecide.self, ConfirmAck.self,
+        RequestResolved.self, AnswerSubmit.self, AnswerAck.self, NoteAckBatch.self, NoteAckBatchAck.self,
+        ConfirmDecide.self, ConfirmAck.self,
         AgentsSnapshot.self, AgentsDelta.self, FollowSet.self, FollowState.self, FollowEvent.self,
         WatchOpen.self, WatchClose.self, WatchFrame.self, WatchClosed.self, InterjectSend.self,
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,

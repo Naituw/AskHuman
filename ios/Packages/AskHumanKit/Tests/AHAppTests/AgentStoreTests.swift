@@ -279,17 +279,64 @@ final class AgentStoreTests: XCTestCase {
         }
     }
 
-    func testRecallingTakesTheTextBack() async throws {
+    func testRecallTakesOnlyPlainTextAndLeavesAttachmentsQueued() async throws {
         await make()
         await backend.setInterjectConsumeDelay(nil)
         let item = working
         _ = try await store.interject(item, text: "First", files: [], clientMsgId: nil, progress: { _ in })
+        let file = UploadSource(name: "note.txt", mime: "text/plain", data: Data("note".utf8), isImage: false)
+        _ = try await store.interject(item, text: "With file", files: [file], clientMsgId: nil, progress: { _ in })
         _ = try await store.interject(item, text: "Second", files: [], clientMsgId: nil, progress: { _ in })
-        await eventually { self.store.agent(id: item.id)?.view.pendingInterject == 2 }
+        await eventually { self.working.view.pendingInterject == 3 && self.working.view.editableInterject == 2 }
 
         let text = try await store.recallInterject(item)
         XCTAssertEqual(text, "First\n\nSecond")
-        await eventually { self.store.agent(id: item.id)?.view.pendingInterject == 0 }
+        await eventually { self.working.view.pendingInterject == 1 && self.working.view.editableInterject == 0 }
+        let remaining = try await backend.queryInterject(macId: item.macId, agentKey: item.agentKey)
+        XCTAssertEqual(remaining.text, "With file")
+    }
+
+    func testMockRecallReplaysWithoutTakingNewMessages() async throws {
+        await make()
+        await backend.setInterjectConsumeDelay(nil)
+        let item = working
+        func take() async throws -> InterjectInfo {
+            try await backend.queryInterject(macId: item.macId, agentKey: item.agentKey, editable: true, take: true, clientMsgId: "recall")
+        }
+        _ = try await store.interject(item, text: "Original", files: [], clientMsgId: nil, progress: { _ in })
+        let original = try await take()
+        XCTAssertEqual(original.text, "Original")
+        _ = try await store.interject(item, text: "New", files: [], clientMsgId: nil, progress: { _ in })
+        let replay = try await take()
+        XCTAssertEqual(replay, original)
+        let remaining = try await backend.queryInterject(macId: item.macId, agentKey: item.agentKey)
+        XCTAssertEqual(remaining.text, "New")
+    }
+
+    func testRecallAndSendAreMutuallyExclusive() async throws {
+        await make()
+        let item = working
+        let composer = store.interjectComposer(for: item)
+        composer.text = "Draft"
+        composer.isSending = true
+        do {
+            _ = try await store.recallInterject(item)
+            XCTFail("Cannot recall during send")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "controlStarting")
+        }
+        XCTAssertNil(composer.pendingRecallId)
+        composer.isSending = false
+        composer.isRecalling = true
+        XCTAssertFalse(composer.canSend)
+        do {
+            _ = try await store.send(composer, to: item)
+            XCTFail("Cannot send during recall")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "controlStarting")
+        }
+        XCTAssertEqual(composer.text, "Draft")
+        XCTAssertNil(composer.pendingMessageId)
     }
 
     func testUncertainDeliveryRetainsTheDraftAndIdentityUntilTheChatIsReviewed() async throws {
@@ -298,7 +345,7 @@ final class AgentStoreTests: XCTestCase {
         let composer = store.interjectComposer(for: item)
         composer.text = "Please continue"
         let attachment = try composer.addAttachment(name: "note.txt", mime: "text/plain", data: Data("note".utf8), isImage: false)
-        for reason in ["desktopUnknown", "controlUnknown", "interrupted", "conflict"] {
+        for reason in ["desktopUnknown", "controlUnknown", "interrupted", "conflict", "terminalLeftover"] {
             composer.confirmDeliveryReviewed()
             composer.pendingMessageId = "same-message"
             await backend.setNextInterjectFailure(reason)
@@ -309,15 +356,24 @@ final class AgentStoreTests: XCTestCase {
                 XCTAssertEqual(actual, reason)
             }
             XCTAssertEqual(composer.pendingMessageId, "same-message")
-            XCTAssertTrue(composer.needsDeliveryReview)
+            XCTAssertTrue(store.needsAgentDeliveryReview(item))
+            do {
+                _ = try await store.send(composer, to: item)
+                XCTFail("expected review to block resending")
+            } catch BackendError.rejected(let blocked) {
+                XCTAssertEqual(blocked, "controlUnknown")
+            }
+            XCTAssertEqual(composer.pendingMessageId, "same-message")
             XCTAssertEqual(composer.text, "Please continue")
             XCTAssertEqual(composer.attachments.map(\.id), [attachment.id])
             XCTAssertFalse(composer.isSending)
         }
-        composer.confirmDeliveryReviewed()
+        store.confirmAgentDeliveryReviewed(item)
         XCTAssertNil(composer.pendingMessageId)
         XCTAssertFalse(composer.needsDeliveryReview)
         XCTAssertEqual(composer.text, "Please continue")
+        _ = try await store.send(composer, to: item)
+        XCTAssertEqual(composer.text, "")
     }
 
     func testADefiniteDesktopRefusalKeepsTheDraftButAllowsAFreshAttempt() async throws {
@@ -357,6 +413,28 @@ final class AgentStoreTests: XCTestCase {
         store.dismissNewTask()
         XCTAssertTrue(operation.isCancelled)
         XCTAssertNil(store.taskComposer)
+    }
+
+    func testInterjectSourcesKeepTheDraftAttachmentId() async throws {
+        await make()
+        let item = working
+        let composer = store.interjectComposer(for: item)
+        let attachment = try composer.addAttachment(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false)
+        let first = try composer.sources()
+        let retry = try composer.sources()
+        XCTAssertEqual(first.map(\.draftAttachmentId), [attachment.id])
+        XCTAssertEqual(retry.map(\.draftAttachmentId), [attachment.id])
+
+        // A definite refusal starts a fresh attempt with a rotated upload ID (safe for older Macs).
+        await backend.setNextInterjectFailure("desktopSendFailed")
+        do {
+            _ = try await store.send(composer, to: item)
+            XCTFail("expected definite refusal")
+        } catch BackendError.rejected("desktopSendFailed") {}
+        let rotated = try composer.sources().compactMap(\.draftAttachmentId)
+        XCTAssertEqual(rotated.count, 1)
+        XCTAssertNotEqual(rotated, [attachment.id])
+        XCTAssertEqual(try composer.sources().compactMap(\.draftAttachmentId), rotated)
     }
 
     func testPhotosForAnAgentAreToldApartByName() async throws {
@@ -609,5 +687,71 @@ final class AgentStoreTests: XCTestCase {
         XCTAssertEqual(home.slot?.active, false)
         try await store.takeSlot(home)
         await eventually { self.store.macs.first { $0.id == MockData.homeMacId }?.slot?.active == true }
+    }
+
+    func testRecallIsBlockedWhileATimedOutSendStillHoldsAPendingMessageId() async throws {
+        await make()
+        let item = working
+        let composer = store.interjectComposer(for: item)
+        composer.pendingMessageId = "timed-out-msg"
+        do {
+            _ = try await store.recallInterject(item)
+            XCTFail("expected recall to refuse while a timed-out send holds pendingMessageId")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "controlStarting")
+        }
+        do {
+            try await store.clearInterject(item)
+            XCTFail("expected withdraw to refuse while a timed-out send holds pendingMessageId")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "controlStarting")
+        }
+    }
+
+    func testDismissPendingRecallClearsMemoryAndPersistedDefaults() async throws {
+        let suite = "ah.test.recall.dismiss.\(UUID().uuidString)"
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { sharedDefaults.removePersistentDomain(forName: suite) }
+
+        await make(defaults: sharedDefaults)
+        let item = working
+        sharedDefaults.set([item.id: "stuck-recall-id"], forKey: "ah.agent.pendingRecalls")
+        XCTAssertEqual(store.interjectComposer(for: item).pendingRecallId, "stuck-recall-id")
+        store.dismissPendingRecall(item)
+        XCTAssertNil(store.interjectComposer(for: item).pendingRecallId)
+        XCTAssertNil(sharedDefaults.dictionary(forKey: "ah.agent.pendingRecalls"))
+    }
+
+    func testPendingRecallIdPersistsAcrossAppStoreRelaunchAndRecoversDraft() async throws {
+        let suite = "ah.test.recall.\(UUID().uuidString)"
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { sharedDefaults.removePersistentDomain(forName: suite) }
+
+        await make(defaults: sharedDefaults)
+        await backend.setInterjectConsumeDelay(nil)
+        let item = working
+
+        let composer = store.interjectComposer(for: item)
+        composer.text = "keep this draft"
+        _ = try await store.send(composer, to: item)
+        await eventually { self.store.agent(id: item.id)?.view.pendingInterject == 1 }
+
+        // Simulate a lost reply: the Mac already took the editable draft into its recall journal while the phone saved recallId.
+        let recallId = "recall-persisted-1"
+        _ = try await backend.queryInterject(
+            macId: item.macId, agentKey: item.agentKey, editable: true, take: true, clientMsgId: recallId
+        )
+        await eventually { self.store.agent(id: item.id)?.view.pendingInterject == 0 }
+        let emptiedItem = try XCTUnwrap(store.agent(id: item.id))
+        sharedDefaults.set([emptiedItem.id: recallId], forKey: "ah.agent.pendingRecalls")
+
+        // Recreate AppStore against the same backend and defaults (simulating app relaunch / composer eviction).
+        let relaunched = AppStore(backend: backend, drafts: MemoryDraftStore(), defaults: sharedDefaults)
+        XCTAssertEqual(relaunched.interjectComposer(for: emptiedItem).pendingRecallId, recallId)
+
+        let recovered = try await relaunched.recallInterject(emptiedItem)
+        XCTAssertEqual(recovered, "keep this draft")
+        XCTAssertNil(relaunched.interjectComposer(for: emptiedItem).pendingRecallId)
+        XCTAssertNil(sharedDefaults.dictionary(forKey: "ah.agent.pendingRecalls"))
     }
 }

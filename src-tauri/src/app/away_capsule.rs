@@ -690,6 +690,7 @@ mod tests {
             project_name: String::new(),
             cwd: None,
             state: "working".to_string(),
+            can_send: None,
             pending_interject: false,
             focusable: false,
             forkable: false,

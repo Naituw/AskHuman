@@ -188,6 +188,8 @@ export interface ConfirmChoice {
 export interface ConfirmInput {
   id: string;
   visibleWhenActionId: string;
+  visibleWhenActionIds?: string[];
+  alwaysVisible?: boolean;
   label: string;
   placeholder: string;
   maxChars: number;
@@ -607,13 +609,15 @@ export interface TaskModelOption extends TaskModelDefault {
 
 /** 新建任务窗口的项目下拉候选。 */
 export interface NewTaskProject {
-  /** workspace 路径（canonical cwd）或待办项目 git 根。 */
+  /** Workspace path (canonical cwd) locally, or wire workspace ID on a remote Mac. */
   path: string;
-  /** 显示名（basename）。 */
+  /** Optional human-readable path when `path` holds an opaque remote workspace ID. */
+  displayPath?: string;
+  /** Display label (basename or workspace label). */
   label: string;
-  /** 置顶 workspace（列表已按置顶排序；展示加 ★）。 */
+  /** Pinned workspace (sorted first in the picker). */
   pinned: boolean;
-  /** `workspace`（最近 workspace 索引）或 `todos`（仅存在于待办存储）。 */
+  /** `workspace` (recent workspace index) or `todos` (only present in todo storage). */
   source: "workspace" | "todos" | string;
 }
 
@@ -901,6 +905,7 @@ export interface PopupInboxSnapshot {
   pinPreference?: boolean;
   raiseOnAsk?: boolean;
   systemNotifications?: boolean;
+  newTaskSupported?: boolean;
   settingsTab?: string;
   persistent?: boolean;
   preferredPersistent?: boolean;
@@ -1174,6 +1179,10 @@ export interface RemoteHistory {
   outcome: RemoteOutcome;
   /** The device that answered instead of this Mac, when the asking Mac named it. */
   by?: string | null;
+  /** Compact inline Markdown assets (with <= 6 KiB JPEG thumbs) saved when this remote entry ended. */
+  inlineAssets?: InlineAssetRef[];
+  /** Compact <= 6 KiB JPEG thumbnails keyed by remote attachment `assetId` (base64url). */
+  attachmentThumbs?: Record<string, string>;
 }
 
 /** How a reply to a note reached its Agent: queued behind the work in progress, or by starting a new turn. */
@@ -1302,6 +1311,8 @@ export interface AgentsInit {
   popupSubmitKey: PopupSubmitKey;
   /** Whether a supported platform terminal is available for creating Agent tasks. */
   newTaskSupported: boolean;
+  /** Whether the Labs Agent-collaboration master switch is currently enabled. */
+  agentCollaborationEnabled?: boolean;
 }
 
 export type AgentKind = "claude" | "codex" | "cursor" | "grok" | "pi" | "antigravity" | "dsh";
@@ -1319,6 +1330,25 @@ export interface LifecycleStatus {
 
 export type AgentRunState = "working" | "idle" | "ended";
 
+/** Collaboration quiescence state (D8/D13 forward-compatible optional field). */
+export type AgentQuiescence =
+  | "working"
+  | "parkedOnBackground"
+  | "waitingChildren"
+  | "waitingSupervisor"
+  | "waitingHuman"
+  | "idle"
+  | "failed"
+  | "ended";
+
+/** Pending supervised or human AskHuman summary attached to an Agent record (optional D12/D13 field). */
+export interface AgentPendingRequestSummary {
+  reqId: string;
+  kind?: string;
+  summary?: string | null;
+  createdAt?: number | null;
+}
+
 /** 单个被追踪 agent（一条 session）的快照记录。 */
 export interface AgentRecord {
   desktop?: {connected: boolean; canInterrupt?: boolean; error?: string};
@@ -1331,6 +1361,24 @@ export interface AgentRecord {
   cwd?: string | null;
   /** Direct parent session for a branch created by AskHuman's native Fork flow. */
   forkedFromSessionId?: string | null;
+  /** Immutable birth parent session when created via `agents spawn` (D3). */
+  parentSessionId?: string | null;
+  parentKind?: AgentKind | null;
+  spawnLabel?: string | null;
+  silent?: boolean;
+  spawnDepth?: number | null;
+  /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
+  supervisorSessionId?: string | null;
+  supervisorKind?: AgentKind | null;
+  /** Short terminal placement hint (e.g. `Rex · split`, `Terminal.app · tab`, D11). */
+  placementLabel?: string | null;
+  /** Pending AskHuman request routed to a Supervisor Agent instead of the human (Phase 3). */
+  waitingSupervisor?: boolean;
+  /** Pending supervised request summary (Phase 3). */
+  waitingSupervisorRequestId?: string | null;
+  waitingSupervisorPreview?: string | null;
+  /** Count of pending supervised requests in this session's inbox (Phase 3). */
+  pendingInboxCount?: number;
   /** AskHuman-created terminal task UUID; required for exact Windows Terminal focus. */
   launchId?: string | null;
   /** Runtime-probed native Fork capability for this active source session. */
@@ -1345,6 +1393,7 @@ export interface AgentRecord {
   currentTool?: { name: string; object?: string | null; at: number } | null;
   /** 有待送达的插话消息（daemon 注入；驱动「待送达」徽标与撤回按钮）。 */
   pendingInterject?: boolean;
+  pendingInterjectCount?: number;
   /** 在途 AskHuman 提问的请求 id（daemon 注入，spec gui-agent-console C7/R2）：
    *  🙋 徽标 + 「去回答」精确聚焦对应弹窗。 */
   waitingRequestId?: string | null;
@@ -1364,6 +1413,10 @@ export interface AgentRecord {
   canInterject?: { ok?: boolean; allowed?: boolean; reason?: string | null };
   /** Display project name from remote Origin (may differ from local basename). */
   projectName?: string;
+  quiescence?: AgentQuiescence | null;
+  detached?: boolean;
+  adopted?: boolean;
+  pendingRequest?: AgentPendingRequestSummary | null;
 }
 
 // ===== Agent 控制台（spec gui-agent-console）=====
@@ -1450,6 +1503,18 @@ export interface LatestAgentText {
   at?: number | null;
 }
 
+export interface ActivityTimelineItem {
+  seq: number;
+  at: number;
+  kind: "tool" | "turn" | "message" | "ask" | "error" | string;
+  name: string;
+  target?: string | null;
+  status: "running" | "ok" | "error" | string;
+  durationMs?: number | null;
+  brief: string;
+  count?: number;
+}
+
 /** 焦点会话详情帧（tagged，daemon 签名变化才推；spec gui-agent-console C8/R5）。 */
 export interface AgentDetailFrame {
   type: "watchFrame" | string;
@@ -1464,12 +1529,15 @@ export interface AgentDetailFrame {
   steps: DetailStep[];
   stepsOmitted: number;
   todos: DetailTodo[];
+  /** Live in-memory high-signal turn activity timeline pushed by the daemon (D8). */
+  activityTimeline?: ActivityTimelineItem[];
   activeElapsedSecs?: number | null;
   at?: number | null;
 }
 
 /** 插话 composer 窗口 init 负载。 */
 export interface InterjectInit {
+  revision?: number | null;
   theme: ThemeMode;
   lang: string;
   /** 待送达全文（预填编辑；空 = 无待送达）。 */
@@ -1898,6 +1966,51 @@ export interface AppConfig {
   experimental: ExperimentalConfig;
   todoSync?: TodoSyncConfig;
   sessionTitle?: SessionTitleConfig;
+  agentCollaboration?: AgentCollaborationConfig;
+}
+
+export type CollabPolicy = "allow" | "ask" | "deny";
+export type RexPlacementMode = "auto" | "split" | "float" | "tab";
+
+export interface SupervisorInboxOption {
+  label: string;
+  recommended: boolean;
+}
+
+export interface SupervisorInboxQuestion {
+  index: number;
+  question: string;
+  options: SupervisorInboxOption[];
+}
+
+/** One live pending supervised AskHuman request shown on the Supervisor's Console detail pane (D12/D13). */
+export interface SupervisorInboxItem {
+  requestId: string;
+  childKind: AgentKind;
+  childSessionId: string;
+  childTitle?: string | null;
+  kind: "ask" | "whatsNext" | string;
+  reworkRound?: number;
+  maxReworkRounds?: number;
+  single: boolean;
+  selectOnly: boolean;
+  message: string;
+  questions: SupervisorInboxQuestion[];
+  files: string[];
+  createdAt: number;
+}
+
+/** Agent Collaboration API settings (Rust `config::AgentCollaborationConfig`). */
+export interface AgentCollaborationConfig {
+  enabled: boolean;
+  defaultPolicy: CollabPolicy;
+  targets: Partial<Record<AgentId, CollabPolicy>>;
+  pairs: Record<string, CollabPolicy>;
+  adoptPolicy: CollabPolicy;
+  maxDepth: number;
+  maxChildrenPerParent: number;
+  allowYoloSpawn: boolean;
+  rexPlacement: RexPlacementMode;
 }
 
 /** Session title settings (Rust `config::SessionTitleConfig`). */

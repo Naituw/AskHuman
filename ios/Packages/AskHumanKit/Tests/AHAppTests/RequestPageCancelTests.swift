@@ -67,9 +67,11 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertNil(pass.survivors)
     }
 
-    private func assertPayloads(_ notes: [InboxItem], question q: InboxItem?,
+    private func assertPayloads(_ notes: [InboxItem], question q: InboxItem?, batchRemainder: Bool = false,
                                 file: StaticString = #filePath, line: UInt = #line) async {
-        var expected = notes.map { item in
+        let batched = notes.count > 1 || batchRemainder
+        await assertNoteBatches(batched ? [notes.map(\.requestId)] : [], file: file, line: line)
+        var expected = (batched ? [] : notes).map { item in
             MockBackend.Submission(macId: item.macId, requestId: item.requestId, action: "send",
                                    answers: [AnswerItem(q: 0, sel: [0])], wireIndex: nil, dismiss: false, input: nil)
         }
@@ -107,18 +109,19 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertNil(store.pageCancelBlock(batch))
         let task = cancel(batch)
         await sending(a)
-        await assertPayloads([a], question: nil)
+        await sending(b)
+        await assertPayloads([a, b], question: nil)
         XCTAssertNotNil(store.drafts.draft(key: a.id))
         await accepted(a)
         await sending(b)
-        XCTAssertEqual(store.sentTick, 1)
+        XCTAssertEqual(store.sentTick, 0)
         XCTAssertNil(store.receipt)
         await assertPayloads([a, b], question: nil)
         await accepted(b)
         await sending(q)
         await assertPayloads([a, b], question: q)
         XCTAssertNil(store.receipt)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 0)
         await cancelAck(q)
         let pass = try await result(task)
         XCTAssertFalse(pass.blockedBeforeStart)
@@ -127,7 +130,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertEqual(store.receipt?.from, b.id)
         XCTAssertEqual(store.receipt?.outcome, .cancelled)
         XCTAssertEqual(store.receipt?.summary, q.summary)
-        XCTAssertEqual(store.sentTick, 3)
+        XCTAssertEqual(store.sentTick, 1)
         for item in [a, b, q] {
             XCTAssertNil(store.drafts.draft(key: item.id))
             XCTAssertFalse(store.hasDraft(for: item))
@@ -245,7 +248,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertEqual(store.todoPicker(for: q)?.addText, "unsubmitted")
         XCTAssertEqual(store.requestErrors, errors)
         XCTAssertEqual(store.state.inbox, inbox)
-        await assertSent([])
+        await assertNothingSent()
         bf.clearReply()
         qf.directive = nil
         await snapshot(inbox + [note(3)])
@@ -340,7 +343,8 @@ final class RequestPageCancelTests: RequestPageTestCase {
         XCTAssertEqual(retry.ids, [q.id])
         let result = await store.cancelPage(retry)
         XCTAssertNil(result.survivors)
-        await assertSent([first.requestId, reclassified.requestId, q.requestId, q.requestId])
+        await assertNoteBatches([[first.requestId, reclassified.requestId]])
+        await assertSent([q.requestId, q.requestId])
         XCTAssertEqual(store.receipt?.outcome, .cancelled)
         XCTAssertEqual(form(reclassified).answers[0].text, "Still mine")
     }
@@ -369,7 +373,8 @@ final class RequestPageCancelTests: RequestPageTestCase {
             XCTAssertFalse(final.blockedBeforeStart)
             XCTAssertEqual(final.failures, [])
             XCTAssertNil(final.survivors)
-            await assertSent(["n1", "n2", "q", questionFails ? "q" : "n1"])
+            await assertNoteBatches([["n1", "n2"]])
+            await assertSent(["q", questionFails ? "q" : "n1"])
             XCTAssertEqual(store.noteVisit?.members, [])
             XCTAssertEqual(store.item(id: arrival.id), arrival)
             XCTAssertEqual(store.receipt?.outcome, .cancelled)
@@ -400,7 +405,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             XCTAssertNil(store.receipt, when)
             XCTAssertTrue(store.monitorsEndedNotice(q.id), when)
             XCTAssertEqual(store.endedNotice(for: q.id)?.by, "Desktop", when)
-            XCTAssertEqual(store.sentTick, 2, when)
+            XCTAssertEqual(store.sentTick, 1, when)
         }
     }
 
@@ -434,22 +439,23 @@ final class RequestPageCancelTests: RequestPageTestCase {
     }
 
     func testLateConfirmationArrivalAndBackgroundPausePreserveTheUnstartedSuffix() async throws {
-        let a = note(1), b = note(2), q = questionCard(), late = note(11)
-        await open([a, b, q])
+        let prefix = firstChunk, b = note(2), q = questionCard(), late = note(11)
+        let a = prefix[0]
+        await open(prefix + [b, q])
         let batch = capture(.cancel)
-        await snapshot([a, b, q, late])
+        await snapshot(prefix + [b, q, late])
         let task = cancel(batch)
         await sending(a)
         await store.setForeground(false)
         await store.setForeground(true)
         await eventually { self.store.state.foreground }
-        await accepted(a)
+        try await acceptChunk(prefix)
         let first = try await result(task)
         XCTAssertFalse(first.blockedBeforeStart)
         XCTAssertEqual(first.failures, [])
         let retry = try XCTUnwrap(first.survivors)
         XCTAssertEqual(retry.ids, [b.id, q.id])
-        await assertPayloads([a], question: nil)
+        await assertPayloads(prefix, question: nil)
         let next = cancel(retry)
         await sending(b)
         await accepted(b)
@@ -457,7 +463,8 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await cancelAck(q)
         let completed = try await result(next)
         XCTAssertNil(completed.survivors)
-        await assertPayloads([a, b], question: q)
+        await assertNoteBatches([prefix.map(\.requestId)])
+        await assertSent([b.requestId, q.requestId])
         XCTAssertEqual(store.noteVisit?.members, [])
         XCTAssertEqual(store.requestPages(store.state.inbox).rowByMemberID[late.id]?.members, [late])
         XCTAssertEqual(store.receipt?.outcome, .cancelled)
@@ -493,7 +500,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             XCTAssertTrue(pass.blockedBeforeStart, condition)
             XCTAssertEqual(pass.failures, [], condition)
             XCTAssertEqual(pass.survivors?.ids, batch.ids, condition)
-            await assertSent([])
+            await assertNothingSent()
         }
     }
 
@@ -514,9 +521,10 @@ final class RequestPageCancelTests: RequestPageTestCase {
     }
 
     func testLinkDropsMidPassRecordsEachRemainingFailure() async throws {
-        let a = note(1), b = note(2), c = note(3), q = questionCard()
+        let prefix = firstChunk, b = note(2), c = note(3), q = questionCard()
+        let a = prefix[0]
         for published in [true, false] {
-            await open([a, b, c, q])
+            await open(prefix + [b, c, q])
             form(c).setText("keep", question: 0)
             store.describeError = { _ in "Localized offline" }
             let task = cancel(capture(.cancel))
@@ -527,14 +535,14 @@ final class RequestPageCancelTests: RequestPageTestCase {
             } else {
                 await backend.setUnreachable([mac])
             }
-            await accepted(a)
+            try await acceptChunk(prefix)
             let pass = try await result(task)
             XCTAssertFalse(pass.blockedBeforeStart)
             XCTAssertEqual(pass.failures, [b, c, q].map { .init(id: $0.id, reason: BackendError.macOffline.localizedDescription) })
             XCTAssertEqual(pass.survivors?.ids, [b.id, c.id, q.id])
             XCTAssertEqual(form(c).answers[0].text, "keep")
             if !published { XCTAssertEqual(store.requestErrors[a.id], "Localized offline") }
-            await assertPayloads([a], question: nil)
+            await assertPayloads(prefix, question: nil)
             XCTAssertNil(store.receipt)
         }
     }
@@ -560,8 +568,10 @@ final class RequestPageCancelTests: RequestPageTestCase {
         await store.discardFailure(failed)
         try await store.send(form(b), item: b, noteAction: .interject)
         try await store.cancel(b)
-        XCTAssertEqual(store.item(id: b.id)?.state, failed.state)
-        await assertSent(["n2", "n1"])
+        await sending(b)
+        XCTAssertEqual(store.item(id: b.id)?.state.submissionId, store.item(id: a.id)?.state.submissionId)
+        await assertNoteBatches([["n1", "n2"]])
+        await assertSent(["n2"])
         await accepted(a)
         await sending(b)
         await accepted(b)
@@ -741,7 +751,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
                 XCTAssertEqual(store.receipt?.summary, q.summary, "The accepted question keeps its confirmation-time summary")
                 XCTAssertEqual(store.receipt?.outcome, .cancelled)
                 XCTAssertEqual(store.receipt?.from, a.id)
-                XCTAssertEqual(store.sentTick, 3, "Each note and the one question receipt tick once")
+                XCTAssertEqual(store.sentTick, 2, "The partial pass and its retry each tick once")
             } else {
                 XCTAssertNil(store.receipt, "No Cancelled receipt for " + scenario)
             }
@@ -797,7 +807,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             let pass = await store.cancelPage(batch)
             XCTAssertEqual(pass.failures, known ? [] : [.init(id: a.id, reason: BackendError.unknownRequest.localizedDescription)])
             XCTAssertEqual(pass.survivors?.ids, known ? nil : [a.id])
-            await assertPayloads([b], question: q)
+            await assertPayloads([b], question: q, batchRemainder: true)
             XCTAssertEqual(store.receipt?.outcome, known ? .cancelled : nil)
         }
     }
@@ -862,7 +872,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
         let pass = try await result(task)
         XCTAssertNil(pass.survivors)
         XCTAssertEqual(store.receipt?.outcome, .cancelled)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 1)
     }
 
     func testAnotherMixedPageCannotConfirmCancelWhileTheFirstOwnsTheReservation() async throws {
@@ -920,7 +930,7 @@ final class RequestPageCancelTests: RequestPageTestCase {
             let pass = await store.cancelPage(batch)
             XCTAssertEqual(pass.failures, [.init(id: a.id, reason: BackendError.unknownRequest.localizedDescription)])
             XCTAssertEqual(store.requestErrors[opener.id], "Captured note disappeared")
-            await assertPayloads([b], question: q)
+            await assertPayloads([b], question: q, batchRemainder: true)
         }
     }
 

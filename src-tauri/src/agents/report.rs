@@ -4,11 +4,10 @@
 //! - `<agent>`：claude / codex / cursor（hook 安装时写死，**意图**家族）。
 //! - `<event>`：session-start / turn-start / turn-end / session-end。
 //!
-//! 会话 ID 解析优先级：env 专用变量 → hook 经 stdin 传入的 JSON（`session_id` 等）。
+//! Hook session IDs come from stdin first. Codex hooks never use the environment for identity.
 //! pid 通过向上 walk 进程树定位到真实 Agent 进程；cwd 取 stdin / env / 当前目录。
 //!
-//! 去重（Cursor 双触发，FINDINGS §7.6）：Cursor 会同时按自身 hook 与兼容的 Claude hook 触发；
-//! 若 env 探测出的「真实运行家族」与意图家族不一致，则**跳过**本次上报，避免重复登记。
+//! Cursor loads Claude hooks for compatibility. Grok loads both Claude and Cursor hooks.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, IsTerminal, Read};
@@ -47,7 +46,10 @@ pub fn run(args: &[String]) {
     }
 
     let stdin = read_stdin_json();
-    if let Some(input) = &stdin {
+    let is_subagent = stdin
+        .as_ref()
+        .is_some_and(|input| super::result::is_subagent_event(intended, input));
+    if let Some(input) = stdin.as_ref().filter(|_| !is_subagent) {
         super::session_info::capture_hook(intended, input, &env);
     }
     let session_id = resolve_session_id(intended, &env, stdin.as_ref());
@@ -55,7 +57,12 @@ pub fn run(args: &[String]) {
     if session_id.is_empty() {
         return;
     }
-    if let Some(reason) = super::external_host::classify_and_record_hook(intended, &session_id) {
+    let external_host_reason = if is_subagent {
+        super::external_host::marker_silenced(intended, &session_id)
+    } else {
+        super::external_host::classify_and_record_hook(intended, &session_id)
+    };
+    if let Some(reason) = external_host_reason {
         if event == super::LifecycleEvent::SessionStart {
             super::external_host::log_suppressed(
                 "lifecycle_hook",
@@ -68,10 +75,43 @@ pub fn run(args: &[String]) {
         return;
     }
     // 不在 hook 侧 walk 进程树（~280ms），改发 ppid 给 daemon 缓存解析。
+    let silent = if is_subagent {
+        None
+    } else if event == super::LifecycleEvent::SessionStart {
+        let is_compact = stdin.as_ref().is_some_and(|input| {
+            ["source", "session_start_source", "sessionStartSource"]
+                .into_iter()
+                .filter_map(|key| input.get(key).and_then(Value::as_str))
+                .any(|source| source.eq_ignore_ascii_case("compact"))
+        });
+        super::silent::sync_session_start(intended, &session_id, is_compact)
+    } else {
+        super::silent::classify_hook(intended, &session_id)
+    }
+    .is_some();
     let hint_pid = detect::parent_pid(std::process::id());
     let cwd = resolve_cwd(&env, stdin.as_ref());
-    let transcript_path = resolve_transcript_path(&env, stdin.as_ref());
-    crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    let transcript_path = if is_subagent {
+        None
+    } else {
+        let path = resolve_transcript_path(intended, &env, stdin.as_ref());
+        crate::development::session::bind_native(intended, &session_id, path.as_deref());
+        path
+    };
+    // Grok registers Stop through the lifecycle marker, including on existing installations.
+    if !silent && intended == AgentKind::Grok && event == super::LifecycleEvent::TurnEnd {
+        if let Some(answer) = stdin.as_ref().and_then(|input| {
+            super::stop::drain_stop(
+                intended,
+                &session_id,
+                input,
+                crate::client::report_agent_event_with_poll,
+            )
+        }) {
+            println!("{answer}");
+            return;
+        }
+    }
     if intended == AgentKind::Cursor {
         match event {
             super::LifecycleEvent::TurnStart => {
@@ -92,8 +132,9 @@ pub fn run(args: &[String]) {
         .flatten()
         .map(|prompt| format!("{:x}", Sha256::digest(prompt.as_bytes())));
 
-    let cursor_pre_tool_protection =
-        cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
+    let cursor_pre_tool_protection = !silent
+        && !is_subagent
+        && cursor_pre_tool_protection_applies(intended, event, stdin.as_ref(), || {
             crate::config::AppConfig::load_without_secrets()
                 .cursor_desktop
                 .suppress_background_completion_follow_up
@@ -128,15 +169,24 @@ pub fn run(args: &[String]) {
     };
 
     // Only activity events carry tool metadata; omit it when a guard denied tool execution.
-    let tool = if matches!(event, super::LifecycleEvent::Activity) && cursor_guard_deny.is_none() {
+    let tool = if !is_subagent
+        && matches!(event, super::LifecycleEvent::Activity)
+        && cursor_guard_deny.is_none()
+    {
         extract_tool(stdin.as_ref())
     } else {
         None
     };
 
-    // Poll for queued human interjections only on PreToolUse when not already denied.
-    let interject_poll =
-        cursor_guard_deny.is_none() && polls_for_interjection(intended, event, stdin.as_ref());
+    let poll_phase = if silent || is_subagent {
+        None
+    } else {
+        poll_phase_for_session(
+            intended,
+            event,
+            stdin.as_ref().filter(|_| cursor_guard_deny.is_none()),
+        )
+    };
 
     // Only a turn that ended in an error counts: Claude and Grok send `StopFailure`, Cursor a
     // `stop` with `status: error`, Pi a `stop_reason` of `error`.
@@ -162,7 +212,9 @@ pub fn run(args: &[String]) {
     let handback_context = cursor_pre_tool_protection.then(|| (session_id.clone(), cwd.clone()));
     // A title that waits for Claude Code leaves in the answer to its next prompt or its next start.
     let title_context = super::native_title::ClaudeHook::answering(intended, event)
+        .filter(|_| !silent && !is_subagent)
         .map(|hook| (hook, session_id.clone(), transcript_path.clone()));
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     let msg = ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -175,18 +227,23 @@ pub fn run(args: &[String]) {
         prompt_sha256,
         ts: 0,
         tool,
-        interject_poll,
+        interject_poll: poll_phase.is_some(),
         failed,
-        observation: Some(Box::new(super::result::observation(
+        observation: Some(Box::new(super::result::observation_with_subagent(
             intended,
             event,
             stdin.as_ref(),
+            is_subagent,
         ))),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     };
     // A denial (the guard's, then the human's interjection) always wins. Only a call nothing
     // denies may be taken over by the handback, and that is worked out last so that no job
@@ -198,10 +255,10 @@ pub fn run(args: &[String]) {
     if let Some(deny_val) = cursor_guard_deny {
         crate::client::report_agent_event(msg);
         println!("{deny_val}");
-    } else if interject_poll {
+    } else if let Some(phase) = poll_phase {
         match crate::client::report_agent_event_with_poll(msg) {
-            crate::client::InterjectPollOutcome::Deny(entries) => {
-                print_deny_json(intended, &entries)
+            crate::client::InterjectPollOutcome::Message(entries) => {
+                println!("{}", interjection_json(intended, phase, &entries));
             }
             crate::client::InterjectPollOutcome::Allow => {
                 if let Some(answer) = handback() {
@@ -237,7 +294,6 @@ fn cursor_pre_tool_protection_applies(
     intended == AgentKind::Cursor
         && event == super::LifecycleEvent::Activity
         && stdin.and_then(detect_phase) == Some(ToolPhase::Pre)
-        && !stdin.is_some_and(|v| super::result::is_subagent_event(intended, v))
         && follow_up_suppressed()
 }
 
@@ -275,28 +331,69 @@ fn cursor_handback_answer_in(
     crate::cursor_bg::pre_tool_use_handback(state_dir, exe, session_id, cwd, command, timeout_ms)
 }
 
-/// Whether this hook event asks the daemon for the human's queued interjection: a `PreToolUse`
-/// of the session itself, except for Grok (no reliable way to hand it a message).
-///
-/// A sub-agent's tool call is not the session's. The deny that carries the message would land on
-/// the sub-agent, which is not who the human wrote to, and the message would count as delivered
-/// while the main agent never saw it. It stays queued for the main agent's own next tool call.
+/// Only the session's own tool calls may consume its queue.
+#[cfg(test)]
 fn polls_for_interjection(
     kind: AgentKind,
     event: super::LifecycleEvent,
     input: Option<&Value>,
-) -> bool {
-    matches!(event, super::LifecycleEvent::Activity)
-        && kind != AgentKind::Grok
-        && input.is_some_and(|input| !super::result::is_subagent_event(kind, input))
-        && input.and_then(detect_phase) == Some(ToolPhase::Pre)
+) -> Option<ToolPhase> {
+    if input.is_some_and(|v| super::result::is_subagent_event(kind, v)) {
+        return None;
+    }
+    poll_phase_for_session(kind, event, input)
+}
+
+fn poll_phase_for_session(
+    kind: AgentKind,
+    event: super::LifecycleEvent,
+    input: Option<&Value>,
+) -> Option<ToolPhase> {
+    if event != super::LifecycleEvent::Activity {
+        return None;
+    }
+    detect_phase(input?).filter(|phase| match phase {
+        ToolPhase::Pre => matches!(
+            kind,
+            AgentKind::Claude
+                | AgentKind::Grok
+                | AgentKind::Cursor
+                | AgentKind::Pi
+                | AgentKind::Dsh
+        ),
+        ToolPhase::Post => matches!(kind, AgentKind::Claude | AgentKind::Grok | AgentKind::Codex),
+    })
 }
 
 /// Compatibility-loader deduplication shared by lifecycle and Stop hooks.
 pub(super) fn should_skip(intended: AgentKind, env: &HashMap<String, String>) -> bool {
-    let running = detect::detect_running_agent_from(env);
-    (running == Some(AgentKind::Grok) && intended != AgentKind::Grok)
-        || (intended == AgentKind::Claude && running == Some(AgentKind::Cursor))
+    fn has_nonempty_env(env: &HashMap<String, String>, key: &str) -> bool {
+        env.get(key).is_some_and(|value| !value.trim().is_empty())
+    }
+
+    let has_grok_hook = has_nonempty_env(env, "GROK_HOOK_EVENT");
+    let has_grok_session = has_nonempty_env(env, "GROK_SESSION_ID");
+    let has_cursor_runtime = has_nonempty_env(env, "CURSOR_AGENT")
+        || has_nonempty_env(env, "CURSOR_VERSION")
+        || has_nonempty_env(env, "CURSOR_CONVERSATION_ID");
+    let has_claude_runtime =
+        has_nonempty_env(env, "CLAUDECODE") || has_nonempty_env(env, "CLAUDE_CODE_SESSION_ID");
+
+    match intended {
+        AgentKind::Claude => {
+            has_grok_hook
+                || (!has_claude_runtime
+                    && (has_grok_session
+                        || has_cursor_runtime
+                        || has_nonempty_env(env, "CURSOR_PROJECT_DIR")))
+        }
+        AgentKind::Cursor => has_grok_hook || (has_grok_session && !has_cursor_runtime),
+        AgentKind::Codex
+        | AgentKind::Grok
+        | AgentKind::Pi
+        | AgentKind::Antigravity
+        | AgentKind::Dsh => false,
+    }
 }
 
 /// Send a lifecycle event without tool data or interjection polling. `failed` marks a turn that
@@ -313,8 +410,10 @@ pub(super) fn report_simple_event(
     }
     let hint_pid = detect::parent_pid(std::process::id());
     let env = detect::env_snapshot();
-    let transcript_path = resolve_transcript_path(&env, Some(input));
+    let silent = super::silent::classify_hook(intended, &session_id).is_some();
+    let transcript_path = resolve_transcript_path(intended, &env, Some(input));
     crate::development::session::bind_native(intended, &session_id, transcript_path.as_deref());
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, &env);
     crate::client::report_agent_event(ClientMsg::AgentEvent {
         agent: intended.as_str().to_string(),
         event: event.as_str().to_string(),
@@ -334,11 +433,15 @@ pub(super) fn report_simple_event(
             event,
             Some(input),
         ))),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     });
 }
 
@@ -349,13 +452,6 @@ fn initial_prompt(value: Option<&Value>) -> Option<&str> {
         .find_map(|key| value.get(key).and_then(Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-}
-
-/// 输出各家 PreToolUse 的 deny JSON（stdout，随后调用方 exit 0；spec agent-interject D3）。
-/// 消息经 `prompts::interject_deny_reason` 包装（`[USER INTERJECTION]` 协议文案）。
-fn print_deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) {
-    let json = deny_json(kind, entries);
-    println!("{json}");
 }
 
 fn cursor_deny_value(reason: &str) -> Value {
@@ -508,30 +604,29 @@ fn cursor_pre_tool_guard_in(
     CursorPreToolGuard::Allow
 }
 
-/// 构造 deny JSON（纯函数，供单测）。Claude / Codex 同构（`hookSpecificOutput`）；
-/// Cursor 用 `permission` + `user_message`/`agent_message` **双字段同文**：live 实测 + bundle
-/// 静态核对（IDE cursor-agent-exec 与 CLI hooks-exec 的 deny 分支）证实**模型看到的拒绝理由
-/// 取自 `user_message`**（`agent_message` 仅透传 protobuf、未见进模型的消费点，与官方文档
-/// 「fed back to the agent」不符）；两字段都放完整协议文本，兼容未来 Cursor 按文档语义改用
-/// `agent_message`。代价：UI 拦截提示显示整段协议文本（内含用户原话），可接受。
-fn deny_json(kind: AgentKind, entries: &[crate::models::Interjection]) -> Value {
-    let reason = crate::prompts::interject_deny_reason(entries);
+fn interjection_json(
+    kind: AgentKind,
+    phase: ToolPhase,
+    entries: &[crate::models::Interjection],
+) -> Value {
     match kind {
-        AgentKind::Cursor => cursor_deny_value(&reason),
-        // The extension (Pi) and the plugin (DeepSeek Harness) translate this into their own
-        // tool-block decision.
+        AgentKind::Cursor => cursor_deny_value(&crate::prompts::interject_deny_reason(entries)),
         AgentKind::Pi | AgentKind::Dsh => serde_json::json!({
             "block": true,
-            "reason": reason,
+            "reason": crate::prompts::interject_deny_reason(entries),
         }),
-        // Claude / Codex（Grok 不会走到：上游已排除）。
-        _ => serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }),
+        AgentKind::Claude | AgentKind::Grok | AgentKind::Codex => {
+            let event = match phase {
+                ToolPhase::Pre => "PreToolUse",
+                ToolPhase::Post => "PostToolUse",
+            };
+            let context = crate::prompts::hook_context_limit(
+                kind,
+                crate::prompts::interject_lossless_context(entries),
+            );
+            serde_json::json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
+        }
+        AgentKind::Antigravity => unreachable!("Antigravity uses PreInvocation"),
     }
 }
 
@@ -559,7 +654,7 @@ fn extract_tool(stdin: Option<&Value>) -> Option<ToolReport> {
 }
 
 /// 判断工具阶段：优先看显式 hook 事件名，否则按「有无结果字段 / 有无工具输入」启发式。
-fn detect_phase(v: &Value) -> Option<ToolPhase> {
+pub(super) fn detect_phase(v: &Value) -> Option<ToolPhase> {
     for k in ["hook_event_name", "hookEventName"] {
         if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
             let l = s.to_ascii_lowercase();
@@ -623,7 +718,7 @@ pub(super) fn tool_input(v: &Value) -> Option<Value> {
     None
 }
 
-/// 解析会话 ID：env 专用变量优先，其次 stdin JSON 的若干常见字段。
+/// Prefer the hook payload over agent-specific environment variables.
 ///
 /// A draft composer is not a conversation (see [`AgentKind::is_draft_session`]), so it resolves
 /// to no identity at all: each hook path that needs one (lifecycle, Stop, session info) then
@@ -647,12 +742,6 @@ fn payload_session_id(
     env: &HashMap<String, String>,
     stdin: Option<&Value>,
 ) -> String {
-    // Antigravity's environment variable is never an authority on its own (the daemon checks it
-    // against the registry), so `session_id_from_env_map` returns nothing for it and a hook's
-    // payload `conversationId` is the identity.
-    if let Some(s) = detect::session_id_from_env_map(kind, env) {
-        return s;
-    }
     if let Some(v) = stdin {
         for key in [
             "session_id",
@@ -670,7 +759,11 @@ fn payload_session_id(
             }
         }
     }
-    String::new()
+    // Codex sets CODEX_THREAD_ID for shell tools. A nested hook inherits the outer thread.
+    if kind == AgentKind::Codex {
+        return String::new();
+    }
+    detect::session_id_from_env_map(kind, env).unwrap_or_default()
 }
 
 /// 解析工作目录：stdin JSON `cwd` → env 工程目录 → 当前目录。
@@ -698,27 +791,34 @@ pub(crate) fn resolve_cwd(env: &HashMap<String, String>, stdin: Option<&Value>) 
         .map(|p| p.display().to_string())
 }
 
-fn resolve_transcript_path(env: &HashMap<String, String>, stdin: Option<&Value>) -> Option<String> {
-    if let Some(value) = env
-        .get("PI_SESSION_FILE")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return Some(value.to_string());
+fn resolve_transcript_path(
+    kind: AgentKind,
+    env: &HashMap<String, String>,
+    stdin: Option<&Value>,
+) -> Option<String> {
+    if let Some(input) = stdin {
+        for key in [
+            "transcript_path",
+            "transcriptPath",
+            "session_file",
+            "sessionFile",
+        ] {
+            if let Some(path) = input
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(path.to_string());
+            }
+        }
     }
-    let value = stdin?;
-    [
-        "transcript_path",
-        "transcriptPath",
-        "session_file",
-        "sessionFile",
-    ]
-    .into_iter()
-    .find_map(|key| value.get(key).and_then(Value::as_str))
-    .map(str::trim)
-    .filter(|value| !value.is_empty())
-    .map(str::to_string)
+    if kind != AgentKind::Pi {
+        return None;
+    }
+    env.get("PI_SESSION_FILE")
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
 }
 
 /// Read JSON delivered to a hook over stdin.
@@ -832,6 +932,8 @@ struct HookInputSummary {
     subagent_type: Option<String>,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(default)]
+    agent_type: Option<String>,
     #[serde(default, alias = "errorDetails", alias = "reasonDetails")]
     error_details: Option<String>,
     #[serde(default)]
@@ -870,14 +972,18 @@ impl HookInputSummary {
     fn into_value(self) -> Value {
         let mut map = serde_json::Map::new();
 
+        let thread_id = self.thread_id.or(self.thread_id_camel);
         let session_id = self
             .session_id
             .or(self.session_id_camel)
             .or(self.conversation_id)
-            .or(self.conversation_id_camel)
-            .or(self.thread_id)
-            .or(self.thread_id_camel);
-        insert_summary_string(&mut map, "session_id", session_id);
+            .or(self.conversation_id_camel);
+        if session_id.is_some() {
+            insert_summary_string(&mut map, "session_id", session_id);
+            insert_summary_string(&mut map, "thread_id", thread_id);
+        } else {
+            insert_summary_string(&mut map, "session_id", thread_id);
+        }
         insert_summary_string(&mut map, "cwd", self.cwd);
         insert_summary_string(
             &mut map,
@@ -906,6 +1012,7 @@ impl HookInputSummary {
         insert_summary_string(&mut map, "cancelledBy", self.cancelled_by);
         insert_summary_string(&mut map, "subagentType", self.subagent_type);
         insert_summary_string(&mut map, "agent_id", self.agent_id);
+        insert_summary_string(&mut map, "agent_type", self.agent_type);
         insert_summary_string(&mut map, "error_details", self.error_details);
         insert_summary_string(&mut map, "control_operation_id", self.control_operation_id);
         insert_summary_string(
@@ -959,6 +1066,109 @@ fn insert_summary_string(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_compat_hooks_are_skipped_but_nested_claude_runs() {
+        let mut env = HashMap::from([
+            ("CURSOR_AGENT".into(), "1".into()),
+            ("CLAUDE_PROJECT_DIR".into(), "/project".into()),
+        ]);
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.insert("CLAUDECODE".into(), "1".into());
+        assert!(!should_skip(AgentKind::Claude, &env));
+
+        let mut env = HashMap::from([
+            ("GROK_SESSION_ID".into(), "outer".into()),
+            ("GROK_HOOK_EVENT".into(), "Stop".into()),
+        ]);
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.insert("CLAUDECODE".into(), "1".into());
+        assert!(should_skip(AgentKind::Claude, &env));
+        env.remove("GROK_HOOK_EVENT");
+        assert!(!should_skip(AgentKind::Claude, &env));
+    }
+
+    #[test]
+    fn grok_compat_hooks_are_skipped_but_nested_cursor_runs() {
+        let mut env = HashMap::from([("GROK_SESSION_ID".into(), "outer".into())]);
+        assert!(should_skip(AgentKind::Cursor, &env));
+        env.insert("CURSOR_AGENT".into(), "1".into());
+        assert!(!should_skip(AgentKind::Cursor, &env));
+        env.insert("GROK_HOOK_EVENT".into(), "Stop".into());
+        assert!(should_skip(AgentKind::Cursor, &env));
+        env.insert("GROK_HOOK_EVENT".into(), "  ".into());
+        assert!(!should_skip(AgentKind::Cursor, &env));
+    }
+
+    #[test]
+    fn inherited_loader_markers_never_skip_other_hook_families() {
+        for key in ["GROK_SESSION_ID", "GROK_WORKSPACE_ROOT", "CURSOR_AGENT"] {
+            let env = HashMap::from([(key.into(), "1".into())]);
+            for kind in [
+                AgentKind::Codex,
+                AgentKind::Pi,
+                AgentKind::Dsh,
+                AgentKind::Antigravity,
+                AgentKind::Grok,
+            ] {
+                assert!(!should_skip(kind, &env), "{kind:?} with {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn hook_session_id_prefers_stdin_and_ignores_inherited_codex_threads() {
+        for (kind, key) in [
+            (AgentKind::Codex, "thread_id"),
+            (AgentKind::Claude, "session_id"),
+            (AgentKind::Cursor, "conversation_id"),
+            (AgentKind::Grok, "conversationId"),
+            (AgentKind::Pi, "sessionId"),
+            (AgentKind::Dsh, "threadId"),
+        ] {
+            let env = HashMap::from([(detect::session_id_env_var(kind).into(), "outer".into())]);
+            let input = json!({key: " child "});
+            assert_eq!(
+                resolve_session_id(kind, &env, Some(&input)),
+                "child",
+                "{kind:?}"
+            );
+            let fallback = if kind == AgentKind::Codex {
+                ""
+            } else {
+                "outer"
+            };
+            for stdin in [None, Some(&json!({})), Some(&json!({"session_id": " "}))] {
+                assert_eq!(resolve_session_id(kind, &env, stdin), fallback, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn transcript_path_prefers_stdin_and_limits_env_fallback_to_pi() {
+        let env = HashMap::from([("PI_SESSION_FILE".into(), "/outer.jsonl".into())]);
+        for key in [
+            "transcript_path",
+            "transcriptPath",
+            "session_file",
+            "sessionFile",
+        ] {
+            let input = json!({key: "/child.jsonl"});
+            assert_eq!(
+                resolve_transcript_path(AgentKind::Pi, &env, Some(&input)).as_deref(),
+                Some("/child.jsonl")
+            );
+        }
+        for stdin in [None, Some(&json!({}))] {
+            assert_eq!(
+                resolve_transcript_path(AgentKind::Pi, &env, stdin).as_deref(),
+                Some("/outer.jsonl")
+            );
+            for kind in [AgentKind::Codex, AgentKind::Claude] {
+                assert_eq!(resolve_transcript_path(kind, &env, stdin), None);
+            }
+        }
+    }
 
     /// Cursor fires hooks for the composer that holds an unsent draft (its `empty-state-draft`
     /// went out on every window start). None of those is a conversation.
@@ -1175,8 +1385,80 @@ mod tests {
         assert_eq!(extract_tool(Some(&v)).unwrap().phase, ToolPhase::Post);
     }
 
+    const ROOT: &str = "00000000-0000-4000-8000-000000000001";
+    const CHILD: &str = "00000000-0000-4000-8000-000000000002";
+
+    fn codex_post_tool_use() -> Value {
+        json!({"session_id": ROOT, "hook_event_name": "PostToolUse", "tool_name": "Shell", "tool_response": "ok"})
+    }
+
     #[test]
-    fn only_the_sessions_own_pre_tool_use_polls_for_an_interjection() {
+    fn codex_poll_phase_and_observation_reuse_the_hook_classification() {
+        use super::super::{result, LifecycleEvent::Activity};
+        let kind = AgentKind::Codex;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut input = codex_post_tool_use();
+        input["transcript_path"] = json!(path);
+        let subagent = result::is_subagent_event(kind, &input);
+        assert!(!subagent);
+
+        // A header appearing later must not change the decision halfway through the hook.
+        let meta = json!({"type": "session_meta", "payload": {"thread_source": "subagent"}});
+        std::fs::write(&path, format!("{meta}\n")).unwrap();
+        assert_eq!(
+            poll_phase_for_session(kind, Activity, Some(&input)),
+            Some(ToolPhase::Post)
+        );
+        let observed = result::observation_with_subagent(kind, Activity, Some(&input), subagent);
+        assert!(!observed.subagent);
+        assert!(polls_for_interjection(kind, Activity, Some(&input)).is_none());
+    }
+
+    #[test]
+    fn codex_subagent_post_tool_use_never_polls_for_interjection() {
+        use super::super::LifecycleEvent::Activity;
+        let poll = |input: &Value| polls_for_interjection(AgentKind::Codex, Activity, Some(input));
+        let root = codex_post_tool_use();
+        assert_eq!(poll(&root), Some(ToolPhase::Post));
+        for (key, value) in [
+            ("agent_id", json!(CHILD)),
+            ("agent_type", json!("worker")),
+            ("thread_id", json!(CHILD)),
+            (
+                "transcript_path",
+                json!(format!("/tmp/rollout-2026-12-26T10-00-00-{CHILD}.jsonl")),
+            ),
+        ] {
+            let mut input = root.clone();
+            input[key] = value;
+            assert_eq!(poll(&input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn oversized_codex_subagent_payload_retains_agent_type_and_distinct_thread_id() {
+        use super::super::LifecycleEvent::Activity;
+        let max_bytes = 1024;
+        for (key, value) in [("agent_type", "worker"), ("thread_id", CHILD)] {
+            let mut input = codex_post_tool_use();
+            input[key] = json!(value);
+            input["tool_response"] = json!("x".repeat(64 * max_bytes));
+            let bytes = serde_json::to_vec(&input).unwrap();
+            let summary = read_stdin_json_from(&mut bytes.as_slice(), max_bytes).unwrap();
+            assert_eq!(summary["session_id"], ROOT);
+            assert_eq!(summary["hook_event_name"], "PostToolUse");
+            assert_eq!(summary[key], value, "{summary}");
+            assert_eq!(
+                polls_for_interjection(AgentKind::Codex, Activity, Some(&summary)),
+                None,
+                "{summary}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_sessions_own_supported_tool_phases_poll() {
         use super::super::LifecycleEvent::{Activity, TurnEnd};
         let pre = json!({
             "hook_event_name": "PreToolUse",
@@ -1192,40 +1474,35 @@ mod tests {
         let mut inside_a_subagent = pre.clone();
         inside_a_subagent["agent_id"] = json!("ab68");
 
-        assert!(polls_for_interjection(
+        for kind in [
             AgentKind::Claude,
-            Activity,
-            Some(&pre)
-        ));
-        assert!(polls_for_interjection(
             AgentKind::Codex,
-            Activity,
-            Some(&pre)
-        ));
+            AgentKind::Grok,
+            AgentKind::Pi,
+            AgentKind::Cursor,
+            AgentKind::Dsh,
+        ] {
+            assert_eq!(
+                polls_for_interjection(kind, Activity, Some(&pre)),
+                (kind != AgentKind::Codex).then_some(ToolPhase::Pre)
+            );
+            assert_eq!(
+                polls_for_interjection(kind, Activity, Some(&post)),
+                matches!(kind, AgentKind::Claude | AgentKind::Grok | AgentKind::Codex)
+                    .then_some(ToolPhase::Post)
+            );
+        }
         // A sub-agent's tool call belongs to the sub-agent: the message stays queued for the
         // main agent instead of being denied into the wrong conversation.
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            Activity,
-            Some(&inside_a_subagent)
-        ));
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            Activity,
-            Some(&post)
-        ));
-        assert!(!polls_for_interjection(
-            AgentKind::Claude,
-            TurnEnd,
-            Some(&pre)
-        ));
-        assert!(!polls_for_interjection(AgentKind::Claude, Activity, None));
-        // Grok has no reliable way to hand it a message.
-        assert!(!polls_for_interjection(
-            AgentKind::Grok,
-            Activity,
-            Some(&pre)
-        ));
+        assert!(
+            polls_for_interjection(AgentKind::Claude, Activity, Some(&inside_a_subagent)).is_none()
+        );
+        assert!(polls_for_interjection(AgentKind::Claude, TurnEnd, Some(&pre)).is_none());
+        assert!(polls_for_interjection(AgentKind::Claude, Activity, None).is_none());
+        inside_a_subagent["subagentType"] = json!("child");
+        assert!(
+            polls_for_interjection(AgentKind::Grok, Activity, Some(&inside_a_subagent)).is_none()
+        );
     }
 
     #[test]
@@ -1250,29 +1527,47 @@ mod tests {
     }
 
     #[test]
-    fn deny_json_claude_codex_shape() {
-        for kind in [AgentKind::Claude, AgentKind::Codex] {
-            let v = deny_json(
-                kind,
-                &[crate::models::Interjection {
-                    message: "改用方案 B".into(),
-                    ..Default::default()
-                }],
-            );
-            let out = &v["hookSpecificOutput"];
-            assert_eq!(out["hookEventName"], "PreToolUse");
-            assert_eq!(out["permissionDecision"], "deny");
-            let reason = out["permissionDecisionReason"].as_str().unwrap();
-            assert!(reason.starts_with("[USER INTERJECTION]"));
-            assert!(reason.contains("<user_message>\n改用方案 B\n</user_message>"));
-            assert!(v.get("permission").is_none(), "不应混入 Cursor 字段");
+    fn lossless_outputs_match_the_host_schemas() {
+        let entries = [crate::models::Interjection {
+            message: "change direction".into(),
+            ..Default::default()
+        }];
+        for kind in [AgentKind::Claude, AgentKind::Grok, AgentKind::Codex] {
+            for (phase, name) in [
+                (ToolPhase::Pre, "PreToolUse"),
+                (ToolPhase::Post, "PostToolUse"),
+            ] {
+                if kind == AgentKind::Codex && phase == ToolPhase::Pre {
+                    continue;
+                }
+                let context = crate::prompts::interject_lossless_context(&entries);
+                assert!(context.contains("change direction") && !context.contains("blocked"));
+                assert_eq!(
+                    interjection_json(kind, phase, &entries),
+                    json!({"hookSpecificOutput":{"hookEventName":name,"additionalContext":context}})
+                );
+            }
         }
+        let long = [crate::models::Interjection {
+            message: "🌍".repeat(11_000),
+            ..Default::default()
+        }];
+        let result = interjection_json(AgentKind::Grok, ToolPhase::Post, &long);
+        assert_eq!(
+            result["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            10_000
+        );
     }
 
     #[test]
     fn deny_json_cursor_shape() {
-        let v = deny_json(
+        let v = interjection_json(
             AgentKind::Cursor,
+            ToolPhase::Pre,
             &[crate::models::Interjection {
                 message: "停一下".into(),
                 ..Default::default()
@@ -1293,8 +1588,9 @@ mod tests {
 
     #[test]
     fn deny_json_pi_extension_shape() {
-        let value = deny_json(
+        let value = interjection_json(
             AgentKind::Pi,
+            ToolPhase::Pre,
             &[crate::models::Interjection {
                 message: "change direction".into(),
                 ..Default::default()

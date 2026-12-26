@@ -66,6 +66,8 @@ extension PhoneEngine {
 
     /// How long an interjection waits for the Mac's acknowledgement.
     static let interjectAckTimeout: TimeInterval = 20
+    /// Revalidate cached upload IDs before the Mac gateway's 30-minute idle prune window.
+    static let interjectUploadCacheTTL: TimeInterval = 25 * 60
     /// How long a query or clear waits for the Mac's `interject.state`.
     static let interjectStateTimeout: TimeInterval = 8
 
@@ -339,9 +341,17 @@ extension PhoneEngine {
     }
 
     func onInterjectState(_ macId: String, _ state: InterjectState) {
-        let key = AgentItem.key(macId, state.agentKey)
-        guard interjectStateBoxes[key]?.owner == macId else { return }
-        interjectStateBoxes[key]?.deliver(state)
+        let id: String
+        if let echoed = state.clientMsgId {
+            id = echoed
+        } else {
+            // An untagged reply cannot disambiguate overlapping requests.
+            guard let ids = interjectStateBoxes[AgentItem.key(macId, state.agentKey)],
+                  ids.count == 1, let only = ids.first else { return }
+            id = only
+        }
+        guard interjectStateByIdBoxes[id]?.owner == macId else { return }
+        interjectStateByIdBoxes[id]?.deliver(state)
     }
 
     func onInterjectConsumed(_ macId: String, _ message: InterjectConsumed) {
@@ -354,14 +364,37 @@ extension PhoneEngine {
     ) async throws -> InterjectOutcome {
         guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
         let id = clientMsgId ?? Bytes.newMsgId()
+        let uploadScopeKey = "\(macId)|\(agentKey)|\(id)"
         var uploadIds: [String] = []
         for (index, file) in files.enumerated() {
             let done = Double(index)
             let total = Double(files.count)
-            uploadIds.append(try await performUpload(
-                macId: macId, scope: UploadScope(agentKey: agentKey), source: file,
-                progress: { fraction in progress((done + fraction) / total) }
-            ))
+            let priorUploadAt = file.draftAttachmentId.flatMap { interjectUploadedIds[uploadScopeKey]?[$0] }
+            if let draftId = file.draftAttachmentId,
+               let uploadedAt = priorUploadAt,
+               clock.now().timeIntervalSince(uploadedAt) < Self.interjectUploadCacheTTL {
+                uploadIds.append(draftId)
+                progress((done + 1) / total)
+                continue
+            }
+            let uploadId: String
+            do {
+                uploadId = try await performUpload(
+                    macId: macId, scope: UploadScope(agentKey: agentKey), source: file,
+                    progress: { fraction in progress((done + fraction) / total) }
+                )
+            } catch BackendError.unavailable(let reason)
+                where (reason == "internal" || reason == "invalid") && clientMsgId != nil && priorUploadAt != nil {
+                // Older Macs reject an already-consumed upload path with "internal", and newer Macs
+                // return "invalid" if the recipient already modified/removed the consumed file. Still
+                // send InterjectSend under the same clientMsgId so the gateway journal can replay it.
+                uploadId = file.draftAttachmentId!
+                progress((done + 1) / total)
+            }
+            if clientMsgId != nil {
+                interjectUploadedIds[uploadScopeKey, default: [:]][uploadId] = clock.now()
+            }
+            uploadIds.append(uploadId)
         }
         let message = InterjectSend(clientMsgId: id, agentKey: agentKey, text: text, files: uploadIds)
         guard interjectBoxes[id] == nil else { throw BackendError.unavailable("busy") }
@@ -372,7 +405,16 @@ extension PhoneEngine {
         }
         guard await send(message, to: macId) else { throw BackendError.macOffline }
         let ack = try await nextInterjectAck(id)
-        if ack.status == "rejected" { throw BackendError.rejected(ack.reason ?? "rejected") }
+        interjectUploadedIds[uploadScopeKey] = nil
+        if ack.status == "rejected" {
+            let reason = ack.reason ?? "rejected"
+            if !["desktopUnknown", "controlUnknown", "interrupted", "conflict", "terminalLeftover"].contains(reason) {
+                for uploadId in uploadIds {
+                    await send(UploadCancel(uploadId: uploadId), to: macId)
+                }
+            }
+            throw BackendError.rejected(reason)
+        }
         return InterjectOutcome(status: ack.status, pending: Int(ack.pending), notificationRegistered: ack.notificationRegistered)
     }
 
@@ -397,57 +439,67 @@ extension PhoneEngine {
     }
 
     public func clearInterject(macId: String, agentKey: String) async throws -> Int {
-        let state = try await interjectStateRequest(
-            macId: macId, agentKey: agentKey, message: InterjectClear(clientMsgId: Bytes.newMsgId(), agentKey: agentKey)
-        )
+        let clear = InterjectClear(clientMsgId: Bytes.newMsgId(), agentKey: agentKey)
+        let state = try await interjectStateRequest(macId: macId, agentKey: agentKey, id: clear.clientMsgId, message: clear)
         return Int(state.pending)
     }
 
-    public func queryInterject(macId: String, agentKey: String) async throws -> InterjectInfo {
-        let state = try await interjectStateRequest(macId: macId, agentKey: agentKey, message: InterjectQuery(agentKey: agentKey))
-        return InterjectInfo(pending: Int(state.pending), text: state.text)
+    public func queryInterject(macId: String, agentKey: String, editable: Bool, take: Bool, clientMsgId: String? = nil) async throws -> InterjectInfo {
+        let id = clientMsgId ?? Bytes.newMsgId()
+        let query = InterjectQuery(agentKey: agentKey, editable: editable, take: take, clientMsgId: id)
+        let state = try await interjectStateRequest(macId: macId, agentKey: agentKey, id: id, message: query)
+        return InterjectInfo(
+            pending: Int(state.pending), text: state.text, editable: state.editable.map(Int.init),
+            revision: state.revision, recalled: state.recalled.map(Int.init)
+        )
     }
 
-    func interjectStateRequest<M: WireMessage>(macId: String, agentKey: String, message: M) async throws -> InterjectState {
+    func interjectStateRequest<M: WireMessage>(macId: String, agentKey: String, id: String, message: M) async throws -> InterjectState {
         guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
         let key = AgentItem.key(macId, agentKey)
-        guard interjectStateBoxes[key] == nil else { throw BackendError.unavailable("busy") }
-        interjectStateBoxes[key] = ReplyMailbox(owner: macId)
+        guard interjectStateByIdBoxes[id] == nil else { throw BackendError.unavailable("busy") }
+        interjectStateByIdBoxes[id] = ReplyMailbox(owner: macId)
+        interjectStateBoxes[key, default: []].insert(id)
         defer {
-            interjectStateBoxes[key] = nil
-            cancelTimer("istate." + key)
+            interjectStateByIdBoxes[id] = nil
+            interjectStateBoxes[key]?.remove(id)
+            if interjectStateBoxes[key]?.isEmpty == true { interjectStateBoxes[key] = nil }
+            cancelTimer("istate." + id)
         }
         guard await send(message, to: macId) else { throw BackendError.macOffline }
-        return try await nextInterjectState(key)
+        return try await nextInterjectState(id)
     }
 
-    func nextInterjectState(_ key: String) async throws -> InterjectState {
-        if let queued = interjectStateBoxes[key]?.popReply() { return queued }
-        after("istate." + key, Self.interjectStateTimeout) { engine in await engine.failInterjectStateWait(key, with: BackendError.timedOut) }
+    func nextInterjectState(_ id: String) async throws -> InterjectState {
+        if let queued = interjectStateByIdBoxes[id]?.popReply() { return queued }
+        after("istate." + id, Self.interjectStateTimeout) { engine in await engine.failInterjectStateWait(id, with: BackendError.timedOut) }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<InterjectState, Error>) in
-                if interjectStateBoxes[key] != nil {
-                    interjectStateBoxes[key]?.waiter = cont
+                if interjectStateByIdBoxes[id] != nil {
+                    interjectStateByIdBoxes[id]?.waiter = cont
                 } else {
                     cont.resume(throwing: BackendError.cancelled)
                 }
             }
         } onCancel: {
-            Task { await self.failInterjectStateWait(key, with: BackendError.cancelled) }
+            Task { await self.failInterjectStateWait(id, with: BackendError.cancelled) }
         }
     }
 
-    func failInterjectStateWait(_ key: String, with error: BackendError) {
-        interjectStateBoxes[key]?.fail(error)
+    func failInterjectStateWait(_ id: String, with error: BackendError) {
+        interjectStateByIdBoxes[id]?.fail(error)
     }
 
     /// Fails the waiters of the interjections of a Mac that went away (all Macs when `macId` is `nil`).
     func failInterjects(for macId: String?, with error: BackendError) {
+        if let macId, error == .unknownMac {
+            interjectUploadedIds = interjectUploadedIds.filter { !$0.key.hasPrefix(macId + "|") }
+        }
         for (id, box) in interjectBoxes where macId == nil || box.owner == macId {
             interjectBoxes[id]?.fail(error)
         }
-        for (key, box) in interjectStateBoxes where macId == nil || box.owner == macId {
-            interjectStateBoxes[key]?.fail(error)
+        for (id, box) in interjectStateByIdBoxes where macId == nil || box.owner == macId {
+            interjectStateByIdBoxes[id]?.fail(error)
         }
     }
 }

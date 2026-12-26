@@ -189,7 +189,7 @@ public struct Draft: Codable, Equatable, Sendable {
 /// A submission waiting for its acknowledgement. Persisted so that a restart does not lose it;
 /// retries reuse `clientMsgId`, which the Mac answers idempotently.
 public struct OutboxItem: Codable, Equatable, Sendable, Identifiable {
-    public enum Kind: String, Codable, Sendable { case answer, confirm, interject, task }
+    public enum Kind: String, Codable, Sendable { case answer, noteAckBatch, confirm, interject, task }
 
     public var clientMsgId: String
     public var macId: String
@@ -246,6 +246,15 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
     public var confirmInput: String?
     public var receivedAt: Date
     public var finishedAt: Date
+
+    /// Whether this entry is a pure note acknowledgement (no reply text, attachments, or
+    /// annotations were sent to the Agent).
+    public var isNoteReceivedOnly: Bool {
+        outcome == .answered && by == nil
+            && request.ask?.isNoteReceivedOnly(
+                answers: answers, annotations: annotations, attachmentAnnotations: attachmentAnnotations
+            ) == true
+    }
 
     public init(
         id: String, macId: String, macName: String, request: RequestView, outcome: HistoryOutcome, by: String? = nil,

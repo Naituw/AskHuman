@@ -1,4 +1,5 @@
-//! `AskHuman mcp`: runs an MCP server over STDIO that exposes `ask`, `show_last` and `todo`.
+//! `AskHuman mcp`: runs an MCP server over STDIO that exposes `ask`, `show_last`, `todo` and optional tools.
+//! `agents` sends collaboration actions to the daemon when collaboration is enabled.
 //!
 //! `ask` is a thin shell: every tool call spawns an existing `AskHuman …` child process (text
 //! mode), reusing the whole ask flow (popup / IM / first answer wins / history / persistence /
@@ -15,6 +16,7 @@
 //! `set_session_title` names the conversation like `AskHuman agents title` does (same layers, same
 //! cleaning); the server withdraws it when "Let Agents update the session title" is off.
 
+pub(crate) mod agents;
 pub(crate) mod ask;
 pub(crate) mod todo;
 mod transport;

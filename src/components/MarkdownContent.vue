@@ -11,7 +11,7 @@ import {
 } from "vue";
 import { useI18n } from "vue-i18n";
 import { handleMarkdownLinkClick } from "../lib/markdownLinks";
-import { handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
+import { attachCodeHighlightUpgrade, handleCodeCopyClick, renderMarkdown } from "../lib/markdown";
 import {
   copyBlockButton,
   enhanceWideBlocks,
@@ -21,7 +21,7 @@ import {
 import { htmlSelectionAction } from "../lib/htmlSelection";
 import { parseAnnotatorSandboxMessage } from "../lib/htmlAnnotations";
 import { targetKey } from "../lib/attachmentAnnotations";
-import { hydrateImages } from "../lib/markdownImages";
+import { hydrateImages, remoteFigure } from "../lib/markdownImages";
 import { enhanceInlineMermaid } from "../lib/inlineMermaid";
 import {
   htmlSandboxRegister,
@@ -86,13 +86,13 @@ const labels = computed(() => ({
   copyLabel: t("common.copyCode"),
   copiedLabel: t("common.copied"),
 }));
-const isRemote = computed(() => props.remote || !!panel?.remote?.value);
+const isRemote = computed(() => props.remote || !!panel?.remote?.value || !!panel?.remoteReadOnly?.value);
 const canOpenTodo = computed(() => !!panel?.activateTodo);
 const html = computed(() => renderMarkdown(props.source, {
   ...labels.value,
   localImages: !isRemote.value,
   baseDirectory: isRemote.value ? undefined : props.baseDirectory,
-  remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value : undefined,
+  remoteInlineAssets: isRemote.value ? panel?.remoteInlineAssets?.value ?? new Map() : undefined,
   // Views with a panel resolve todo refs against this Mac's todo store (including synced remote todos); views without one draw non-clickable chips.
   todoRefs: canOpenTodo.value ? true : "readonly",
 }));
@@ -140,10 +140,87 @@ function eventElement(event: Event): Element | null {
 }
 /** The file of a local image under the event (the failed-image button is not one: it opens the original). */
 function localImageAt(event: Event): string | null {
-  return eventElement(event)?.closest("img[data-local-image]")?.getAttribute("data-local-image") || null;
+  return eventElement(event)
+    ?.closest("img[data-local-image], button.markdown-remote-image[data-local-image], button.markdown-remote-figure[data-local-image]")
+    ?.getAttribute("data-local-image") || null;
 }
 function localLinkAt(event: Event): string | null {
   return eventElement(event)?.closest("a[data-local-file]")?.getAttribute("data-local-file") || null;
+}
+
+function hydrateRemoteInlineElements(element: HTMLElement): void {
+  const remoteMap = panel?.remoteInlineAssets?.value;
+  const byAssetId = new Map<string, { name: string; thumb?: string | null; size: number }>();
+  if (remoteMap) {
+    for (const item of remoteMap.values()) {
+      if (item.asset) byAssetId.set(item.asset.assetId, item.asset);
+    }
+  }
+
+  // Unavailable remote links keep their file icon and explain why they cannot be opened.
+  for (const link of Array.from(element.querySelectorAll<HTMLElement>("a.md-inline-unavailable[data-remote-inline-status]"))) {
+    const status = link.getAttribute("data-remote-inline-status") ?? "";
+    const reason = status === "too_large" || status === "tooLarge"
+      ? t("popup.preview.tooLarge")
+      : status === "missing"
+        ? t("popup.preview.missing")
+        : "";
+    if (reason) link.title = reason;
+    link.setAttribute("aria-disabled", "true");
+    link.setAttribute("draggable", "false");
+  }
+
+  const readonly = panel?.remoteReadOnly?.value;
+  const host = panel?.remoteHostName?.value;
+  const historyLabel = readonly ? (host ? t("common.remoteHistoryThumb", { host }) : t("common.remoteHistoryThumbPlain")) : undefined;
+  function originOnly(img: HTMLImageElement, name: string) {
+    const notice = document.createElement("span");
+    notice.className = "markdown-remote-origin-only";
+    const reason = host ? t("common.remoteImageOriginOnly", { host }) : t("common.remoteImageOriginOnlyPlain");
+    notice.textContent = name ? reason + " · " + name : reason;
+    img.replaceWith(notice);
+  }
+  for (const img of element.querySelectorAll<HTMLImageElement>("img[data-remote-inline-status]")) {
+    const { remoteInlineName: name, remoteInlineStatus: status } = img.dataset;
+    if (readonly && img.dataset.remoteInlineUnmatched) {
+      originOnly(img, name || img.alt);
+      continue;
+    }
+    const notice = document.createElement("span");
+    notice.className = "markdown-image-error";
+    const reason = t(status === "too_large" || status === "tooLarge" ? "common.imageTooLarge" : "common.imageUnavailable");
+    notice.textContent = img.alt || name ? reason + " · " + (img.alt || name) : reason;
+    img.replaceWith(notice);
+  }
+
+  for (const img of element.querySelectorAll<HTMLImageElement>("img[data-remote-inline-asset]")) {
+    const source = img.dataset.localImage!;
+    const assetId = img.dataset.remoteInlineAsset!;
+    const meta = byAssetId.get(assetId);
+    const label = img.alt.trim() || meta?.name || source;
+    if (readonly && !meta?.thumb) { originOnly(img, meta?.name || label); continue; }
+    const ann = panel?.attachmentAnnotations;
+    const { node, stop } = remoteFigure({
+      label, thumb: meta?.thumb, size: meta?.size ?? 0, t, historyLabel,
+      cached: () => readonly ? undefined : panel?.remoteCachedImageUrls?.value[assetId],
+      state: () => readonly ? null : panel?.remoteAssetStateById?.(assetId) ?? null,
+      count: () => {
+        if (!ann) return 0;
+        // Explicit remote files carry a host-prefixed path. Linked files use the bare asset ID.
+        const set = Object.values(ann.imageSets.value).find(({ target }) =>
+          (target.kind === "linkedFile" && target.path === assetId) ||
+          (target.kind === "attachment" && (target.assetId === assetId || target.path === assetId ||
+            target.path?.replace(/^remote:[^:]+:/, "") === assetId)));
+        return set?.marks.length ?? 0;
+      },
+      changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),
+    });
+    embedCleanups.push(stop);
+    if (!readonly) node.dataset.localImage = source;
+    node.dataset.remoteInlineAsset = assetId;
+    node.title = meta?.name || label;
+    img.replaceWith(node);
+  }
 }
 
 // ----- References to todos (docs/message-elements.json, `todo-ref`) -----
@@ -269,15 +346,21 @@ function applyTodoRefs(anchors = todoRefAnchors()): void {
   }
 }
 
+function allowInlineFileLink(): boolean {
+  if (!panel || panel.remoteReadOnly?.value) return false;
+  if (!isRemote.value) return true;
+  return (panel.remoteInlineAssets?.value?.size ?? 0) > 0;
+}
+
 /**
  * Click or Enter on a local image or on a link to a local file: the panel gets it (docs/specs/popup-file-links.md
  * §3.2). An image comes first, since it may sit inside a link.
  */
 function activateLocal(event: Event, activation: LinkActivation, path: string | null): boolean {
-  if (!panel || !path || isRemote.value) return false;
+  if (!path || !allowInlineFileLink()) return false;
   event.preventDefault();
   event.stopPropagation();
-  panel.activateLink(path, activation);
+  panel!.activateLink(path, activation);
   return true;
 }
 
@@ -289,7 +372,7 @@ function onRootKeydown(event: KeyboardEvent): void {
 }
 
 function onRootContextmenu(event: MouseEvent): void {
-  const path = panel && !isRemote.value ? localImageAt(event) ?? localLinkAt(event) : null;
+  const path = allowInlineFileLink() ? localImageAt(event) ?? localLinkAt(event) : null;
   if (!panel || !path) return;
   event.preventDefault();
   panel.showLinkMenu(path);
@@ -300,9 +383,9 @@ function applyActiveLinks(): void {
   const element = root.value;
   if (!panel || !element) return;
   const active = panel.activeLinkPaths.value;
-  for (const node of Array.from(element.querySelectorAll<HTMLElement>("a[data-local-file], img[data-local-image]"))) {
+  for (const node of Array.from(element.querySelectorAll<HTMLElement>("a[data-local-file], img[data-local-image], button.markdown-remote-image[data-local-image], button.markdown-remote-figure[data-local-image]"))) {
     const path = node.getAttribute("data-local-file") ?? node.getAttribute("data-local-image") ?? "";
-    const on = path !== "" && active.has(path);
+    const on = path !== "" && (active.has(path) || active.has(node.dataset.remoteInlineAsset ?? ""));
     node.classList.toggle("is-active", on);
     if (on) node.setAttribute("aria-current", "true");
     else node.removeAttribute("aria-current");
@@ -798,10 +881,12 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
     });
     hydrateHtmlPreviews(element);
     applyActiveBlock();
+    embedCleanups.push(attachCodeHighlightUpgrade(element));
   }
   if (!isRemote.value) imageCleanup = hydrateImages(element, {
     t, panel: !!panel, changed: () => announceUpdate(rootHeight() - lastAnnouncedHeight),
   });
+  else hydrateRemoteInlineElements(element);
   applyActiveLinks();
   watchTodoRefsInDom();
   if (props.enableMermaid) {
@@ -814,6 +899,10 @@ async function hydrateMermaid(forceReset = false): Promise<void> {
 }
 
 function onRootClick(event: MouseEvent): void {
+  if (eventElement(event)?.closest(".markdown-remote-figure.is-readonly, .markdown-remote-origin-only")) {
+    event.preventDefault();
+    return;
+  }
   if (activateTodoRef(event)) return;
   if (activateLocal(event, event, localImageAt(event) ?? localLinkAt(event))) return;
   if (openLocalImage(event)) return;

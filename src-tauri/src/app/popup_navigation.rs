@@ -57,6 +57,7 @@ mod tests {
                 "secondary.html?view=interject&lang=zh&session=a%26b",
                 "secondary.html?view=popup-mini&lang=en&theme=dark",
                 "secondary.html?view=popup-flight",
+                "secondary.html?view=popup-peek&slot=0&lang=en&theme=dark",
                 "secondary.html?view=away-capsule&lang=en",
             ] {
                 let document = Url::parse(base).unwrap().join(route).unwrap();

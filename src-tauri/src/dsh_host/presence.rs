@@ -23,6 +23,8 @@ pub struct HostRow {
     pub home: Option<String>,
     pub launch_id: Option<String>,
     pub send: bool,
+    #[serde(default)]
+    pub steer: bool,
     pub create: bool,
     pub catalog: bool,
     pub title: bool,
@@ -41,6 +43,7 @@ impl From<&LinkInfo> for HostRow {
             home: info.home.clone(),
             launch_id: info.launch_id.clone(),
             send: info.abilities.send,
+            steer: info.abilities.steer,
             create: info.abilities.create,
             catalog: info.abilities.catalog,
             title: info.abilities.title,
@@ -126,6 +129,7 @@ mod tests {
             launch_id: Some("launch-1".into()),
             abilities: Abilities {
                 send: true,
+                steer: true,
                 create,
                 catalog: true,
                 title: true,

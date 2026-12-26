@@ -593,6 +593,7 @@ impl Actor {
             t::WATCH_CLOSE if receiver.watch_generation != plain.b["generation"].as_u64() => {}
             t::ANSWER_SUBMIT
             | t::CONFIRM_DECIDE
+            | t::ASSET_LINK_GET
             | t::ASSET_GET
             | t::UPLOAD_BEGIN
             | t::UPLOAD_CHUNK

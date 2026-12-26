@@ -1,6 +1,7 @@
 // Which general actions a list row's menu offers for the request it shows (sessionTools.ts).
 import { describe, expect, it } from "vitest";
-import { consoleSessionTools, historySessionTools, rowSessionTools, SESSION_TOOL_GROUPS, type SessionTool } from "./sessionTools";
+import { UNKNOWN_PROJECT_KEY } from "../console/model";
+import { agentPopoverSessionTools, consoleSessionTools, historySessionTools, rowSessionTools, SESSION_TOOL_GROUPS, type SessionTool } from "./sessionTools";
 
 const local = { project: "/work/app", agentSessionId: "s1", agentConsoleSessionId: "console-1" };
 
@@ -95,5 +96,21 @@ describe("the tools of a list row", () => {
       ]);
       expect(historySessionTools({ sessionId: null, project: "/work/app", isRemote: true })).toEqual([]);
     });
+  });
+});
+
+describe("Agent popover tools", () => {
+  const opts = { sessionId: " s1 ", cwd: "/Users/me/sample-app", isRemote: false, unknownProjectKey: UNKNOWN_PROJECT_KEY };
+  it("offers local tools in menu order", () => {
+    expect(agentPopoverSessionTools(opts)).toEqual(SESSION_TOOL_GROUPS.flat());
+  });
+  it("limits remote and unknown projects to session actions", () => {
+    const actions = ["console", "history", "copyId"];
+    expect(agentPopoverSessionTools({ ...opts, isRemote: true })).toEqual(actions);
+    expect(agentPopoverSessionTools({ ...opts, cwd: UNKNOWN_PROJECT_KEY })).toEqual(actions);
+  });
+  it("offers only available project actions without a session", () => {
+    expect(agentPopoverSessionTools({ ...opts, sessionId: " " })).toEqual(["todos", "folder", "terminal"]);
+    expect(agentPopoverSessionTools({ isRemote: true })).toEqual([]);
   });
 });

@@ -25,15 +25,48 @@ extension AgentItem {
     var resultTitle: LocalizedStringKey? {
         switch view.lastTurnResult?.outcome {
         case "completed": "Completed"
-        case "failed": "Last turn failed"
+        case "failed": "Run failed"
         case "incomplete": "Incomplete"
         case "interrupted": "Interrupted"
         case "unknown": "Result unknown"
-        default: view.lastTurnResult != nil ? "Result unknown" : view.lastTurnFailed ? "Last turn failed" : nil
+        default: view.lastTurnResult != nil ? "Result unknown" : view.lastTurnFailed ? "Run failed" : nil
         }
     }
 
     var resultColor: Color { view.lastTurnResult?.outcome == "incomplete" ? .orange : lastTurnFellShort ? .red : .gray }
+
+    var resultIcon: String {
+        switch view.lastTurnResult?.outcome {
+        case "completed": "checkmark.circle.fill"
+        case "failed", "incomplete": "exclamationmark.triangle.fill"
+        case "interrupted": "stop.circle.fill"
+        default: lastTurnFellShort ? "exclamationmark.triangle.fill" : "questionmark.circle.fill"
+        }
+    }
+
+    var resultDate: Date? {
+        guard let at = view.lastTurnResult?.at, at > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(at) / 1000)
+    }
+
+    var isCompletedResult: Bool {
+        view.lastTurnResult?.outcome == "completed"
+    }
+
+    /// True when the result carries a concrete error summary from the host rather than a generic fallback.
+    var hasDetailedResultReason: Bool {
+        if let summary = view.lastTurnResult?.summary, !summary.isEmpty { return true }
+        return false
+    }
+
+    /// Clarifies that the transcript text below came from before the turn stopped or failed.
+    var lastOutputLabel: LocalizedStringKey? {
+        guard showsLastResult, resultTitle != nil, !isCompletedResult else { return nil }
+        if view.lastTurnResult?.outcome == "failed" || (view.lastTurnResult == nil && view.lastTurnFailed) {
+            return "Last output before error"
+        }
+        return "Last output before stop"
+    }
 
     var resultReason: String? {
         if let summary = view.lastTurnResult?.summary, !summary.isEmpty { return summary }

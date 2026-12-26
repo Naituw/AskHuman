@@ -43,10 +43,11 @@ describe("persistent inbox notification", () => {
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => underPointer });
     HTMLElement.prototype.scrollIntoView = vi.fn();
     list = { style: "list", pending: 2, notes: 1, arrivals: ["n"], rows: ["a", "b"].map(id => ({
-      body: "Body " + id, question: "Which?", answers: ["Yes", "No"], arrived: Date.now(), agent: "Codex",
+      body: "Body " + id, question: "Which?", answers: ["Yes", "No"], arrived: Date.now(), agent: "Codex", agentKind: "codex",
+      summary: id, summaryClipped: false, noteCount: id === "a" ? 1 : 0, reportCount: 0,
       sequence: id === "a" ? 1 : 2,
       id, members: id === "a" ? ["a", "n"] : ["b"], title: id, badge: "codex", mark: null, kind: "ask", session: "Editor",
-      project: "Workspace", host: null, draft: id === "a", unread: true, droppable: id === "a",
+      project: "Workspace", host: null, hostIcon: null, showHost: false, draft: id === "a", unread: true, droppable: id === "a",
     })) };
     native.workspace.mockImplementation(async (action: WorkspaceAction) => {
       if (action.kind !== "read") return;

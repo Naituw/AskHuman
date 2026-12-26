@@ -157,6 +157,17 @@ describe("inbox arrival lifecycle", () => {
       await flushPromises();
       expect(actions()).toContainEqual({ kind: "settingsClosed" });
     });
+    it("omits the sidebar hidden behind Settings from flight measurements", async () => {
+      snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+      const view = await open();
+      await emit("popup-inbox-settings", "");
+      expect(view.find(".inbox-settings").exists()).toBe(true);
+      expect(view.find(".inbox-sidebar").exists()).toBe(true);
+      await emit("popup-flight-targets", ["a"]);
+      const action = actions().pop();
+      expect(action?.kind).toBe("fly");
+      expect(action.targets[0]).not.toHaveProperty("row");
+    });
     it("preserves the selection, leaves new mail unread and jumps only on View", async () => {
       snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
       const view = await open();
@@ -505,12 +516,34 @@ describe("inbox arrival lifecycle", () => {
     await emit("popup-inbox-show", noteRequest("n", 2));
     expect(actions().find(a => a.arrival)).toMatchObject({ arrival: "n", expanded: true, delivery: "quiet" });
     await emit("popup-flight-targets", ["n"]);
-    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 27, y: 193 }] });
+    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 27, y: 193, row: { x: 8, y: 172, width: 224, height: 72 } }] });
     expect(view.get('[data-inbox-row="n"]').classes()).toContain("unread");
     expect(view.get('[data-inbox-row="a"]').classes()).toContain("selected");
     expect(mocks.focus).not.toHaveBeenCalled();
     await emit("popup-inbox-layout", { revision: 2, sidebarWidth: 0, mainWidth: 390, mainHeight: 620, previewWidth: 0 });
-    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "n", x: 280, y: 310 }] });
+    expect(actions().pop()).toStrictEqual({ kind: "fly", targets: [{ id: "n", x: 280, y: 310 }] });
+  });
+  it("clips a flight row to the navigation viewport on retarget", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    await emit("popup-flight-targets", ["a"]);
+    view.get(".inbox-navigation").element.scrollTop = 40;
+    await emit("popup-flight-targets", ["a"]);
+    expect(actions().pop().targets[0]).toEqual({ id: "a", x: 27, y: 81, clipTop: 10, row: { x: 8, y: 70, width: 224, height: 62 } });
+  });
+  it("excludes an overlapping attachment preview drawer from the measured row", async () => {
+    snapshot = { persistent: true, requests: [request("a", 1)], recovered: false, focusedRequestId: "a" };
+    const view = await open();
+    const preview = document.createElement("aside");
+    preview.className = "attachment-preview drawer";
+    preview.getBoundingClientRect = () => rect(520, 8, 280, 604);
+    view.get(".inbox-body").element.appendChild(preview);
+    await emit("popup-flight-targets", ["a"]);
+    expect(actions().pop()).toEqual({ kind: "fly", targets: [{ id: "a", x: 27, y: 121, row: { x: 8, y: 100, width: 152, height: 72 } }] });
+    preview.getBoundingClientRect = () => rect(360, 8, 440, 604);
+    await emit("popup-flight-targets", ["a"]);
+    expect(actions().pop()).toStrictEqual({ kind: "fly", targets: [{ id: "a", x: 27, y: 121 }] });
+    preview.remove();
   });
   it("tracks a non-activating notification fallback without requesting focus", async () => {
     initiallyActive = false;
@@ -603,7 +636,7 @@ describe("inbox arrival lifecycle", () => {
     expect(view.get(".inbox-row").classes()).not.toContain("unread");
     await emit("popup-flight-targets", ["a"]);
     expect(view.find(".inbox-arrival-layer").exists()).toBe(false);
-    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "a", x: 27, y: 121 }] });
+    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "a", x: 27, y: 121, row: { x: 8, y: 100, width: 224, height: 72 } }] });
     await emit("popup-flight-settled", ["a", true]);
     expect(view.get(".inbox-row").classes()).toContain("flash");
     expect(actions()).toContainEqual(expect.objectContaining({ kind: "update", arrival: "a", expanded: true }));
@@ -643,7 +676,7 @@ describe("inbox arrival lifecycle", () => {
     expect(view.get('[data-inbox-row="b"]').classes()).toEqual(expect.arrayContaining(["selected", "unread"]));
     await emit("popup-flight-targets", ["b"]);
     expect(view.find(".inbox-arrival-layer").exists()).toBe(false);
-    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "b", x: 27, y: 193 }] });
+    expect(actions()).toContainEqual({ kind: "fly", targets: [{ id: "b", x: 27, y: 193, row: { x: 8, y: 172, width: 224, height: 72 } }] });
     expect(actions().filter(a => a.kind === "reveal")).toHaveLength(1);
     expect(mocks.focus).not.toHaveBeenCalled();
     await emit("popup-app-active", true);

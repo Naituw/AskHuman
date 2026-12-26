@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import view from "../PopupInboxView.vue?raw";
 import { createCascade, styleBlock } from "./cssCascade.testkit";
 
@@ -58,6 +58,37 @@ describe("the list's grid column on Windows and Linux", () => {
       expect(cascade(root, "display"), list).toBe("block");
       expect(cascade(aside!, "left"), list).toBe("var(--inbox-visible-left)");
       expect(cascade(divider!, "display"), list).toBeUndefined();
+    }
+  });
+
+  it("keeps the macOS native workspace divider absolutely positioned in both stylesheet chunk orders", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+    const orders = [
+      ["prod (index before workspace)", `${styleBlock(view)}\n${workspaceCss}`],
+      ["dev (workspace before index)", `${workspaceCss}\n${styleBlock(view)}`],
+    ] as const;
+    for (const [label, css] of orders) {
+      const both = createCascade(css);
+      document.body.innerHTML = `
+        <div class="inbox-root inbox-workspace inbox-native inbox-expanded" data-view="expanded" data-sidebar="on">
+          <aside class="inbox-sidebar"></aside>
+          <div class="inbox-divider"></div>
+          <main class="inbox-body"><div class="attachment-preview-divider"></div></main>
+        </div>
+        <div class="inbox-root inbox-workspace inbox-expanded" data-view="expanded" data-sidebar="on">
+          <aside class="inbox-sidebar"></aside>
+          <div class="inbox-divider"></div>
+          <main class="inbox-body"></main>
+        </div>`;
+      const nativeDivider = document.querySelector(".inbox-native .inbox-divider")!;
+      const previewDivider = document.querySelector(".attachment-preview-divider")!;
+      const gridDivider = document.querySelector(".inbox-workspace:not(.inbox-native) .inbox-divider")!;
+      expect(both(nativeDivider, "position"), label).toBe("absolute");
+      expect(both(nativeDivider, "width"), label).toBe("3px");
+      expect(both(previewDivider, "position"), label).toBe("relative");
+      expect(both(gridDivider, "position"), label).toBe("relative");
+      expect(both(gridDivider, "width"), label).toBe("3px");
     }
   });
 });

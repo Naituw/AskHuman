@@ -205,16 +205,20 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Decodes `path` and tries each `(longest edge, JPEG quality)` of `ladder` in turn, returning the first
-/// preview of at most `max_bytes`; `None` when the file cannot be decoded or no step is small enough.
-fn jpeg_thumbnail(
-    path: &std::path::Path,
+/// Returns the first (longest edge, JPEG quality) preview that fits the byte limit.
+fn encode_jpeg_ladder(
+    image: &image::DynamicImage,
     ladder: &[(u32, u8)],
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
-    let image = image::open(path).ok()?;
+    let longest = image.width().max(image.height()).max(1);
     for &(edge, quality) in ladder {
-        let small = image.thumbnail(edge, edge).to_rgb8();
+        // Never upscale tiny icons above their source dimensions.
+        let small = if longest <= edge {
+            image.to_rgb8()
+        } else {
+            image.thumbnail(edge, edge).to_rgb8()
+        };
         let mut out = Vec::new();
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
         if small.write_with_encoder(encoder).is_err() {
@@ -229,21 +233,32 @@ fn jpeg_thumbnail(
 
 /// Small JPEG preview (<= 24 KB) of an image file; `None` when it cannot be decoded.
 pub fn thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    jpeg_thumbnail(
-        path,
+    encode_jpeg_ladder(
+        &image::open(path).ok()?,
         &[(240, 70), (200, 60), (160, 50), (120, 40)],
         THUMB_MAX_BYTES,
     )
 }
 
+const HISTORY_LADDER: &[(u32, u8)] = &[(200, 60), (160, 50), (120, 40), (96, 35)];
+
 /// The preview of a picture in the history (docs/specs/ios-history-pictures.md HP6): smaller than a request's
 /// (<= 6 KiB), because a page can carry a few dozen of them; `None` when it cannot be decoded.
 pub fn history_thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    jpeg_thumbnail(
-        path,
-        &[(200, 60), (160, 50), (120, 40), (96, 35)],
+    encode_jpeg_ladder(
+        &image::open(path).ok()?,
+        HISTORY_LADDER,
         HISTORY_THUMB_MAX_BYTES,
     )
+}
+
+/// Keep an already compact, decodable JPEG without another lossy encoding pass.
+pub fn history_thumbnail_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    if bytes.len() <= HISTORY_THUMB_MAX_BYTES && bytes.starts_with(&[0xff, 0xd8]) {
+        return Some(bytes.to_vec());
+    }
+    encode_jpeg_ladder(&image, HISTORY_LADDER, HISTORY_THUMB_MAX_BYTES)
 }
 
 /// The identifier a phone uses for one Agent session: `{kind}:{sessionId}`. `AgentView::key`,
@@ -594,9 +609,14 @@ pub fn confirm_view_with_assets(
     let offered = |index: usize| choices.iter().any(|c| c.wire_index == index);
     let default_index = form.default_index.filter(|index| offered(*index));
     let input = form.input.as_ref().map(|input| {
-        let visible_when_index = match &input.visibility {
-            crate::models::ChoiceFormInputVisibility::Always => None,
-            crate::models::ChoiceFormInputVisibility::WhenIndex(index) => Some(*index),
+        let (visible_when_index, visible_when_indices) = match &input.visibility {
+            crate::models::ChoiceFormInputVisibility::Always => (None, Vec::new()),
+            crate::models::ChoiceFormInputVisibility::WhenIndex(index) => {
+                (Some(*index), Vec::new())
+            }
+            crate::models::ChoiceFormInputVisibility::WhenIndices(indices) => {
+                (indices.first().copied(), indices.clone())
+            }
         };
         ConfirmInputView {
             id: input.id.clone(),
@@ -604,6 +624,7 @@ pub fn confirm_view_with_assets(
             placeholder: input.placeholder.clone(),
             max_chars: input.max_chars,
             visible_when_index,
+            visible_when_indices,
             required: request
                 .presentation
                 .input()
@@ -1052,6 +1073,34 @@ mod tests {
     }
 
     #[test]
+    fn compact_wire_jpegs_are_preserved_only_if_decodable() {
+        let jpeg = encode_jpeg_ladder(
+            &image::DynamicImage::new_rgb8(32, 32),
+            &[(240, 80)],
+            HISTORY_THUMB_MAX_BYTES,
+        )
+        .unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 32));
+        assert_eq!(history_thumbnail_from_bytes(&jpeg).unwrap(), jpeg);
+        assert!(history_thumbnail_from_bytes(&[0xff, 0xd8]).is_none());
+    }
+
+    #[test]
+    fn large_wire_images_fit_the_history_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        image::RgbImage::from_fn(240, 240, |x, y| image::Rgb([((x * y) % 256) as u8; 3]))
+            .save(&path)
+            .unwrap();
+        let bytes = thumbnail(&path).unwrap();
+        assert!(bytes.len() > HISTORY_THUMB_MAX_BYTES);
+        let compact = history_thumbnail_from_bytes(&bytes).unwrap();
+        assert!(image::load_from_memory(&compact).unwrap().width() <= 200);
+        assert!(compact.len() <= HISTORY_THUMB_MAX_BYTES);
+    }
+
+    #[test]
     fn a_picture_that_cannot_be_decoded_or_is_missing_has_no_thumbnail() {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("fake.png");
@@ -1117,6 +1166,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "note".into(),
                     visible_when_action_id: "deny".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: true,
                     prefix_chars_by_action_id: Default::default(),
@@ -1167,6 +1217,27 @@ mod tests {
         *default_action_id = Some("prefix0".into());
         let confirm = confirm_view(&request, &origin(), 0).confirm.unwrap();
         assert_eq!(confirm.default_index, None);
+    }
+
+    #[test]
+    fn confirm_view_forwards_multiple_visible_input_indices_with_legacy_fallback() {
+        let mut request = confirm_request();
+        request.choices.push(ConfirmChoice {
+            id: "deny_pair".into(),
+            label: "Always deny".into(),
+            description: String::new(),
+            role: ActionRole::Destructive,
+            variant: None,
+        });
+        let ConfirmPresentation::SingleSelectSubmit { input, .. } = &mut request.presentation;
+        input.as_mut().unwrap().visible_when_action_ids = vec!["deny_pair".into()];
+        let input_view = confirm_view(&request, &origin(), 1)
+            .confirm
+            .unwrap()
+            .input
+            .unwrap();
+        assert_eq!(input_view.visible_when_index, Some(3));
+        assert_eq!(input_view.visible_when_indices, vec![3, 4]);
     }
 
     #[test]

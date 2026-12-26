@@ -98,6 +98,11 @@ export function useLinkedFiles(deps: {
     try { deps.show(item); } finally { jumping = false; }
   }
 
+  function visitRemoteDocumentImage(index: number, file: FileAttachment) {
+    remember(file.path, { kind: "file", index, file });
+    visit(index);
+  }
+
   function visit(item: PreviewItem) {
     cancelPending();
     const previous = deps.shown.value;
@@ -109,7 +114,7 @@ export function useLinkedFiles(deps: {
    * A click, or Enter, on a link to a local file. `fromPanel` is a link in the Markdown file the panel shows:
    * it navigates inside the panel and can go Back, and a link to the file already on show changes nothing.
    */
-  function activate(path: string, event: LinkActivation, fromPanel = false): void {
+  function activate(path: string, event: LinkActivation, fromPanel = false, allowToggle = true): void {
     // Respond to the first click of a gesture; the second click of a double click does nothing.
     if (event.detail > 1) return;
     // ⌘ (macOS) / Ctrl: the original file in the system's default program; the panel stays as it is.
@@ -120,7 +125,7 @@ export function useLinkedFiles(deps: {
       // The link whose file is on show: like its chip, a second click collapses the panel. It is the latest
       // click, so a jump still in flight must not land after it.
       activation++;
-      if (!fromPanel) deps.collapse();
+      if (!fromPanel && allowToggle) deps.collapse();
       return;
     }
     const owner = deps.ownerId.value, token = ++activation;
@@ -134,7 +139,7 @@ export function useLinkedFiles(deps: {
       remember(path, linked);
       const shown = deps.shown.value;
       if (linked.index === shown) {
-        if (!fromPanel) deps.collapse();
+        if (!fromPanel && allowToggle) deps.collapse();
         return;
       }
       if (fromPanel) visit(linked.index);
@@ -149,7 +154,6 @@ export function useLinkedFiles(deps: {
 
   /** Right click: the attachment menu, for the file the link names. A directory has no menu. */
   function showLinkMenu(path: string): void {
-    if (deps.remote?.value) return;
     const owner = deps.ownerId.value, token = ++menu;
     popupPreviewLink(owner, path).then(result => {
       if (!current(owner, token, menu)) return;
@@ -185,5 +189,5 @@ export function useLinkedFiles(deps: {
     stopOwner(); stopShown();
   }
 
-  return { fileAt, isLinkedPreview, canGoBack, activePaths, activate, showLinkMenu, visit, goBack, forgetReply, cancelPending, previousBlock, disposeLinked };
+  return { fileAt, files, visitRemoteDocumentImage, isLinkedPreview, canGoBack, activePaths, activate, showLinkMenu, visit, goBack, forgetReply, cancelPending, previousBlock, disposeLinked };
 }

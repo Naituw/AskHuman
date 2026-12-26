@@ -12,12 +12,13 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub const VERSION: u32 = 1;
 const SCHEMA_VERSION: u32 = 6;
 pub(super) const RENDERED_INTERJECTIONS: &str = "ask/rendered-interjections";
+pub(super) const REPLAY_ANSWER: &str = "replay_answer";
 
 /// Returned when the on-disk recovery database has a newer `user_version` than this binary supports.
 #[derive(Debug)]
@@ -186,6 +187,13 @@ pub enum ClientOperation {
         #[serde(default = "default_true")]
         ok: bool,
     },
+    /// Request a lossless live handoff/restart of the running daemon without entering indefinite
+    /// draining. When `yield_if_idle` is true (caller runs from a different installation path),
+    /// the daemon exits cleanly only if completely idle under its submission/admission locks.
+    DaemonRestart {
+        #[serde(default)]
+        yield_if_idle: bool,
+    },
     WarmPopup {
         pid: u32,
     },
@@ -241,6 +249,14 @@ pub enum Event {
         #[serde(default)]
         pending_count: usize,
     },
+    /// Outcome of a `ClientOperation::DaemonRestart` request from CLI or tray.
+    DaemonRestartResult {
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default)]
+        active_requests: usize,
+    },
 }
 
 /// The original presentation is stored so restoration cannot change the question's meaning.
@@ -280,6 +296,14 @@ pub struct Saved {
     pub outcome: Option<Outcome>,
 }
 
+#[derive(Default)]
+struct Finalization {
+    // If every caller has left, keep the batch queued and omit it from the terminal result.
+    replacement: Option<Outcome>,
+    // Otherwise only a new, identical ask needs a copy without the consumed input.
+    replay: Option<crate::app::RenderOutcome>,
+}
+
 pub struct ProcessCall {
     pub birth: Option<String>,
     pub id: String,
@@ -316,6 +340,7 @@ pub struct RequestContext {
     // Scoped to this rendering attempt. A restored decision can carry more
     // input than the answer actually returned to the caller.
     rendered_interjections: Mutex<Option<crate::app::coordinator::RenderedInterjections>>,
+    replay_answer: OnceLock<crate::app::RenderOutcome>,
     pending: Mutex<std::collections::HashMap<String, serde_json::Map<String, Value>>>,
     routing: Mutex<()>,
 }
@@ -342,6 +367,7 @@ impl RequestContext {
             pause_draining: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             rendered_interjections: Default::default(),
+            replay_answer: OnceLock::new(),
             pending: Mutex::new(std::collections::HashMap::new()),
             routing: Mutex::new(()),
         })
@@ -473,21 +499,31 @@ impl RequestContext {
         }
     }
 
+    pub(super) fn replay_answer(&self) -> Option<&crate::app::RenderOutcome> {
+        self.replay_answer.get()
+    }
+
     pub(crate) fn finish(&self, outcome: &Outcome) -> Result<Outcome> {
         let mut pending = self.rendered_interjections.lock().unwrap();
-        let alternative =
-            self.store
-                .finish_with_interjections(&self.id, outcome, pending.as_ref())?;
+        let Finalization {
+            replacement,
+            replay,
+        } = self
+            .store
+            .finish_with_interjections(&self.id, outcome, pending.as_ref())?;
         // A failed commit keeps the reservation and the checkpoint intact.
+        if let Some(answer) = replay {
+            let _ = self.replay_answer.set(answer);
+        }
         let batch = pending.take();
         drop(pending);
         if let Some(batch) = batch {
             batch.finish(
-                alternative.is_none()
+                replacement.is_none()
                     && matches!(outcome, Outcome::Ask(answer) if answer.exit_code == 0),
             );
         }
-        Ok(alternative.unwrap_or_else(|| outcome.clone()))
+        Ok(replacement.unwrap_or_else(|| outcome.clone()))
     }
 
     pub fn mark_finished(&self) {
@@ -919,13 +955,13 @@ impl Store {
             .map(drop)
     }
 
-    /// Return a replacement only when the accepted answer outlived its last caller.
+    /// Commit the original call's outcome and any separate replay answer together.
     fn finish_with_interjections(
         &self,
         request_id: &str,
         outcome: &Outcome,
         batch: Option<&crate::app::coordinator::RenderedInterjections>,
-    ) -> Result<Option<Outcome>> {
+    ) -> Result<Finalization> {
         let mut encoded = serde_json::to_string(outcome)?;
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
@@ -940,11 +976,11 @@ impl Store {
         if matches!(outcome, Outcome::Cancelled) && decided {
             bail!("an accepted answer cannot be cancelled");
         }
+        let mut result = Finalization::default();
         if existing.as_ref() == Some(&encoded) {
-            return Ok(None);
+            return Ok(result);
         }
-        let mut alternative = None;
-        let mut rendered = &[][..];
+        let mut rendered = None;
         if let Some(batch) =
             batch.filter(|_| matches!(outcome, Outcome::Ask(answer) if answer.exit_code == 0))
         {
@@ -956,18 +992,18 @@ impl Store {
                 |row| row.get(0),
             )?;
             if waiting {
-                rendered = batch.ids.as_slice();
+                rendered = Some(batch);
             } else {
                 let answer = Outcome::Ask(batch.without_queue.clone());
                 encoded = serde_json::to_string(&answer)?;
-                alternative = Some(answer);
+                result.replacement = Some(answer);
             }
         }
         if let Some(value) = existing {
             if value != encoded {
                 bail!("recovery request already has a different terminal result");
             }
-            return Ok(alternative);
+            return Ok(result);
         }
         transaction.execute(
             "UPDATE requests SET outcome=?2 WHERE id=?1 AND outcome IS NULL",
@@ -975,19 +1011,44 @@ impl Store {
         )?;
         // Only an actual successful rendering can settle a stale queue. The
         // evidence and terminal result must survive or roll back together.
-        if !rendered.is_empty() {
+        if let Some(batch) = rendered.filter(|batch| !batch.ids.is_empty()) {
             transaction.execute(
                 "INSERT INTO checkpoints(request_id,channel,payload) VALUES(?1,?2,?3)",
                 params![
                     request_id,
                     RENDERED_INTERJECTIONS,
-                    serde_json::to_string(rendered)?
+                    serde_json::to_string(&batch.ids)?
                 ],
             )?;
+            // A restored decision can contain numbered IDs already taken by a hook.
+            // Omit the batch from future asks only if this answer actually carried one.
+            let decision: Option<String> = transaction.query_row(
+                "SELECT decision FROM requests WHERE id=?1",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            if let Some(decision) = decision {
+                let mut decision: Value = serde_json::from_str(&decision)?;
+                let numbered = decision["numbered_interjection_ids"]
+                    .as_array()
+                    .is_some_and(|ids| {
+                        ids.iter()
+                            .filter_map(Value::as_str)
+                            .any(|id| batch.ids.iter().any(|sent| sent == id))
+                    });
+                if numbered {
+                    decision[REPLAY_ANSWER] = serde_json::to_value(&batch.without_queue)?;
+                    transaction.execute(
+                        "UPDATE requests SET decision=?2 WHERE id=?1",
+                        params![request_id, serde_json::to_string(&decision)?],
+                    )?;
+                    result.replay = Some(batch.without_queue.clone());
+                }
+            }
         }
         transaction.execute("INSERT INTO completed(request_id,at_ms) VALUES(?1,?2) ON CONFLICT(request_id) DO NOTHING", params![request_id, chrono::Utc::now().timestamp_millis()])?;
         transaction.commit()?;
-        Ok(alternative)
+        Ok(result)
     }
 
     pub fn requests(&self) -> Result<Vec<Saved>> {

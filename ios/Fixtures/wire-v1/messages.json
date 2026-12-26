@@ -206,6 +206,15 @@
        "project": {"key": "/Users/me/billing", "name": "billing", "repo": "github.com/acme/billing"}, "state": "idle", "startedAt": 1792890000000, "lastActivityAt": 1792900000000,
        "activeElapsedSecs": 0, "turnSteps": 0, "canInterject": {"ok": true}, "followed": false}
     ]}},
+    {"type": "agents.snapshot", "name": "silent-child", "body": {"epoch": "0123456789abcdef", "rev": 6, "agents": [
+      {"key": "codex:parent", "kind": "codex", "kindLabel": "Codex", "sessionId": "parent", "title": "Update sample",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "working", "startedAt": 1792890000000, "lastActivityAt": 1792900000000,
+       "activeElapsedSecs": 60, "turnSteps": 3, "canInterject": {"ok": true}, "followed": false},
+      {"key": "codex:child", "kind": "codex", "kindLabel": "Codex", "sessionId": "child", "title": "Review changes",
+       "project": {"key": "p3", "name": "SampleApp"}, "state": "working", "startedAt": 1792899000000, "lastActivityAt": 1792900000000,
+       "activeElapsedSecs": 30, "turnSteps": 1, "canInterject": {"ok": true}, "followed": false,
+       "parentSessionId": "parent", "spawnLabel": "Review", "silent": true}
+    ]}},
     {"type": "agents.delta", "body": {"rev": 4, "upsert": [
       {"key": "codex:s2", "kind": "codex", "kindLabel": "Codex", "sessionId": "s2", "title": "Write tests",
        "project": {"key": "p2", "name": "Other"}, "state": "ended", "startedAt": 1792890000000, "lastActivityAt": 1792899500000,
@@ -232,6 +241,9 @@
     {"type": "interject.consumed", "body": {"agentKey": "claude:s1"}},
 
     {"type": "task.options.get", "body": {}},
+    {"type": "task.options.get", "name": "force-reload", "body": {"forceReload": true}},
+    {"type": "task.options.get", "name": "force-reload-agent", "body": {"reqId": "r0", "forceReload": true, "agentKind": "antigravity"}},
+    {"type": "task.options", "name": "req-id", "body": {"reqId": "r0", "enabled": true, "permissionMode": "ask", "workspaces": [], "agents": []}},
     {"type": "task.options", "name": "enabled", "body": {"enabled": true, "permissionMode": "ask",
       "workspaces": [{"id": "w1", "label": "HumanInLoop", "subtitle": "~/Developer/HumanInLoop", "pinned": true, "lastUsedAt": 1792900000000}],
       "agents": [
@@ -485,7 +497,16 @@
     {"type": "session.edit.result", "name": "refused", "body": {"clientMsgId": "m4", "agentKey": "claude:s1", "op": "setTitle", "ok": false, "error": "the title is empty"}},
     {"type": "task.options", "name": "mark-preset", "body": {"enabled": true, "permissionMode": "ask", "workspaces": [], "agents": [{"kind": "claude", "label": "Claude Code", "ready": true, "subtitle": "hooks", "permissionSelectable": true, "markPreset": true}, {"kind": "antigravity", "label": "Antigravity", "ready": true, "subtitle": "App", "permissionSelectable": true}]}},
     {"type": "task.create", "name": "with-mark", "body": {"clientMsgId": "c15", "workspaceId": "w1", "agentKind": "claude", "permission": "default", "text": "Do the thing", "mark": {"glyph": "R", "color": "green", "label": "发布"}}},
-    {"type": "task.create", "name": "with-icon-mark", "body": {"clientMsgId": "c16", "workspaceId": "w1", "agentKind": "claude", "permission": "yolo", "text": "Do the thing", "mark": {"glyph": "i:rocket", "color": "teal"}}}
+    {"type": "task.create", "name": "with-icon-mark", "body": {"clientMsgId": "c16", "workspaceId": "w1", "agentKind": "claude", "permission": "yolo", "text": "Do the thing", "mark": {"glyph": "i:rocket", "color": "teal"}}},
+
+    {"type": "hello.ack", "name": "batch-note-ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "notes": true, "batchNoteAck": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "note.ackBatch", "body": {"clientMsgId": "nb1", "requestIds": ["req-note-1", "req-note-2", "req-note-3"]}},
+    {"type": "note.ackBatchAck", "name": "min", "body": {"clientMsgId": "nb1", "results": [{"requestId": "req-note-1", "status": "accepted"}]}},
+    {"type": "note.ackBatchAck", "name": "full", "body": {"clientMsgId": "nb1", "results": [
+      {"requestId": "req-note-1", "status": "accepted"},
+      {"requestId": "req-note-2", "status": "lost", "reason": "Popup"},
+      {"requestId": "req-note-3", "status": "expired"}
+    ], "rev": 30}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
   "trafficUsageSamples": [

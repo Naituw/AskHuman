@@ -433,6 +433,7 @@ async fn start_fork_input(
             input: Some(ConfirmInput {
                 id: "task".into(),
                 visible_when_action_id: "start".into(),
+                visible_when_action_ids: Vec::new(),
                 always_visible: true,
                 required: true,
                 prefix_chars_by_action_id: std::collections::BTreeMap::new(),

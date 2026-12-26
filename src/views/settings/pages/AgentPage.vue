@@ -4,7 +4,7 @@
 // collaborates. Everything the Agent's folded card used to hold, laid out in groups.
 import { computed, unref } from "vue";
 import { useI18n } from "vue-i18n";
-import type { AgentId, AgentMode } from "../../../lib/types";
+import type { AgentId, AgentMode, CollabPolicy } from "../../../lib/types";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { agentTags, hasDetails, type AgentCardInput } from "../agentCard";
 import { nativeTitleNote } from "../sessionTitleNative";
@@ -28,6 +28,7 @@ import SPageHead from "../shell/SPageHead.vue";
 import SPill from "../shell/SPill.vue";
 import SRow from "../shell/SRow.vue";
 import SSeg from "../shell/SSeg.vue";
+import { useAgentCollaboration } from "../useAgentCollaboration";
 
 const { t } = useI18n();
 const ctx = useSettingsContext();
@@ -73,6 +74,19 @@ const {
 } = ctx;
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
+const {
+  settings: collabSettings,
+  busy: collabSettingsBusy,
+  error: collabSettingsError,
+  setTarget: setAgentCollabPolicy,
+} = useAgentCollaboration();
+
+const agentCollabOptions = computed<{ value: CollabPolicy | ""; label: string; testid: string }[]>(() => [
+  { value: "", label: t("settings.agentCollaboration.useDefault"), testid: "agent-collab-default" },
+  { value: "ask", label: t("settings.agentCollaboration.ask"), testid: "agent-collab-ask" },
+  { value: "allow", label: t("settings.agentCollaboration.allow"), testid: "agent-collab-allow" },
+  { value: "deny", label: t("settings.agentCollaboration.deny"), testid: "agent-collab-deny" },
+]);
 
 const id = computed(() => route.value.child as AgentId);
 const meta = computed(() => AGENTS.find((agent) => agent.id === id.value)!);
@@ -441,6 +455,24 @@ const piVersionMessage = computed(() =>
           @toggle="(value: boolean) => toggleLifecycle(meta.id, value)"
           @update="updateArtifact(meta.id, 'hook')"
         />
+
+        <SRow
+          v-if="collabSettings?.enabled"
+          :id="`agent-collab-${meta.id}`"
+          :title="t('settings.agentCollaboration.agentCallTitle')"
+          :tip="t('settings.agentCollaboration.agentCallTip', { policy: t(`settings.agentCollaboration.${collabSettings.defaultPolicy}`) })"
+        >
+          <SSeg
+            :model-value="collabSettings.targets[meta.id] ?? ''"
+            :options="agentCollabOptions"
+            :label="t('settings.agentCollaboration.agentCallTitle')"
+            :disabled="collabSettingsBusy"
+            @change="(value: CollabPolicy | '') => setAgentCollabPolicy(meta.id, value)"
+          />
+        </SRow>
+        <SCallout v-if="collabSettings?.enabled && collabSettingsError" tone="err" role="alert">
+          {{ collabSettingsError }}
+        </SCallout>
       </template>
 
       <SAdvanced>

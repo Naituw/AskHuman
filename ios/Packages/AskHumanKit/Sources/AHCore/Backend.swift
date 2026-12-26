@@ -53,6 +53,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func prioritizeRequest(macId: String, requestId: String) async
     /// Wakes reconnect backoff or probes a connected link when the system network path changes.
     func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async
+    func submitNoteAckBatch(macId: String, requestIds: [String]) async throws -> String
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
     /// `directive` is the one-shot instruction (away mode on, stop using AskHuman) the user attached;
@@ -101,11 +102,11 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Withdraws the messages still waiting for an Agent; returns how many are left.
     func clearInterject(macId: String, agentKey: String) async throws -> Int
     /// The messages still waiting for an Agent, with their text (to take them back into the editor).
-    func queryInterject(macId: String, agentKey: String) async throws -> InterjectInfo
+    func queryInterject(macId: String, agentKey: String, editable: Bool, take: Bool, clientMsgId: String?) async throws -> InterjectInfo
 
     // tasks
     /// Asks a Mac for the workspaces and Agents a new task may use (answer lands in the state).
-    func loadTaskOptions(macId: String) async
+    func loadTaskOptions(macId: String, forceReload: Bool, agentKind: String?) async
     func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool) async
     func loadTaskTodos(macId: String, workspaceId: String) async
     /// Sends a new task; returns its id (the progress is in `EngineState.tasks`).
@@ -178,6 +179,14 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func queryInterject(macId: String, agentKey: String, editable: Bool = false, take: Bool = false, clientMsgId: String? = nil) async throws -> InterjectInfo {
+        try await queryInterject(macId: macId, agentKey: agentKey, editable: editable, take: take, clientMsgId: clientMsgId)
+    }
+
+    func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
+        await loadTaskOptions(macId: macId, forceReload: forceReload, agentKind: agentKind)
+    }
+
     func prioritizeRequest(macId: String, requestId: String) async {}
 
     /// A backend that does not edit sessions (the Macs it talks to predate marks).

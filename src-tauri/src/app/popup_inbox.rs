@@ -73,6 +73,7 @@ struct Inner {
     folded_rows: Vec<Vec<String>>,
     raise_on_ask: bool,
     system_notifications: bool,
+    new_task_supported: bool,
     frontend_ready: bool,
     settings_open: bool,
     pending_settings: Option<String>,
@@ -246,8 +247,47 @@ type RemoteHistoryAssetCache = HashMap<(String, String), std::path::PathBuf>;
 type RemoteHistoryAssetMeta = HashMap<(String, String), crate::ios::wire::AssetRef>;
 type RemoteHistoryInlineAssets = HashMap<(String, String), Vec<crate::ios::wire::InlineAssetRef>>;
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum RemoteAssetKey {
+    Request {
+        id: String,
+        index: usize,
+        variant: Option<String>,
+    },
+    History {
+        id: String,
+        asset_id: String,
+    },
+}
+
+impl RemoteAssetKey {
+    pub(super) fn request_id(&self) -> &str {
+        match self {
+            Self::Request { id, .. } | Self::History { id, .. } => id,
+        }
+    }
+}
+
+pub(super) struct RemoteInflight {
+    pub(super) generation: u64,
+    pub(super) cancelable: std::sync::atomic::AtomicBool,
+    pub(super) tx:
+        tokio::sync::watch::Sender<Option<Result<crate::models::FileAttachment, String>>>,
+    pub(super) rx:
+        tokio::sync::watch::Receiver<Option<Result<crate::models::FileAttachment, String>>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSavedInfo {
+    pub path: String,
+    pub file_name: String,
+}
+
 pub struct Inbox {
     pub(super) upload_events: tokio::sync::broadcast::Sender<(String, crate::ios::wire::UploadAck)>,
+    pub(super) asset_link_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
+    pub(super) remote_dynamic_assets: Mutex<HashMap<String, Vec<crate::ios::wire::AssetRef>>>,
     pub(super) asset_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) todo_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
     pub(super) history_events: tokio::sync::broadcast::Sender<crate::ipc::DesktopEvent>,
@@ -255,7 +295,13 @@ pub struct Inbox {
     pub(super) remote_history_assets: Mutex<RemoteHistoryAssetCache>,
     pub(super) remote_history_asset_meta: Mutex<RemoteHistoryAssetMeta>,
     pub(super) remote_history_inline_assets: Mutex<RemoteHistoryInlineAssets>,
+    pub(super) remote_inflight: Mutex<HashMap<RemoteAssetKey, std::sync::Arc<RemoteInflight>>>,
+    pub(super) remote_exported_paths: Mutex<HashMap<RemoteAssetKey, std::path::PathBuf>>,
+    pub(super) remote_saved_paths: Mutex<HashMap<RemoteAssetKey, RemoteSavedInfo>>,
+    pub(super) remote_active_preview_gens: Mutex<HashMap<String, (u64, u64)>>,
+    pub(super) remote_transfer_gen: std::sync::atomic::AtomicU64,
     pub(super) remote_asset_root: std::path::PathBuf,
+    pub(super) remote_export_root: std::path::PathBuf,
     recoverable: bool,
     inner: Mutex<Inner>,
     tx: UnboundedSender<ClientMsg>,
@@ -267,6 +313,10 @@ pub struct Inbox {
 impl Drop for Inbox {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.remote_asset_root);
+        #[cfg(test)]
+        {
+            let _ = std::fs::remove_dir_all(&self.remote_export_root);
+        }
     }
 }
 #[derive(Serialize)]
@@ -277,6 +327,7 @@ pub struct Snapshot {
     pin_preference: bool,
     raise_on_ask: bool,
     system_notifications: bool,
+    new_task_supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings_tab: Option<String>,
     restore_focus: bool,
@@ -309,8 +360,17 @@ impl Inbox {
             "askhuman-remote-preview-{}-{seq}",
             std::process::id()
         ));
+        #[cfg(test)]
+        let remote_export_root = std::env::temp_dir().join(format!(
+            "askhuman-remote-export-test-{}-{seq}",
+            std::process::id()
+        ));
+        #[cfg(not(test))]
+        let remote_export_root = std::env::temp_dir().join("askhuman-remote-exports");
         Self {
             upload_events: tokio::sync::broadcast::channel(32).0,
+            asset_link_events: tokio::sync::broadcast::channel(64).0,
+            remote_dynamic_assets: Mutex::new(HashMap::new()),
             asset_events: tokio::sync::broadcast::channel(32).0,
             todo_events: tokio::sync::broadcast::channel(32).0,
             history_events: tokio::sync::broadcast::channel(32).0,
@@ -318,7 +378,13 @@ impl Inbox {
             remote_history_assets: Mutex::new(HashMap::new()),
             remote_history_asset_meta: Mutex::new(HashMap::new()),
             remote_history_inline_assets: Mutex::new(HashMap::new()),
+            remote_inflight: Mutex::new(HashMap::new()),
+            remote_exported_paths: Mutex::new(HashMap::new()),
+            remote_saved_paths: Mutex::new(HashMap::new()),
+            remote_active_preview_gens: Mutex::new(HashMap::new()),
+            remote_transfer_gen: std::sync::atomic::AtomicU64::new(1_000_000),
             remote_asset_root,
+            remote_export_root,
             recoverable: false,
             inner: Mutex::new(Inner::default()),
             tx,
@@ -361,6 +427,7 @@ impl Inbox {
             preferred_persistent: state.preferred_persistent,
             raise_on_ask: state.raise_on_ask,
             system_notifications: state.system_notifications,
+            new_task_supported: state.new_task_supported,
             pin_preference: state.pin_preference,
             settings_tab: state.pending_settings.take(),
             restore_focus: state.reload_focus_pending,
@@ -427,6 +494,31 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub(super) fn register_document_asset(
+        &self,
+        id: &str,
+        asset: &crate::ios::wire::AssetRef,
+    ) -> Result<usize, String> {
+        let state = self.inner.lock().unwrap();
+        let Some(crate::ipc::PopupOrigin::Remote(origin)) =
+            state.requests.get(id).and_then(|show| show.origin.as_ref())
+        else {
+            return Err("popup request is no longer pending".into());
+        };
+        let mut assets = self.remote_dynamic_assets.lock().unwrap();
+        let dynamic = assets.entry(id.to_owned()).or_default();
+        let mut index = 0;
+        for known in
+            super::popup_remote::remote_assets(origin.view.as_ref(), &origin.attachments, dynamic)
+        {
+            if known.asset_id == asset.asset_id {
+                return Ok(index);
+            }
+            index += 1;
+        }
+        dynamic.push(asset.clone());
+        Ok(index)
+    }
     pub(super) fn commit_remote_asset(
         &self,
         id: &str,
@@ -454,6 +546,30 @@ impl Inbox {
             .lock()
             .unwrap()
             .insert((id.to_owned(), asset_id), path);
+        true
+    }
+    pub(super) fn commit_remote_exported_path(
+        &self,
+        key: RemoteAssetKey,
+        path: std::path::PathBuf,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        if !state.requests.contains_key(key.request_id()) {
+            return false;
+        }
+        self.remote_exported_paths.lock().unwrap().insert(key, path);
+        true
+    }
+    pub(super) fn commit_remote_saved_path(
+        &self,
+        key: RemoteAssetKey,
+        info: RemoteSavedInfo,
+    ) -> bool {
+        let state = self.inner.lock().unwrap();
+        if !state.requests.contains_key(key.request_id()) {
+            return false;
+        }
+        self.remote_saved_paths.lock().unwrap().insert(key, info);
         true
     }
     pub fn allow_local_files(&self, owner: Option<&str>) -> Result<(), String> {
@@ -795,6 +911,7 @@ impl Inbox {
         state.cycle = state.cycle.wrapping_add(1);
         drop(state);
         self.set_inbox_visible(false);
+        super::inbox_window::dismiss_peeks(app);
         self.clear_all_remote_assets();
         super::popup_size::flush_pending_geometry();
         if let Some(window) = app.get_webview_window("popup") {
@@ -958,6 +1075,9 @@ impl Inbox {
     }
     fn emit_terminal(&self, app: &AppHandle, id: &str, terminal: Terminal) {
         self.clear_remote_assets_for(id);
+        if let Some(registry) = app.try_state::<crate::local_image::Registry>() {
+            registry.release_remote_request(id);
+        }
         // The files the card's text linked to were only ever addressable while it was open.
         if let Some(linked) = app.try_state::<super::linked_files::LinkedFiles>() {
             linked.forget(id);
@@ -1029,6 +1149,11 @@ impl Inbox {
             app.exit(0);
         });
     }
+    fn mark_outdated(&self, window_visible: bool) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        state.outdated = true;
+        state.requests.is_empty() && !state.settings_open && !state.presented && !window_visible
+    }
     pub fn receive(&self, app: &AppHandle, message: ServerMsg) {
         match message {
             ServerMsg::Recovery {
@@ -1046,8 +1171,14 @@ impl Inbox {
                         let _ = app.emit("popup-connection", false);
                     }
                     Ok(Event::HostOutdated) => {
-                        self.inner.lock().unwrap().outdated = true;
+                        let visible = app.get_webview_window("popup").is_some_and(|w| {
+                            w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false)
+                        });
+                        let retire_idle = self.mark_outdated(visible);
                         let _ = app.emit("popup-host-outdated", true);
+                        if retire_idle {
+                            self.announce_idle();
+                        }
                     }
                     Ok(Event::HostReload { handoff_id }) => {
                         let accepted = {
@@ -1192,6 +1323,9 @@ impl Inbox {
                             "show": updated_show,
                         }),
                     );
+                }
+                event @ crate::ipc::DesktopEvent::PopupAssetLinkResult { .. } => {
+                    let _ = self.asset_link_events.send(event);
                 }
                 event @ crate::ipc::DesktopEvent::PopupAssetResult { .. } => {
                     let _ = self.asset_events.send(event);
@@ -1361,7 +1495,15 @@ impl Inbox {
                 crate::commands::set_pushed_update(update.clone());
                 let _ = app.emit("update-state", update);
             }
-            ServerMsg::ConfigChanged { general } => {
+            ServerMsg::ConfigChanged { mut general } => {
+                let new_task_supported = crate::integrations::agent_launch::terminal_available();
+                self.inner.lock().unwrap().new_task_supported = new_task_supported;
+                if let Some(map) = general.as_object_mut() {
+                    map.insert(
+                        "newTaskSupported".to_string(),
+                        serde_json::json!(new_task_supported),
+                    );
+                }
                 if let Some(next) = general
                     .get("newWindowDesign")
                     .and_then(serde_json::Value::as_bool)
@@ -1472,11 +1614,13 @@ pub(super) fn setup(
             .with_recovery(ipc.recoverable)
             .with_reload_handoff(ipc.reload_handoff),
     );
-    let notifications = app
-        .state::<super::AppState>()
-        .config
-        .experimental
-        .inbox_system_notifications;
+    let (notifications, new_task_supported) = {
+        let config = &app.state::<super::AppState>().config;
+        (
+            config.experimental.inbox_system_notifications,
+            crate::integrations::agent_launch::terminal_available_for(config.agent_tasks.terminal),
+        )
+    };
     {
         let inbox = app.state::<Inbox>();
         let mut state = inbox.inner.lock().unwrap();
@@ -1484,6 +1628,7 @@ pub(super) fn setup(
         state.preferred_persistent = persistent;
         state.raise_on_ask = raise_on_ask;
         state.system_notifications = notifications;
+        state.new_task_supported = new_task_supported;
         state.pin_preference = pin_preference;
         state.inbox_pinned = inbox_pinned;
     }
@@ -2153,5 +2298,26 @@ mod tests {
         inbox.inner.lock().unwrap().updating = false;
         tokio::time::advance(Duration::from_secs(36)).await;
         assert_eq!(submit.await.unwrap(), Err("timeout".into()));
+    }
+
+    #[test]
+    fn outdated_host_retires_immediately_only_when_idle_and_hidden() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, true);
+        assert!(inbox.mark_outdated(false));
+        assert!(inbox.inner.lock().unwrap().outdated);
+        // A visible persistent workspace stays open so the user sees the docked reload prompt.
+        assert!(!inbox.mark_outdated(true));
+
+        inbox.inner.lock().unwrap().settings_open = true;
+        assert!(!inbox.mark_outdated(false));
+        inbox.inner.lock().unwrap().settings_open = false;
+
+        inbox.inner.lock().unwrap().presented = true;
+        assert!(!inbox.mark_outdated(false));
+        inbox.inner.lock().unwrap().presented = false;
+
+        inbox.inner.lock().unwrap().insert(show("r1"));
+        assert!(!inbox.mark_outdated(false));
     }
 }

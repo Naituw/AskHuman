@@ -22,6 +22,8 @@ public struct EngineConfig: Sendable {
     public var trafficInterval: TimeInterval
     /// Shorter connect timeout on the first endpoint when an alternate transport (e.g. WSS) is available.
     public var fastFallbackTimeout: TimeInterval
+    /// Production conflates snapshots. Tests can retain a publication sequence for inspection.
+    var stateBufferSize = 1
 
     public static let defaultTrafficInterval: TimeInterval = 30 * 60
     public static let defaultFastFallbackTimeout: TimeInterval = 2
@@ -109,7 +111,8 @@ public actor PhoneEngine: RemoteBackend {
     var trafficLedger = TrafficLedger()
     var trafficLedgerDirty = false
     var trafficStorageIssue = false
-    var suppressNextPublish = false
+    enum EventPublication { case normal, trafficOnly, published }
+    var eventPublication = EventPublication.normal
     var priorityRequestKey: String?
     var trafficPending: Set<String> = []
     var trafficInFlight: Set<String> = []
@@ -149,8 +152,12 @@ public actor PhoneEngine: RemoteBackend {
     var watchHealth: [String: WatchHealth] = [:]
     /// The Agent of the last `follow.set` per Mac, to name the one a `limit` refusal is about.
     var followRequests: [String: String] = [:]
+    // Keep completed uploads across disconnects until the Mac acknowledges the message.
+    var interjectUploadedIds: [String: [String: Date]] = [:]
     var interjectBoxes: [String: ReplyMailbox<InterjectAck>] = [:]
-    var interjectStateBoxes: [String: ReplyMailbox<InterjectState>] = [:]
+    var interjectStateByIdBoxes: [String: ReplyMailbox<InterjectState>] = [:]
+    /// Index the same mailboxes by Agent for legacy replies without a request id.
+    var interjectStateBoxes: [String: Set<String>] = [:]
     /// Todo requests waiting for their answer (`PhoneEngine+Todos.swift`), and the Macs whose todo
     /// changes the screen wants to hear about.
     var todoBoxes: [String: ReplyMailbox<TodoReply>] = [:]
@@ -161,7 +168,9 @@ public actor PhoneEngine: RemoteBackend {
     /// the ones still waiting for an answer.
     var sessionHistorySeq = 0
     var taskOptions: [String: TaskOptionsState] = [:]
+    var refreshingTaskOptions: Set<String> = []
     var taskSkills: [TaskSkillsKey: TaskSkillsState] = [:]
+    var taskOptionsRequests: [String: String] = [:]
     var taskSkillsRequests: [TaskSkillsKey: String] = [:]
     var taskTodos: [String: [TodoOption]] = [:]
     var tasks: [TaskProgress] = []
@@ -180,7 +189,7 @@ public actor PhoneEngine: RemoteBackend {
         self.config = config
         bucket = TokenBucket(rate: Wire.publishRatePerSec, burst: Wire.publishBurst, now: clock.now().timeIntervalSince1970)
         var stateCont: AsyncStream<EngineState>.Continuation!
-        states = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stateCont = $0 }
+        states = AsyncStream(bufferingPolicy: .bufferingNewest(config.stateBufferSize)) { stateCont = $0 }
         stateOut = stateCont
         var eventCont: AsyncStream<EngineEvent>.Continuation!
         events = AsyncStream(bufferingPolicy: .unbounded) { eventCont = $0 }
@@ -211,7 +220,7 @@ public actor PhoneEngine: RemoteBackend {
         for item in store.outboxItems() { outbox[item.clientMsgId] = item }
         for cached in store.cachedRequests() where macs[cached.macId] != nil {
             var state = RequestState.pending
-            if let entry = outbox.values.filter({ $0.macId == cached.macId && $0.subject == cached.requestId })
+            if let entry = outbox.values.filter({ $0.macId == cached.macId && $0.requestIds.contains(cached.requestId) })
                 .max(by: { $0.createdAt < $1.createdAt }) {
                 state = .sending(clientMsgId: entry.clientMsgId, since: entry.createdAt)
             }
@@ -481,7 +490,7 @@ public actor PhoneEngine: RemoteBackend {
     // MARK: broker events
 
     func handle(_ event: BrokerEvent) async {
-        suppressNextPublish = false
+        eventPublication = .normal
         switch event {
         case .connected(let via, let attempt):
             await onConnected(via: via, attempt: attempt)
@@ -492,15 +501,17 @@ public actor PhoneEngine: RemoteBackend {
         case .message(let topic, let payload, let retained):
             await onMessage(topic: topic, payload: payload, retained: retained)
         }
-        if suppressNextPublish {
-            suppressNextPublish = false
+        switch eventPublication {
+        case .trafficOnly:
             // Coalesce traffic-only updates during bulk chunk transfers instead of republishing every packet.
             if timers["traffic.publish"] == nil {
                 after("traffic.publish", 1) { engine in await engine.publish() }
             }
-        } else {
+        case .normal:
             cancelTimer("traffic.publish")
             publish()
+        case .published:
+            cancelTimer("traffic.publish")
         }
     }
 
@@ -691,6 +702,9 @@ public actor PhoneEngine: RemoteBackend {
         guard var mac = macs[device], mac.recoveringUpdate else { return }
         mac.recoveringUpdate = false
         macs[device] = mac
+        for item in outbox.values where item.macId == device && timers["ack." + item.clientMsgId] == nil {
+            markFailed(item.clientMsgId, reason: "timeout")
+        }
         if !mac.online {
             failTransfers(for: device, with: .macOffline)
         }
@@ -751,6 +765,7 @@ public actor PhoneEngine: RemoteBackend {
             case RequestNew.type: await onRequestNew(macId, try plain.body(as: RequestNew.self))
             case RequestFull.type: await onRequestFull(macId, try plain.body(as: RequestFull.self))
             case RequestResolved.type: await onRequestResolved(macId, try plain.body(as: RequestResolved.self))
+            case NoteAckBatchAck.type: await onNoteAckBatchAck(macId, try plain.body(as: NoteAckBatchAck.self))
             case AnswerAck.type: await onAnswerAck(macId, try plain.body(as: AnswerAck.self))
             case ConfirmAck.type: await onConfirmAck(macId, try plain.body(as: ConfirmAck.self))
             case SlotState.type: onSlotState(macId, try plain.body(as: SlotState.self))
@@ -784,11 +799,11 @@ public actor PhoneEngine: RemoteBackend {
                 let answer = try plain.body(as: AssetLink.self)
                 deliverTodo(.attachmentLink(answer), key: Self.attachmentLinkKey(macId, answer.reqId), from: macId)
             case AssetChunk.type:
-                suppressNextPublish = true
+                eventPublication = .trafficOnly
                 await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)
             case AssetError.type: await onAssetError(macId, try plain.body(as: AssetError.self))
             case UploadAck.type:
-                suppressNextPublish = true
+                eventPublication = .trafficOnly
                 onUploadAck(macId, try plain.body(as: UploadAck.self))
             default: break
             }
@@ -920,7 +935,8 @@ public actor PhoneEngine: RemoteBackend {
             removedForNowIds: Set(requests.values.filter { $0.cached.removedForNow }.map(\.cached.id)), pairing: pairingState(),
             clockSkew: macs.values.contains(where: \.clockSkew),
             push: pushStatus, historyRevision: historyRevision, traffic: traffic, brokerTraffic: brokerTraffic(), trafficStorageIssue: trafficStorageIssue, brokerHost: activeSettings?.host,
-            agents: agentItems(), watches: watches, taskOptions: taskOptions, taskSkills: taskSkills,
+            agents: agentItems(), watches: watches, taskOptions: taskOptions,
+            refreshingTaskOptions: refreshingTaskOptions, taskSkills: taskSkills,
             taskTodos: taskTodos, tasks: tasks,
             marks: MarkBook(tables: macs.compactMapValues { $0.marks.isEmpty ? nil : $0.marks })
         )

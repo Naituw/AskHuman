@@ -243,6 +243,11 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     add(route, `lifecycle-${id}`, `${name} · ${t("settings.integration.lifecycleTitle")}`, [
       t("settings.integration.lifecycleHint"),
     ]);
+    add(route, `agent-collab-${id}`, `${name} · ${t("settings.agentCollaboration.agentCallTitle")}`, [
+      t("settings.agentCollaboration.title"),
+      "Agent Collaboration",
+      "Agent 协作",
+    ]);
     if (facts.stop) {
       add(route, `stop-${id}`, `${name} · ${t("settings.integration.stopTitle")}`, [
         t("settings.integration.stopHint"),
@@ -360,6 +365,17 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(labs);
   add(labs, "labs-master", t("settings.experimental.enableLabel"));
   add(labs, "todo-sync-card", t("settings.experimental.todoSync.title"), [t("settings.experimental.todoSync.desc")]);
+  add(labs, "agent-collaboration", t("settings.agentCollaboration.title"), [
+    t("settings.agentCollaboration.desc"),
+    t("settings.agentCollaboration.enabledDesc"),
+    t("settings.agentCollaboration.defaultPolicy"),
+    t("settings.agentCollaboration.adoptPolicy"),
+    t("settings.agentCollaboration.pairs"),
+    t("settings.agentCollaboration.allowYoloSpawn"),
+    ...(isMac ? [t("settings.agentCollaboration.rexOptimizeTitle"), "Rex"] : []),
+    "Agent Collaboration",
+    "Agent 协作",
+  ]);
 
   // ——— About ———
   const about = at("about");

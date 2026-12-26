@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use super::AgentKind;
+use super::{messenger::Transport, AgentKind};
 use crate::models::FileAttachment;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,8 @@ pub struct ConsoleMessage {
     pub files: Vec<FileAttachment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StartedControl {
     pub phone_id: String,
     pub operation_id: String,
@@ -83,6 +84,10 @@ pub struct StartedControl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
+    #[serde(default = "default_wakes")]
+    pub wakes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
     pub id: String,
     pub kind: AgentKind,
     pub session_id: String,
@@ -97,7 +102,30 @@ pub struct Operation {
     pub turn_id: Option<String>,
 }
 
+fn default_wakes() -> bool {
+    true
+}
+
 impl Operation {
+    /// Legacy wakes need a TurnStart. Native queues acknowledge the message themselves.
+    pub(crate) fn pending(&self) -> bool {
+        match self.status.as_str() {
+            "queued" | "dispatched" | "steering" => true,
+            "accepted" => match self.transport {
+                Some(Transport::PiControl) => self.generation.is_some(),
+                Some(
+                    Transport::DshHost
+                    | Transport::AntigravityLs
+                    | Transport::CodexCli
+                    | Transport::GrokRpc
+                    | Transport::Rex,
+                ) => false,
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+
     pub fn started_control(&self) -> Option<StartedControl> {
         (self.status == "started")
             .then(|| self.turn_id.clone())
@@ -120,6 +148,8 @@ struct Peer {
 #[derive(Default)]
 struct Inner {
     operations: HashMap<String, Operation>,
+    /// Rex prompt hashes are valid only while the submitting daemon is awaiting the hook.
+    steering_prompts: HashMap<String, String>,
     peers: HashMap<String, Peer>,
     retired: HashSet<(String, String)>,
 }
@@ -190,10 +220,7 @@ impl ControlStore {
         if operation.id != id {
             bail!("control receipt identity differs");
         }
-        if matches!(
-            operation.status.as_str(),
-            "queued" | "dispatched" | "accepted"
-        ) {
+        if operation.pending() || operation.status == "hookPending" {
             operation.status = "unknown".into();
             self.persist(&operation)?;
         }
@@ -219,14 +246,19 @@ impl ControlStore {
             }
             return Ok(previous);
         }
-        if inner.operations.values().any(|other| {
-            other.kind == operation.kind
-                && other.session_id == operation.session_id
-                && matches!(other.status.as_str(), "queued" | "dispatched" | "accepted")
-        }) {
-            bail!("another message is waiting to start");
+        if !matches!(operation.status.as_str(), "hookPending" | "hookQueued") {
+            if inner.operations.values().any(|other| {
+                other.kind == operation.kind
+                    && other.session_id == operation.session_id
+                    && other.pending()
+            }) {
+                bail!("another message is waiting to start");
+            }
+            // A steer belongs to a running turn. Only idle submissions can be cancelled by a new turn.
+            if operation.status != "steering" {
+                operation.status = "queued".into();
+            }
         }
-        operation.status = "queued".into();
         self.persist(&operation)?;
         inner
             .operations
@@ -234,22 +266,161 @@ impl ControlStore {
         Ok(operation)
     }
 
-    pub fn finish(&self, id: &str, status: &str, turn_id: Option<String>) -> Result<()> {
+    /// A local start cancelled this command while it was still queued. Only
+    /// the same numbered command may now reserve a hook on that running turn.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn interject_cancelled_cli_wake(&self, hook: Operation) -> Result<()> {
         let mut inner = self.inner.lock().unwrap();
+        let previous = inner
+            .operations
+            .get_mut(&hook.id)
+            .ok_or_else(|| anyhow::anyhow!("missing cancelled wake"))?;
+        anyhow::ensure!(
+            previous.kind == AgentKind::Codex
+                && hook.kind == previous.kind
+                && previous.wakes
+                && !hook.wakes
+                && previous.status == "rejected"
+                && previous.reason.as_deref() == Some("stateChanged")
+                && previous.transport == Some(Transport::CodexCli)
+                && hook.status == "hookPending"
+                && hook.transport == Some(Transport::Lossless)
+                && hook.session_id == previous.session_id
+                && hook.phone_id == previous.phone_id
+                && hook.text == previous.text
+                && hook.files.is_empty()
+                && previous.files.is_empty(),
+            "cancelled wake does not match the interjection"
+        );
+        self.persist(&hook)?;
+        *previous = hook;
+        Ok(())
+    }
+
+    /// Continue the same operation only after a transport proved it did not submit.
+    pub(crate) fn fallback(&self, id: &str, transport: Transport, status: &str) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        let (kind, session_id) = {
+            let operation = inner
+                .operations
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("unknown operation"))?;
+            anyhow::ensure!(
+                operation.status == "rejected"
+                    && operation.reason.as_deref() != Some("terminalLeftover"),
+                "transport did not reject"
+            );
+            (operation.kind, operation.session_id.clone())
+        };
+        if inner.operations.values().any(|other| {
+            other.id != id
+                && other.kind == kind
+                && other.session_id == session_id
+                && other.pending()
+        }) {
+            bail!("another message is waiting to start");
+        }
+        let operation = inner
+            .operations
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("unknown operation"))?;
+        let mut next = operation.clone();
+        next.transport = Some(transport);
+        next.status = status.into();
+        next.reason = None;
+        next.turn_id = None;
+        self.persist(&next)?;
+        *operation = next;
+        Ok(())
+    }
+
+    /// A native acknowledgement for the existing turn never manufactures a TurnStart.
+    pub fn confirm_mid_turn(&self, id: &str) -> Result<()> {
+        self.finish(id, "confirmed", None)
+    }
+
+    pub(crate) fn register_steering_prompt(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        operation_id: &str,
+        prompt_sha256: &str,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.operations.get(operation_id).is_some_and(|op| {
+            op.kind == kind && op.session_id == session_id && op.status == "steering"
+        }) {
+            return false;
+        }
+        inner
+            .steering_prompts
+            .insert(operation_id.into(), prompt_sha256.into());
+        true
+    }
+
+    pub(crate) fn clear_steering_prompt(&self, operation_id: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .steering_prompts
+            .remove(operation_id);
+    }
+
+    pub(crate) fn confirm_steering_prompt(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        prompt_sha256: &str,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(id) = inner.steering_prompts.iter().find_map(|(id, hash)| {
+            let op = inner.operations.get(id)?;
+            (hash == prompt_sha256
+                && op.kind == kind
+                && op.session_id == session_id
+                && op.status == "steering")
+                .then(|| id.clone())
+        }) else {
+            return false;
+        };
+        inner.steering_prompts.remove(&id);
+        self.finish_locked(&mut inner, &id, "confirmed", None)
+            .is_ok()
+    }
+
+    pub fn finish(&self, id: &str, status: &str, turn_id: Option<String>) -> Result<()> {
+        self.finish_locked(&mut self.inner.lock().unwrap(), id, status, turn_id)
+    }
+
+    fn finish_locked(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        status: &str,
+        turn_id: Option<String>,
+    ) -> Result<()> {
         let Some(operation) = inner.operations.get_mut(id) else {
             bail!("unknown control operation");
         };
-        if operation.status == "started" {
+        if matches!(operation.status.as_str(), "started" | "confirmed") {
             return Ok(());
         }
-        if matches!(operation.status.as_str(), "rejected" | "unknown") && status != "started" {
+        if operation.status == "rejected"
+            || operation.status == "unknown" && !matches!(status, "started" | "confirmed")
+        {
             return Ok(());
         }
-        operation.status = status.into();
+        let mut next = operation.clone();
+        next.status = status.into();
         if turn_id.is_some() {
-            operation.turn_id = turn_id;
+            next.turn_id = turn_id;
         }
-        self.persist(operation)?;
+        if let Err(err) = self.persist(&next) {
+            operation.status = "unknown".into();
+            self.changed.notify_waiters();
+            return Err(err);
+        }
+        *operation = next;
         self.changed.notify_waiters();
         Ok(())
     }
@@ -258,22 +429,31 @@ impl ControlStore {
     /// to start. `false` when it is not queued any more (a turn that started on its own cancelled
     /// it, see [`ControlStore::cancel_unsubmitted`]): such a message must not be sent.
     pub fn dispatch(&self, id: &str, turn_id: &str) -> bool {
+        self.dispatch_optional(id, Some(turn_id)).unwrap_or(false)
+    }
+
+    /// Transitions a still-`queued` operation to `dispatched`. Returns `Ok(false)` when another
+    /// event already moved it out of `queued`, and `Err` (retiring the in-memory reservation to
+    /// `unknown` so the session cannot wedge on a permanently pending `queued` receipt) if
+    /// persisting the transition fails.
+    pub fn dispatch_optional(&self, id: &str, turn_id: Option<&str>) -> Result<bool> {
         let mut inner = self.inner.lock().unwrap();
         let Some(operation) = inner.operations.get_mut(id) else {
-            return false;
+            return Ok(false);
         };
         if operation.status != "queued" {
-            return false;
+            return Ok(false);
         }
         operation.status = "dispatched".into();
-        operation.turn_id = Some(turn_id.into());
-        if self.persist(operation).is_err() {
-            operation.status = "queued".into();
+        operation.turn_id = turn_id.map(str::to_owned);
+        if let Err(err) = self.persist(operation) {
+            operation.status = "unknown".into();
             operation.turn_id = None;
-            return false;
+            self.changed.notify_waiters();
+            return Err(err);
         }
         self.changed.notify_waiters();
-        true
+        Ok(true)
     }
 
     pub fn reject(&self, id: &str, reason: &str) -> Result<()> {
@@ -282,14 +462,40 @@ impl ControlStore {
             .operations
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
-        if operation.status == "started" {
+        if matches!(operation.status.as_str(), "started" | "confirmed") {
             return Ok(());
         }
-        operation.status = "rejected".into();
-        operation.reason = Some(reason.into());
-        self.persist(operation)?;
+        let mut next = operation.clone();
+        next.status = "rejected".into();
+        next.reason = Some(reason.into());
+        if let Err(err) = self.persist(&next) {
+            operation.status = "unknown".into();
+            operation.reason = None;
+            self.changed.notify_waiters();
+            return Err(err);
+        }
+        *operation = next;
         self.changed.notify_waiters();
         Ok(())
+    }
+
+    /// Rejects `id` only while it is still `queued` (never overwriting a `dispatched` or
+    /// `started` operation). Returns `Ok(true)` if the operation transitioned to `rejected`.
+    pub fn reject_if_queued(&self, id: &str, reason: &str) -> Result<bool> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(operation) = inner.operations.get_mut(id) else {
+            return Ok(false);
+        };
+        if operation.status != "queued" {
+            return Ok(false);
+        }
+        let mut next = operation.clone();
+        next.status = "rejected".into();
+        next.reason = Some(reason.into());
+        self.persist(&next)?;
+        *operation = next;
+        self.changed.notify_waiters();
+        Ok(true)
     }
 
     pub fn started(
@@ -301,16 +507,23 @@ impl ControlStore {
     ) -> Option<Operation> {
         let mut inner = self.inner.lock().unwrap();
         let operation = inner.operations.values_mut().find(|operation| {
-            operation.kind == kind
-                && operation.session_id == session_id
-                && operation.status != "queued"
-                && operation.status != "rejected"
-                && (id == Some(operation.id.as_str())
-                    || turn_id.is_some() && operation.turn_id.as_deref() == turn_id)
+            if operation.kind != kind || operation.session_id != session_id {
+                return false;
+            }
+            let exact = id == Some(operation.id.as_str());
+            // Pi can report delivery, then start, then the hook's actual turn id.
+            if exact && operation.transport == Some(Transport::PiControl) {
+                match operation.status.as_str() {
+                    "steering" | "confirmed" => return true,
+                    "started" => return operation.turn_id.is_none() && turn_id.is_some(),
+                    _ => {}
+                }
+            }
+            matches!(
+                operation.status.as_str(),
+                "dispatched" | "accepted" | "unknown"
+            ) && (exact || turn_id.is_some() && operation.turn_id.as_deref() == turn_id)
         })?;
-        if operation.status == "started" {
-            return None;
-        }
         operation.status = "started".into();
         operation.turn_id = turn_id
             .map(str::to_owned)
@@ -336,6 +549,7 @@ impl ControlStore {
             .find(|operation| {
                 operation.kind == kind
                     && operation.session_id == session_id
+                    && operation.pending()
                     && matches!(operation.status.as_str(), "dispatched" | "accepted")
             })
             .cloned()
@@ -372,12 +586,7 @@ impl ControlStore {
             .operations
             .values()
             .any(|operation| {
-                operation.kind == kind
-                    && operation.session_id == session_id
-                    && matches!(
-                        operation.status.as_str(),
-                        "queued" | "dispatched" | "accepted"
-                    )
+                operation.kind == kind && operation.session_id == session_id && operation.pending()
             })
     }
 
@@ -418,15 +627,12 @@ impl ControlStore {
         }
         if let Some(previous) = inner.peers.get(session_id) {
             if previous.generation != signal.generation {
-                let retired = (session_id.into(), previous.generation.clone());
-                inner.retired.insert(retired);
+                let retired = previous.generation.clone();
+                inner.retired.insert((session_id.into(), retired.clone()));
                 for operation in inner.operations.values_mut().filter(|operation| {
                     operation.session_id == session_id
-                        && operation.generation.as_deref() != Some(signal.generation.as_str())
-                        && matches!(
-                            operation.status.as_str(),
-                            "queued" | "dispatched" | "accepted"
-                        )
+                        && operation.generation.as_deref() == Some(retired.as_str())
+                        && operation.pending()
                 }) {
                     operation.status = if operation.status == "queued" {
                         "rejected"
@@ -490,6 +696,7 @@ impl ControlStore {
             for operation in inner.operations.values_mut().filter(|operation| {
                 operation.kind == AgentKind::Pi
                     && operation.session_id == session_id
+                    && operation.generation.is_some()
                     && operation.status == "queued"
             }) {
                 operation.status = "rejected".into();
@@ -519,8 +726,28 @@ impl ControlStore {
         })
     }
 
-    /// Waits for the operation to leave `queued`, `dispatched` and `accepted`, at most `window`;
-    /// what is still in one of them then becomes unknown (or rejected, if it never left `queued`).
+    /// The short hook window only distinguishes a confirmed steer from a native queue receipt.
+    pub(crate) async fn wait_for_steering_confirm(
+        &self,
+        id: &str,
+        window: Duration,
+    ) -> Result<bool> {
+        let until = tokio::time::Instant::now() + window;
+        loop {
+            let notified = self.changed.notified();
+            let operation = self
+                .existing(id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
+            if operation.status != "steering" {
+                return Ok(operation.status == "confirmed");
+            }
+            if tokio::time::timeout_at(until, notified).await.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Waits for a pending wake, at most the given window. A timeout is unknown unless still queued.
     pub async fn wait_for_submission(&self, id: &str, window: Duration) -> Result<Operation> {
         let until = tokio::time::Instant::now() + window;
         loop {
@@ -528,20 +755,14 @@ impl ControlStore {
             let operation = self
                 .existing(id)?
                 .ok_or_else(|| anyhow::anyhow!("unknown control operation"))?;
-            if !matches!(
-                operation.status.as_str(),
-                "queued" | "dispatched" | "accepted"
-            ) {
+            if !operation.pending() {
                 return Ok(operation);
             }
             if tokio::time::timeout_at(until, notified).await.is_err() {
                 {
                     let mut inner = self.inner.lock().unwrap();
                     if let Some(current) = inner.operations.get_mut(id) {
-                        if matches!(
-                            current.status.as_str(),
-                            "queued" | "dispatched" | "accepted"
-                        ) {
+                        if current.pending() {
                             current.status = if current.status == "queued" {
                                 "rejected"
                             } else {
@@ -589,6 +810,8 @@ mod tests {
 
     fn operation(id: String, generation: &str) -> Operation {
         Operation {
+            wakes: true,
+            transport: None,
             id,
             kind: AgentKind::Pi,
             session_id: "s".into(),
@@ -601,6 +824,130 @@ mod tests {
             reason: None,
             turn_id: None,
         }
+    }
+
+    #[test]
+    fn hook_receipts_can_coexist_with_a_pending_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let wake = operation(uuid::Uuid::new_v4().to_string(), "g");
+        store.begin(wake.clone()).unwrap();
+        let hook = Operation {
+            id: uuid::Uuid::new_v4().to_string(),
+            status: "hookQueued".into(),
+            wakes: false,
+            generation: None,
+            transport: Some(Transport::hook(wake.kind)),
+            ..wake
+        };
+        assert!(!store.begin(hook).unwrap().pending());
+        assert!(store.pending(AgentKind::Pi, "s"));
+    }
+
+    #[test]
+    fn legacy_operations_default_to_wakes() {
+        let mut value = serde_json::to_value(operation("old".into(), "g")).unwrap();
+        value.as_object_mut().unwrap().remove("wakes");
+        assert!(serde_json::from_value::<Operation>(value).unwrap().wakes);
+    }
+
+    fn rex_steer(store: &ControlStore) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        store
+            .begin(Operation {
+                wakes: false,
+                kind: AgentKind::Claude,
+                transport: Some(Transport::Rex),
+                status: "steering".into(),
+                generation: None,
+                ..operation(id.clone(), "g")
+            })
+            .unwrap();
+        id
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steering_prompt_matches_one_live_session_and_is_never_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = rex_steer(&store);
+        let kind = AgentKind::Claude;
+        assert!(store.register_steering_prompt(kind, "s", &id, "prompt-hash"));
+        assert!(!std::fs::read_to_string(store.path(&id).unwrap())
+            .unwrap()
+            .contains("prompt-hash"));
+        assert!(!store.confirm_steering_prompt(AgentKind::Codex, "s", "prompt-hash"));
+        assert!(!store.confirm_steering_prompt(kind, "other", "prompt-hash"));
+        assert!(!store.confirm_steering_prompt(kind, "s", "different"));
+        store.cancel_unsubmitted(kind, "s");
+        let (confirmed, ()) = tokio::join!(
+            store.wait_for_steering_confirm(&id, Duration::from_secs(1)),
+            async {
+                tokio::task::yield_now().await;
+                assert!(store.confirm_steering_prompt(kind, "s", "prompt-hash"));
+            }
+        );
+        assert!(confirmed.unwrap());
+        assert!(!store.confirm_steering_prompt(kind, "s", "prompt-hash"));
+        assert!(store.inner.lock().unwrap().steering_prompts.is_empty());
+        let receipt = ControlStore::new(dir.path().into())
+            .existing(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.status, "confirmed");
+        assert!(receipt.started_control().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_steer_window_leaves_an_unconfirmed_message_for_the_native_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = rex_steer(&store);
+        let kind = AgentKind::Claude;
+        assert!(store.register_steering_prompt(kind, "s", &id, "hash"));
+        assert!(!store
+            .wait_for_steering_confirm(&id, Duration::from_millis(50))
+            .await
+            .unwrap());
+        assert_eq!(store.existing(&id).unwrap().unwrap().status, "steering");
+        store.clear_steering_prompt(&id);
+        assert!(!store.confirm_steering_prompt(kind, "s", "hash"));
+        store.finish(&id, "accepted", None).unwrap();
+        assert!(!store
+            .wait_for_steering_confirm(&id, Duration::ZERO)
+            .await
+            .unwrap());
+        assert!(!store.pending(kind, "s"));
+        assert!(store.awaiting_start(kind, "s").is_none());
+        assert!(!store.register_steering_prompt(kind, "s", &id, "hash"));
+        let recovered = ControlStore::new(dir.path().into());
+        assert_eq!(recovered.existing(&id).unwrap().unwrap().status, "accepted");
+        let next = rex_steer(&recovered);
+        assert!(recovered.register_steering_prompt(kind, "s", &next, "hash"));
+        recovered.finish(&next, "unknown", None).unwrap();
+        assert!(!recovered.confirm_steering_prompt(kind, "s", "hash"));
+    }
+
+    #[test]
+    fn mid_turn_confirmation_survives_a_turn_start_and_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut op = operation(id.clone(), "g");
+        op.status = "steering".into();
+        store.begin(op).unwrap();
+        store.cancel_unsubmitted(AgentKind::Pi, "s");
+        assert!(store
+            .started(AgentKind::Pi, "s", Some(&id), Some("other"))
+            .is_none());
+        store.confirm_mid_turn(&id).unwrap();
+        let recovered = ControlStore::new(dir.path().into())
+            .existing(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.status, "confirmed");
+        assert!(recovered.started_control().is_none());
+        assert!(!store.pending(AgentKind::Pi, "s"));
     }
 
     #[test]
@@ -734,6 +1081,59 @@ mod tests {
     }
 
     #[test]
+    fn failed_dispatch_write_releases_the_pending_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("receipts");
+        let store = ControlStore::new(root.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        let op = store.begin(operation(id.clone(), "g")).unwrap();
+        assert!(store.pending(op.kind, &op.session_id));
+        std::fs::rename(&root, dir.path().join("saved")).unwrap();
+        std::fs::write(&root, b"blocked").unwrap();
+
+        assert!(store.dispatch_optional(&id, Some("turn")).is_err());
+        let receipt = store.existing(&id).unwrap().unwrap();
+        assert_eq!(receipt.status, "unknown");
+        assert!(receipt.turn_id.is_none());
+        assert!(!store.pending(op.kind, &op.session_id));
+
+        // A failed fallback write must leave the prior rejected receipt intact (not pending).
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().join("receipts");
+        let store2 = ControlStore::new(root2.clone());
+        let id2 = uuid::Uuid::new_v4().to_string();
+        let op2 = store2.begin(operation(id2.clone(), "g")).unwrap();
+        store2.reject(&id2, "nativeUnavailable").unwrap();
+        std::fs::rename(&root2, dir2.path().join("saved")).unwrap();
+        std::fs::write(&root2, b"blocked").unwrap();
+
+        assert!(store2.fallback(&id2, Transport::Rex, "queued").is_err());
+        let receipt2 = store2.existing(&id2).unwrap().unwrap();
+        assert_eq!(receipt2.status, "rejected");
+        assert_eq!(receipt2.reason.as_deref(), Some("nativeUnavailable"));
+        assert!(!store2.pending(op2.kind, &op2.session_id));
+
+        // Fallback must also refuse to re-arm while a competing operation is already pending.
+        let dir3 = tempfile::tempdir().unwrap();
+        let store3 = ControlStore::new(dir3.path().into());
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        store3.begin(operation(first.clone(), "g")).unwrap();
+        store3.reject(&first, "nativeUnavailable").unwrap();
+        store3.begin(operation(second.clone(), "g")).unwrap();
+        assert!(store3.fallback(&first, Transport::Rex, "queued").is_err());
+        assert_eq!(store3.existing(&first).unwrap().unwrap().status, "rejected");
+
+        // `reject_if_queued` leaves an already-dispatched operation untouched.
+        assert!(store3.dispatch(&second, "turn-1"));
+        assert!(!store3.reject_if_queued(&second, "stateChanged").unwrap());
+        assert_eq!(
+            store3.existing(&second).unwrap().unwrap().status,
+            "dispatched"
+        );
+    }
+
+    #[test]
     fn restarting_does_not_replay_a_dispatched_command() {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::new(dir.path().into());
@@ -779,5 +1179,40 @@ mod tests {
         assert!(store.poll("s", &signal).unwrap().operation.is_none());
         signal.generation = generation;
         assert!(store.poll("s", &signal).is_err());
+    }
+
+    #[test]
+    fn hook_pending_recovers_to_unknown_and_never_blocks_native_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("receipts");
+        let store = ControlStore::new(root.clone());
+        let hook_id = uuid::Uuid::new_v4().to_string();
+        let mut hook = operation(hook_id.clone(), "g");
+        hook.status = "hookPending".into();
+        hook.wakes = false;
+        let saved = store.begin(hook).unwrap();
+        assert_eq!(saved.status, "hookPending");
+        assert!(!store.pending(saved.kind, &saved.session_id));
+
+        let native_id = uuid::Uuid::new_v4().to_string();
+        assert!(store.begin(operation(native_id, "g")).is_ok());
+
+        let recovered = ControlStore::new(root.clone());
+        assert_eq!(
+            recovered.existing(&hook_id).unwrap().unwrap().status,
+            "unknown"
+        );
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().join("receipts");
+        let store2 = ControlStore::new(root2.clone());
+        let id2 = uuid::Uuid::new_v4().to_string();
+        let mut hook2 = operation(id2.clone(), "g");
+        hook2.status = "hookPending".into();
+        store2.begin(hook2).unwrap();
+        std::fs::rename(&root2, dir2.path().join("saved")).unwrap();
+        std::fs::write(&root2, b"blocked").unwrap();
+        assert!(store2.finish(&id2, "hookQueued", None).is_err());
+        assert_eq!(store2.existing(&id2).unwrap().unwrap().status, "unknown");
     }
 }

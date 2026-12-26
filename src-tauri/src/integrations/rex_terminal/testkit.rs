@@ -11,6 +11,7 @@ use std::sync::Mutex;
 pub(crate) enum Look {
     Agy,
     Claude,
+    Codex,
     Grok,
 }
 
@@ -32,6 +33,12 @@ pub(crate) struct Sim {
     pub log: Vec<String>,
     /// The footer says the Agent is working.
     pub busy: bool,
+    /// A turn ends or starts between observing the paste and the final read.
+    pub busy_before_submit: Option<bool>,
+    pub quit_confirm: bool,
+    pub auto_restore: bool,
+    /// Replay a captured screen instead of rendering the simulated box.
+    pub capture: Option<&'static str>,
     /// The screen shows a dialog instead of the box.
     pub dialog: bool,
     /// Text of this many characters or more is folded into a placeholder.
@@ -46,7 +53,7 @@ pub(crate) struct Sim {
     pub restless: bool,
     /// After this many looks that follow a paste, a person types this.
     pub person_types: Option<(usize, String)>,
-    /// One method fails with an error: `enter`, `dump`, `process`, ...
+    /// One method fails with an error: `submit`, `dump`, `process`, ...
     pub fail: Option<&'static str>,
     looks_since_paste: usize,
     pasted: bool,
@@ -56,6 +63,7 @@ pub(crate) struct Sim {
 impl Sim {
     pub fn new(look: Look, pid: u32) -> Sim {
         let foreground = match look {
+            Look::Codex => process(pid, "codex", "/usr/local/bin/codex"),
             Look::Agy => process(pid, "agy", "/Users/me/.local/bin/agy"),
             Look::Claude => ProcessInfo {
                 pid,
@@ -87,6 +95,10 @@ impl Sim {
             submitted: Vec::new(),
             log: Vec::new(),
             busy: false,
+            busy_before_submit: None,
+            quit_confirm: false,
+            auto_restore: matches!(look, Look::Claude | Look::Grok),
+            capture: None,
             dialog: false,
             fold_at: 1000,
             drop_char: None,
@@ -157,12 +169,18 @@ impl Sim {
         let shown = self.shown_draft();
         let (cursor_row, cursor_col);
         match self.look {
-            Look::Agy => {
+            Look::Agy | Look::Codex => {
+                let codex = self.look == Look::Codex;
+                let marker = if codex { '›' } else { '>' };
+                if codex && self.busy {
+                    lines.push("• Working (5s • esc to interrupt)".into());
+                    lines.push(String::new());
+                }
                 let rows = Self::wrapped(&shown, COLS - 4);
                 lines.push(Self::rule());
                 for (n, row) in rows.iter().enumerate() {
                     lines.push(if n == 0 {
-                        format!("> {row}")
+                        format!("{marker} {row}")
                     } else {
                         format!("  {row}")
                     });
@@ -170,7 +188,9 @@ impl Sim {
                 cursor_row = lines.len() - 1;
                 cursor_col = 2 + rows.last().map_or(0, |r| r.chars().count());
                 lines.push(Self::rule());
-                lines.push(if self.busy {
+                lines.push(if codex {
+                    "  model · /tmp/project".into()
+                } else if self.busy {
                     "esc to cancel                                  Gemini 3.1 Pro · low".into()
                 } else if shown.is_empty() {
                     "? for shortcuts                                Gemini 3.1 Pro · low".into()
@@ -252,13 +272,24 @@ impl Sim {
                 });
             }
         }
+        if self.quit_confirm {
+            lines.last_mut().unwrap().push_str("  Press again to quit");
+        }
         (lines, cursor_row, cursor_col)
     }
 
     fn render(&mut self) -> String {
+        if let Some(vt) = self.capture {
+            return vt.into();
+        }
         self.tick += 1;
         if self.pasted {
             self.looks_since_paste += 1;
+            if self.looks_since_paste == 3 {
+                if let Some(busy) = self.busy_before_submit {
+                    self.busy = busy;
+                }
+            }
             if let Some((after, text)) = self.person_types.clone() {
                 if self.looks_since_paste == after {
                     self.draft.push_str(&text);
@@ -309,20 +340,18 @@ impl Sim {
     }
 
     fn apply_key(&mut self, key: &str) {
-        self.log.push(key.to_string());
         match key {
-            "enter" => {
+            "enter" | "alt+m" if key == "enter" || (self.look == Look::Agy && self.busy) => {
                 if self.draft.trim().is_empty() {
                     return;
                 }
                 self.submitted.push(std::mem::take(&mut self.draft));
                 self.folded = false;
-                if self.look == Look::Claude {
-                    // Claude brings a stashed draft back when a message is sent.
+                if self.auto_restore {
                     self.draft = self.stash.take().unwrap_or_default();
                 }
             }
-            "ctrl+s" if self.look != Look::Agy && !self.stash_key_dead => {
+            "ctrl+s" if matches!(self.look, Look::Claude | Look::Grok) && !self.stash_key_dead => {
                 if self.draft.is_empty() {
                     self.draft = self.stash.take().unwrap_or_default();
                 } else if self.stash.is_none() {
@@ -424,7 +453,12 @@ impl Block for FakeBlock {
     }
 
     async fn key(&self, key: &str) -> Result<(), IoError> {
-        self.check(if key == "enter" { "enter" } else { "key" })?;
+        self.sim(|sim| sim.log.push(key.into()));
+        self.check(if matches!(key, "enter" | "alt+m") {
+            "submit"
+        } else {
+            "key"
+        })?;
         self.sim(|sim| sim.apply_key(key));
         Ok(())
     }

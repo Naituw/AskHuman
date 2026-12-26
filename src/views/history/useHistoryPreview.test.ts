@@ -25,16 +25,18 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () =>
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn(async () => {}) }));
 vi.mock("../../lib/ipc", () => ({
   fileIconDataUrl: vi.fn(async () => ""),
+  attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   openPath: vi.fn(async () => {}),
   readImageDataUrl: vi.fn(async () => ""),
   showAttachmentMenu: vi.fn(async () => {}),
   popupPreviewLink: mocks.link,
+  popupRemoteAttachmentStates: vi.fn(),
   localImageCreateScope: vi.fn(async () => "scope"),
   localImagePrepare: vi.fn(async (_scope: string, path: string) => ({ token: path, width: 10, height: 10 })),
   localImageReleaseAsset: vi.fn(async () => {}),
   localImageReleaseScope: vi.fn(async () => {}),
 }));
-import { localImagePrepare, localImageReleaseScope } from "../../lib/ipc";
+import { attachmentsExist, localImagePrepare, localImageReleaseScope, openPath, popupRemoteAttachmentStates } from "../../lib/ipc";
 import { desktopPlatform } from "../../lib/platform";
 import { useHistoryPreview, type HistoryPreview } from "./useHistoryPreview";
 
@@ -128,6 +130,54 @@ describe("history attachment preview controller", () => {
     expect(preview.panel.findScope).toBe(preview.find.findScope);
     expect(preview.panel.findActive.value).toBe(false);
     expect(preview.panel.popupActive.value).toBe(true);
+  });
+
+  it("closes the local split on a remote entry without probing files or live remote state", async () => {
+    const entry = shallowRef(entryOf("local", ["/tmp/local.png"]));
+    const { preview } = host(entry);
+    preview.attach.selectFile(0);
+    await settle();
+    expect(preview.attach.previewLayout.value.side).toBe("right");
+    vi.clearAllMocks();
+    const inline = { refKeys: ["first", "alias"], status: "file" as const };
+    entry.value = {
+      ...entryOf("remote", ["remote:origin:asset:0"], [["/tmp/reply.png"]]),
+      remote: { hostId: "origin", hostName: "", outcome: "answered", inlineAssets: [inline] },
+    };
+    await preview.attach.loadThumbs();
+    preview.openReplyImageClick(0, 0);
+    preview.openReplyFile("/tmp/reply.txt");
+    await settle();
+    expect(preview.panel.remote?.value).toBe(true);
+    expect(preview.panel.remoteReadOnly?.value).toBe(true);
+    expect(preview.panel.remoteHostName?.value).toBe("origin");
+    expect(preview.panel.remoteInlineAssets?.value).toEqual(new Map([["first", inline], ["alias", inline]]));
+    expect(preview.attach.previewOpen.value).toBe(false);
+    expect(preview.attach.previewLayout.value.side).toBe("closed");
+    expect(last(layoutCalls("history:local"))[1]).toMatchObject({ open: false });
+    expect(popupRemoteAttachmentStates).not.toHaveBeenCalled();
+    expect(attachmentsExist).not.toHaveBeenCalled();
+    expect(localImagePrepare).not.toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("popup_preview_thumbnail");
+
+    entry.value = entryOf("other", ["/tmp/other.png"]);
+    await settle();
+    expect(preview.panel.remoteReadOnly?.value).toBe(false);
+    expect(preview.panel.remoteInlineAssets?.value.size).toBe(0);
+    expect(attachmentsExist).toHaveBeenCalledExactlyOnceWith(["/tmp/other.png"]);
+  });
+
+  it("acquires split layout for an expanded Markdown table in remote history", async () => {
+    const entry = entryOf("remote");
+    entry.remote = { hostId: "origin", hostName: "Studio", outcome: "answered" };
+    const { preview } = host(ref(entry));
+    preview.panel.activateBlock({ id: "table-1", kind: "table", title: "Table", text: "A | B" });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+    expect(preview.attach.previewLayout.value.side).toBe("right");
+    expect(last(layoutCalls("history:remote"))[1]).toMatchObject({ open: true });
+    expect(popupRemoteAttachmentStates).not.toHaveBeenCalled();
   });
 
   it("tells the panel the project the entry on screen was recorded for, and follows the entry", async () => {
@@ -506,6 +556,89 @@ describe("history attachment preview controller", () => {
       blocked.value = false; forwarded("f"); await settle();
       expect(preview.find.findActive.value).toBe(true);
       expect(preview.find.findQuery.value).toBe("chosen");
+    });
+  });
+
+  it("routes reply-attachment context menu callbacks and exposes preview panel actions for historical reply images", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const entry = entryOf("entry-r", ["/tmp/agent.md"], [["/tmp/reply-shot.png", "/tmp/reply-shot-2.png"]]);
+    entry.answers[0].files = ["/tmp/reply-notes.md"];
+    const { preview } = host(ref(entry));
+    await settle();
+
+    // Quick Look on a reply image opens reply preview (preserving reply-image mode) and enables panel file actions.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+    expect(preview.attach.isReplyPreview.value).toBe(true);
+    expect(preview.attach.previewName.value).toBe("reply-shot.png");
+    expect(preview.panel.replyPreviewFileActions?.available.value).toBe(true);
+
+    preview.panel.replyPreviewFileActions?.open();
+    expect(openPath).toHaveBeenCalledWith("/tmp/reply-shot.png");
+    preview.panel.replyPreviewFileActions?.showMenu();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "history:reply:answer:image:0::entry-r",
+      index: 0,
+    });
+    await preview.panel.replyPreviewFileActions?.reveal();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_reveal", {
+      requestId: "history:reply:answer:image:0::entry-r",
+      index: 0,
+    });
+
+    // Quick Look on a reply file opens it in the right preview panel via popupPreviewLink,
+    // and repeating Quick Look keeps it open instead of toggling closed.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(mocks.link).toHaveBeenCalledWith("history:entry-r", "/tmp/reply-notes.md");
+    expect(preview.attach.previewOpen.value).toBe(true);
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewOpen.value).toBe(true);
+
+    // Windows/Linux action failures for the displayed reply image set previewActionError,
+    // and navigating to another reply image clears that error.
+    mocks.listeners.get("popup-preview-show")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(preview.attach.previewActionError.value).toBe(false);
+    mocks.listeners.get("popup-preview-action-failed")?.({
+      payload: { requestId: "history:reply:answer:image:0::entry-r", index: 0 },
+    });
+    expect(preview.attach.previewActionError.value).toBe(true);
+    preview.attach.openReplyImage(0, 1);
+    await settle();
+    expect(preview.attach.previewActionError.value).toBe(false);
+
+    // Copy Path copies the recorded reply file path directly.
+    mocks.listeners.get("popup-preview-copy-path")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    expect(writeText).toHaveBeenCalledWith("/tmp/reply-notes.md");
+
+    // Open in Browser invokes popup_preview_open_browser and reports failure via replyBrowserError.
+    mocks.invoke.mockImplementationOnce(async () => { throw "readFailed"; });
+    mocks.listeners.get("popup-preview-open-browser")?.({
+      payload: { requestId: "history:reply:answer:file:0::entry-r", index: 0 },
+    });
+    await settle();
+    expect(mocks.invoke).toHaveBeenCalledWith("popup_preview_open_browser", {
+      requestId: "history:reply:answer:file:0::entry-r",
+      index: 0,
+    });
+    expect(preview.replyBrowserError.value).toEqual({
+      path: "/tmp/reply-notes.md",
+      name: "reply-notes.md",
+      reason: "readFailed",
     });
   });
 });

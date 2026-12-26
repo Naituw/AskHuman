@@ -105,6 +105,9 @@ test('the host still offers the services and methods the plugin calls', { skip }
     'onReady',
     'inject',
     'steer',
+    'fileUploads',
+    'receiptId',
+    'rpcId',
   ];
   const { all } = hostSources();
   const missing = [...services, ...methods].filter((name) => !new RegExp(`\\b${name}\\b`).test(all));

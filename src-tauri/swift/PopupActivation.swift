@@ -9,9 +9,14 @@ private final class PopupActivationObserver {
     private let center = NotificationCenter.default
     private var observers: [NSObjectProtocol] = []
     private let activation: NSObjectProtocol
+    private let space: NSObjectProtocol
 
     init(window: NSWindow, changed: @escaping PopupActivationChanged, minimized: @escaping PopupActivationChanged,
-         screensChanged: @escaping @convention(c) () -> Void, activated: @escaping PopupActivationChanged) {
+         screensChanged: @escaping @convention(c) () -> Void, spaceChanged: @escaping @convention(c) () -> Void,
+         activated: @escaping PopupActivationChanged) {
+        space = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { _ in spaceChanged() }
         activation = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { notification in
@@ -27,6 +32,7 @@ private final class PopupActivationObserver {
     }
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(activation)
+        NSWorkspace.shared.notificationCenter.removeObserver(space)
         for observer in observers { center.removeObserver(observer) }
     }
 }
@@ -35,11 +41,12 @@ private var popupActivationObserver: PopupActivationObserver?
 // Main thread only. Starts reporting (once) and returns whether the process is the active application right now.
 @_cdecl("ah_popup_activation_observe")
 func observePopupActivation(_ native: UnsafeRawPointer, _ changed: @escaping PopupActivationChanged, _ minimized: @escaping PopupActivationChanged,
-                            _ screensChanged: @escaping @convention(c) () -> Void, _ activated: @escaping PopupActivationChanged) -> Int32 {
+                            _ screensChanged: @escaping @convention(c) () -> Void, _ spaceChanged: @escaping @convention(c) () -> Void,
+                            _ activated: @escaping PopupActivationChanged) -> Int32 {
     let window = Unmanaged<NSWindow>.fromOpaque(native).takeUnretainedValue()
     if popupActivationObserver == nil {
         popupActivationObserver = PopupActivationObserver(window: window, changed: changed, minimized: minimized,
-                                                          screensChanged: screensChanged, activated: activated)
+                                                          screensChanged: screensChanged, spaceChanged: spaceChanged, activated: activated)
     }
     minimized(window.isMiniaturized ? 1 : 0)
     return NSApplication.shared.isActive ? 1 : 0
@@ -103,4 +110,34 @@ func observeMiniHover(_ window: UnsafeMutableRawPointer, _ changed: @escaping @c
     mini.contentView?.addTrackingArea(NSTrackingArea(rect: .zero,
         options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
         owner: miniHover, userInfo: nil))
+}
+
+private final class PeekHoverTracker: NSResponder {
+    let slot: Int32
+    let changed: @convention(c) (Int32, Bool) -> Void
+    private weak var view: NSView?
+    private lazy var area = NSTrackingArea(rect: .zero,
+        options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
+
+    init(view: NSView, slot: Int32, changed: @escaping @convention(c) (Int32, Bool) -> Void) {
+        self.view = view
+        self.slot = slot
+        self.changed = changed
+        super.init()
+        view.addTrackingArea(area)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    deinit { view?.removeTrackingArea(area) }
+    override func mouseEntered(with event: NSEvent) { changed(slot, true) }
+    override func mouseExited(with event: NSEvent) { changed(slot, false) }
+}
+
+private var peekHover: [Int32: PeekHoverTracker] = [:]
+
+@_cdecl("ah_peek_hover")
+func observePeekHover(_ window: UnsafeMutableRawPointer, _ slot: Int32,
+                      _ changed: @escaping @convention(c) (Int32, Bool) -> Void) {
+    let peek = Unmanaged<NSWindow>.fromOpaque(window).takeUnretainedValue()
+    peekHover[slot] = peek.contentView.map { PeekHoverTracker(view: $0, slot: slot, changed: changed) }
 }

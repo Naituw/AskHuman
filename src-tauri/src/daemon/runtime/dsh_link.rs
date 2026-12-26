@@ -96,7 +96,10 @@ async fn handle_host_with(
     admit: impl Fn(&host::CheckIn) -> Result<(), Refusal>,
 ) {
     state.active.fetch_sub(1, Ordering::SeqCst);
-    serve(manager, reader, &mut w, check_in, admit).await;
+    serve(manager, reader, &mut w, check_in, admit, |sid, id| {
+        agent_control::host_event(state, AgentKind::Dsh, sid, id, "delivered");
+    })
+    .await;
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -106,6 +109,7 @@ async fn serve(
     w: &mut Writer,
     check_in: host::CheckIn,
     admit: impl Fn(&host::CheckIn) -> Result<(), Refusal>,
+    confirmed: impl Fn(&str, &str),
 ) {
     if let Err(refusal) = admit(&check_in) {
         log(&format!(
@@ -145,18 +149,28 @@ async fn serve(
     .is_ok();
     if welcomed {
         log(&format!(
-            "dsh host online id={} pid={} profile={} dsh={} version={} send={} create={} catalog={} title={}",
+            "dsh host online id={} pid={} profile={} dsh={} version={} send={} steer={} create={} catalog={} title={}",
             check_in.id,
             check_in.pid,
             check_in.profile.as_deref().unwrap_or("-"),
             check_in.dsh_version.as_deref().unwrap_or("-"),
             check_in.version,
             check_in.abilities.send,
+            check_in.abilities.steer,
             check_in.abilities.create,
             check_in.abilities.catalog,
             check_in.abilities.title,
         ));
-        talk(manager, reader, w, &check_in.id, generation, &mut outbound).await;
+        talk(
+            manager,
+            reader,
+            w,
+            &check_in.id,
+            generation,
+            &mut outbound,
+            confirmed,
+        )
+        .await;
     }
     manager.detach(&check_in.id, generation);
     log(&format!("dsh host offline id={}", check_in.id));
@@ -172,6 +186,7 @@ async fn talk(
     id: &str,
     generation: u64,
     outbound: &mut tokio::sync::mpsc::UnboundedReceiver<host::Outbound>,
+    confirmed: impl Fn(&str, &str),
 ) {
     let mut reader = ipc::MessageReader::new(reader);
     loop {
@@ -191,6 +206,9 @@ async fn talk(
             frame = reader.read::<ClientMsg>() => match frame {
                 Ok(Some(ClientMsg::DshHost { frame: Up::Done { command_id, outcome } })) => {
                     manager.complete(id, generation, &command_id, outcome);
+                }
+                Ok(Some(ClientMsg::DshHost { frame: Up::SteerConfirmed { session_id, operation_id } })) => {
+                    confirmed(&session_id, &operation_id);
                 }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
@@ -219,6 +237,7 @@ mod tests {
             launch_id: None,
             abilities: Abilities {
                 send: true,
+                steer: true,
                 create: true,
                 catalog: true,
                 title: true,
@@ -288,7 +307,15 @@ mod tests {
         let serving = {
             let manager = manager.clone();
             tokio::spawn(async move {
-                serve(&manager, reader, &mut writer, check_in("host-1"), admit_all).await
+                serve(
+                    &manager,
+                    reader,
+                    &mut writer,
+                    check_in("host-1"),
+                    admit_all,
+                    |_, _| {},
+                )
+                .await
             })
         };
         assert_eq!(bridge.frame().await, Down::Welcome);
@@ -332,12 +359,19 @@ mod tests {
     async fn a_host_the_daemon_does_not_admit_is_told_so_and_is_never_online() {
         let manager = Manager::new();
         let (reader, mut writer, mut bridge) = connection();
-        serve(&manager, reader, &mut writer, check_in("host-1"), |_| {
-            Err(Refusal {
-                reason: "no".into(),
-                restart: true,
-            })
-        })
+        serve(
+            &manager,
+            reader,
+            &mut writer,
+            check_in("host-1"),
+            |_| {
+                Err(Refusal {
+                    reason: "no".into(),
+                    restart: true,
+                })
+            },
+            |_, _| {},
+        )
         .await;
         assert_eq!(
             bridge.frame().await,
@@ -356,14 +390,30 @@ mod tests {
         let first_serving = {
             let manager = manager.clone();
             tokio::spawn(async move {
-                serve(&manager, reader, &mut writer, check_in("host-1"), admit_all).await
+                serve(
+                    &manager,
+                    reader,
+                    &mut writer,
+                    check_in("host-1"),
+                    admit_all,
+                    |_, _| {},
+                )
+                .await
             })
         };
         assert_eq!(first.frame().await, Down::Welcome);
         online(&manager, "host-1").await;
 
         let (reader, mut writer, mut second) = connection();
-        serve(&manager, reader, &mut writer, check_in("host-1"), admit_all).await;
+        serve(
+            &manager,
+            reader,
+            &mut writer,
+            check_in("host-1"),
+            admit_all,
+            |_, _| {},
+        )
+        .await;
         assert!(matches!(
             second.frame().await,
             Down::Refused { restart: false, .. }
@@ -403,7 +453,15 @@ mod tests {
         let serving = {
             let manager = manager.clone();
             tokio::spawn(async move {
-                serve(&manager, reader, &mut writer, check_in("host-1"), admit_all).await
+                serve(
+                    &manager,
+                    reader,
+                    &mut writer,
+                    check_in("host-1"),
+                    admit_all,
+                    |_, _| {},
+                )
+                .await
             })
         };
         online(&manager, "host-1").await;
@@ -427,7 +485,15 @@ mod tests {
         let serving = {
             let manager = manager.clone();
             tokio::spawn(async move {
-                serve(&manager, reader, &mut writer, check_in("host-1"), admit_all).await
+                serve(
+                    &manager,
+                    reader,
+                    &mut writer,
+                    check_in("host-1"),
+                    admit_all,
+                    |_, _| {},
+                )
+                .await
             })
         };
         assert_eq!(bridge.frame().await, Down::Welcome);

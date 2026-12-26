@@ -71,6 +71,7 @@ async fn loaded(server: &mut Connection) -> Result<HashSet<String>, SubmitOutcom
 async fn require_idle(
     server: &mut Connection,
     sid: &str,
+    check_steer: bool,
     observe: &mut impl FnMut(ThreadState, Option<&str>) -> Result<(), SubmitOutcome>,
 ) -> Result<(), SubmitOutcome> {
     let response = server
@@ -96,16 +97,30 @@ async fn require_idle(
     {
         return refuse(ThreadState::Mismatched, SubmitOutcome::Unloaded);
     }
+    let accepts_input = matches!(
+        thread.get("canAcceptDirectInput"),
+        None | Some(Value::Bool(true))
+    );
     match thread["status"]["type"].as_str() {
-        Some("idle")
-            if matches!(
-                thread.get("canAcceptDirectInput"),
-                None | Some(Value::Bool(true))
-            ) =>
-        {
-            Ok(())
+        Some("idle") if accepts_input => Ok(()),
+        Some("active") => {
+            // Status needs no turn ID. A pending approval or question can use
+            // the normal hook queue, but must never receive a native steer.
+            let unblocked = thread["status"]
+                .get("activeFlags")
+                .is_none_or(|flags| flags.as_array().is_some_and(Vec::is_empty));
+            if !check_steer || !accepts_input || !unblocked {
+                return refuse(ThreadState::Working, SubmitOutcome::Working);
+            }
+            let latest = latest_turn(server, sid, "notLoaded").await;
+            let Some((id, TurnState::InProgress)) = latest.as_ref().and_then(turn_identity) else {
+                // The owner was active. Inconclusive history cannot authorize this
+                // write or retire a turn that may still be producing real hooks.
+                return Err(SubmitOutcome::Unavailable);
+            };
+            observe(ThreadState::Working, Some(id))?;
+            Err(SubmitOutcome::Working)
         }
-        Some("active") => refuse(ThreadState::Working, SubmitOutcome::Working),
         Some("notLoaded") => refuse(ThreadState::Unloaded, SubmitOutcome::Unloaded),
         Some("idle") => refuse(ThreadState::HistoryUnavailable, SubmitOutcome::Rejected),
         _ => Err(SubmitOutcome::Unavailable),
@@ -115,10 +130,16 @@ async fn require_idle(
 /// Keep each loaded set on the connection which reported it. A profile
 /// without a socket cannot own a loaded thread. A listed but unreadable
 /// service prevents establishing exclusive ownership across profiles.
-struct Profiles(Vec<(Connection, HashSet<String>)>);
+struct Profile<'a> {
+    home: &'a Path,
+    server: Connection,
+    ids: HashSet<String>,
+}
 
-impl Profiles {
-    async fn open(homes: &[PathBuf]) -> Result<Self, SubmitOutcome> {
+struct Profiles<'a>(Vec<Profile<'a>>);
+
+impl<'a> Profiles<'a> {
+    async fn open(homes: &'a [PathBuf]) -> Result<Self, SubmitOutcome> {
         let mut servers = Vec::new();
         let unavailable = if homes.len() > 1 {
             SubmitOutcome::Ambiguous
@@ -137,7 +158,7 @@ impl Profiles {
             }
             let mut server = connect(home).await.map_err(|_| unavailable)?;
             let ids = loaded(&mut server).await.map_err(|_| unavailable)?;
-            servers.push((server, ids));
+            servers.push(Profile { home, server, ids });
         }
         if servers.is_empty() {
             return Err(SubmitOutcome::Unavailable);
@@ -150,7 +171,7 @@ impl Profiles {
             .0
             .iter()
             .enumerate()
-            .filter(|(_, (_, ids))| ids.contains(sid));
+            .filter(|(_, profile)| profile.ids.contains(sid));
         let (owner, _) = matches.next().ok_or(SubmitOutcome::NotListed)?;
         if matches.next().is_some() {
             return Err(SubmitOutcome::Ambiguous);
@@ -198,10 +219,15 @@ pub(crate) async fn inspect_threads<C: Copy>(
         match profiles.owner(sid) {
             Ok(owner) => {
                 let check = begin(sid);
-                let _ = preflight(&mut profiles.0[owner].0, sid, |status, turn_id| {
-                    observe(sid, check, status, turn_id);
-                    Ok(())
-                })
+                let _ = preflight(
+                    &mut profiles.0[owner].server,
+                    sid,
+                    false,
+                    |status, turn_id| {
+                        observe(sid, check, status, turn_id);
+                        Ok(())
+                    },
+                )
                 .await;
             }
             Err(SubmitOutcome::Ambiguous) => observe(sid, begin(sid), ThreadState::Ambiguous, None),
@@ -248,9 +274,10 @@ fn turn_identity(turn: &Value) -> Option<(&str, TurnState)> {
 async fn preflight(
     server: &mut Connection,
     sid: &str,
+    check_steer: bool,
     mut observe: impl FnMut(ThreadState, Option<&str>) -> Result<(), SubmitOutcome>,
 ) -> Result<String, SubmitOutcome> {
-    require_idle(server, sid, &mut observe).await?;
+    require_idle(server, sid, check_steer, &mut observe).await?;
     // An idle TUI already contradicts stale work. Do not let a concurrent command
     // enqueue against that report while history is pending, missing or malformed.
     observe(ThreadState::Unverified, None)?;
@@ -304,6 +331,10 @@ impl History for ThreadHistory {
 }
 
 impl Confirmation {
+    pub(crate) fn turn_id(&self) -> &str {
+        &self.turn_id
+    }
+
     pub(crate) async fn confirm(self) -> SubmitOutcome {
         confirm_input(self.accepted, &self.turn_id, &self.input_id, self.history).await
     }
@@ -311,45 +342,45 @@ impl Confirmation {
 
 /// Bind the registration to this preflight, then let the caller record its
 /// result and recheck permissions immediately before the only possible write.
+/// The dispatcher reserves `input_id` once for this numbered Feishu command.
 pub(crate) async fn submit_idle<C: Copy>(
     homes: &[PathBuf],
     sid: &str,
+    input_id: &str,
     body: &str,
-    begin: impl FnOnce() -> C,
+    begin: impl FnOnce(Option<&Path>) -> C,
     mut observe: impl FnMut(C, ThreadState, Option<&str>) -> Result<(), SubmitOutcome>,
     prepare: impl FnOnce(C, &str) -> Result<String, SubmitOutcome>,
 ) -> Result<Confirmation, SubmitOutcome> {
-    if sid.trim().is_empty() || body.trim().is_empty() {
+    if sid.trim().is_empty() || input_id.trim().is_empty() || body.trim().is_empty() {
         return Err(SubmitOutcome::Rejected);
     }
     let mut profiles = Profiles::open(homes).await?;
     let index = match profiles.owner(sid) {
         Err(SubmitOutcome::Ambiguous) => {
-            observe(begin(), ThreadState::Ambiguous, None)?;
+            observe(begin(None), ThreadState::Ambiguous, None)?;
             return Err(SubmitOutcome::Ambiguous);
         }
         owner => owner?,
     };
-    let (mut server, _) = profiles.0.swap_remove(index);
+    let Profile {
+        home, mut server, ..
+    } = profiles.0.swap_remove(index);
     drop(profiles);
-    let check = begin();
-    let previous = preflight(&mut server, sid, |status, turn_id| {
+    let check = begin(Some(home));
+    let previous = preflight(&mut server, sid, true, |status, turn_id| {
         observe(check, status, turn_id)
     })
     .await?;
     let body = prepare(check, body)?;
-    let input_id = uuid::Uuid::new_v4().to_string();
-    let params = json!({
-        "threadId":sid, "clientUserMessageId":input_id,
-        "input":[{"type":"text","text":body,"text_elements":[]}],
-    });
+    let params = super::input_params(sid, input_id, &body, &[]);
     let Ok(response) = server.exchange("turn/start", params).await else {
         return Err(SubmitOutcome::Unknown);
     };
     if let Some(error) = response.get("error") {
         // Only explicit, pre-admission protocol errors establish non-delivery.
         return Err(match error["code"].as_i64() {
-            Some(-32602..=-32600 | -32001) => SubmitOutcome::Rejected,
+            Some(code) if super::rejected_before_admission(code) => SubmitOutcome::Rejected,
             _ => SubmitOutcome::Unknown,
         });
     }
@@ -369,7 +400,7 @@ pub(crate) async fn submit_idle<C: Copy>(
             sid: sid.to_owned(),
         },
         turn_id: turn_id.to_owned(),
-        input_id,
+        input_id: input_id.to_owned(),
         accepted: Instant::now(),
     })
 }
@@ -447,5 +478,5 @@ mod tests;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use tests::{
     active_target_fixture, idle_target_fixture, incomplete_idle_fixture, missing_target_fixture,
-    paused_unload_fixture, preflight_fixture, running_target_fixture,
+    paused_unload_fixture, preflight_fixture, running_target_fixture, steer_target_fixture,
 };

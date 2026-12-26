@@ -131,7 +131,7 @@ public enum RequestState: Sendable, Equatable {
     /// The last submission did not get through (timeout, rejected as invalid, …).
     case failed(clientMsgId: String, reason: String)
 
-    var submissionId: String? {
+    package var submissionId: String? {
         switch self {
         case .pending: nil
         case .sending(let id, _), .failed(let id, _): id
@@ -325,6 +325,7 @@ public struct EngineState: Sendable, Equatable {
     public var watches: [String: WatchState]
     /// What a new task may choose from, by Mac id.
     public var taskOptions: [String: TaskOptionsState]
+    public var refreshingTaskOptions: Set<String> = []
     public var taskSkills: [TaskSkillsKey: TaskSkillsState]
     /// TODOs offered per workspace, by `macId|workspaceId`.
     public var taskTodos: [String: [TodoOption]]
@@ -338,7 +339,8 @@ public struct EngineState: Sendable, Equatable {
         removedForNowIds: Set<String> = [],
         pairing: PairingState? = nil, clockSkew: Bool = false, push: PushStatus = .noToken, historyRevision: Int = 0,
         traffic: TrafficStats? = nil, brokerTraffic: BrokerTraffic? = nil, trafficStorageIssue: Bool = false, brokerHost: String? = nil, agents: [AgentItem] = [], watches: [String: WatchState] = [:],
-        taskOptions: [String: TaskOptionsState] = [:], taskSkills: [TaskSkillsKey: TaskSkillsState] = [:],
+        taskOptions: [String: TaskOptionsState] = [:], refreshingTaskOptions: Set<String> = [],
+        taskSkills: [TaskSkillsKey: TaskSkillsState] = [:],
         taskTodos: [String: [TodoOption]] = [:], tasks: [TaskProgress] = [], marks: MarkBook = MarkBook()
     ) {
         self.phase = phase
@@ -357,10 +359,27 @@ public struct EngineState: Sendable, Equatable {
         self.agents = agents
         self.watches = watches
         self.taskOptions = taskOptions
+        self.refreshingTaskOptions = refreshingTaskOptions
         self.taskSkills = taskSkills
         self.taskTodos = taskTodos
         self.tasks = tasks
         self.marks = marks
+    }
+}
+
+public struct RequestFinishedEvent: Equatable, Sendable {
+    public var macId: String
+    public var requestId: String
+    public var outcome: HistoryOutcome
+    public var by: String?
+    public var receivedOnly: Bool
+
+    public init(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false) {
+        self.macId = macId
+        self.requestId = requestId
+        self.outcome = outcome
+        self.by = by
+        self.receivedOnly = receivedOnly
     }
 }
 
@@ -369,7 +388,8 @@ public enum EngineEvent: Sendable, Equatable {
     /// A foreground delivery. Quiet notes only light the unread indicator. Snapshots never alert.
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
     case requestArrived(macId: String, requestId: String, glowOnly: Bool = false, observedAt: ContinuousClock.Instant = .now)
-    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?)
+    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false)
+    case requestsFinished([RequestFinishedEvent])
     case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)
     case pairingFinished(macId: String)

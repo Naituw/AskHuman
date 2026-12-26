@@ -2,9 +2,9 @@
 // context (createPopupContext); the History window builds one from its preview controller. The panel itself
 // never learns which window it is in, only the owner id it reads, previews natively and searches by.
 import { inject, provide, type InjectionKey, type Ref } from "vue";
-import type { InlineAssetRef, TodoRefState } from "../../lib/types";
+import type { FileAttachment, InlineAssetRef, TodoRefState } from "../../lib/types";
 import type { NativePreviewDispatch } from "./useNativeAttachmentPreview";
-import type { useAttachments } from "./useAttachments";
+import type { RemoteAttachmentVisualState, useAttachments } from "./useAttachments";
 import type { AttachmentFindAdapter, FindScope } from "./attachmentFind";
 import type { AttachmentAnnotationsController } from "./useAttachmentAnnotations";
 
@@ -30,6 +30,9 @@ export type AttachmentPanelContext = Pick<Attachments,
   | "browserActionError" | "browserErrorIndex" | "showPreviewMenu" | "revealFile"
   | "panelContent" | "panelLoading" | "panelReadingState" | "readingState"
   | "onAttachmentDragStart" | "previewActionError" | "previewTransition" | "previewLayout"
+  | "remoteReadyPaths" | "remoteSaved" | "remoteSavedBannerIndex" | "remoteDownloading" | "remoteDownloadError"
+  | "remoteAttachmentState" | "fetchRemoteAttachment" | "downloadRemoteAttachment" | "saveRemoteAttachmentAs"
+  | "openRemoteAttachment" | "revealRemoteSaved" | "dismissRemoteSavedNotice"
   | "activeBlock" | "activeBlockId" | "isInlineBlockPreview" | "activateBlock" | "blockMode"
   // A todo the text refers to opens beside it like a block does (docs/message-elements.json, `todo-ref`).
   | "activeTodoId" | "activateTodo"
@@ -37,6 +40,10 @@ export type AttachmentPanelContext = Pick<Attachments,
   // Back, the text routes clicks and draws the selected state.
   | "isLinkedPreview" | "canGoBack" | "goBack" | "activateLink" | "showLinkMenu" | "activeLinkPaths"
 > & {
+  /** Per-index remote download errors (optional for hosts/mocks that only expose `remoteDownloadError`). */
+  remoteErrors?: Readonly<Ref<Readonly<Record<number, string>>>>;
+  remoteErrorBannerIndex?: Readonly<Ref<number | null>>;
+  dismissRemoteErrorNotice?: () => void;
   /** Owner id of the attachments on show: the request id in a Popup, `history:<entry id>` in History. */
   ownerId: Readonly<Ref<string>>;
   /** Optional calm origin subtitle shown under the file name (e.g. inline session history turn time). */
@@ -46,13 +53,25 @@ export type AttachmentPanelContext = Pick<Attachments,
    * hand them over (History) keeps a plain name; the persistent window needs it because a drawer's scrim hides the answer's own list.
    */
   previewList?: Readonly<Ref<readonly PreviewListEntry[]>>;
+  /** Original attachment indices in the order shown by the image and file rows. */
+  attachmentVisualOrder?: Readonly<Ref<readonly number[]>>;
   remote?: Readonly<Ref<boolean>>;
+  /** True for read-only remote history entries where original files live only on the origin Mac. */
+  remoteReadOnly?: Readonly<Ref<boolean>>;
+  /** Origin Mac display name when viewing remote content. */
+  remoteHostName?: Readonly<Ref<string>>;
   /**
    * The project the message on show was written for ("" or absent when the host cannot tell). A todo it
    * refers to that sits under another project is shown but not written on (docs/specs/todo-collaboration.md I12).
    */
   ownerProject?: Readonly<Ref<string>>;
   remoteInlineAssets?: Readonly<Ref<ReadonlyMap<string, InlineAssetRef>>>;
+  /** Full-resolution `askhuman-image://` URLs keyed by remote `assetId` once cached on this Mac. */
+  remoteCachedImageUrls?: Readonly<Ref<Readonly<Record<string, string>>>>;
+  /** Visual state (`remote` / `loading` / `ready` / `tooLarge` / `gone`) for a remote `assetId`. */
+  remoteAssetStateById?: (assetId: string) => RemoteAttachmentVisualState | null;
+  /** Navigate inside the preview panel to a dynamically resolved remote Markdown document image. */
+  visitRemoteDocumentImage?: (index: number, file: FileAttachment) => void;
   /** Origin Mac's snapshot of todo ref states (`RequestView.refs`) for a remote popup. */
   remoteTodoRefs?: Readonly<Ref<ReadonlyMap<string, TodoRefState>>>;
   popupActive: Readonly<Ref<boolean>>;
@@ -70,6 +89,14 @@ export type AttachmentPanelContext = Pick<Attachments,
   registerAttachmentFind: (adapter: AttachmentFindAdapter) => void | (() => void);
   /** Optional attachment & image annotations controller (editable in Popup, read-only in History). */
   attachmentAnnotations?: AttachmentAnnotationsController;
+  /** File-level actions when previewing a recorded historical reply image on disk (never set for live base64 drafts). */
+  replyPreviewFileActions?: {
+    available: Readonly<Ref<boolean>>;
+    open: () => void;
+    showMenu: () => void;
+    reveal: () => Promise<void> | void;
+    onDragStart: (event: DragEvent) => void;
+  };
 };
 
 export const AttachmentPanelKey: InjectionKey<AttachmentPanelContext> = Symbol("attachment-panel-ctx");

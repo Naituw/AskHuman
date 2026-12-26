@@ -269,4 +269,31 @@ describe("PopupView lossless reload draft handoff", () => {
     await openCard("req-ask", false);
     expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "popup_reload_draft_take")).toEqual([]);
   });
+
+  it("shows optional confirm input for additional visibleWhenActionIds choices", async () => {
+    interaction = () => {
+      const init = confirmInit("req-collab-confirm");
+      const req = init.interaction?.request;
+      if (req && "choices" in req) {
+        req.choices.push({
+          id: "deny_pair",
+          label: "Always deny",
+          description: "Block this pair",
+          role: "destructive",
+        });
+        if (req.presentation.input) {
+          req.presentation.input.visibleWhenActionIds = ["deny_pair"];
+        }
+      }
+      return init;
+    };
+
+    const { core } = await openCard("req-collab-confirm", false);
+    core.selectConfirmChoice(0);
+    expect(core.showConfirmInput.value).toBe(false);
+    core.selectConfirmChoice(1);
+    expect(core.showConfirmInput.value).toBe(true);
+    core.selectConfirmChoice(2);
+    expect(core.showConfirmInput.value).toBe(true);
+  });
 });

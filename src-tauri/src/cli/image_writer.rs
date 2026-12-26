@@ -170,7 +170,7 @@ fn sanitize_filename(raw: &str, fallback_ext: &str) -> String {
 }
 
 /// 解码 base64，兼容含 `data:...;base64,` 前缀的内嵌格式。
-fn decode_image_data(data: &str, lang: Lang) -> Result<Vec<u8>> {
+pub(crate) fn decode_image_data(data: &str, lang: Lang) -> Result<Vec<u8>> {
     let payload = match data.find("base64,") {
         Some(idx) => &data[idx + "base64,".len()..],
         None => data,

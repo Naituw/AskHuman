@@ -9,11 +9,12 @@ final class AskHumanNotesPageUITests: XCTestCase {
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(_ scenario: String = "notesPage", latency: String = "0.05", inbox: Bool = false, extra: [String] = []) {
+    private func launch(_ scenario: String = "notesPage", latency: String = "0.05", inbox: Bool = false,
+                        autoAdvance: Bool = false, language: String = "en", extra: [String] = []) {
         app.launchArguments = [
             "-AHMock", "YES", "-AHScenario", scenario, "-AHLatency", latency,
-            "-AHAutoAdvance", "NO",
-            "-AHWebMarkdown", "NO", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+            "-AHAutoAdvance", autoAdvance ? "YES" : "NO",
+            "-AHWebMarkdown", "NO", "-AppleLanguages", "(\(language))", "-AppleLocale", language == "en" ? "en_US" : "zh_CN"
         ] + (inbox ? [] : ["-AHOpen", "req-note-group-1"]) + extra
         app.launch()
         let initial = inbox ? inboxGroup : element("note-action")
@@ -309,16 +310,29 @@ final class AskHumanNotesPageUITests: XCTestCase {
     }
 
     func testBatchReceivesOldestFirstAndMovesOnAfterTheLastCard() {
-        launch(latency: "2", extra: ["-AHAdvanceHold", "1.5"])
-        action("All received").tap()
-        XCTAssertTrue(card("card-time", 1).waitForNonExistence(timeout: 6))
-        XCTAssertTrue(card("card-time", 2).exists)
-        XCTAssertTrue(card("card-time", 3).exists)
-        XCTAssertFalse(element("sent-receipt").exists)
-        XCTAssertTrue(app.staticTexts["Note · no reply needed"].waitForExistence(timeout: 6))
+        let language = ProcessInfo.processInfo.environment["AH_UI_LANG"] ?? "en"
+        func localized(_ en: String, _ zh: String) -> String { language == "en" ? en : zh }
+        launch(latency: "2", autoAdvance: true, language: language, extra: ["-AHAdvanceHold", "1.5"])
+        let cards = (1...3).map { card("card-time", $0) }
+        XCTAssertTrue(cards.allSatisfy { $0.exists })
+        XCTAssertLessThan(cards[0].frame.minY, cards[1].frame.minY)
+        XCTAssertLessThan(cards[1].frame.minY, cards[2].frame.minY)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Conclusion: this is intended")).firstMatch.exists)
-        XCTAssertTrue(element("sent-receipt").waitForExistence(timeout: 6))
-        XCTAssertTrue(element("inbox-row-req-migration").waitForExistence(timeout: 8))
+        action(localized("All received", "全部已收到")).tap()
+        let receipt = element("sent-receipt")
+        XCTAssertTrue(cards[0].waitForNonExistence(timeout: 6))
+        XCTAssertFalse(cards[1].exists)
+        XCTAssertFalse(cards[2].exists)
+        XCTAssertTrue(receipt.exists)
+        let label = receipt.label
+        XCTAssertTrue(label.contains(localized("Received", "已收到")))
+        XCTAssertFalse(label.contains(localized("Sent", "已发送")))
+        let pill = element("sent-pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        XCTAssertTrue(pill.label.contains(localized("Received · ", "已收到 · ")))
+        let next = app.descendants(matching: .any).matching(identifier: "request-title")
+            .matching(NSPredicate(format: "label == %@", "Plan the users table migration")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
     }
 
     private func assertCompositionThroughMembershipChanges(in editor: XCUIElement, todo: Bool) throws {
@@ -478,10 +492,11 @@ final class AskHumanNotesPageUITests: XCTestCase {
         action("All received").tap()
         let notice = app.staticTexts["Your reply was not delivered"]
         XCTAssertTrue(notice.waitForExistence(timeout: 8))
-        XCTAssertFalse(card("card-time", 1).exists)
-        XCTAssertTrue(card("card-time", 3).exists)
+        XCTAssertTrue(card("card-time", 1).waitForNonExistence(timeout: 5))
+        XCTAssertFalse(card("card-time", 3).exists)
+        XCTAssertTrue(card("card-time", 2).exists)
+        XCTAssertTrue(card("slot", 2).exists)
         XCTAssertGreaterThan(notice.frame.midY, card("slot", 2).frame.midY)
-        XCTAssertLessThan(notice.frame.midY, card("card-time", 3).frame.midY)
         try shot("failure")
         action("All received").tap()
         XCTAssertTrue(element("inbox-row-req-migration").waitForExistence(timeout: 10))

@@ -3,7 +3,6 @@
 //! Phase 0：仅提供连通性原语（ensure_running / request_status / request_stop）。
 //! 任务提交（submit）将在 Phase 1 接入。
 
-pub mod composer;
 pub mod diagnostics;
 pub(crate) mod recovery;
 
@@ -13,6 +12,7 @@ use crate::ipc::{
     self, transport, ClientHello, ClientMsg, DetectRequest, HelloStatus, ServerMsg, StatusInfo,
 };
 use std::io::{Error, ErrorKind};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::BufReader;
 use transport::{OwnedReadHalf, OwnedWriteHalf};
@@ -1033,6 +1033,296 @@ pub async fn cancel_launch(id: String) {
     }
 }
 
+/// Outcome of a graceful (non-`--force`) daemon restart requested by CLI or Tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonRestartOutcome {
+    /// The daemon restarted into a verified new instance (or started when absent).
+    Restarted,
+    /// The installed binary changed, but a temporary condition postponed immediate handoff; the
+    /// daemon remains open for new requests and will switch automatically once finished.
+    Deferred {
+        reason: String,
+        active_requests: usize,
+    },
+    /// Restart could not proceed without interrupting active work or failed to complete.
+    Blocked {
+        reason: String,
+        active_requests: usize,
+        draining: bool,
+    },
+}
+
+/// Gracefully restart the daemon via lossless live handoff without entering indefinite draining.
+pub async fn restart_daemon_graceful() -> DaemonRestartOutcome {
+    crate::daemon::restart_guard::clear();
+    let before_meta = lifecycle::read_meta();
+    match request_status_result().await {
+        Ok(Some(before)) => restart_running(&before)
+            .await
+            .unwrap_or_else(|e| blocked(e, before.active_requests, before.draining)),
+        Ok(None) => match ensure_running().await {
+            Ok(()) => DaemonRestartOutcome::Restarted,
+            Err(e) => blocked(e, 0, false),
+        },
+        Err(e) if e.kind() == ErrorKind::TimedOut => match ensure_running().await {
+            Ok(()) => match request_status_result().await {
+                // If the original daemon merely had a slow Status probe and survived ensure_running,
+                // run the live restart now instead of claiming a restart that never happened.
+                Ok(Some(now))
+                    if before_meta.as_ref().is_some_and(|meta| {
+                        meta.pid == now.pid
+                            && now
+                                .fingerprint
+                                .is_some_and(|fp| fp.same_as(&meta.fingerprint))
+                    }) =>
+                {
+                    restart_running(&now)
+                        .await
+                        .unwrap_or_else(|err| blocked(err, now.active_requests, now.draining))
+                }
+                Ok(Some(_)) => DaemonRestartOutcome::Restarted,
+                Ok(None) => blocked("daemon is not answering after recovery", 0, false),
+                Err(err) => blocked(err, 0, false),
+            },
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                match request_status_result().await {
+                    // The daemon was draining (not wedged): rescue it via the explicit restart RPC.
+                    Ok(Some(now)) => restart_running(&now)
+                        .await
+                        .unwrap_or_else(|e| blocked(e, now.active_requests, now.draining)),
+                    Ok(None) => blocked(err, 0, false),
+                    Err(e) => blocked(e, 0, false),
+                }
+            }
+            Err(err) => blocked(err, 0, false),
+        },
+        Err(e) => blocked(e, 0, false),
+    }
+}
+
+fn blocked(reason: impl ToString, active_requests: usize, draining: bool) -> DaemonRestartOutcome {
+    DaemonRestartOutcome::Blocked {
+        reason: reason.to_string(),
+        active_requests,
+        draining,
+    }
+}
+
+fn same_installation(caller_path: &Path, daemon_exe: &str) -> bool {
+    !daemon_exe.is_empty()
+        && crate::development::state::same_path(caller_path, Path::new(daemon_exe))
+}
+
+async fn restart_running(before: &StatusInfo) -> std::io::Result<DaemonRestartOutcome> {
+    use crate::daemon::recovery::{ClientOperation, Event, VERSION};
+    let caller = crate::executable::launch_path().or_else(|_| std::env::current_exe())?;
+    let same_install = same_installation(&caller, &before.exe_path);
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    // Hello can initiate an update before the daemon receives the explicit restart.
+    let event: Event = within(Duration::from_secs(60), "DaemonRestart", async {
+        let (mut reader, mut writer) = connect_split().await?;
+        let op = ClientOperation::DaemonRestart {
+            yield_if_idle: !same_install,
+        };
+        let msg = ClientMsg::Recover {
+            version: VERSION,
+            operation: serde_json::to_value(op)?,
+        };
+        ipc::write_msg(&mut writer, &msg).await?;
+        match ipc::read_msg::<_, ServerMsg>(&mut reader).await? {
+            Some(ServerMsg::Recovery {
+                version: VERSION,
+                event,
+            }) => Ok(serde_json::from_value(event)?),
+            Some(ServerMsg::Error { message }) => Err(Error::other(message)),
+            _ => Err(Error::other("missing or invalid daemon restart response")),
+        }
+    })
+    .await?;
+    match event {
+        Event::DaemonRestartResult {
+            status,
+            reason,
+            active_requests,
+        } => match status.as_str() {
+            "restarting" => {
+                let expected = lifecycle::launch_fingerprint();
+                if same_install {
+                    wait_for_restarted(before, expected, started_ms, Duration::from_secs(20))
+                        .await?;
+                } else {
+                    wait_for_yield(before).await?;
+                    start_and_verify(before, expected).await?;
+                }
+                Ok(DaemonRestartOutcome::Restarted)
+            }
+            "deferred" => Ok(DaemonRestartOutcome::Deferred {
+                reason: reason.unwrap_or_else(|| "legacy requests in flight".into()),
+                active_requests,
+            }),
+            "blocked" => Ok(blocked(
+                reason.unwrap_or_else(|| "active requests cannot be migrated".into()),
+                active_requests,
+                false,
+            )),
+            _ => Err(Error::other(format!(
+                "unexpected daemon restart status: {status}"
+            ))),
+        },
+        Event::Unavailable => restart_previous(before, same_install).await,
+        _ => Err(Error::other("unexpected daemon restart event")),
+    }
+}
+
+fn instance_changed(before: &StatusInfo, now: &StatusInfo) -> bool {
+    before.pid != now.pid
+        || matches!((&before.instance_id, &now.instance_id), (Some(a), Some(b)) if a != b)
+}
+
+fn is_successor(before: &StatusInfo, now: &StatusInfo, expected: lifecycle::Fingerprint) -> bool {
+    !now.draining
+        && instance_changed(before, now)
+        && (expected.is_unknown() || now.fingerprint.is_some_and(|fp| fp.same_as(&expected)))
+}
+
+async fn start_and_verify(
+    before: &StatusInfo,
+    expected: lifecycle::Fingerprint,
+) -> std::io::Result<()> {
+    ensure_running().await?;
+    if request_status_result()
+        .await?
+        .is_some_and(|now| is_successor(before, &now, expected))
+    {
+        Ok(())
+    } else {
+        Err(Error::other("could not verify the restarted daemon"))
+    }
+}
+
+async fn wait_for_yield(before: &StatusInfo) -> std::io::Result<()> {
+    within(
+        Duration::from_secs(5),
+        "waiting for previous daemon to exit",
+        async {
+            loop {
+                match request_status_result().await {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(now)) if instance_changed(before, &now) => return Ok(()),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+                    _ => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+        },
+    )
+    .await
+}
+
+async fn wait_for_restarted(
+    before: &StatusInfo,
+    expected: lifecycle::Fingerprint,
+    started_ms: u64,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        // The socket disappears during exec. Starting a daemon here would race the successor.
+        let absent = match request_status_result().await {
+            Ok(Some(now)) if is_successor(before, &now, expected) => return Ok(()),
+            Ok(Some(now))
+                if now.instance_id == before.instance_id
+                    && crate::daemon::handoff::failed_since(started_ms) =>
+            {
+                return Err(Error::other(
+                    "daemon update executable failed to start; old daemon recovered",
+                ))
+            }
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+            Err(_) => false,
+        };
+        if Instant::now() >= deadline {
+            if absent && !crate::daemon::handoff::failed_since(started_ms) {
+                return start_and_verify(before, expected).await;
+            }
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "timed out waiting for a verified daemon restart",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn restart_previous(
+    before: &StatusInfo,
+    same_install: bool,
+) -> std::io::Result<DaemonRestartOutcome> {
+    let expected = lifecycle::launch_fingerprint();
+    let binary_changed = before
+        .fingerprint
+        .is_some_and(|fp| expected.differs_from(&fp));
+    let draining = "previous daemon is already draining; answer active requests or use --force";
+    if before.draining {
+        return Ok(blocked(draining, before.active_requests, true));
+    }
+    if !same_install
+        || !binary_changed
+        || before.protocol_version != ipc::PROTOCOL_VERSION
+        || before.recovery_version != crate::daemon::recovery::VERSION
+    {
+        return Ok(blocked(
+            "previous daemon does not support live restart; use --force to restart immediately",
+            before.active_requests,
+            false,
+        ));
+    }
+
+    notify_update_state_changed().await;
+    match hello_status_result(HANDSHAKE_TIMEOUT).await? {
+        Some(HelloStatus::Ok) => {}
+        Some(HelloStatus::Restarting) => {
+            wait_for_yield(before).await?;
+            start_and_verify(before, expected).await?;
+            return Ok(DaemonRestartOutcome::Restarted);
+        }
+        Some(HelloStatus::Draining) => return Ok(blocked(draining, before.active_requests, true)),
+        None => {
+            return Err(Error::other(
+                "previous daemon disappeared before update handshake",
+            ))
+        }
+    }
+    let mut latest_active = before.active_requests;
+    let mut latest_draining = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match request_status_result().await {
+            Ok(Some(now)) => {
+                latest_active = now.active_requests;
+                latest_draining = now.draining;
+                if !now.draining && now.fingerprint.is_some_and(|fp| fp.same_as(&expected)) {
+                    return Ok(DaemonRestartOutcome::Restarted);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Ok(blocked(
+                "previous daemon did not switch to the updated binary (check ASKHUMAN_DAEMON_AUTORESTART or legacy callers)",
+                latest_active,
+                latest_draining,
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// 请求停止（force=false 为 graceful：有在途请求时 Daemon 排空后退出）；
 /// 收到 Stopping 回应返回 true，未运行（或 [`HANDSHAKE_TIMEOUT`] 内无应答）返回 false。
 ///
@@ -1246,11 +1536,15 @@ pub fn agent_control_request(
             control: Some(Box::new(signal)),
             ..Default::default()
         })),
+        stop_drain: false,
         stop_gate: false,
         title: None,
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent: false,
+        parent_session_id: None,
+        sub_label: None,
     };
     rt.block_on(async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
@@ -1320,11 +1614,15 @@ pub fn set_session_title(
         interject_poll: false,
         failed: false,
         observation: None,
+        stop_drain: false,
         stop_gate: false,
         clear_title: title.is_none(),
         title,
         session_candidate: caller.session_candidate.clone(),
         mcp_codex_result: caller.mcp_codex_result,
+        silent: false,
+        parent_session_id: None,
+        sub_label: None,
     };
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;
@@ -1433,19 +1731,15 @@ pub async fn claim_side_channel_binding(
 /// 插话轮询产物（hook 侧视角，spec agent-interject D3/D4）。
 #[derive(Debug, PartialEq, Eq)]
 pub enum InterjectPollOutcome {
-    /// 放行（无消息 / composer 取消 / daemon 不可达 / 旧 daemon 无回帧 / 任何失败）。
     Allow,
-    /// deny + 用户插话消息（hook 侧按家族输出 deny JSON）。
-    Deny(Vec<crate::models::Interjection>),
+    Message(Vec<crate::models::Interjection>),
 }
 
 /// 首帧读取超时：旧 daemon 不认识 `interject_poll`、不会回帧，超时即放行（fail-open），
 /// 插话绝不拖慢正常工具调用（spec agent-interject D4）。
 const INTERJECT_FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// 带插话轮询的生命周期上报（PreToolUse 专用，spec agent-interject D4）：与 `report_agent_event`
-/// 同一连接语义，但发送后读回裁决帧——首帧 300ms 超时放行；`hold` 则无限期等二帧
-/// （composer 打开中，等待受 hook 自身 timeout=86400 兜底）。全程 best-effort，失败＝放行。
+/// Ordinary hooks only wait for the first decision, even from older daemons.
 pub fn report_agent_event_with_poll(msg: ClientMsg) -> InterjectPollOutcome {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1527,30 +1821,22 @@ where
         Some((InterjectAction::Skip, _)) => StopGate::Skip,
         Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
             Some((InterjectAction::Release, _)) => StopGate::Card { held: true },
+            Some((InterjectAction::Skip, _)) => StopGate::Skip,
             _ => StopGate::Unanswered,
         },
         _ => StopGate::Unanswered,
     }
 }
 
-/// 裁决帧读取逻辑（与传输解耦，内存流可单测）：首帧带超时（none/message/hold），
-/// hold 后二帧不限时（message/release）。忽略穿插的其它帧；EOF/解析错误＝放行。
 async fn interject_read_frames<R>(reader: &mut R, first_timeout: Duration) -> InterjectPollOutcome
 where
     R: tokio::io::AsyncBufRead + Unpin,
 {
-    use crate::ipc::InterjectAction;
-    let first = match tokio::time::timeout(first_timeout, read_interject_decision(reader)).await {
-        Ok(v) => v,
-        Err(_) => return InterjectPollOutcome::Allow, // 超时：旧 daemon / 慢回帧 → 放行
-    };
-    match first {
-        Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
-        Some((InterjectAction::Hold, _)) => match read_interject_decision(reader).await {
-            Some((InterjectAction::Message, entries)) => InterjectPollOutcome::Deny(entries),
-            _ => InterjectPollOutcome::Allow, // release / EOF（daemon 退出等）→ 放行
-        },
-        _ => InterjectPollOutcome::Allow, // none / release / EOF / 意外帧
+    match tokio::time::timeout(first_timeout, read_interject_decision(reader)).await {
+        Ok(Some((crate::ipc::InterjectAction::Message, entries))) => {
+            InterjectPollOutcome::Message(entries)
+        }
+        _ => InterjectPollOutcome::Allow,
     }
 }
 
@@ -1588,6 +1874,90 @@ where
     }
 }
 
+async fn interject_exchange(request: ClientMsg) -> Result<ServerMsg, String> {
+    if !background_peer_ready().await {
+        return Err("daemon is unavailable".into());
+    }
+    let (mut reader, mut writer) = connect_split().await.map_err(|e| e.to_string())?;
+    ipc::write_msg(&mut writer, &request)
+        .await
+        .map_err(|e| e.to_string())?;
+    within(
+        Duration::from_secs(60),
+        "interjection reply",
+        ipc::read_msg(&mut reader),
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Missing delivery receipt. Check the chat before retrying.".into())
+}
+
+pub async fn interject_init(
+    session_id: String,
+) -> Result<
+    (
+        String,
+        usize,
+        Vec<crate::models::FileAttachment>,
+        Option<u64>,
+    ),
+    String,
+> {
+    match interject_exchange(ClientMsg::InterjectQuery {
+        session_id,
+        editable: true,
+    })
+    .await?
+    {
+        ServerMsg::InterjectState {
+            text,
+            entries,
+            attachments,
+            revision,
+        } => Ok((text, entries, attachments, revision)),
+        _ => Err("Unexpected queue response".into()),
+    }
+}
+
+async fn interject_send(request: ClientMsg) -> Result<serde_json::Value, String> {
+    let ServerMsg::AgentMessage { result } = interject_exchange(request).await? else {
+        return Err("Missing delivery receipt. Check the chat before retrying.".into());
+    };
+    result
+}
+
+pub async fn interject_submit(
+    session_id: String,
+    text: String,
+    attachments: Vec<crate::models::FileAttachment>,
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    interject_send(ClientMsg::InterjectSubmit {
+        session_id,
+        text,
+        attachments,
+        operation_id,
+        expected_revision,
+    })
+    .await
+}
+
+pub async fn interject_append(
+    session_id: String,
+    text: String,
+    attachments: Vec<crate::models::FileAttachment>,
+    operation_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    interject_send(ClientMsg::InterjectAppend {
+        session_id,
+        text,
+        attachments,
+        operation_id,
+    })
+    .await
+}
+
 /// 查询某 session 的待送达插话全文、条目数与附件（控制台气泡，spec gui-agent-console C3）：
 /// 一问一答。daemon 未运行时**不拉起**（无 daemon 即无待送达），连不上 / 超时 → 空状态。
 pub async fn interject_peek(
@@ -1595,15 +1965,22 @@ pub async fn interject_peek(
 ) -> (String, usize, Vec<crate::models::FileAttachment>) {
     let query = async {
         let (mut reader, mut writer) = connect_split().await.ok()?;
-        ipc::write_msg(&mut writer, &ClientMsg::InterjectQuery { session_id })
-            .await
-            .ok()?;
+        ipc::write_msg(
+            &mut writer,
+            &ClientMsg::InterjectQuery {
+                session_id,
+                editable: false,
+            },
+        )
+        .await
+        .ok()?;
         loop {
             match ipc::read_msg::<_, ServerMsg>(&mut reader).await {
                 Ok(Some(ServerMsg::InterjectState {
                     text,
                     entries,
                     attachments,
+                    ..
                 })) => return Some((text, entries, attachments)),
                 Ok(Some(_)) => continue,
                 _ => return None,
@@ -2027,6 +2404,19 @@ pub async fn session_edit(
     .await
 }
 
+/// A wait or a decision about waking another session can outlive a normal metadata call.
+pub async fn collab_request(
+    request: crate::agents::collab::CollabRequest,
+    timeout: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    tokio::time::timeout(
+        timeout,
+        session_edit(crate::agents::session_edit::Op::Collab { request }),
+    )
+    .await
+    .map_err(|_| "Collaboration request timed out. Check history before resending.".to_string())?
+}
+
 /// Hand the daemon the mark the new-task form chose for a task that is about to start. The
 /// daemon puts it on the session its Agent reports under `launch_id`.
 pub async fn arm_launch_mark(
@@ -2413,6 +2803,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_held_stop_gate_can_skip_the_card() {
+        assert_eq!(
+            gate_frames(
+                vec![InterjectAction::Hold, InterjectAction::Skip],
+                true,
+                Duration::from_millis(300)
+            )
+            .await,
+            StopGate::Skip
+        );
+    }
+
+    #[tokio::test]
     async fn a_stop_gate_without_a_usable_answer_is_unanswered() {
         let wait = Duration::from_millis(50);
         // An older daemon sends nothing at all.
@@ -2456,7 +2859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_frame_message_denies() {
+    async fn first_frame_delivers_legacy_text_and_files() {
         let attachment = crate::models::FileAttachment {
             path: "/tmp/screenshot.png".into(),
             name: "screenshot.png".into(),
@@ -2477,7 +2880,7 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+            InterjectPollOutcome::Message(vec![crate::models::Interjection {
                 message: "改用方案 B".into(),
                 attachments: vec![attachment],
                 ..Default::default()
@@ -2486,7 +2889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interject_hook_prefers_the_structured_entries_after_hold() {
+    async fn interject_hook_prefers_structured_entries() {
         let entry = crate::models::Interjection {
             in_reply_to: Some("the Agent's note".into()),
             annotations: vec![crate::annotations::UserAnnotation {
@@ -2496,91 +2899,22 @@ mod tests {
             ..Default::default()
         };
         let outcome = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Message,
-                    text: "legacy fallback".into(),
-                    attachments: Vec::new(),
-                    interjections: vec![entry.clone()],
-                },
-            ],
-            true,
-            Duration::from_millis(300),
-        )
-        .await;
-        assert_eq!(outcome, InterjectPollOutcome::Deny(vec![entry]));
-    }
-
-    #[tokio::test]
-    async fn hold_then_message_denies() {
-        let out = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Message,
-                    text: "停一下".into(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            ],
-            true,
-            Duration::from_millis(300),
-        )
-        .await;
-        assert_eq!(
-            out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
-                message: "停一下".into(),
+            vec![ServerMsg::InterjectDecision {
+                control: None,
+                action: InterjectAction::Message,
+                text: "legacy fallback".into(),
                 attachments: Vec::new(),
-                ..Default::default()
-            }])
-        );
-    }
-
-    #[tokio::test]
-    async fn hold_then_release_allows() {
-        let out = run_frames(
-            vec![
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::Release,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            ],
+                interjections: vec![entry.clone()],
+            }],
             true,
             Duration::from_millis(300),
         )
         .await;
-        assert_eq!(out, InterjectPollOutcome::Allow);
+        assert_eq!(outcome, InterjectPollOutcome::Message(vec![entry]));
     }
 
     #[tokio::test]
-    async fn hold_then_eof_allows() {
-        // daemon 在 Hold 后退出（drain）：EOF → 放行。
+    async fn a_legacy_hold_never_waits_for_another_frame() {
         let out = run_frames(
             vec![ServerMsg::InterjectDecision {
                 control: None,
@@ -2622,16 +2956,6 @@ mod tests {
                 },
                 ServerMsg::InterjectDecision {
                     control: None,
-                    action: InterjectAction::Hold,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-                ServerMsg::Warn {
-                    text: "noise2".into(),
-                },
-                ServerMsg::InterjectDecision {
-                    control: None,
                     action: InterjectAction::Message,
                     text: "msg".into(),
                     attachments: Vec::new(),
@@ -2644,7 +2968,7 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            InterjectPollOutcome::Deny(vec![crate::models::Interjection {
+            InterjectPollOutcome::Message(vec![crate::models::Interjection {
                 message: "msg".into(),
                 attachments: Vec::new(),
                 ..Default::default()
@@ -2682,6 +3006,44 @@ mod tests {
         .unwrap();
         status.fingerprint = fp;
         status
+    }
+
+    #[test]
+    fn installation_matches_only_the_same_nonempty_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("AskHuman");
+        std::fs::write(&entry, b"fixture").unwrap();
+        let daemon = entry.to_str().unwrap();
+        assert!(same_installation(&entry, daemon));
+        assert!(!same_installation(&entry, ""));
+        let other = dir.path().join("other");
+        std::fs::copy(&entry, &other).unwrap();
+        assert!(!same_installation(&other, daemon));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&entry, &link).unwrap();
+            assert!(same_installation(&link, daemon));
+        }
+    }
+
+    #[test]
+    fn restart_requires_a_ready_new_instance_with_the_expected_image() {
+        let fp = lifecycle::Fingerprint { size: 10, hash: 20 };
+        let mut before = sample_status(ipc::PROTOCOL_VERSION, Some(fp), false);
+        before.instance_id = Some("old".into());
+        let mut now = before.clone();
+        assert!(
+            !is_successor(&before, &now, fp),
+            "failed exec resumed the old image"
+        );
+        now.instance_id = Some("new".into());
+        assert!(is_successor(&before, &now, fp));
+        now.draining = true;
+        assert!(!is_successor(&before, &now, fp));
+        now.draining = false;
+        now.fingerprint = Some(lifecycle::Fingerprint { size: 10, hash: 21 });
+        assert!(!is_successor(&before, &now, fp));
     }
 
     #[test]

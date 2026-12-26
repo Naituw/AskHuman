@@ -70,6 +70,9 @@ pub struct CheckIn {
 pub struct Abilities {
     /// Put a message into a session (resuming one that is not live).
     pub send: bool,
+    /// Put a message into a running session.
+    #[serde(default)]
+    pub steer: bool,
     /// Create a session in a project and give it its first prompt.
     pub create: bool,
     /// List projects, models, permission presets and skills.
@@ -93,6 +96,10 @@ pub enum Up {
     Done {
         command_id: String,
         outcome: Outcome,
+    },
+    SteerConfirmed {
+        session_id: String,
+        operation_id: String,
     },
     /// A frame of a kind this side does not know.
     #[serde(other)]
@@ -159,6 +166,15 @@ pub enum Command {
         operation_id: String,
         text: String,
     },
+    Steer {
+        session_id: String,
+        operation_id: String,
+        text: String,
+        #[serde(default)]
+        files: Vec<SteerFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_agent: Option<SteerAgentSender>,
+    },
     /// Create a session in a project and give it its first prompt: a task the host's own screen
     /// shows. The first turn announces itself with `operation_id`.
     Create(NewTask),
@@ -167,6 +183,22 @@ pub enum Command {
     /// Give an existing session a title, as a rename in the host's own screen does: the host
     /// takes it for the person's own name for the session and stops naming it automatically.
     Title { session_id: String, title: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerFile {
+    pub path: String,
+    pub name: String,
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerAgentSender {
+    pub kind: String,
+    pub session_id: String,
+    pub title: Option<String>,
 }
 
 /// One task for a host to create.
@@ -249,10 +281,27 @@ impl Command {
                 session_id,
                 operation_id,
                 text,
+            } => check_message(session_id, operation_id, text, false),
+            Command::Steer {
+                session_id,
+                operation_id,
+                text,
+                files,
+                sender_agent,
             } => {
-                check_id("session id", session_id)?;
-                check_id("operation id", operation_id)?;
-                check_text("message", text)
+                check_message(session_id, operation_id, text, !files.is_empty())?;
+                for file in files {
+                    check_text("file path", &file.path)?;
+                    check_text("file name", &file.name)?;
+                }
+                if let Some(sender) = sender_agent {
+                    check_id("sender kind", &sender.kind)?;
+                    check_id("sender session id", &sender.session_id)?;
+                    if let Some(title) = &sender.title {
+                        check_title(title)?;
+                    }
+                }
+                Ok(())
             }
             Command::Create(task) => {
                 check_id("operation id", &task.operation_id)?;
@@ -287,16 +336,35 @@ impl Command {
             Command::Catalog => Ok(()),
             Command::Title { session_id, title } => {
                 check_id("session id", session_id)?;
-                if title.trim().is_empty()
-                    || title.chars().count() > MAX_TITLE_CHARS
-                    || title.chars().any(|c| c.is_control())
-                {
-                    return Err("The title is empty, too long or has control characters".into());
-                }
-                Ok(())
+                check_title(title)
             }
         }
     }
+}
+
+fn check_message(
+    session_id: &str,
+    operation_id: &str,
+    text: &str,
+    has_files: bool,
+) -> Result<(), String> {
+    check_id("session id", session_id)?;
+    check_id("operation id", operation_id)?;
+    if has_files {
+        check_optional_text("message", text)
+    } else {
+        check_text("message", text)
+    }
+}
+
+fn check_title(title: &str) -> Result<(), String> {
+    if title.trim().is_empty()
+        || title.chars().count() > MAX_TITLE_CHARS
+        || title.chars().any(|c| c.is_control())
+    {
+        return Err("The title is empty, too long or has control characters".into());
+    }
+    Ok(())
 }
 
 /// An id is a short run of letters, digits and a few separators that starts with a letter or a
@@ -318,6 +386,10 @@ fn check_text(what: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err(format!("The {what} is empty"));
     }
+    check_optional_text(what, text)
+}
+
+fn check_optional_text(what: &str, text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(format!(
             "The {what} is {} bytes; at most {MAX_TEXT_BYTES} fit in one command",
@@ -652,6 +724,7 @@ mod tests {
             launch_id: None,
             abilities: Abilities {
                 send: true,
+                steer: true,
                 create: true,
                 catalog: true,
                 title: true,
@@ -737,6 +810,44 @@ mod tests {
                                "sessionId": "session-0b7f2c1e-aaaa-4bbb-8ccc-ddddeeeeffff",
                                "operationId": "op-1", "text": "hi"}})
         );
+    }
+
+    #[test]
+    fn steer_validates_the_wire_fields_and_defaults() {
+        let old: Abilities = serde_json::from_str(r#"{"send":true}"#).unwrap();
+        assert!(old.send && !old.steer);
+        let mut wire =
+            serde_json::json!({"kind":"steer","sessionId":"s1","operationId":"op1","text":"hello"});
+        let parse = |v| serde_json::from_value::<Command>(v).unwrap();
+        assert!(parse(wire.clone()).check().is_ok());
+        wire["files"] = serde_json::json!([{"path":"/tmp/a","name":"a","isImage":false}]);
+        wire["senderAgent"] = serde_json::json!({"kind":"dsh","sessionId":"s2","title":"Build"});
+        let command = parse(wire.clone());
+        assert!(command.check().is_ok());
+        assert_eq!(serde_json::to_value(command).unwrap(), wire);
+        let mut file_only = wire.clone();
+        file_only["text"] = " ".into();
+        assert!(parse(file_only).check().is_ok());
+        let mut blank = wire.clone();
+        blank["text"] = " ".into();
+        blank["files"] = serde_json::json!([]);
+        assert!(parse(blank).check().is_err());
+        for (field, bad) in [
+            ("/sessionId", "bad id"),
+            ("/operationId", "-op"),
+            ("/text", "a\0b"),
+            ("/files/0/path", "a\0b"),
+            ("/files/0/name", ""),
+            ("/senderAgent/kind", "bad kind"),
+            ("/senderAgent/sessionId", "../a"),
+            ("/senderAgent/title", "a\nb"),
+        ] {
+            let mut invalid = wire.clone();
+            *invalid.pointer_mut(field).unwrap() = bad.into();
+            assert!(parse(invalid).check().is_err(), "{field}");
+        }
+        wire["text"] = "a".repeat(MAX_TEXT_BYTES + 1).into();
+        assert!(parse(wire).check().is_err());
     }
 
     #[test]
@@ -836,6 +947,29 @@ mod tests {
             text: "hi".into(),
         };
         assert!(command.check().is_err());
+    }
+
+    #[test]
+    fn attachments_allow_blank_messages_but_not_invalid_text() {
+        let file = SteerFile {
+            path: "/tmp/a.png".into(),
+            name: "a.png".into(),
+            is_image: true,
+        };
+        let command = |text: &str, files| Command::Steer {
+            session_id: "session".into(),
+            operation_id: "op".into(),
+            text: text.into(),
+            files,
+            sender_agent: None,
+        };
+        for text in ["", "  "] {
+            assert!(command(text, vec![file.clone()]).check().is_ok());
+            assert!(command(text, vec![]).check().is_err());
+        }
+        for text in ["a\0b", &"x".repeat(MAX_TEXT_BYTES + 1)] {
+            assert!(command(text, vec![file.clone()]).check().is_err());
+        }
     }
 
     #[test]

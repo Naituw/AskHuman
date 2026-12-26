@@ -76,6 +76,7 @@ impl TaskChoices {
     pub fn blocked(permission_mode: &str, reason: &str) -> Self {
         Self {
             options: TaskOptions {
+                req_id: None,
                 attachments_supported: None,
                 enabled: false,
                 blocked: Some(reason.to_string()),

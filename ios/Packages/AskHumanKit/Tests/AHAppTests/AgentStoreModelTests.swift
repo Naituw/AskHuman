@@ -34,6 +34,29 @@ final class AgentStoreModelTests: XCTestCase {
         return (composer, options)
     }
 
+    func testModelRefreshTargetsTheSelectedAgentAndPreservesTheDraft() async throws {
+        await make()
+        await backend.setOffersModels(false)
+        let (composer, _) = try await openForm()
+        store.selectTaskAgent("claude")
+        composer.text = "Keep this draft"
+        await backend.setOffersModels(true)
+        store.refreshTaskModels()
+        await eventually("refreshed choices") {
+            guard case .ready(let options)? = self.store.state.taskOptions[composer.macId] else { return false }
+            return composer.offersModelChoice(in: options)
+        }
+        let request = await backend.lastTaskOptionsRequest
+        let reqId = try XCTUnwrap(request?.reqId)
+        XCTAssertEqual(request, TaskOptionsGet(reqId: reqId, forceReload: true, agentKind: "claude"))
+        guard case .ready(let reply) = store.state.taskOptions[composer.macId] else { return XCTFail("no reply") }
+        XCTAssertEqual(reply.reqId, reqId)
+        XCTAssertFalse(store.isRefreshingTaskModels(for: composer.macId))
+        XCTAssertTrue(store.taskComposer === composer)
+        XCTAssertEqual(composer.text, "Keep this draft")
+        XCTAssertEqual(composer.agentKind, "claude")
+    }
+
     func testTheDemoMacOffersModelsForTheAgentsThatCanStart() async throws {
         await make()
         let (_, options) = try await openForm()

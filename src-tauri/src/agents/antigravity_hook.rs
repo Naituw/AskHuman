@@ -216,8 +216,48 @@ pub(crate) enum Ask {
     StopGate,
 }
 
+fn transcript_error(report: &Report) -> Option<String> {
+    let path = report
+        .transcript_path
+        .as_deref()
+        .and_then(|raw| {
+            super::session_paths::validate_path(
+                AgentKind::Antigravity,
+                &report.session_id,
+                raw,
+                None,
+            )
+        })
+        .or_else(|| super::title::transcript_path(AgentKind::Antigravity, &report.session_id))?;
+    for line in super::activity::read_tail(&path, 64 * 1024).iter().rev() {
+        let Ok(step) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match step["type"].as_str() {
+            // Never borrow an error from an earlier turn or planner response.
+            Some("USER_INPUT" | "PLANNER_RESPONSE") => return None,
+            Some("ERROR_MESSAGE") => {
+                if let Some(summary) = super::result::bounded_summary(
+                    text(&step, "error").or_else(|| text(&step, "content")),
+                ) {
+                    return Some(summary);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The wire message for a report.
-fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
+fn message(
+    report: Report,
+    input: &Value,
+    ask: Ask,
+    silent: bool,
+    env: &std::collections::HashMap<String, String>,
+) -> ClientMsg {
+    let (parent_session_id, sub_label) = super::silent::lineage(silent, env);
     let mut observation =
         super::result::observation(AgentKind::Antigravity, report.event, Some(input));
     if report.waiting {
@@ -228,6 +268,15 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
             Some(input),
         )
         .result;
+    }
+    if let Some(result) = observation
+        .result
+        .as_mut()
+        .or(observation.deferred_end.as_mut())
+    {
+        if result.outcome == super::result::TurnOutcome::Failed && result.summary.is_none() {
+            result.summary = transcript_error(&report);
+        }
     }
     ClientMsg::AgentEvent {
         agent: AgentKind::Antigravity.as_str().to_string(),
@@ -246,11 +295,15 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
         interject_poll: ask == Ask::Interjection,
         failed: report.failed,
         observation: Some(Box::new(observation)),
+        stop_drain: false,
         stop_gate: ask == Ask::StopGate,
         title: None,
         clear_title: false,
         session_candidate: None,
         mcp_codex_result: false,
+        silent,
+        parent_session_id,
+        sub_label,
     }
 }
 
@@ -258,7 +311,7 @@ fn message(report: Report, input: &Value, ask: Ask) -> ClientMsg {
 #[cfg(test)]
 pub(crate) fn wire(event: HookEvent, input: &Value, ask: Ask) -> ClientMsg {
     let report = report_for(event, input).expect("a payload that is reported");
-    message(report, input, ask)
+    message(report, input, ask, false, &Default::default())
 }
 
 /// Reports one hook payload to the daemon. Best effort; returns whether a message was sent.
@@ -266,8 +319,16 @@ pub fn report(event: HookEvent, input: &Value) -> bool {
     let Some(report) = report_for(event, input) else {
         return false;
     };
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
-    crate::client::report_agent_event(message(report, input, Ask::Nothing));
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
+    let kind = AgentKind::Antigravity;
+    let silent = if event == HookEvent::SessionStart {
+        super::silent::sync_session_start(kind, &report.session_id, false)
+    } else {
+        super::silent::classify_hook(kind, &report.session_id)
+    }
+    .is_some();
+    crate::client::report_agent_event(message(report, input, Ask::Nothing, silent, &env));
     true
 }
 
@@ -289,9 +350,10 @@ pub fn gate(input: &Value) -> Gate {
     let Some(report) = report_for(HookEvent::Stop, input) else {
         return Gate::Skip;
     };
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
     gate_from(
-        crate::client::report_stop_gate(message(report, input, Ask::StopGate)),
+        crate::client::report_stop_gate(message(report, input, Ask::StopGate, false, &env)),
         input,
     )
 }
@@ -327,9 +389,20 @@ pub fn injection_output(entries: &[crate::models::Interjection]) -> Value {
 /// nothing, so the agent is never held up.
 pub fn pre_invocation(input: &Value) -> Option<Value> {
     let report = report_for(HookEvent::PreInvocation, input)?;
-    super::session_info::capture_hook(AgentKind::Antigravity, input, &detect::env_snapshot());
-    match crate::client::report_agent_event_with_poll(message(report, input, Ask::Interjection)) {
-        crate::client::InterjectPollOutcome::Deny(entries) => Some(injection_output(&entries)),
+    let env = detect::env_snapshot();
+    super::session_info::capture_hook(AgentKind::Antigravity, input, &env);
+    if super::silent::classify_hook(AgentKind::Antigravity, &report.session_id).is_some() {
+        crate::client::report_agent_event(message(report, input, Ask::Nothing, true, &env));
+        return None;
+    }
+    match crate::client::report_agent_event_with_poll(message(
+        report,
+        input,
+        Ask::Interjection,
+        false,
+        &env,
+    )) {
+        crate::client::InterjectPollOutcome::Message(entries) => Some(injection_output(&entries)),
         crate::client::InterjectPollOutcome::Allow => None,
     }
 }
@@ -603,6 +676,104 @@ mod tests {
         assert_eq!(unknown.event, LifecycleEvent::Activity);
     }
 
+    fn transcript_file(root: &std::path::Path, sid: &str, transcript: &str) -> std::path::PathBuf {
+        let path = root
+            .join("antigravity/brain")
+            .join(sid)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, transcript).unwrap();
+        path
+    }
+
+    #[test]
+    fn wrong_conversation_and_missing_hints_fall_back_to_the_registered_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let own = transcript_file(
+            dir.path(),
+            &sid,
+            r#"{"type":"ERROR_MESSAGE","error":"current"}"#,
+        );
+        let wrong = transcript_file(
+            dir.path(),
+            &other,
+            r#"{"type":"ERROR_MESSAGE","error":"unrelated"}"#,
+        );
+        super::super::session_paths::register(
+            AgentKind::Antigravity,
+            &sid,
+            &own.to_string_lossy(),
+            None,
+        )
+        .unwrap();
+        for hint in [wrong, dir.path().join("missing.jsonl")] {
+            let input = json!({"conversationId":sid,"terminationReason":"ERROR","fullyIdle":true,"transcriptPath":hint});
+            let report = report_for(HookEvent::Stop, &input).unwrap();
+            assert_eq!(transcript_error(&report).as_deref(), Some("current"));
+        }
+    }
+
+    fn error_summary(transcript: &str, error: &str, idle: bool) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let path = transcript_file(dir.path(), &sid, transcript);
+        let input = json!({"conversationId":sid, "terminationReason":"ERROR",
+            "fullyIdle":idle, "error":error, "transcriptPath":path});
+        let ClientMsg::AgentEvent {
+            observation: Some(obs),
+            ..
+        } = wire(HookEvent::Stop, &input, Ask::Nothing)
+        else {
+            panic!("missing observation")
+        };
+        let result = if idle { obs.result } else { obs.deferred_end }.unwrap();
+        assert_eq!(result.outcome, super::super::result::TurnOutcome::Failed);
+        result.summary
+    }
+
+    #[test]
+    fn final_and_deferred_errors_use_the_trailing_transcript_error() {
+        let transcript = r#"{"type":"USER_INPUT"}
+{"type":"ERROR_MESSAGE","error":"API error: request failed"}
+{"type":"SYSTEM_MESSAGE"}
+
+"#;
+        for idle in [true, false] {
+            assert_eq!(
+                error_summary(transcript, "", idle).as_deref(),
+                Some("API error: request failed")
+            );
+            assert_eq!(
+                error_summary(transcript, "hook error", idle).as_deref(),
+                Some("hook error")
+            );
+        }
+    }
+
+    #[test]
+    fn transcript_errors_cannot_cross_a_turn_or_response_boundary() {
+        for boundary in ["PLANNER_RESPONSE", "USER_INPUT"] {
+            let transcript = format!(
+                "{}\n{}\n",
+                json!({"type":"ERROR_MESSAGE","error":"old"}),
+                json!({"type":boundary})
+            );
+            assert_eq!(error_summary(&transcript, "", true), None);
+        }
+    }
+
+    #[test]
+    fn transcript_error_content_is_sanitized_and_bounded() {
+        let content = format!("a\x01{}", "x".repeat(400));
+        let step = json!({"type":"ERROR_MESSAGE","error":" ", "content":content});
+        assert_eq!(
+            error_summary(&step.to_string(), "", true).unwrap(),
+            format!("a{}", "x".repeat(319))
+        );
+    }
+
     #[test]
     fn an_error_stop_is_a_failed_turn_only_when_final() {
         // Synthetic: no real run produced `ERROR`; the value comes from the host's documentation.
@@ -733,10 +904,39 @@ mod tests {
         assert_eq!(state_of(&registry, ROOT).as_deref(), Some("working"));
     }
 
+    #[test]
+    fn silent_invocation_reports_a_turn_without_polling() {
+        let input = json!({"conversationId":"child","invocationNum":0,"lastUserInput":"work"});
+        let report = report_for(HookEvent::PreInvocation, &input).unwrap();
+        let env = std::collections::HashMap::from([
+            (
+                super::super::silent::PARENT_SESSION_ID_ENV.into(),
+                "parent".into(),
+            ),
+            (super::super::silent::SUB_LABEL_ENV.into(), "review".into()),
+        ]);
+        let ClientMsg::AgentEvent {
+            event,
+            silent,
+            parent_session_id,
+            sub_label,
+            interject_poll,
+            stop_gate,
+            ..
+        } = message(report, &input, Ask::Nothing, true, &env)
+        else {
+            panic!()
+        };
+        assert_eq!(event, LifecycleEvent::TurnStart.as_str());
+        assert!(silent && !interject_poll && !stop_gate);
+        assert_eq!(parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(sub_label.as_deref(), Some("review"));
+    }
+
     /// The hook's message with only the parts the daemon branches on.
     fn sent(event: HookEvent, input: &Value, ask: Ask) -> (String, bool, bool, Option<bool>) {
         let report = report_for(event, input).unwrap();
-        match message(report, input, ask) {
+        match message(report, input, ask, false, &Default::default()) {
             ClientMsg::AgentEvent {
                 event,
                 interject_poll,

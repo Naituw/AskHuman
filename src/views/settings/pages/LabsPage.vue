@@ -6,6 +6,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSettingsContext } from "../context";
+import AgentCollaborationCard from "../AgentCollaborationCard.vue";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
 import SRow from "../shell/SRow.vue";
@@ -36,5 +37,6 @@ const listed = computed(() => config.value.experimental.enabled || jumpElement.v
 
   <template v-if="listed">
     <TodoSyncCard />
+    <AgentCollaborationCard />
   </template>
 </template>

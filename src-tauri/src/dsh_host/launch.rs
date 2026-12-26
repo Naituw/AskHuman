@@ -261,6 +261,7 @@ mod tests {
             home: None,
             launch_id: None,
             send: true,
+            steer: true,
             create,
             catalog: true,
             title: true,

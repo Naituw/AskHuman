@@ -22,6 +22,12 @@
 .attachment-preview .attachment-preview-open { width: 112px; flex: 0 0 112px; }
 .attachment-browser-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 6px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .attachment-browser-error button { border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 4px 6px; font-size: 12px; cursor: pointer; }
+.attachment-saved-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; padding: 7px 10px; border-radius: 7px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--text-primary); font-size: 12px; overflow-wrap: anywhere; }
+.attachment-saved-notice button { border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 3px 8px; font-size: 12px; cursor: pointer; }
+.attachment-saved-notice .notice-dismiss,
+.attachment-browser-error .notice-dismiss { margin-left: auto; border: none; background: transparent; color: var(--text-secondary); padding: 2px 6px; font-size: 14px; line-height: 1; }
+.attachment-saved-notice .notice-dismiss:hover,
+.attachment-browser-error .notice-dismiss:hover { color: var(--text-primary); }
 .attachment-preview button:where(:not(.blk-btn, .attachment-preview-markdown *)):hover:not(:disabled) { background: var(--hover); }
 .attachment-preview button:disabled { opacity: .35; cursor: default; }
 .attachment-preview button:focus-visible, .attachment-preview-body:focus-visible, .attachment-image-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -36,6 +42,10 @@
 .attachment-preview-markdown { padding: 18px 22px 32px; user-select: text; }
 .attachment-preview-markdown .table-block:not(.is-card) { --surface-overlay: var(--bg); }
 .attachment-preview-notice { margin: 0; padding: 10px 14px; background: color-mix(in srgb, #d97706 12%, var(--bg)); color: var(--text-secondary); font-size: 12px; }
+.attachment-preview-saved-notice { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: color-mix(in srgb, var(--accent) 9%, var(--bg)); color: var(--text-primary); border-bottom: var(--hairline) solid var(--border); }
+.attachment-preview-saved-notice > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-preview-saved-notice > button { flex: 0 0 auto; border: var(--hairline) solid var(--border); border-radius: 5px; background: var(--bg-elevated); color: var(--text-primary); padding: 2px 8px; font-size: 11.5px; cursor: pointer; }
+.attachment-preview-saved-notice > button.notice-dismiss { border-color: transparent; background: transparent; color: var(--text-secondary); padding: 2px 5px; font-size: 13px; }
 .attachment-diff { position: relative; font: 12px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 4; user-select: text; }
 .attachment-diff-line { position: absolute; left: 0; right: 0; height: 22px; display: flex; white-space: pre; }
 .attachment-diff-line code { font: inherit; padding: 0 12px; }
@@ -1146,6 +1156,13 @@ mark.popup-find-hit-current,
   outline: 1px solid color-mix(in srgb, #ff9f0a 70%, #000);
   scroll-margin: 64px 12px;
 }
+/* Override syntax-highlight foreground tokens inside code blocks so Find hits always keep high contrast. */
+pre code mark.popup-find-hit {
+  color: #111114;
+}
+pre code mark.popup-find-hit-current {
+  color: #111114;
+}
 .theme-dark mark.popup-find-hit,
 .theme-dark .popup-find-hit {
   background: color-mix(in srgb, #ffd60a 42%, transparent);
@@ -1154,6 +1171,14 @@ mark.popup-find-hit-current,
 .theme-dark .popup-find-hit-current {
   background: color-mix(in srgb, #ff9f0a 55%, transparent);
   outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
+}
+.theme-dark pre code mark.popup-find-hit {
+  background: color-mix(in srgb, #ffd60a 78%, transparent);
+  color: #111114;
+}
+.theme-dark pre code mark.popup-find-hit-current {
+  background: color-mix(in srgb, #ff9f0a 92%, transparent);
+  color: #111114;
 }
 @media (prefers-color-scheme: dark) {
   :root:not(.theme-light) mark.popup-find-hit,
@@ -1164,6 +1189,14 @@ mark.popup-find-hit-current,
   :root:not(.theme-light) .popup-find-hit-current {
     background: color-mix(in srgb, #ff9f0a 55%, transparent);
     outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
+  }
+  :root:not(.theme-light) pre code mark.popup-find-hit {
+    background: color-mix(in srgb, #ffd60a 78%, transparent);
+    color: #111114;
+  }
+  :root:not(.theme-light) pre code mark.popup-find-hit-current {
+    background: color-mix(in srgb, #ff9f0a 92%, transparent);
+    color: #111114;
   }
 }
 .popup-find-atomic-proxy {
@@ -1262,6 +1295,7 @@ mark.popup-find-hit-current,
   flex-direction: column;
   gap: 7px;
 }
+.att-image-cards,
 .att-list {
   display: flex;
   flex-flow: row wrap;
@@ -1281,15 +1315,47 @@ mark.popup-find-hit-current,
   cursor: default;
   outline: none;
   box-shadow: var(--clickable-shadow);
+  transition: background 150ms ease, box-shadow 180ms ease;
 }
 .attachment:hover {
   background: var(--control-hover-bg);
+}
+/* Remote attachment still on the origin Mac: quiet flat hairline outline (not dashed, not accent-highlighted)
+   that becomes a solid raised local pill once viewed or fetched into local cache. */
+.attachment.remote-pending {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 16%, transparent);
+  cursor: pointer;
+}
+.attachment.remote-pending:hover:not(.selected):not(:focus-visible) {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 24%, transparent);
+}
+.attachment.remote-pending.selected:hover,
+.attachment.remote-pending:focus-visible:hover {
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+.attachment.remote-too-large {
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 10%, transparent);
+  cursor: default;
+}
+.attachment.remote-too-large .att-icon {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.attachment.remote-too-large .att-name {
+  color: var(--text-tertiary);
+}
+.attachment.remote-too-large .att-size {
+  color: color-mix(in srgb, #d97706 85%, var(--text-primary));
 }
 .attachment.selected,
 .attachment:focus-visible {
   box-shadow: 0 0 0 2px var(--accent);
 }
 .att-icon {
+  position: relative;
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
@@ -1300,6 +1366,14 @@ mark.popup-find-hit-current,
   border-radius: 50%;
   overflow: hidden;
   background: color-mix(in srgb, var(--accent) 16%, transparent);
+  transition: background 160ms ease, color 160ms ease;
+}
+.att-icon-action {
+  appearance: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
 }
 .att-icon.is-image {
   border-radius: 7px;
@@ -1313,6 +1387,81 @@ mark.popup-find-hit-current,
 .att-icon svg {
   width: 15px;
   height: 15px;
+}
+.att-icon svg.att-cloud-glyph {
+  width: 16px;
+  height: 16px;
+}
+.attachment.remote-pending .att-icon:not(.is-image) {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+}
+.attachment.remote-pending .att-icon:not(.is-image):hover {
+  background: color-mix(in srgb, var(--text-primary) 15%, transparent);
+  color: var(--text-primary);
+}
+.att-file-action { display: contents; }
+.attachment.att-image-card {
+  flex-direction: column;
+  align-items: stretch;
+  width: 116px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  overflow: hidden;
+  gap: 0;
+}
+.att-card-media {
+  position: relative;
+  height: 70px;
+  overflow: hidden;
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  background: var(--card-bg);
+  color: var(--text-tertiary);
+}
+.att-card-media > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  min-height: 0;
+}
+.att-card-media > svg { width: 24px; height: 24px; }
+.att-card-dl {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 48%);
+  backdrop-filter: blur(5px);
+  color: white;
+}
+.att-card-dl:hover { background: rgb(0 0 0 / 68%); }
+.att-card-dl svg { width: 15px; height: 15px; }
+.att-card-foot { display: flex; flex-direction: column; padding: 4px 7px 5px; }
+.att-card-foot .att-name { font-size: 11px; line-height: 15px; }
+.att-card-foot .att-size {
+  font-size: 10px;
+  line-height: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.att-image-card .att-card-an-badge { top: 5px; right: 5px; }
+@keyframes att-cloud-rotate {
+  to { transform: rotate(360deg); }
+}
+.att-card-dl svg.att-cloud-spin,
+.att-icon svg.att-cloud-spin {
+  width: 14px;
+  height: 14px;
+  animation: att-cloud-rotate 0.85s linear infinite;
 }
 .att-meta {
   display: inline-flex;
@@ -1345,6 +1494,14 @@ mark.popup-find-hit-current,
 }
 .attachment.missing .att-size {
   color: color-mix(in srgb, #d97706 85%, var(--text-primary));
+}
+.reply-file.missing .rf-icon {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.reply-file.missing .rf-name {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
 }
 /* 问题头部：问号图标 + 「Question i/n」，与 Message 同样式区隔靠分割线 */
 .q-header {
@@ -2283,6 +2440,10 @@ mark.popup-find-hit-current,
   background: var(--control-hover-bg);
   color: var(--text-primary);
 }
+.todo-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), var(--clickable-shadow);
+}
 .todo-caret {
   flex: 0 0 auto;
   transition: transform 0.15s ease;
@@ -2669,20 +2830,6 @@ button.todo-add:disabled {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
-/* 按钮上的快捷键标注 */
-.btn .sc {
-  margin-left: 6px;
-  font-size: 11px;
-  line-height: 1;
-  opacity: 0.75;
-  font-family: inherit;
-  border: none;
-  background: transparent;
-  padding: 0;
-}
-.btn-primary .sc {
-  opacity: 0.85;
-}
 /* 按住 ⌘/Ctrl：高亮可用的快捷键 Badge（提示此刻按数字即可选项 / 按括号可切题）。
    仅当前题渲染了 .opt-sc，故天然只高亮当前题的选项角标。
    不加 transition：WKWebView 会偶发漏掉过渡末帧的重绘，令角标停在中间态。 */
@@ -3557,9 +3704,21 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   flex-direction: column;
 }
 .sh-turn {
+  --sh-agent-bg: color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg)));
+  --sh-agent-border: color-mix(in srgb, var(--text-primary) 10%, var(--ws-rule, var(--border)));
   display: flex;
   flex-direction: column;
   padding-bottom: 64px;
+}
+.theme-dark .sh-turn {
+  --sh-agent-bg: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+  --sh-agent-border: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .sh-turn {
+    --sh-agent-bg: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
+    --sh-agent-border: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
+  }
 }
 .sh-turn:last-child,
 .sh-turn.has-elapsed-after {
@@ -3576,31 +3735,34 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   opacity: 0.78;
 }
 
-/* Staggered Dual-Card: left soft neutral Agent card (green-tinted for Notes) */
+/* Staggered Dual-Card: left soft neutral Agent card (cyan-tinted for Notes, amber for away reports).
+   Keep light/dark default card tokens on `.sh-turn` so `:root:not(.theme-light)` never outranks card modifiers. */
 .sh-agent-card {
+  --sh-card-bg: var(--sh-agent-bg);
+  --sh-card-border: var(--sh-agent-border);
   display: flex;
   flex-direction: column;
   min-width: 0;
   margin-right: clamp(28px, 11%, 74px);
   padding: 12px 15px 14px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg)));
-  border: var(--hairline) solid color-mix(in srgb, var(--text-primary) 10%, var(--ws-rule, var(--border)));
+  background: var(--sh-card-bg);
+  border: var(--hairline) solid var(--sh-card-border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
-.theme-dark .sh-agent-card {
-  background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
-  border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.theme-light) .sh-agent-card {
-    background: color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg)));
-    border-color: color-mix(in srgb, #fff 10%, var(--ws-rule, var(--border)));
-  }
-}
 .sh-agent-card.is-note-card {
-  background: color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg)));
-  border-color: color-mix(in srgb, var(--note) 24%, var(--ws-rule, var(--border)));
+  --sh-card-bg: color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg)));
+  --sh-card-border: color-mix(in srgb, var(--note) 24%, var(--ws-rule, var(--border)));
+}
+.sh-agent-card.is-away-card {
+  --sh-card-bg: color-mix(in srgb, var(--away) 9%, var(--ws-paper, var(--bg)));
+  --sh-card-border: color-mix(in srgb, var(--away) 34%, var(--ws-rule, var(--border)));
+}
+.sh-agent-card .table-block:not(.is-card),
+.sh-qa-stack .table-block:not(.is-card),
+.inbox-workspace .content .sh-agent-card .table-block:not(.is-card),
+.inbox-workspace .content .sh-qa-stack .table-block:not(.is-card) {
+  --surface-overlay: var(--sh-card-bg);
 }
 .sh-agent-card.is-header-only {
   padding-block: 10px;
@@ -3724,29 +3886,9 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   height: 44px;
   background: linear-gradient(
     transparent,
-    color-mix(in srgb, var(--text-primary) 3%, var(--ws-paper, var(--bg))) 92%
+    var(--sh-card-bg, var(--ws-paper, var(--bg))) 92%
   );
   pointer-events: none;
-}
-.theme-dark .sh-agent-card .sh-msg-wrap.is-clipped::after {
-  background: linear-gradient(
-    transparent,
-    color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
-  );
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.theme-light) .sh-agent-card .sh-msg-wrap.is-clipped::after {
-    background: linear-gradient(
-      transparent,
-      color-mix(in srgb, #fff 4%, var(--ws-paper, var(--bg))) 92%
-    );
-  }
-}
-.sh-agent-card.is-note-card .sh-msg-wrap.is-clipped::after {
-  background: linear-gradient(
-    transparent,
-    color-mix(in srgb, var(--note) 6.5%, var(--ws-paper, var(--bg))) 92%
-  );
 }
 .sh-fold-bar {
   display: flex;
@@ -3801,6 +3943,47 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.thumb.remote-pending {
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+.thumb.remote-too-large,
+.thumb.missing {
+  opacity: 0.55;
+}
+.thumb-cloud-action {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.56);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+  transition: background 140ms ease;
+}
+.thumb-cloud-action:hover {
+  background: rgba(0, 0, 0, 0.72);
+}
+.thumb-cloud-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thumb-cloud-action svg {
+  width: 14px;
+  height: 14px;
+}
+.thumb-cloud-action svg.att-cloud-spin {
+  width: 12px;
+  height: 12px;
+  animation: att-cloud-rotate 0.85s linear infinite;
+}
 .sh-meta-pill {
   font-size: 11px;
   color: var(--text-secondary);
@@ -3816,6 +3999,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
     color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 68%,
     transparent
   );
+  --sh-card-bg: color-mix(in srgb, var(--accent) 6%, var(--ws-paper, var(--bg)));
   display: flex;
   flex-direction: column;
   gap: 13px;
@@ -3823,7 +4007,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
   margin-left: clamp(28px, 11%, 74px);
   padding: 12px 15px 14px;
   border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--ws-paper, var(--bg)));
+  background: var(--sh-card-bg);
   border: var(--hairline) solid color-mix(in srgb, var(--accent) 20%, var(--ws-rule, var(--border)));
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 6%, transparent);
 }
@@ -3833,7 +4017,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
     color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
     transparent
   );
-  background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+  --sh-card-bg: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
   border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
 }
 @media (prefers-color-scheme: dark) {
@@ -3843,7 +4027,7 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
       color-mix(in srgb, var(--accent) 22%, var(--text-primary)) 70%,
       transparent
     );
-    background: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
+    --sh-card-bg: color-mix(in srgb, var(--accent) 10%, var(--ws-paper, var(--bg)));
     border-color: color-mix(in srgb, var(--accent) 16%, var(--ws-rule, var(--border)));
   }
 }
@@ -4163,6 +4347,10 @@ button.an-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--text-p
 }
 .sh-return-capsule:hover {
   color: var(--accent);
+}
+.sh-return-capsule:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), 0 6px 22px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 .sh-return-capsule svg {
   width: 13px;

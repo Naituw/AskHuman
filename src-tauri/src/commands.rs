@@ -407,6 +407,7 @@ pub async fn popup_inbox_layout(
     collapsed: Option<crate::app::popup_inbox_geometry::Mini>,
     dragging: Option<bool>,
     avoid_in_window_preview: Option<bool>,
+    reuse_only: Option<bool>,
 ) -> Result<crate::app::popup_inbox_geometry::Allocation, String> {
     use crate::app::popup_inbox_geometry::{Form, Request};
     if window.label() != "popup"
@@ -430,6 +431,7 @@ pub async fn popup_inbox_layout(
             dragging: dragging.unwrap_or(false),
             home: false,
             avoid_in_window_preview: avoid_in_window_preview.unwrap_or(false),
+            reuse_only: reuse_only.unwrap_or(false),
         },
     )
     .await
@@ -2782,24 +2784,53 @@ pub async fn popup_preview_read(
         if !epoch.current(&request_id, generation) {
             return Err("stale attachment read".into());
         }
-        let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
-        let file = if let Some((req_id, asset_id)) =
+        let wire_gen = inbox.begin_remote_preview_transfer(&request_id, generation);
+        if !epoch.current(&request_id, generation) {
+            inbox.cancel_remote_preview_wire(&request_id, wire_gen);
+            return Err("stale attachment read".into());
+        }
+        let resolved = if let Some((req_id, asset_id)) =
             crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
         {
             if index != 0 {
+                inbox.cancel_remote_preview_wire(&request_id, wire_gen);
                 return Err("invalid attachment index".into());
             }
             inbox
-                .resolve_remote_history_preview_file(req_id, asset_id, generation)
-                .await?
+                .resolve_remote_history_preview_file(req_id, asset_id, wire_gen)
+                .await
         } else {
             inbox
-                .resolve_remote_preview_file(&request_id, index, generation, None)
-                .await?
+                .resolve_remote_preview_file(&request_id, index, wire_gen, None)
+                .await
+        };
+        inbox.finish_remote_preview_transfer(&request_id, wire_gen);
+        let file = match resolved {
+            Ok(file) => file,
+            Err(err) => {
+                if let Some(reason) = crate::app::popup_remote::classify_remote_preview_error(&err)
+                {
+                    if inbox.active(&request_id) && epoch.current(&request_id, generation) {
+                        return Ok(crate::attachment_preview::Loaded {
+                            request_id,
+                            index,
+                            generation,
+                            content: crate::attachment_preview::Content::Unavailable { reason },
+                        });
+                    }
+                }
+                return Err(err);
+            }
         };
         if !inbox.active(&request_id) || !epoch.current(&request_id, generation) {
-            inbox.cancel_remote_read(underlying, generation);
+            inbox.cancel_remote_preview_wire(&request_id, wire_gen);
             return Err("stale attachment read".into());
+        }
+        // Materialize the persistent export path right when the remote bytes land so the
+        // attachment pill and preview image become immediately draggable, even for files whose
+        // preview content falls back to `unsupported`.
+        if let Ok(ready) = inbox.materialize_cached_remote_owner(&request_id, index) {
+            emit_remote_attachment_ready(&window, &request_id, index, &ready.export_path);
         }
         file.path
     } else {
@@ -3041,8 +3072,7 @@ pub fn popup_preview_cancel_read(
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
         {
-            let underlying = crate::app::attachment_owner::underlying_request_id(&request_id);
-            inbox.cancel_remote_read(underlying, generation);
+            inbox.cancel_remote_preview_transfer(&request_id, generation);
         }
     }
     Ok(())
@@ -3078,7 +3108,14 @@ pub async fn popup_preview_reveal(
     request_id: String,
     index: usize,
 ) -> Result<(), String> {
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return run_remote_attachment_reveal_saved(window, request_id, index).await;
+    }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, true)?.path;
+    reveal_local_path(&window, path).await
+}
+
+async fn reveal_local_path(window: &tauri::Window, path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -3092,6 +3129,7 @@ pub async fn popup_preview_reveal(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = window;
         tauri::async_runtime::spawn_blocking(move || {
             crate::app::popup_preview_actions::reveal(&path)
         })
@@ -3099,12 +3137,348 @@ pub async fn popup_preview_reveal(
         .map_err(|e| e.to_string())?
     }
 }
+
+fn emit_remote_attachment_ready(
+    window: &tauri::Window,
+    request_id: &str,
+    index: usize,
+    export_path: &str,
+) {
+    let payload = if let Some((req_id, asset_id)) =
+        crate::app::attachment_owner::parse_popup_remote_history_owner(request_id)
+    {
+        serde_json::json!({
+            "requestId": request_id,
+            "parentRequestId": req_id,
+            "assetId": asset_id,
+            "index": index,
+            "exportPath": export_path,
+        })
+    } else {
+        serde_json::json!({
+            "requestId": request_id,
+            "index": index,
+            "exportPath": export_path,
+        })
+    };
+    let _ = window.emit("popup-remote-attachment-ready", payload);
+}
+
+fn emit_remote_attachment_saved(
+    window: &tauri::Window,
+    request_id: &str,
+    index: usize,
+    saved: &crate::app::popup_remote::RemoteDownloadResult,
+) {
+    emit_remote_attachment_ready(window, request_id, index, &saved.export_path);
+    let _ = window.emit(
+        "popup-remote-attachment-saved",
+        serde_json::json!({
+            "requestId": request_id,
+            "index": index,
+            "path": saved.path,
+            "fileName": saved.file_name,
+            "exportPath": saved.export_path,
+        }),
+    );
+}
+
+#[tauri::command]
+pub fn popup_remote_attachment_states(
+    window: tauri::Window,
+    request_id: String,
+) -> Result<crate::app::popup_remote::RemoteAttachmentStates, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    inbox.remote_owner_states(&request_id)
+}
+
+fn active_remote_inbox<'a>(
+    window: &'a tauri::Window,
+    request_id: &str,
+) -> Result<tauri::State<'a, crate::app::popup_inbox::Inbox>, String> {
+    if !crate::app::attachment_owner::is_remote(window, request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(request_id) {
+        return Err("Popup request is not active".into());
+    }
+    Ok(inbox)
+}
+
+#[tauri::command]
+pub async fn popup_remote_document_image(
+    window: tauri::Window,
+    request_id: String,
+    parent_index: usize,
+    ref_key: String,
+) -> Result<crate::app::popup_remote::RemoteDocumentImageResult, String> {
+    active_remote_inbox(&window, &request_id)?
+        .resolve_remote_document_image(&request_id, parent_index, &ref_key)
+        .await
+}
+
+#[tauri::command]
+pub async fn popup_remote_cached_image(
+    window: tauri::Window,
+    registry: tauri::State<'_, crate::local_image::Registry>,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::local_image::Prepared>, String> {
+    active_remote_inbox(&window, &request_id)?
+        .remote_cached_image(registry.inner(), window.label(), &request_id, index)
+        .await
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_fetch(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    let inbox = active_remote_inbox(&window, &request_id)?;
+    let result = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &result.export_path);
+    Ok(result)
+}
+
+pub(crate) async fn run_remote_attachment_download(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteDownloadResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let saved = inbox
+        .download_remote_owner_to_downloads(&request_id, index)
+        .await?;
+    emit_remote_attachment_saved(&window, &request_id, index, &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_download(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteDownloadResult, String> {
+    run_remote_attachment_download(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_save_as(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::app::popup_remote::RemoteDownloadResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let meta = inbox.remote_owner_meta(&request_id, index)?;
+    if meta.gone {
+        return Err("remote attachment is no longer available".into());
+    }
+    if meta.too_large {
+        return Err("remote attachment exceeds transfer limit".into());
+    }
+    let fallback_index =
+        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
+            0
+        } else {
+            index
+        };
+    let safe_name =
+        crate::app::popup_remote::sanitized_preview_filename(&meta.name, fallback_index);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .set_parent(&window);
+    if let Some(dir) = crate::app::popup_remote::default_downloads_dir() {
+        builder = builder.set_directory(dir);
+    }
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let Some(picked) = rx.await.map_err(|_| "save dialog was closed".to_string())? else {
+        return Ok(None);
+    };
+    let dest = picked
+        .into_path()
+        .map_err(|e| format!("invalid destination path: {e}"))?;
+    let saved = inbox
+        .save_remote_owner_to_path(&request_id, index, &dest)
+        .await?;
+    emit_remote_attachment_saved(&window, &request_id, index, &saved);
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_save_as(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<Option<crate::app::popup_remote::RemoteDownloadResult>, String> {
+    run_remote_attachment_save_as(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_open(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let fetched = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &fetched.export_path);
+    let open_target = fetched.export_path.clone();
+    blocking_command(move || open_with_system(&open_target)).await?;
+    Ok(fetched)
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_open(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    run_remote_attachment_open(window, request_id, index).await
+}
+
+pub(crate) async fn run_remote_attachment_copy_file(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<crate::app::popup_remote::RemoteFetchResult, String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    if !inbox.active(&request_id) {
+        return Err("Popup request is not active".into());
+    }
+    let fetched = inbox.fetch_remote_owner_file(&request_id, index).await?;
+    emit_remote_attachment_ready(&window, &request_id, index, &fetched.export_path);
+    #[cfg(target_os = "macos")]
+    {
+        let path = fetched.export_path.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window
+            .app_handle()
+            .run_on_main_thread(move || {
+                let _ = tx.send(crate::macos_menu::copy_file_to_pasteboard(&path));
+            })
+            .map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())??;
+    }
+    Ok(fetched)
+}
+
+pub(crate) async fn run_remote_attachment_reveal_saved(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<(), String> {
+    if !crate::app::attachment_owner::is_remote(&window, &request_id) {
+        return Err("not a remote popup".into());
+    }
+    let inbox = window
+        .app_handle()
+        .try_state::<crate::app::popup_inbox::Inbox>()
+        .ok_or("popup inbox is unavailable")?;
+    let path = inbox
+        .saved_remote_owner_path(&request_id, index)?
+        .to_string_lossy()
+        .into_owned();
+    reveal_local_path(&window, path).await
+}
+
+#[tauri::command]
+pub async fn popup_remote_attachment_reveal_saved(
+    window: tauri::Window,
+    request_id: String,
+    index: usize,
+) -> Result<(), String> {
+    run_remote_attachment_reveal_saved(window, request_id, index).await
+}
+
 #[tauri::command]
 pub fn popup_preview_menu(
     window: tauri::Window,
     request_id: String,
     index: usize,
 ) -> Result<(), String> {
+    if crate::app::attachment_owner::is_remote(&window, &request_id) {
+        let inbox = window
+            .app_handle()
+            .try_state::<crate::app::popup_inbox::Inbox>()
+            .ok_or("popup inbox is unavailable")?;
+        if !inbox.active(&request_id) {
+            return Err("Popup request is not active".into());
+        }
+        let meta = inbox.remote_owner_meta(&request_id, index)?;
+        let available = !meta.too_large && !meta.gone;
+        let has_saved = inbox.has_saved_remote_owner_file(&request_id, index);
+        let app = window.app_handle().clone();
+        app.clone()
+            .run_on_main_thread(move || {
+                #[cfg(target_os = "macos")]
+                crate::macos_menu::show_remote_attachment(
+                    app, request_id, index, meta.name, available, has_saved,
+                );
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = app;
+                    let _ = crate::app::popup_preview_actions::remote_menu(
+                        &window,
+                        &request_id,
+                        index,
+                        &meta.name,
+                        available,
+                        has_saved,
+                    );
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, true)?.path;
     let app = window.app_handle().clone();
     app.clone()
@@ -3282,7 +3656,17 @@ pub async fn file_icon_data_url(
     path: String,
     request_id: Option<String>,
 ) -> Result<String, String> {
-    crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())?;
+    if let Err(err) =
+        crate::app::attachment_owner::allow_local_files(&app, window.label(), request_id.as_deref())
+    {
+        let allowed_export = window.label() == crate::app::attachment_owner::POPUP
+            && app
+                .try_state::<crate::app::popup_inbox::Inbox>()
+                .is_some_and(|inbox| inbox.is_exported_remote_path(&path));
+        if !allowed_export {
+            return Err(err);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -3338,7 +3722,7 @@ fn has_uri_scheme(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
-fn is_executable_or_bundle_path(path: &str) -> bool {
+pub(crate) fn is_executable_or_bundle_path(path: &str) -> bool {
     let trimmed = path.trim_end_matches(['/', '\\']);
     let ext = std::path::Path::new(trimmed)
         .extension()
@@ -3649,6 +4033,8 @@ pub struct AgentsInit {
     popup_submit_key: String,
     /// Whether a supported platform terminal is available for creating Agent tasks.
     new_task_supported: bool,
+    /// Whether the Labs Agent-collaboration master switch is currently enabled.
+    agent_collaboration_enabled: bool,
 }
 
 #[tauri::command]
@@ -3664,6 +4050,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
             new_task_supported: crate::integrations::agent_launch::terminal_available_for(
                 config.agent_tasks.terminal,
             ),
+            agent_collaboration_enabled: config.agent_collaboration.enabled,
         }
     })
     .await
@@ -3749,7 +4136,9 @@ fn route_open_window_as(
                 WindowKind::Agents => crate::app::create_agents_window(
                     &fallback,
                     &cfg,
-                    target.as_ref().map(|t| t.session.as_str()),
+                    crate::app::AgentsOpenTarget::Session(
+                        target.as_ref().map(|t| t.session.as_str()),
+                    ),
                     None,
                     pin,
                 ),
@@ -3765,12 +4154,14 @@ fn route_open_window_as(
                     todo.as_deref(),
                     pin,
                 ),
-                // `project` = 预选项目 key、`todo` = 预选待办 id（spec gui-agent-task-launch）。
-                WindowKind::NewTask => crate::app::create_new_task_window(
+                // Route NewTask openings directly into the Agents window's embedded New Task pane.
+                WindowKind::NewTask => crate::app::create_agents_window(
                     &fallback,
                     &cfg,
-                    project.as_deref(),
-                    todo.as_deref(),
+                    crate::app::AgentsOpenTarget::NewTask {
+                        project: project.as_deref(),
+                        todo: todo.as_deref(),
+                    },
                     None,
                     pin,
                 ),
@@ -3945,7 +4336,7 @@ pub async fn open_console_target(
             let result = crate::app::create_agents_window(
                 &app2,
                 &cfg,
-                session.as_deref(),
+                crate::app::AgentsOpenTarget::Session(session.as_deref()),
                 host.as_deref(),
                 pin_above_popup,
             );
@@ -4483,6 +4874,7 @@ pub async fn get_settings() -> Result<SettingsPayload, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let mut config = AppConfig::load();
         config.session_title = config.session_title.for_display();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
         // Presence is derived from the resolved value (keychain first, plaintext fallback).
         let secrets_present = SecretsPresent {
             dingding_secret: !config.channels.dingding.client_secret.is_empty(),
@@ -4540,6 +4932,7 @@ pub async fn get_settings_fast() -> Result<FastSettingsPayload, String> {
     blocking_command(|| {
         let mut config = AppConfig::load_without_secrets();
         config.session_title = config.session_title.for_display();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
         redact_settings_secrets(&mut config);
         Ok(FastSettingsPayload {
             everyday_integrations_read_only:
@@ -4690,6 +5083,7 @@ fn save_settings_sync(
         // Session title settings have their own save, which also refreshes the Agents'
         // instructions; a settings window opened before that must not write its copy back.
         config.session_title = previous.session_title;
+        config.agent_collaboration = previous.agent_collaboration.sanitize();
         if config.general.new_window_design != prev_new_window_design {
             crate::integrations::inbox_launcher::sync(config.general.new_window_design)
                 .map_err(|e| e.to_string())?;
@@ -4731,9 +5125,17 @@ fn save_settings_sync(
             crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
             secret_actions.ios_broker_password,
         );
+        let was_remembering = previous.channels.popup.remember_size;
+        let remember = config.channels.popup.remember_size;
+        if was_remembering && !remember {
+            crate::app::popup_size::flush_pending_geometry();
+        }
         config
             .save_to(&crate::paths::config_file())
             .map_err(|e| e.to_string())?;
+        if !was_remembering && remember {
+            crate::app::popup_size::discard_pending_geometry();
+        }
         let edited_width = ((previous.channels.popup.width - config.channels.popup.width).abs()
             > f64::EPSILON)
             .then_some(config.channels.popup.width);
@@ -5000,9 +5402,10 @@ fn todo_project_keys() -> Vec<String> {
 #[tauri::command]
 pub async fn new_task_options(
     kind: String,
+    force_reload: Option<bool>,
 ) -> Result<crate::agents::task_options::TaskOptions, String> {
     let kind = crate::agents::AgentKind::parse(&kind).ok_or("unknown agent kind")?;
-    crate::agents::task_options::options(kind).await
+    crate::agents::task_options::options(kind, force_reload.unwrap_or(false)).await
 }
 
 /// 项目候选（本地快路径）：workspace 索引 + 待办项目，供首屏即时填充。
@@ -5762,6 +6165,31 @@ pub fn refresh_session_title_instructions(
     apply_collaboration_targets(&session_title_rule_changes(before, after))
 }
 
+#[tauri::command]
+pub async fn save_agent_collaboration_settings(
+    app: AppHandle,
+    settings: crate::config::AgentCollaborationConfig,
+    previous: Option<crate::config::AgentCollaborationConfig>,
+) -> Result<crate::config::AgentCollaborationConfig, String> {
+    let saved =
+        blocking_command(move || save_agent_collaboration_settings_sync(settings, previous))
+            .await?;
+    let _ = app.emit("agent-collaboration-updated", &saved);
+    crate::client::notify_config_changed_if_running().await;
+    Ok(saved)
+}
+
+fn save_agent_collaboration_settings_sync(
+    settings: crate::config::AgentCollaborationConfig,
+    previous: Option<crate::config::AgentCollaborationConfig>,
+) -> Result<crate::config::AgentCollaborationConfig, String> {
+    crate::development::routing::require_config_writes()?;
+    AppConfig::update_agent_collaboration(|current| {
+        current.apply_settings(&previous.unwrap_or_default(), settings);
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// Save the session title settings, then refresh the instructions of the Agents whose title rule
 /// they changed. `retry` refreshes every integrated Agent again after an earlier failure.
 #[tauri::command]
@@ -6514,6 +6942,7 @@ pub async fn agent_force_idle(session_id: String) -> Result<(), String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectInit {
+    revision: Option<u64>,
     theme: String,
     lang: String,
     /// 待送达全文（预填编辑；空 = 无待送达）。
@@ -6584,15 +7013,11 @@ async fn prepare_interject_attachments(
     .map_err(|error| format!("interjection attachment task failed: {error}"))?
 }
 
-/// 插话窗口挂载时调用：打开到 daemon 的 composer 专属连接（登记「composer 打开中」，
-/// 此后该 session 的 PreToolUse hook 挂起等待）+ 查询待送达全文作预填。连接生命周期与窗口一致。
+/// Fetch settings and a one-shot snapshot of editable messages.
 #[tauri::command]
 pub async fn interject_init(app: AppHandle, session_id: String) -> Result<InterjectInit, String> {
-    let token = crate::client::composer::begin_open(&session_id);
-    // Reject late first polls after the window was already destroyed before reservation.
     let label = crate::gui_host::interject_label(&session_id);
     if app.get_webview_window(&label).is_none() {
-        crate::client::composer::close_by_label(&label);
         return Err("interject window closed".to_string());
     }
     // 现读配置而非 `AppState.config`（同 `todos_init`，避免常驻宿主的过期快照）。
@@ -6601,8 +7026,9 @@ pub async fn interject_init(app: AppHandle, session_id: String) -> Result<Interj
     let lang = crate::i18n::Lang::resolve(&config.general.language)
         .code()
         .to_string();
-    let (text, entries, attachments) = crate::client::composer::open(&session_id, token).await;
+    let (text, entries, attachments, revision) = crate::client::interject_init(session_id).await?;
     Ok(InterjectInit {
+        revision,
         theme,
         lang,
         text,
@@ -6614,8 +7040,7 @@ pub async fn interject_init(app: AppHandle, session_id: String) -> Result<Interj
     })
 }
 
-/// 插话提交（整体覆盖该 session 的待送达队列；空文本＝清空）：优先经 composer 连接送出
-/// （等待中的 hook 可当场拿到消息），随后关连接、关窗口。
+/// Keep the draft open unless the daemon acknowledges delivery or queueing.
 #[tauri::command]
 pub async fn interject_submit(
     app: AppHandle,
@@ -6623,23 +7048,30 @@ pub async fn interject_submit(
     text: String,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
-) -> Result<(), String> {
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
+) -> Result<serde_json::Value, String> {
     let attachments = prepare_interject_attachments(
         file_paths.unwrap_or_default(),
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::composer::submit(&session_id, &text, attachments).await;
-    crate::client::composer::close(&session_id);
-    close_interject_window(&app, &session_id);
-    Ok(())
+    let receipt = crate::client::interject_submit(
+        session_id.clone(),
+        text,
+        attachments,
+        operation_id,
+        expected_revision,
+    )
+    .await?;
+    if receipt["status"] == "accepted" {
+        close_interject_window(&app, &session_id);
+    }
+    Ok(receipt)
 }
 
-/// 插话取消（取消按钮 / Esc）：关连接（daemon 视为 composer 关闭，放行等待 hook）、关窗口。
-/// 队列不动（已排队消息保留）。
 #[tauri::command]
 pub fn interject_cancel(app: AppHandle, session_id: String) {
-    crate::client::composer::close(&session_id);
     close_interject_window(&app, &session_id);
 }
 
@@ -6670,31 +7102,23 @@ pub async fn focus_request(request_id: String) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// 控制台输入框发消息（C3 追加语义，同 IM `/msg`）：不覆盖既有待送达队列，即发即走。
 #[tauri::command]
 pub async fn interject_append(
     session_id: String,
     text: String,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
-) -> Result<(), String> {
+    operation_id: Option<String>,
+) -> Result<serde_json::Value, String> {
     let attachments = prepare_interject_attachments(
         file_paths.unwrap_or_default(),
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::send_agent_event(crate::ipc::ClientMsg::InterjectAppend {
-        session_id,
-        text,
-        attachments,
-    })
-    .await
-    .map_err(|error| error.to_string())
+    crate::client::interject_append(session_id, text, attachments, operation_id).await
 }
 
-/// 控制台给不在工作中的 Cursor Desktop 聊天直接发消息：不排队，由 daemon 送进原聊天并回判定
-/// （`status` 为 `accepted` / `rejected` / `unknown`）。`file_paths` 必须是已落盘的文件：同一 `id`
-/// 的重试要带同样的路径，粘贴的图片先用 `codex_desktop_attachments` 落盘一次。
+/// Retries reuse the same operation ID and materialized attachment paths.
 #[tauri::command]
 pub async fn agents_message(
     id: String,
@@ -6774,6 +7198,62 @@ pub async fn session_edit_mark(
         host_id,
     ))
     .await
+}
+
+#[tauri::command]
+pub async fn collab_detach_session(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::DetachSession {
+        agent,
+        session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_adopt_session(
+    target_agent: crate::agents::AgentKind,
+    target_session_id: String,
+    supervisor_agent: crate::agents::AgentKind,
+    supervisor_session_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::AdoptSession {
+        target_agent,
+        target_session_id,
+        supervisor_agent,
+        supervisor_session_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_promote_supervised_request(
+    request_id: String,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::PromoteSupervisedRequest {
+        request_id,
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn collab_read_supervisor_inbox(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut result =
+        crate::client::session_edit(crate::agents::session_edit::Op::ReadSupervisorInbox {
+            agent,
+            session_id,
+        })
+        .await?;
+    result
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+        .map(std::mem::take)
+        .ok_or_else(|| "Missing supervisor inbox items".to_string())
 }
 
 /// Whether the person chose this session's title in AskHuman (the Agent's own naming of it is
@@ -7984,15 +8464,21 @@ mod agent_event_tests {
         std::fs::write(&path, b"hello").unwrap();
         let path = path.to_string_lossy().into_owned();
         let listener = transport::bind().unwrap();
+        let receipt = json!({
+            "status": "accepted",
+            "delivery": {"status": "hookQueued", "tier": "losslessHook", "pending": 1}
+        });
         let commands = async {
-            interject_append(
+            let result = interject_append(
                 "s".into(),
                 "read this".into(),
                 Some(vec![path.clone()]),
                 None,
+                Some("append-1".into()),
             )
             .await
             .unwrap();
+            assert_eq!(result, receipt);
             interject_clear("s".into()).await.unwrap();
             focus_request("r".into()).await.unwrap();
             agent_force_idle("s".into()).await.unwrap();
@@ -8000,6 +8486,7 @@ mod agent_event_tests {
         let daemon = async {
             for expected in [
                 ClientMsg::InterjectAppend {
+                    operation_id: Some("append-1".into()),
                     session_id: "s".into(),
                     text: "read this".into(),
                     attachments: vec![crate::models::FileAttachment {
@@ -8020,7 +8507,7 @@ mod agent_event_tests {
                     session_id: "s".into(),
                 },
             ] {
-                // Readiness uses its own connection. Never reply on the event connection.
+                // Readiness uses its own connection. Only sends need a delivery receipt.
                 answer_hello(&listener, 1).await;
                 let mut peer = BufReader::new(listener.accept().await.unwrap().0);
                 let event = ipc::read_msg::<_, ClientMsg>(&mut peer)
@@ -8028,6 +8515,16 @@ mod agent_event_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(json!(event), json!(expected));
+                if matches!(event, ClientMsg::InterjectAppend { .. }) {
+                    ipc::write_msg(
+                        peer.get_mut(),
+                        &ServerMsg::AgentMessage {
+                            result: Ok(receipt.clone()),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
                 assert!(ipc::read_msg::<_, ClientMsg>(&mut peer)
                     .await
                     .unwrap()
@@ -8068,7 +8565,7 @@ mod agent_event_tests {
         })
         .await
         .unwrap_err();
-        let append = interject_append("s".into(), "text".into(), None, None).await;
+        let append = interject_append("s".into(), "text".into(), None, None, None).await;
         assert_eq!(append, Err(error.to_string()));
     }
 
@@ -8085,7 +8582,7 @@ mod agent_event_tests {
         let files = Some(vec![missing.to_string_lossy().into_owned()]);
         tokio::select! {
             _ = listener.accept() => panic!("attachment validation must precede IPC"),
-            result = interject_append("s".into(), "text".into(), files, None) => {
+            result = interject_append("s".into(), "text".into(), files, None, None) => {
                 assert!(result.unwrap_err().contains("missing.txt"));
             }
         }
@@ -8692,6 +9189,83 @@ mod tests {
         assert_eq!(thread.len(), 1);
         assert_eq!(thread[0]["id"], "a");
         assert!(view["waiting"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_collaboration_settings_sanitize_and_persist() {
+        use crate::config::{AgentCollaborationConfig, CollabPolicy};
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "agent_collaboration_settings_sanitize_and_persist",
+            );
+        }
+        testutil::throwaway_home();
+        let mut initial = AppConfig::default();
+        initial.channels.telegram.bot_token = "test-fallback".into();
+        initial.save_to(&crate::paths::config_file()).unwrap();
+        let saved = save_agent_collaboration_settings_sync(
+            AgentCollaborationConfig {
+                max_depth: 0,
+                max_children_per_parent: 100,
+                targets: [("unknown".into(), CollabPolicy::Allow)].into(),
+                pairs: [
+                    ("claude->codex".into(), CollabPolicy::Deny),
+                    ("invalid".into(), CollabPolicy::Allow),
+                ]
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved.max_depth, 1);
+        assert_eq!(saved.max_children_per_parent, 64);
+        assert!(saved.targets.is_empty());
+        assert_eq!(saved.pairs.len(), 1);
+        assert_eq!(saved.pairs["claude->codex"], CollabPolicy::Deny);
+        let disk = AppConfig::try_load_without_secrets().unwrap();
+        assert_eq!(disk.agent_collaboration, saved);
+        assert_eq!(disk.channels.telegram.bot_token, "test-fallback");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_collaboration_stale_settings_preserve_remembered_rules_and_explicit_removals() {
+        use crate::config::{AgentCollaborationConfig, CollabPolicy::*};
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "agent_collaboration_stale_settings_preserve_remembered_rules_and_explicit_removals",
+            );
+        }
+        let previous = save_agent_collaboration_settings_sync(
+            AgentCollaborationConfig {
+                enabled: true,
+                pairs: [("claude->pi".into(), Deny), ("pi->codex".into(), Ask)].into(),
+                targets: [("pi".into(), Ask)].into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        AppConfig::update_agent_collaboration(|rules| {
+            rules.pairs.insert("codex->pi".into(), Allow);
+            rules.pairs.remove("pi->codex");
+            rules.targets.insert("pi".into(), Allow);
+        })
+        .unwrap();
+        let mut edited = previous.clone();
+        edited.enabled = false;
+        edited.pairs.remove("claude->pi");
+        let saved = save_agent_collaboration_settings_sync(edited, Some(previous)).unwrap();
+        assert!(!saved.enabled);
+        assert_eq!(saved.pairs, [("codex->pi".into(), Allow)].into());
+        assert_eq!(saved.targets["pi"], Allow);
+        assert_eq!(AppConfig::load_without_secrets().agent_collaboration, saved);
     }
 
     #[cfg(unix)]

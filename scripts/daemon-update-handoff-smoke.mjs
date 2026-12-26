@@ -65,18 +65,36 @@ function start(extra = {}) {
   daemon = spawn(binary, [...sandbox, 'daemon', 'run'], { env: { ...env, ...extra }, cwd: root, stdio: ['ignore', log, log] });
   fs.closeSync(log); return daemon;
 }
-function replace() {
+function replace({ incompatible = false } = {}) {
   const next = binary + '.new'; fs.copyFileSync(source, next); fs.chmodSync(next, 0o700);
+  if (incompatible) {
+    // Keep the CLI runnable at the same installation entry, but omit a required capability.
+    const image = fs.readFileSync(next);
+    for (let i = image.indexOf('multiplexCheckpoint'); i !== -1; i = image.indexOf('multiplexCheckpoint', i + 1)) {
+      image.write('unsupportedFeatureX', i);
+    }
+    fs.writeFileSync(next, image);
+  }
   if (process.platform === 'darwin') execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', `com.askhuman.fixture.${++revision}`, next], { stdio: 'ignore' });
   else fs.appendFileSync(next, `\nfixture revision ${++revision}\n`);
+  if (incompatible) {
+    const caps = JSON.parse(execFileSync(next, ['--recovery-capabilities'], { env, cwd: root }));
+    assert.equal(caps.multiplexCheckpoint, undefined);
+  }
   fs.renameSync(next, binary);
 }
 function ask(text = 'private update fixture') {
-  const child = spawn(binary, [...sandbox, '-q', text, '-o', 'ok'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  return runCli('-q', text, '-o', 'ok');
+}
+function runCli(...args) {
+  const child = spawn(binary, [...sandbox, ...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   callers.push(child);
   let stdout = '', stderr = '';
   child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b);
-  const finished = new Promise(resolve => child.on('exit', code => resolve({ code, stdout, stderr })));
+  const finished = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, stdout, stderr }));
+  });
   return { child, finished };
 }
 function callback(id, data) {
@@ -141,6 +159,64 @@ function confirm() {
 }
 const differs = (a, b) => a?.hash !== b?.hash || a?.size !== b?.size;
 async function stopped(child) { await until(() => child.exitCode !== null || child.signalCode !== null, 'old process exit'); }
+async function finish(call, code = 0, timeout = 90000) {
+  let timer;
+  try {
+    const result = await Promise.race([call.finished, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`caller timed out; logs: ${root}`)), timeout);
+    })]);
+    assert.equal(result.code, code, result.stderr || result.stdout);
+    return result.stdout;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function pending(text) {
+  const index = cards.length;
+  const call = ask(text);
+  await until(() => cards.length === index + 1, text);
+  return { ...call, id: cards[index].id };
+}
+async function answerNew(text) {
+  const call = await pending(text);
+  answer(call.id);
+  assert.match(await finish(call), /ok/);
+}
+async function restart(code = 0) {
+  await finish(runCli('daemon', 'restart'), code);
+  const after = await status();
+  assert.equal(after.draining, false);
+  assert.ok(after.instanceId);
+  assert.ok(after.fingerprint);
+  return after;
+}
+async function restartWithPending(mode) {
+  const a = await pending(`${mode} A`);
+  const selected = callback(a.id, 'toggle:0');
+  await until(() => acknowledgements.has(selected), 'saved partial selection');
+  const count = cards.length;
+  const before = await status();
+  assert.ok(before.instanceId);
+  let stop;
+  if (mode === 'stop rescue') {
+    stop = runCli('daemon', 'stop');
+    await until(async () => (await status()).draining === true, 'CLI stop drain');
+    assert.equal(stop.child.exitCode, null);
+  }
+  if (mode === 'changed binary') replace();
+  const after = await restart();
+  assert.notEqual(after.instanceId, before.instanceId);
+  assert.equal(after.pid, before.pid);
+  assert.equal(differs(after.fingerprint, before.fingerprint), mode === 'changed binary');
+  if (stop) await finish(stop, 1, 5000);
+  assert.equal(cards.length, count, 'restart must reuse the original card');
+  await answerNew(`${mode} B`);
+  assert.equal(cards.length, count + 1, 'only B should receive a new card');
+  assert.equal(a.child.exitCode, null);
+  callback(a.id, 'submit');
+  assert.match(await finish(a), /ok/);
+  console.log(`PASS: ${mode} restart preserves A and accepts B`);
+}
 try {
   start(); await until(status, 'startup');
   const first = await status(); replace();
@@ -215,6 +291,45 @@ try {
   await stopped(daemon); await sleep(1500);
   await assert.rejects(status);
   console.log('PASS: explicit stop overrides a pending update');
+
+  start(); await until(status, 'explicit restart startup');
+  await restartWithPending('same binary');
+  await restartWithPending('changed binary');
+  await restartWithPending('stop rescue');
+
+  const index = cards.length;
+  const waiter = legacyFixture = legacyAsk();
+  await until(() => cards.length === index + 1, 'legacy restart fixture');
+  const original = await status();
+  assert.equal((await restart(1)).instanceId, original.instanceId);
+  await answerNew('compatible B after blocked restart');
+  replace();
+  assert.equal((await restart(75)).instanceId, original.instanceId);
+  await answerNew('compatible C after deferred restart');
+  answer(cards[index].id);
+  await finish(waiter);
+  waiter.cancel();
+  await until(async () => {
+    const s = await status();
+    return !s.draining && s.instanceId !== original.instanceId && differs(s.fingerprint, original.fingerprint);
+  }, 'deferred restart after legacy caller finishes');
+  console.log('PASS: legacy caller blocks same-image restart and defers an update without closing service');
+
+  const heldA = await pending('blocked rescue A');
+  await ipc({ type: 'stop', force: false });
+  await until(async () => (await status()).draining === true, 'IPC stop drain');
+  const draining = await status();
+  replace({ incompatible: true });
+  assert.equal((await restart(1)).instanceId, draining.instanceId);
+  await answerNew('compatible B after blocked rescue');
+  replace();
+  const repaired = await restart();
+  assert.notEqual(repaired.instanceId, draining.instanceId);
+  assert.ok(differs(repaired.fingerprint, draining.fingerprint));
+  answer(heldA.id);
+  assert.match(await finish(heldA), /ok/);
+  await ipc({ type: 'stop', force: true }); await stopped(daemon);
+  console.log('PASS: incompatible restart reopens service and a repaired target preserves A');
 
   start({ ASKHUMAN_DAEMON_AUTORESTART: '0' }); await until(status, 'disabled autorestart startup');
   const disabled = await status(); replace(); await sleep(17000);

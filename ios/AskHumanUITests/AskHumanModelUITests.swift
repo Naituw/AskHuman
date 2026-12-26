@@ -509,7 +509,7 @@ final class AskHumanModelUITests: XCTestCase {
         XCTAssertFalse(element("agent-continue-\(endedAgent)").exists)
         shot("agent-results-list")
         requireElement("agent-row-\(endedAgent)").tap()
-        XCTAssertEqual(requireElement("agent-last-result").label, localized("Last turn failed", "上轮出错"))
+        XCTAssertEqual(requireElement("agent-last-result").label, localized("Run failed", "运行出错"))
         XCTAssertFalse(element("agent-continue-\(endedAgent)").exists)
         shot("agent-failed-idle")
     }

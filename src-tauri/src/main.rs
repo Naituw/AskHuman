@@ -86,6 +86,7 @@ mod permission_memory;
 mod permission_rules;
 mod permission_shell;
 mod permissions;
+mod pi_host;
 mod popup_drop;
 mod preferences_sync;
 mod preview_line;

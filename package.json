@@ -1,7 +1,7 @@
 {
   "name": "humaninloop-frontend",
   "private": true,
-  "version": "0.22.0",
+  "version": "0.22.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@crabnebula/tauri-plugin-drag": "^2.1.0",
+    "@pierre/highlights": "^0.7.0",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "markdown-it": "^14.3.0",

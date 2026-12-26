@@ -16,6 +16,34 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap as Map, VecDeque};
 use tokio::sync::broadcast;
 
+fn accepts_writes(state: &ServerState, intent: crate::daemon::handoff::Intent) -> bool {
+    use crate::daemon::handoff::Intent;
+    matches!(intent, Intent::Exit | Intent::ReplaceOwnBinary)
+        && !state.draining.load(Ordering::SeqCst)
+        && !state
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.suspending.load(Ordering::SeqCst))
+}
+
+#[test]
+fn pending_replacement_accepts_writes_until_suspension_or_drain() {
+    use crate::daemon::handoff::Intent;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = test_state(dir.path());
+    let runtime =
+        live_update::Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry)
+            .unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime.clone());
+    assert!(!accepts_writes(&state, Intent::ReplaceOwnBinary));
+    state.draining.store(false, Ordering::SeqCst);
+    assert!(accepts_writes(&state, Intent::ReplaceOwnBinary));
+    assert!(!accepts_writes(&state, Intent::Stop));
+    assert!(!accepts_writes(&state, Intent::YieldToClient));
+    runtime.suspending.store(true, Ordering::SeqCst);
+    assert!(!accepts_writes(&state, Intent::ReplaceOwnBinary));
+}
+
 const MAX_WITHDRAWN_SUBMISSIONS: usize = 256;
 /// How many accepted answers wait for their request to be reported ended. One only stays when that report
 /// never comes, which a request that was won here and then unpaired is.
@@ -147,20 +175,96 @@ struct BridgeState {
     uploads: Map<(String, String), PopupRef>,
     assets: AssetTargets,
     history_assets: HistoryAssetTargets,
+    asset_links: Map<(String, String), (PopupRef, String)>,
     session_history: Map<(String, String), (PopupRef, String)>,
     away_replies: Map<(String, String), tokio::sync::oneshot::Sender<ipc::AwayResult>>,
     /// The edits of the mark or the title of another Mac's session that wait for that Mac's answer, by `(host, client_msg_id)`.
     session_edit_replies:
         Map<(String, String), tokio::sync::oneshot::Sender<wire::SessionEditResult>>,
     transcript: Map<(String, String), u64>,
-    /// The desktop operation (and host generation) waiting for the answer to a task request, by
-    /// `(host, key)`. The key is the id the origin answers under: the `clientMsgId` of a create, the
-    /// `reqId` of a skills request, and a fixed one for options and todos.
-    task: Map<(String, String), (String, u64)>,
+    /// The desktop operation (and frontend generation + daemon insertion seq) waiting for the
+    /// answer to a task request, by `(host, key)`. The key is the id the origin answers under:
+    /// the `clientMsgId` of a create, the `reqId` of a skills request, or a namespaced options
+    /// request id or todo workspace id.
+    task: Map<(String, String), (String, u64, u64)>,
+    task_seq: u64,
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
-    interject: Map<(String, String), String>,
+    interject: Map<(String, String), VecDeque<(String, std::time::Instant)>>,
 }
+
+const LEGACY_INTERJECT_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+const MAX_PENDING_OPTIONS_PER_HOST: usize = 8;
+
+fn options_key(req_id: Option<&str>) -> String {
+    format!("{}/{}", wire::t::TASK_OPTIONS, req_id.unwrap_or_default())
+}
+
 impl BridgeState {
+    pub(super) fn push_interject(
+        &mut self,
+        key: (String, String),
+        op_id: String,
+        now: std::time::Instant,
+    ) {
+        let waiters = self.interject.entry(key).or_default();
+        while waiters
+            .front()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) > LEGACY_INTERJECT_TTL)
+        {
+            waiters.pop_front();
+        }
+        waiters.push_back((op_id, now));
+    }
+
+    fn drain_interject_for_host(&mut self, origin: &str) -> Vec<String> {
+        let mut dropped = Vec::new();
+        self.interject.retain(|(host, _), waiters| {
+            if host != origin {
+                return true;
+            }
+            dropped.extend(waiters.drain(..).map(|(id, _)| id));
+            false
+        });
+        dropped
+    }
+
+    // Older origins omit clientMsgId, so only their replies use request order.
+    fn finish_interject(&mut self, key: (String, String), mut op: String) -> String {
+        if let Some(waiters) = self.interject.get_mut(&key) {
+            if op.is_empty() {
+                let now = std::time::Instant::now();
+                while waiters.front().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) > LEGACY_INTERJECT_TTL
+                }) {
+                    waiters.pop_front();
+                }
+                op = waiters.pop_front().map(|(id, _)| id).unwrap_or_default();
+            } else {
+                waiters.retain(|(id, _)| id != &op);
+            }
+            if waiters.is_empty() {
+                self.interject.remove(&key);
+            }
+        }
+        op
+    }
+
+    fn options_reply_key(&self, host: &str, req_id: Option<&str>) -> String {
+        let key = options_key(req_id);
+        if req_id.is_some_and(|id| !id.is_empty()) {
+            return key;
+        }
+        // Older peers omit reqId. Route to the newest pending options waiter for this host so
+        // an abandoned earlier waiter cannot steal a reply from a newer refresh.
+        self.task
+            .iter()
+            .filter(|((origin, pending), _)| origin == host && pending.starts_with(&key))
+            .max_by_key(|(_, (_, _, seq))| *seq)
+            .map(|((_, pending), _)| pending.clone())
+            .unwrap_or(key)
+    }
+
     fn mark_withdrawn(&mut self, key: String) {
         if self
             .withdrawn_submissions
@@ -221,14 +325,36 @@ impl BridgeState {
     /// already waiting takes it over: a create is durable and answered once per `clientMsgId`, so the
     /// operation that asks again is the retry of the one that gave up, and the answer is for it.
     fn expect_task(&mut self, host: &str, key: &str, op_id: String, generation: u64) {
+        self.task_seq += 1;
+        let seq = self.task_seq;
         self.task
-            .insert((host.to_owned(), key.to_owned()), (op_id, generation));
+            .insert((host.to_owned(), key.to_owned()), (op_id, generation, seq));
+        let options_prefix = options_key(None);
+        if key.starts_with(&options_prefix) {
+            let mut pending: Vec<(String, u64)> = self
+                .task
+                .iter()
+                .filter(|((origin, k), _)| origin == host && k.starts_with(&options_prefix))
+                .map(|((_, k), (_, _, seq))| (k.clone(), *seq))
+                .collect();
+            if pending.len() > MAX_PENDING_OPTIONS_PER_HOST {
+                pending.sort_by_key(|(_, seq)| *seq);
+                let excess = pending.len() - MAX_PENDING_OPTIONS_PER_HOST;
+                for (stale_key, _) in pending.into_iter().take(excess) {
+                    self.task.remove(&(host.to_owned(), stale_key));
+                }
+            }
+        }
     }
 
     /// Drops a task request that was never sent, unless a later request has taken its key over.
     fn forget_task(&mut self, host: &str, key: &str, op_id: &str) {
         let key = (host.to_owned(), key.to_owned());
-        if self.task.get(&key).is_some_and(|(asked, _)| asked == op_id) {
+        if self
+            .task
+            .get(&key)
+            .is_some_and(|(asked, _, _)| asked == op_id)
+        {
             self.task.remove(&key);
         }
     }
@@ -260,6 +386,7 @@ fn emit(state: &ServerState, event: DesktopEvent) {
         DesktopEvent::PopupSubmissionAck { .. }
             | DesktopEvent::Cancel { .. }
             | DesktopEvent::PopupBodyState { .. }
+            | DesktopEvent::PopupAssetLinkResult { .. }
             | DesktopEvent::PopupAssetResult { .. }
             | DesktopEvent::PopupTodoResult { .. }
             | DesktopEvent::PopupSessionHistoryResult { .. }
@@ -337,10 +464,7 @@ impl RemoteBridge {
     ) -> bool {
         let intent = state.exit_intent.lock().unwrap();
         let existing = state.registry.remote_by_origin(host, &summary.id);
-        if existing.is_none()
-            && (*intent != crate::daemon::handoff::Intent::Exit
-                || state.draining.load(Ordering::SeqCst))
-        {
+        if existing.is_none() && !accepts_writes(state, *intent) {
             return false;
         }
         let restored = state
@@ -441,6 +565,9 @@ impl RemoteBridge {
     pub(super) fn resolved(state: &Arc<ServerState>, host: &str, outcome: &wire::ResolvedOutcome) {
         let (retained, sent) = {
             let mut inner = state.remote.inner.lock().unwrap();
+            inner
+                .asset_links
+                .retain(|_, (r, _)| r.target_host != host || r.origin_request_id != outcome.id);
             let sent = inner.take_sent(host, &outcome.id);
             (
                 inner.retained.remove(&(host.into(), outcome.id.clone())),
@@ -492,8 +619,13 @@ impl RemoteBridge {
         }
     }
 
-    pub(super) fn hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
+    pub(super) fn hello(
+        &self,
+        peer: &crate::ios::multiplex::store::MacPeer,
+        ack: &wire::HelloAck,
+    ) -> Vec<String> {
         let mut inner = self.inner.lock().unwrap();
+        let dropped = inner.drain_interject_for_host(&peer.host_id);
         let host = inner.hosts.entry(peer.host_id.clone()).or_default();
         host.name = peer.alias.clone().unwrap_or_else(|| ack.mac_name.clone());
         host.icon = peer
@@ -507,6 +639,7 @@ impl RemoteBridge {
         host.paused = peer.receive_paused;
         host.epoch = Some(ack.epoch.clone());
         host.caps = Some(ack.caps.clone());
+        dropped
     }
     pub(super) fn update_peer(&self, peer: &crate::ios::multiplex::store::MacPeer) {
         let mut inner = self.inner.lock().unwrap();
@@ -514,14 +647,14 @@ impl RemoteBridge {
         host.name = peer.alias.clone().unwrap_or_else(|| peer.name.clone());
         host.icon = peer.effective_icon().map(str::to_string);
     }
-    pub(super) fn connection(&self, origin: &str, online: bool) {
-        self.inner
-            .lock()
-            .unwrap()
-            .hosts
-            .entry(origin.into())
-            .or_default()
-            .online = online;
+    pub(super) fn connection(&self, origin: &str, online: bool) -> Vec<String> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.hosts.entry(origin.into()).or_default().online = online;
+        if !online {
+            inner.drain_interject_for_host(origin)
+        } else {
+            Vec::new()
+        }
     }
     pub(super) fn agents(&self, origin: &str, agents: &[wire::AgentView]) {
         self.inner
@@ -674,18 +807,20 @@ impl RemoteBridge {
             h.paused = peer.receive_paused;
         }
     }
-    pub(super) fn clear_hosts(&self) {
-        self.inner.lock().unwrap().hosts.clear();
+    pub(super) fn clear_hosts(state: &ServerState) {
+        state.remote.inner.lock().unwrap().hosts.clear();
+        Self::disconnect_asset_links(state, None);
     }
-    pub(super) fn remove_host(&self, origin: &str) {
+    pub(super) fn remove_host(state: &ServerState, origin: &str) {
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = state.remote.inner.lock().unwrap();
             inner.hosts.remove(origin);
             // Nothing is answered once the pairing is gone: the edits that wait for the Mac stop waiting.
             inner
                 .session_edit_replies
                 .retain(|(host, _), _| host != origin);
         }
+        Self::disconnect_asset_links(state, Some(origin));
         super::ios_marks::forget(origin);
     }
     pub(super) fn tray_peers(&self) -> Vec<ipc::TrayMacPeerInfo> {
@@ -788,7 +923,9 @@ impl RemoteBridge {
             | wire::t::TASK_SKILLS
             | wire::t::TASK_TODOS
             | wire::t::TASK_STATUS => {
-                let k = if op.is_empty() {
+                let k = if r.message_type == wire::t::TASK_OPTIONS {
+                    inner.options_reply_key(&host, b["reqId"].as_str())
+                } else if op.is_empty() {
                     format!(
                         "{}/{}",
                         r.message_type,
@@ -808,7 +945,7 @@ impl RemoteBridge {
                 } else {
                     inner.task.remove(&key)
                 };
-                let Some((op_id, generation)) = correlation else {
+                let Some((op_id, generation, _)) = correlation else {
                     return;
                 };
                 DesktopEvent::TargetTaskResult {
@@ -818,21 +955,19 @@ impl RemoteBridge {
                     body: b.clone(),
                 }
             }
-            wire::t::INTERJECT_ACK | wire::t::INTERJECT_CONSUMED | wire::t::INTERJECT_STATE => {
-                let op_id = if op.is_empty() {
-                    inner
-                        .interject
-                        .remove(&(
-                            host.clone(),
-                            b["agentKey"].as_str().unwrap_or_default().into(),
-                        ))
-                        .unwrap_or_default()
-                } else {
-                    op
-                };
+            wire::t::INTERJECT_CONSUMED => DesktopEvent::InterjectResult {
+                host_id: host,
+                op_id: String::new(),
+                body: b.clone(),
+            },
+            wire::t::INTERJECT_ACK | wire::t::INTERJECT_STATE => {
+                let key = (
+                    host.clone(),
+                    b["agentKey"].as_str().unwrap_or_default().into(),
+                );
                 DesktopEvent::InterjectResult {
                     host_id: host,
-                    op_id,
+                    op_id: inner.finish_interject(key, op),
                     body: b.clone(),
                 }
             }
@@ -918,6 +1053,49 @@ impl RemoteBridge {
             );
         }
     }
+    pub(super) fn disconnect_asset_links(state: &ServerState, host: Option<&str>) {
+        let pending: Vec<_> = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .asset_links
+            .extract_if(|(origin, _), _| host.is_none_or(|id| origin == id))
+            .map(|(_, target)| target)
+            .collect();
+        for (request, op_id) in pending {
+            emit(
+                state,
+                DesktopEvent::PopupAssetLinkResult {
+                    request,
+                    op_id,
+                    asset: None,
+                    reason: Some("disconnected".into()),
+                },
+            );
+        }
+    }
+
+    pub(super) fn asset_link(state: &ServerState, host: &str, link: &wire::AssetLink) {
+        let target = state
+            .remote
+            .inner
+            .lock()
+            .unwrap()
+            .asset_links
+            .remove(&(host.into(), link.req_id.clone()));
+        if let Some((request, op_id)) = target {
+            emit(
+                state,
+                DesktopEvent::PopupAssetLinkResult {
+                    request,
+                    op_id,
+                    asset: link.asset.clone(),
+                    reason: link.reason.clone(),
+                },
+            );
+        }
+    }
     pub(super) fn session_history(
         state: &Arc<ServerState>,
         host: &str,
@@ -973,6 +1151,24 @@ impl RemoteBridge {
     }
 }
 
+pub(super) fn fail_interject_waiters(
+    state: &Arc<ServerState>,
+    host: &str,
+    op_ids: Vec<String>,
+    reason: &str,
+) {
+    for op_id in op_ids {
+        emit(
+            state,
+            DesktopEvent::OperationError {
+                host_id: host.into(),
+                op_id,
+                error: reason.into(),
+            },
+        );
+    }
+}
+
 pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
     // A task request fails under the id its origin knows it by, but only the desktop operation that
     // asked can be told. Reason `timeout` is no answer: a create stays queued for its origin and may
@@ -984,7 +1180,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         .unwrap()
         .task
         .remove(&(host.to_owned(), op.to_owned()));
-    if let Some((op_id, _generation)) = asked {
+    if let Some((op_id, _generation, _)) = asked {
         emit(
             state,
             DesktopEvent::OperationError {
@@ -995,7 +1191,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
         );
         return;
     }
-    let (submission, assets, history_assets, todos, session_history) = {
+    let (submission, assets, history_assets, todos, session_history, asset_link) = {
         let mut inner = state.remote.inner.lock().unwrap();
         let sub_key = format!("{host}/{op}");
         let submission = inner
@@ -1035,8 +1231,21 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
             failed_history_assets,
             todos,
             session_history,
+            inner.asset_links.remove(&(host.into(), op.into())),
         )
     };
+    if let Some((request, op_id)) = asset_link {
+        emit(
+            state,
+            DesktopEvent::PopupAssetLinkResult {
+                request,
+                op_id,
+                asset: None,
+                reason: Some(reason.into()),
+            },
+        );
+        return;
+    }
     if let Some(request) = submission {
         // Withdraw the unacknowledged popup submission from the durable peer outbox so the user
         // can safely edit or retry without a stale background reply racing ahead later.
@@ -1149,6 +1358,7 @@ pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str
 
 impl RemoteBridge {
     pub(super) fn detach_for_stop(state: &ServerState) {
+        Self::disconnect_asset_links(state, None);
         for mirror in state.registry.mirrors() {
             state
                 .popup_inbox
@@ -1166,17 +1376,15 @@ impl RemoteBridge {
         inner.retained.clear();
     }
     pub(super) fn unpaired(state: &Arc<ServerState>, host: &str) {
-        super::ios_marks::forget(host);
+        Self::remove_host(state, host);
         {
             let mut inner = state.remote.inner.lock().unwrap();
-            inner.hosts.remove(host);
             inner
                 .pending
                 .retain(|_, op| op.request().is_none_or(|r| r.target_host != host));
             inner.accepted.retain(|((h, _), _)| h != host);
             // Nothing is answered once the pairing is gone.
             inner.task.retain(|(h, _), _| h != host);
-            inner.session_edit_replies.retain(|(h, _), _| h != host);
             inner.session_history.retain(|(h, _), _| h != host);
             inner.history_assets.retain(|(h, _, _), _| h != host);
         }
@@ -1216,6 +1424,18 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
         .registry
         .remote_by_origin(host, &r.origin_request_id)
         .filter(|e| e.request == *r);
+    if let DesktopOp::PopupAssetLinkCancel { op_id, .. } = op {
+        let mut inner = state.remote.inner.lock().unwrap();
+        let key = (host.clone(), op_id.clone());
+        if inner
+            .asset_links
+            .get(&key)
+            .is_some_and(|(request, _)| request == r)
+        {
+            inner.asset_links.remove(&key);
+        }
+        return Ok(());
+    }
     if matches!(op, DesktopOp::PopupClosed { .. }) {
         let has_inflight_submission = {
             let mut inner = state.remote.inner.lock().unwrap();
@@ -1226,6 +1446,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 }
                 inner.retained.remove(&key);
             }
+            inner.asset_links.retain(|_, (request, _)| request != r);
             inner.pending.values().any(|op| op.request() == Some(r))
         };
         if let Some(entry) = entry {
@@ -1310,17 +1531,57 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 Ok(())
             }
         }
+        DesktopOp::PopupAssetLinkGet {
+            op_id,
+            asset_id,
+            ref_key,
+            image,
+            ..
+        } => {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .asset_links
+                .insert((host.clone(), op_id.clone()), (r.clone(), op_id.clone()));
+            let get = wire::AssetLinkGet {
+                req_id: op_id.clone(),
+                asset_id: asset_id.clone(),
+                ref_key: ref_key.clone(),
+                image: *image,
+            };
+            if let Err(reason) = g.remote_send(host, &get).await {
+                RemoteBridge::asset_link(
+                    state,
+                    host,
+                    &wire::AssetLink {
+                        req_id: get.req_id,
+                        asset: None,
+                        reason: Some(reason),
+                    },
+                );
+            }
+            Ok(())
+        }
         DesktopOp::PopupAssetGet {
+            asset_id,
             index,
             generation,
             variant,
             ..
         } => {
-            let asset = view
-                .as_ref()
-                .and_then(|v| v.remote_asset_at(*index))
+            // Origin checks the asset registry, including files granted by asset.link.
+            let resolved_asset_id = asset_id
+                .as_deref()
+                .or_else(|| {
+                    view.as_ref()
+                        .and_then(|v| v.remote_asset_at(*index))
+                        .map(|a| a.asset_id.as_str())
+                })
+                .filter(|id| !id.is_empty())
                 .ok_or("unknown request attachment")?;
-            let key = (host.clone(), asset.asset_id.clone(), variant.clone());
+            let key = (host.clone(), resolved_asset_id.to_owned(), variant.clone());
             let target = (r.clone(), *index, *generation);
             {
                 let mut inner = state.remote.inner.lock().unwrap();
@@ -1337,7 +1598,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 .remote_send(
                     host,
                     &wire::AssetGet {
-                        asset_id: asset.asset_id.clone(),
+                        asset_id: resolved_asset_id.to_owned(),
                         from: 0,
                         count: 1,
                         variant: variant.clone(),
@@ -1345,7 +1606,7 @@ pub(super) async fn popup_op(state: &Arc<ServerState>, op: &DesktopOp) -> Result
                 )
                 .await;
             if let Err(reason) = sent {
-                error(state, host, &asset.asset_id, &reason);
+                error(state, host, resolved_asset_id, &reason);
             }
             Ok(())
         }
@@ -1725,6 +1986,184 @@ impl RemoteBridge {
 #[cfg(test)]
 mod broadcast_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disconnected_document_links_wake_only_the_affected_popup_waiters() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut inbox = state.popup_inbox.lock().unwrap();
+            let lease = inbox.start().unwrap();
+            inbox
+                .connect_protocol(&lease.token, tx, ipc::PROTOCOL_VERSION)
+                .unwrap();
+        }
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ServerMsg::PopupHostAccepted { .. }
+        ));
+        let request = |host: &str| PopupRef {
+            target_host: host.into(),
+            ui_key: format!("remote/{host}"),
+            origin_request_id: "ask".into(),
+        };
+        for host in ["first", "second"] {
+            state
+                .remote
+                .inner
+                .lock()
+                .unwrap()
+                .asset_links
+                .insert((host.into(), "link".into()), (request(host), "link".into()));
+        }
+        RemoteBridge::disconnect_asset_links(&state, Some("first"));
+        let ServerMsg::DesktopV7(event) = rx.try_recv().unwrap() else {
+            panic!("expected popup event")
+        };
+        assert!(matches!(*event, DesktopEvent::PopupAssetLinkResult {
+            request: r, op_id, asset: None, reason: Some(reason),
+        } if r == request("first") && op_id == "link" && reason == "disconnected"));
+        assert_eq!(state.remote.inner.lock().unwrap().asset_links.len(), 1);
+        popup_op(
+            &state,
+            &DesktopOp::PopupAssetLinkCancel {
+                request: request("second"),
+                op_id: "link".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(state.remote.inner.lock().unwrap().asset_links.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn interject_replies_match_overlapping_queries_and_ignore_consumption() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut events = state.remote.events.subscribe();
+        let key = ("mac".to_owned(), "claude:s1".to_owned());
+        let enqueue = || {
+            let now = std::time::Instant::now();
+            state.remote.inner.lock().unwrap().interject.insert(
+                key.clone(),
+                VecDeque::from([("preview".into(), now), ("editor".into(), now)]),
+            );
+        };
+        let mut reply = |message_type, body, expected: &str| {
+            RemoteBridge::reply(
+                &state,
+                RemoteReply {
+                    origin: "mac",
+                    message_type,
+                    body: &body,
+                },
+            );
+            let DesktopEvent::InterjectResult {
+                op_id,
+                body: actual,
+                ..
+            } = events.try_recv().unwrap()
+            else {
+                panic!("expected interjection result")
+            };
+            assert_eq!(op_id, expected);
+            assert_eq!(actual, body);
+        };
+        enqueue();
+        reply(
+            wire::t::INTERJECT_CONSUMED,
+            json!({"agentKey":"claude:s1"}),
+            "",
+        );
+        assert_eq!(state.remote.inner.lock().unwrap().interject[&key].len(), 2);
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","clientMsgId":"editor","text":"draft"}),
+            "editor",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","clientMsgId":"preview","text":"draft and reply"}),
+            "preview",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+
+        // Peer disconnect drops abandoned legacy FIFO waiters and emits OperationError for each.
+        enqueue();
+        let mut disconnect_events = state.remote.events.subscribe();
+        let dropped = state.remote.connection("mac", false);
+        assert_eq!(dropped, vec!["preview".to_string(), "editor".to_string()]);
+        fail_interject_waiters(&state, "mac", dropped, "Origin disconnected");
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+        for expected in ["preview", "editor"] {
+            let DesktopEvent::OperationError { host_id, op_id, .. } =
+                disconnect_events.try_recv().unwrap()
+            else {
+                panic!("expected operation error on disconnect")
+            };
+            assert_eq!((host_id.as_str(), op_id.as_str()), ("mac", expected));
+        }
+        // Drain the two OperationError events from the main receiver before testing reply().
+        let _ = reply;
+        let _ = events.try_recv().unwrap();
+        let _ = events.try_recv().unwrap();
+        let mut reply = |message_type, body, expected: &str| {
+            RemoteBridge::reply(
+                &state,
+                RemoteReply {
+                    origin: "mac",
+                    message_type,
+                    body: &body,
+                },
+            );
+            let DesktopEvent::InterjectResult {
+                op_id,
+                body: actual,
+                ..
+            } = events.try_recv().unwrap()
+            else {
+                panic!("expected interjection result")
+            };
+            assert_eq!(op_id, expected);
+            assert_eq!(actual, body);
+        };
+
+        // Expired legacy FIFO waiters are purged so an abandoned lost reply cannot steal a fresh one.
+        let stale = std::time::Instant::now()
+            .checked_sub(LEGACY_INTERJECT_TTL + std::time::Duration::from_secs(1))
+            .unwrap();
+        let fresh = std::time::Instant::now();
+        state.remote.inner.lock().unwrap().interject.insert(
+            key.clone(),
+            VecDeque::from([("lost".into(), stale), ("fresh".into(), fresh)]),
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"fresh reply"}),
+            "fresh",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+
+        enqueue();
+        reply(
+            wire::t::INTERJECT_CONSUMED,
+            json!({"agentKey":"claude:s1"}),
+            "",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"draft and reply"}),
+            "preview",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"draft"}),
+            "editor",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+    }
 
     #[tokio::test]
     async fn agent_broadcast_reaches_both_consoles_and_the_tray_once() {

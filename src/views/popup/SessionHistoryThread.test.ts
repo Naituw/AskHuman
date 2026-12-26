@@ -9,13 +9,30 @@ const sessionHistoryMock = vi.fn<
   (requestId: string, beforeMs: number, beforeId?: string | null, limit?: number) => Promise<PopupSessionHistoryPage>
 >();
 const remoteHistoryLinkMock = vi.fn();
+const remoteAttachmentStatesMock = vi.fn(async (_requestId: string) => ({
+  readyPaths: {},
+  savedFiles: {},
+  historyReadyPaths: {},
+}));
+const remoteAttachmentFetchMock = vi.fn(async (_requestId: string, _index: number) => ({
+  exportPath: "/tmp/askhuman-remote-exports/hist/preview.png",
+  name: "preview.png",
+  size: 4096,
+}));
+
+const eventListeners = new Map<string, (e: { payload: unknown }) => void>();
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ revision: 1, side: "right", mainWidth: 560, mainHeight: 620 })),
   convertFileSrc: (p: string) => `asset://${p}`,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => undefined),
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+    eventListeners.set(name, cb);
+    return () => {
+      if (eventListeners.get(name) === cb) eventListeners.delete(name);
+    };
+  }),
 }));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({
   startDrag: vi.fn(async () => undefined),
@@ -24,13 +41,16 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/ipc")>()),
   popupSessionHistory: (...args: Parameters<typeof sessionHistoryMock>) => sessionHistoryMock(...args),
   popupRemoteHistoryLink: (...args: unknown[]) => remoteHistoryLinkMock(...args),
+  popupRemoteAttachmentStates: (requestId: string) => remoteAttachmentStatesMock(requestId),
+  popupRemoteAttachmentFetch: (requestId: string, index: number) => remoteAttachmentFetchMock(requestId, index),
   attachmentsExist: vi.fn(async (paths: string[]) => paths.map(() => true)),
   fileIconDataUrl: vi.fn(async () => ""),
   openPath: vi.fn(async () => undefined),
 }));
 
 import SessionHistoryThread from "./SessionHistoryThread.vue";
-import { usePopupSessionHistory, type PopupSessionHistory } from "./usePopupSessionHistory";
+import { createCascade } from "./cssCascade.testkit";
+import { underlyingPopupOwnerId, usePopupSessionHistory, type PopupSessionHistory } from "./usePopupSessionHistory";
 
 function makeEntry(overrides: Partial<HistoryEntry> & { id: string; timestampMs: number }): HistoryEntry {
   return {
@@ -63,6 +83,8 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
   beforeEach(() => {
     sessionHistoryMock.mockReset();
     remoteHistoryLinkMock.mockReset();
+    remoteAttachmentFetchMock.mockClear();
+    eventListeners.clear();
   });
 
   afterEach(() => {
@@ -79,6 +101,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       agentKind?: string | null;
       agentLabel?: string;
       sourceName?: string;
+      onDraggingOutChange?: (dragging: boolean) => void;
     } = {},
   ) {
     const requestId = ref(options.requestId ?? "req-current");
@@ -124,6 +147,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
           refreshFind: vi.fn(),
           currentPreviewOpen,
           onActivatePreview,
+          onDraggingOutChange: options.onDraggingOutChange,
         });
         return () =>
           h(SessionHistoryThread, {
@@ -174,6 +198,28 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
     await history.toggle();
     expect(wrapper.find("[data-session-history-thread]").exists()).toBe(false);
+  });
+
+  it("moves focus and preview together across a turn's image and file rows", async () => {
+    const files = ["a.md", "shot.png", "b.md"].map(name => ({
+      name, path: "/work/sample/" + name, size: 100, isImage: name.endsWith(".png"),
+    }));
+    const entry = makeEntry({ id: "mixed", timestampMs: 1000, message: { text: "Files", files } });
+    sessionHistoryMock.mockResolvedValueOnce({ origin: "local", items: [entry], more: false, historyEnabled: true });
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    const cards = wrapper.findAll<HTMLElement>(".sh-attachments .attachment");
+    expect(cards.map(item => item.get(".att-name").text())).toEqual(["shot.png", "a.md", "b.md"]);
+    cards[0].element.focus();
+    await cards[0].trigger("keydown", { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cards[1].element);
+    expect(history.previewPanelContext.previewIndex.value).toBe(0);
+    expect(history.previewPanelContext.attachmentVisualOrder?.value).toEqual([1, 0, 2]);
+    await cards[1].trigger("keydown", { key: "ArrowRight" });
+    expect(history.previewPanelContext.previewIndex.value).toBe(2);
+    await cards[2].trigger("keydown", { key: "ArrowLeft" });
+    expect(history.previewPanelContext.previewIndex.value).toBe(0);
   });
 
   it("renders native read-only turns chronologically without a redundant Reply caption, highlights inline annotations, and opens shared preview with origin label", async () => {
@@ -345,12 +391,138 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
     const thumbBtn = wrapper.find(".sh-att-thumb");
     expect(thumbBtn.find(".att-an-badge").text()).toBe("1");
+    expect(thumbBtn.classes()).toContain("remote-pending");
+    expect(thumbBtn.attributes("draggable")).toBe("false");
+
+    expect(thumbBtn.classes()).toContain("att-image-card");
+    expect(thumbBtn.find(".att-cloud-scrim").exists()).toBe(false);
+    expect(thumbBtn.find(".att-card-media .att-card-dl").exists()).toBe(true);
+    await thumbBtn.get("button.att-icon-action").trigger("click");
+    await flushPromises();
+    expect(remoteAttachmentFetchMock).toHaveBeenCalledWith(
+      "popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0",
+      0,
+    );
+    expect(history.previewOpen.value).toBe(false);
+    expect(thumbBtn.classes()).not.toContain("remote-pending");
+    expect(thumbBtn.attributes("draggable")).toBe("true");
+    expect(thumbBtn.find(".att-card-dl").exists()).toBe(false);
+
+    // Right-clicking opens the native remote attachment menu.
+    await thumbBtn.trigger("contextmenu");
+    const { invoke } = await import("@tauri-apps/api/core");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0",
+      index: 0,
+    });
+
     await thumbBtn.trigger("click");
     await flushPromises();
 
     expect(history.previewOpen.value).toBe(true);
     expect(history.previewOwnerId.value).toBe("popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0");
     expect(history.previewPanelContext.remote?.value).toBe(true);
+  });
+
+  it("handles Quick Look from history context menus, remote reply pictures, and underlying owner IDs", async () => {
+    expect(underlyingPopupOwnerId("popup-history:req-1::e2")).toBe("req-1");
+    expect(underlyingPopupOwnerId("popup-remote-history:remote/mac:r1::hp:rx:0")).toBe("remote/mac:r1");
+    expect(underlyingPopupOwnerId("plain-req")).toBe("plain-req");
+
+    const remoteTurn: RemoteSessionExchange = {
+      id: "rx-reply",
+      at: 1_700_000_130_000,
+      channel: "popup",
+      markdown: true,
+      message: "Check the reply picture.",
+      attachments: 0,
+      pictures: [],
+      qs: [
+        {
+          text: "Attach screenshot",
+          selected: [],
+          input: "Here it is",
+          images: 1,
+          files: 0,
+          pictures: [
+            {
+              assetId: "hp:rx-reply:q0:0",
+              name: "reply-shot.png",
+              size: 2400,
+              mime: "image/png",
+              isImage: true,
+              thumb: "AAAA",
+            },
+          ],
+        },
+      ],
+      notes: 0,
+      attachmentAnnotations: [],
+    };
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "remote",
+      items: [remoteTurn],
+      more: false,
+    });
+
+    const { wrapper, history } = mountThread({ requestId: "remote/mac-a:r2", isRemote: true });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    // Remote reply picture exposes silent cloud fetch, deterministic drag gating, and right-click menu.
+    const replyThumb = wrapper.find(".sh-reply-thumbs .thumb");
+    expect(replyThumb.classes()).toContain("remote-pending");
+    expect(replyThumb.attributes("draggable")).toBe("false");
+    await replyThumb.get("button.thumb-cloud-action").trigger("click");
+    await flushPromises();
+    expect(remoteAttachmentFetchMock).toHaveBeenCalledWith(
+      "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0",
+      0,
+    );
+    expect(history.previewOpen.value).toBe(false);
+    expect(replyThumb.classes()).not.toContain("remote-pending");
+    expect(replyThumb.attributes("draggable")).toBe("true");
+
+    // Quick Look from the native context menu opens preview even when nothing was previewed yet,
+    // and invoking Quick Look a second time keeps the preview open instead of toggling closed.
+    const showHandler = eventListeners.get("popup-preview-show");
+    expect(showHandler).toBeDefined();
+    showHandler!({
+      payload: { requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0", index: 0 },
+    });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0");
+
+    showHandler!({
+      payload: { requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0", index: 0 },
+    });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Collapsing while an async history link lookup is in flight cancels the outgoing remote read
+    // and ignores the stale link result.
+    let resolveDelayedLink!: (v: unknown) => void;
+    remoteHistoryLinkMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveDelayedLink = resolve; }),
+    );
+    const pendingLink = history.openRemoteLinkedFile(remoteTurn, "docs/late.md");
+    history.collapse();
+    await flushPromises();
+    const { invoke } = await import("@tauri-apps/api/core");
+    expect(invoke).toHaveBeenCalledWith(
+      "popup_preview_cancel_read",
+      expect.objectContaining({ requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0" }),
+    );
+    resolveDelayedLink({
+      kind: "file",
+      index: 0,
+      file: { path: "hi:rx-reply:0", name: "late.md", size: 10, isImage: false },
+    });
+    await pendingLink;
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(false);
   });
 
   it("keeps the current request anchored with zero drift during open/folding, peeks a modest sliver, and restores scroll position on close", async () => {
@@ -1280,5 +1452,496 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
       expect.stringContaining("Commit changes"),
       expect.stringContaining("Run todo: Fix debugger"),
     ]);
+  });
+
+  it("distinguishes regular notes, away reports, and away auto-replies with distinct card classes", async () => {
+    const regularNote = makeEntry({
+      id: "h-note-regular",
+      timestampMs: 2_000_000,
+      async: true,
+      awayReport: false,
+      message: { text: "Progress update.", files: [] },
+      questions: [],
+      answers: [],
+    });
+    const awayReportTurn = makeEntry({
+      id: "h-note-away-report",
+      timestampMs: 2_060_000,
+      async: true,
+      awayReport: true,
+      message: { text: "Completed overnight verification.", files: [] },
+      questions: [],
+      answers: [],
+    });
+    const awayAutoReply = makeEntry({
+      id: "h-ask-away-auto",
+      timestampMs: 2_120_000,
+      async: false,
+      channel: "away",
+      message: { text: "Need confirmation to continue.", files: [] },
+      questions: [{ message: "Proceed?", predefinedOptions: [] }],
+      answers: [{ selectedOptions: [], userInput: "Auto-replied while away.", images: [], files: [] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [awayAutoReply, awayReportTurn, regularNote],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const { wrapper, history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    await nextTick();
+
+    const noteEl = wrapper.find("[data-sh-turn='h-note-regular']");
+    expect(noteEl.classes()).not.toContain("is-away");
+    expect(noteEl.find(".sh-agent-card").classes()).toContain("is-note-card");
+    expect(noteEl.find(".sh-agent-card").classes()).not.toContain("is-away-card");
+    expect(noteEl.find(".sh-turn-kind").classes()).not.toContain("is-away");
+
+    const reportEl = wrapper.find("[data-sh-turn='h-note-away-report']");
+    expect(reportEl.classes()).not.toContain("is-away");
+    expect(reportEl.find(".sh-agent-card").classes()).toContain("is-away-card");
+    expect(reportEl.find(".sh-agent-card").classes()).not.toContain("is-note-card");
+    expect(reportEl.find(".sh-turn-kind").classes()).toContain("is-away");
+
+    const autoEl = wrapper.find("[data-sh-turn='h-ask-away-auto']");
+    expect(autoEl.classes()).toContain("is-away");
+    expect(autoEl.find(".sh-agent-card").classes()).not.toContain("is-note-card");
+    expect(autoEl.find(".sh-agent-card").classes()).not.toContain("is-away-card");
+    expect(autoEl.find(".sh-turn-kind").classes()).toContain("is-away");
+    expect(autoEl.find(".sh-reply-text").classes()).toContain("is-away");
+  });
+
+  it("keeps note and away-report card tints, fold fade, and table overlays intact across light, dark, and system-dark themes", async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: string, encoding: "utf8"): string }>("node:fs");
+    const popupCss = readFileSync("src/views/popup/popup.css", "utf8");
+    const workspaceCss = readFileSync("src/views/popup/workspace.css", "utf8");
+    // Strip `@media (prefers-color-scheme: dark)` blocks when simulating a light OS so forced
+    // `.theme-dark` and `system-light` are exercised independently of system-dark media rules.
+    const stripDarkMedia = (css: string): string => {
+      let out = "";
+      const re = /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/g;
+      let cursor = 0;
+      for (let match = re.exec(css); match; match = re.exec(css)) {
+        out += css.slice(cursor, match.index);
+        let depth = 1;
+        let i = re.lastIndex;
+        for (; i < css.length && depth > 0; i++) {
+          if (css[i] === "{") depth++;
+          else if (css[i] === "}") depth--;
+        }
+        cursor = i;
+        re.lastIndex = i;
+      }
+      return out + css.slice(cursor);
+    };
+    const orders = [
+      ["popup before workspace", `${popupCss}\n${workspaceCss}`],
+      ["workspace before popup", `${workspaceCss}\n${popupCss}`],
+    ] as const;
+    const themes = [
+      { label: "system-light", rootClass: "", osDark: false, expectDark: false },
+      { label: "explicit-light-on-dark-os", rootClass: "theme-light", osDark: true, expectDark: false },
+      { label: "explicit-dark-on-light-os", rootClass: "theme-dark", osDark: false, expectDark: true },
+      { label: "explicit-dark-on-dark-os", rootClass: "theme-dark", osDark: true, expectDark: true },
+      { label: "system-dark", rootClass: "", osDark: true, expectDark: true },
+    ] as const;
+
+    const prevRootClass = document.documentElement.className;
+    try {
+      for (const [orderLabel, sheet] of orders) {
+        const lightOsCascade = createCascade(stripDarkMedia(sheet));
+        const darkOsCascade = createCascade(sheet);
+        for (const theme of themes) {
+          const cascade = theme.osDark ? darkOsCascade : lightOsCascade;
+          document.documentElement.className = theme.rootClass;
+          document.body.innerHTML = `
+            <div class="inbox-root inbox-workspace">
+              <div class="content">
+                <div class="sh-list">
+                  <section class="sh-turn" data-kind="ask">
+                    <div class="sh-agent-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                    <div class="sh-qa-stack"><div class="table-block"></div></div>
+                  </section>
+                  <section class="sh-turn" data-kind="note">
+                    <div class="sh-agent-card is-note-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                  </section>
+                  <section class="sh-turn" data-kind="away-report">
+                    <div class="sh-agent-card is-away-card">
+                      <div class="sh-msg-wrap is-clipped"><div class="table-block"></div></div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </div>`;
+
+          const ctx = `${orderLabel} / ${theme.label}`;
+          const askTurn = document.querySelector("[data-kind='ask']")!;
+          const askCard = askTurn.querySelector(".sh-agent-card")!;
+          const humanCard = askTurn.querySelector(".sh-qa-stack")!;
+          const noteCard = document.querySelector("[data-kind='note'] .sh-agent-card")!;
+          const awayCard = document.querySelector("[data-kind='away-report'] .sh-agent-card")!;
+
+          // Default Agent surface tokens switch cleanly on `.sh-turn` between light and dark themes.
+          const expectedAgentMix = theme.expectDark ? "#fff" : "var(--text-primary)";
+          expect(cascade(askTurn, "--sh-agent-bg"), ctx).toContain(expectedAgentMix);
+          expect(cascade(askTurn, "--sh-agent-border"), ctx).toContain(expectedAgentMix);
+          expect(cascade(askCard, "--sh-card-bg"), ctx).toBe("var(--sh-agent-bg)");
+          expect(cascade(askCard, "--sh-card-border"), ctx).toBe("var(--sh-agent-border)");
+          expect(cascade(askCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(askCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(askCard, "border-color"), ctx).toBeUndefined();
+
+          // Note and away-report modifiers keep their theme colors even under `:root:not(.theme-light)`.
+          expect(cascade(noteCard, "--sh-card-bg"), ctx).toContain("var(--note)");
+          expect(cascade(noteCard, "--sh-card-border"), ctx).toContain("var(--note)");
+          expect(cascade(noteCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(noteCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(noteCard, "border-color"), ctx).toBeUndefined();
+
+          expect(cascade(awayCard, "--sh-card-bg"), ctx).toContain("var(--away)");
+          expect(cascade(awayCard, "--sh-card-border"), ctx).toContain("var(--away)");
+          expect(cascade(awayCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(awayCard, "border"), ctx).toContain("var(--sh-card-border)");
+          expect(cascade(awayCard, "border-color"), ctx).toBeUndefined();
+
+          // Fold fade gradient and sticky table overlays inherit `--sh-card-bg` on every card variant.
+          for (const card of [askCard, noteCard, awayCard]) {
+            const clipped = card.querySelector(".sh-msg-wrap.is-clipped")!;
+            expect(cascade(clipped, "background", "::after"), ctx).toContain("var(--sh-card-bg");
+            expect(cascade(card.querySelector(".table-block")!, "--surface-overlay"), ctx).toBe("var(--sh-card-bg)");
+          }
+          expect(cascade(humanCard.querySelector(".table-block")!, "--surface-overlay"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(humanCard, "background"), ctx).toBe("var(--sh-card-bg)");
+          expect(cascade(humanCard, "--sh-card-bg"), ctx).toContain(theme.expectDark ? "10%" : "6%");
+        }
+      }
+    } finally {
+      document.documentElement.className = prevRootClass;
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("supports drag-out, right-click menus, missing-file refusal, and off-preview callbacks for all 4 local history attachment kinds", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const ipc = await import("../../lib/ipc");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+    vi.mocked(ipc.attachmentsExist).mockImplementation(async (paths: string[]) =>
+      paths.map((p) => !p.includes("missing")),
+    );
+    vi.mocked(ipc.fileIconDataUrl).mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+
+    const askTurn = makeEntry({
+      id: "e-ask",
+      timestampMs: 2_000_000,
+      message: {
+        text: "Review [spec](/tmp/linked-spec.md) and attachments.",
+        files: [
+          { path: "/tmp/design.md", name: "design.md", size: 512, isImage: false },
+          { path: "/tmp/missing-agent.txt", name: "missing-agent.txt", size: 64, isImage: false },
+        ],
+      },
+      answers: [{
+        selectedOptions: ["Option A"],
+        userInput: "Attached reply.",
+        images: ["/tmp/reply-shot.png"],
+        files: ["/tmp/reply-notes.md"],
+      }],
+    });
+    const noteTurn = makeEntry({
+      id: "e-note",
+      timestampMs: 1_000_000,
+      async: true,
+      message: {
+        text: "Background note.",
+        files: [{ path: "/tmp/note-msg.txt", name: "note-msg.txt", size: 120, isImage: false }],
+      },
+      questions: [],
+      answers: [],
+      noteReply: {
+        delivery: "wake",
+        text: "Please check this.",
+        attachments: [{ path: "/tmp/note-reply.log", name: "note-reply.log", size: 240, isImage: false }],
+        annotations: [],
+      },
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [askTurn, noteTurn],
+      more: false,
+      historyEnabled: true,
+    });
+
+    const draggingStates: boolean[] = [];
+    const { wrapper, history } = mountThread({
+      requestId: "req-local",
+      onDraggingOutChange: (dragging) => draggingStates.push(dragging),
+    });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    const noteEl = wrapper.get("[data-sh-turn='e-note']");
+    const askEl = wrapper.get("[data-sh-turn='e-ask']");
+
+    // 1. Agent attachment & note reply attachment are draggable divs (not <button>), with missing state.
+    const askAgentAtts = askEl.findAll(".sh-agent-card .attachment");
+    expect(askAgentAtts).toHaveLength(2);
+    expect(askAgentAtts[0].element.tagName).toBe("DIV");
+    expect(askAgentAtts[0].attributes("draggable")).toBe("true");
+    expect(askAgentAtts[1].classes()).toContain("missing");
+
+    const noteReplyAtt = noteEl.get(".sh-human-card .attachment");
+    expect(noteReplyAtt.element.tagName).toBe("DIV");
+    expect(noteReplyAtt.attributes("draggable")).toBe("true");
+
+    // 2. Reply image & reply file are draggable with right-click menus.
+    const replyThumb = askEl.get(".sh-reply-thumbs .thumb");
+    const replyFile = askEl.get(".sh-reply-files .reply-file");
+    expect(replyThumb.attributes("draggable")).toBe("true");
+    expect(replyFile.element.tagName).toBe("DIV");
+    expect(replyFile.attributes("draggable")).toBe("true");
+
+    // Right-click menus address the exact owner & index without switching previewSource.
+    await askAgentAtts[0].trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-ask",
+      index: 0,
+    });
+    await noteReplyAtt.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-note",
+      index: 1,
+    });
+    await replyThumb.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::reply:answer:image:0::e-ask",
+      index: 0,
+    });
+    await replyFile.trigger("contextmenu");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::reply:answer:file:0::e-ask",
+      index: 0,
+    });
+    expect(history.previewOpen.value).toBe(false);
+
+    // Dragging existing attachments starts native drag; dragging a missing attachment refuses with alert.
+    vi.mocked(startDrag).mockClear();
+    await askAgentAtts[0].trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[0][0].item).toEqual(["/tmp/design.md"]);
+
+    await noteReplyAtt.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[1][0].item).toEqual(["/tmp/note-reply.log"]);
+
+    await replyThumb.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[2][0].item).toEqual(["/tmp/reply-shot.png"]);
+
+    await replyFile.trigger("dragstart");
+    await flushPromises();
+    expect(vi.mocked(startDrag).mock.calls[3][0].item).toEqual(["/tmp/reply-notes.md"]);
+
+    vi.mocked(startDrag).mockClear();
+    await askAgentAtts[1].trigger("dragstart");
+    await flushPromises();
+    expect(startDrag).not.toHaveBeenCalled();
+    expect(askEl.get(".attachment-browser-error").text()).toContain("missing-agent.txt");
+
+    // Off-preview menu callbacks work BEFORE preview is opened and keep preview open on repeat Quick Look.
+    const showHandler = eventListeners.get("popup-preview-show")!;
+    const copyHandler = eventListeners.get("popup-preview-copy-path")!;
+    const browserHandler = eventListeners.get("popup-preview-open-browser")!;
+
+    copyHandler({ payload: { requestId: "popup-history:req-local::e-note", index: 1 } });
+    expect(writeText).toHaveBeenCalledWith("/tmp/note-reply.log");
+
+    copyHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    expect(writeText).toHaveBeenCalledWith("/tmp/reply-notes.md");
+
+    showHandler({ payload: { requestId: "popup-history:req-local::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-local::e-ask");
+    // Repeat Quick Look keeps the preview open instead of toggling it closed.
+    showHandler({ payload: { requestId: "popup-history:req-local::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Quick Look on a local reply image opens reply preview with preview panel file actions enabled.
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(true);
+    expect(history.previewPanelContext.replyPreviewFileActions?.available.value).toBe(true);
+
+    // Cross-turn Quick Look from turn A's reply image to another turn's reply file preserves the new owner
+    // while popup_preview_link resolves, and repeating Quick Look keeps it open instead of collapsing.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 4, file: { path: "/tmp/reply-notes.md", name: "reply-notes.md", size: 88, isImage: false } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-local::e-ask");
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(true);
+
+    // Action failures on the displayed local reply image surface previewActionError.
+    showHandler({ payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(history.previewPanelContext.previewActionError.value).toBe(false);
+    eventListeners.get("popup-preview-action-failed")?.({
+      payload: { requestId: "popup-history:req-local::reply:answer:image:0::e-ask", index: 0 },
+    });
+    expect(history.previewPanelContext.previewActionError.value).toBe(true);
+
+    // Open in Browser on an inactive turn's reply Markdown file calls popup_preview_open_browser and reports failure.
+    vi.mocked(invoke).mockImplementationOnce(async () => { throw "unsupported"; });
+    browserHandler({ payload: { requestId: "popup-history:req-local::reply:answer:file:0::e-ask", index: 0 } });
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("popup_preview_open_browser", {
+      requestId: "popup-history:req-local::reply:answer:file:0::e-ask",
+      index: 0,
+    });
+    expect(askEl.findAll(".attachment-browser-error").map((el) => el.text()).join("\n")).toContain("reply-notes.md");
+
+    // Local Markdown link right-click menu on an inactive turn registers under popup-history:<req>::<entryId>.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 5, file: { path: "/tmp/linked-spec.md", name: "linked-spec.md", size: 99, isImage: false } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+    history.stopPreview();
+    await flushPromises();
+    await history.showLocalLinkedFileMenu(askTurn, "/tmp/linked-spec.md");
+    expect(invoke).toHaveBeenCalledWith("popup_preview_link", {
+      requestId: "popup-history:req-local::e-ask",
+      path: "/tmp/linked-spec.md",
+    });
+    expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
+      requestId: "popup-history:req-local::e-ask",
+      index: 5,
+    });
+    expect(draggingStates).toContain(true);
+  });
+
+  it("preserves cross-turn reply-file Quick Look across owner switches and cancels drag if owner disappears mid-probe", async () => {
+    const ipc = await import("../../lib/ipc");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+
+    const turnA = makeEntry({
+      id: "e-a",
+      timestampMs: 1_000_000,
+      message: { text: "A", files: [{ path: "/tmp/a.md", name: "a.md", size: 12, isImage: false }] },
+      answers: [{ selectedOptions: [], userInput: "A", images: ["/tmp/a.png"], files: [] }],
+    });
+    const turnB = makeEntry({
+      id: "e-b",
+      timestampMs: 2_000_000,
+      message: { text: "B", files: [] },
+      answers: [{ selectedOptions: [], userInput: "B", images: [], files: ["/tmp/b.md"] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "local",
+      items: [turnB, turnA],
+      more: false,
+      historyEnabled: true,
+    });
+    vi.mocked(ipc.attachmentsExist).mockImplementation(async (paths: string[]) => paths.map(() => true));
+    const readCalls: Array<{ requestId?: string; index?: number }> = [];
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "popup_preview_link") {
+        return { kind: "file", index: 0, file: { path: "/tmp/b.md", name: "b.md", size: 42, isImage: false } };
+      }
+      if (cmd === "popup_preview_read") {
+        readCalls.push((args ?? {}) as { requestId?: string; index?: number });
+        return { requestId: (args as { requestId: string }).requestId, index: 0, generation: 1, content: { kind: "text", text: "loaded" } };
+      }
+      return { revision: 1, side: "right", mainWidth: 560, mainHeight: 620 };
+    });
+
+    const { wrapper, history, layoutDelegate } = mountThread({ requestId: "req-cross" });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+
+    // 1. Open turn A's attachment 0 (numeric index), then Quick Look turn B's reply file (which also gets index 0):
+    //    must clear turn A's stale numeric selection before registering B's linked file and load B cleanly.
+    const showHandler = eventListeners.get("popup-preview-show")!;
+    showHandler({ payload: { requestId: "popup-history:req-cross::e-a", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+    readCalls.length = 0;
+
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:file:0::e-b", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-b");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewPanelContext.previewFile.value?.path).toBe("/tmp/b.md");
+    expect(readCalls).toEqual([{ requestId: "popup-history:req-cross::e-b", index: 0, generation: expect.any(Number) }]);
+
+    // 2. Closing inline history preview via panel stopPreview releases window layout (`delegate(false)`).
+    layoutDelegate.mockClear();
+    history.previewPanelContext.stopPreview();
+    await flushPromises();
+    expect(history.previewOpen.value).toBe(false);
+    expect(layoutDelegate).toHaveBeenCalledWith(false);
+    expect(history.previewOwnerId.value).toBe("");
+
+    // 3. Cross-turn Quick Look from turn A's reply image to turn B's reply file also works cleanly,
+    //    and Cmd/Ctrl-clicking a link opens externally without closing the active preview.
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:image:0::e-a", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(true);
+
+    const { isMac } = await import("../../lib/platform");
+    history.openLocalLinkedFile(turnB, "/tmp/b.md", {
+      detail: 1,
+      metaKey: isMac,
+      ctrlKey: !isMac,
+    });
+    await flushPromises();
+    expect(ipc.openPath).toHaveBeenCalledWith("/tmp/b.md");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-a");
+
+    showHandler({ payload: { requestId: "popup-history:req-cross::reply:answer:file:0::e-b", index: 0 } });
+    await flushPromises();
+    expect(history.previewOwnerId.value).toBe("popup-history:req-cross::e-b");
+    expect(history.previewOpen.value).toBe(true);
+    expect(history.previewPanelContext.isReplyPreview.value).toBe(false);
+
+    // 4. If the popup unmounts while the drag-start existence check is in flight, startDrag must never fire.
+    let resolveProbe!: (value: boolean[]) => void;
+    vi.mocked(ipc.attachmentsExist).mockImplementationOnce(
+      () => new Promise<boolean[]>((resolve) => { resolveProbe = resolve; }),
+    );
+    vi.mocked(startDrag).mockClear();
+    const dragPromise = history.onLocalAttachmentDragStart(
+      "e-b",
+      { path: "/tmp/b.md", name: "b.md" },
+      new Event("dragstart", { cancelable: true }) as DragEvent,
+    );
+    history.dispose();
+    resolveProbe([true]);
+    await dragPromise;
+    expect(startDrag).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 });

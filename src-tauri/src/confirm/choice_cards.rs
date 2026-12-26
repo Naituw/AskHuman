@@ -129,7 +129,7 @@ fn input_for_selected(
         .and_then(|index| request.choices.get(index))
         .map(|choice| choice.id.as_str());
     request.presentation.input().filter(|input| {
-        input.always_visible || selected_id == Some(input.visible_when_action_id.as_str())
+        input.always_visible || selected_id.is_some_and(|id| input.is_visible_for(id))
     })
 }
 
@@ -767,6 +767,7 @@ mod tests {
                 input: Some(ConfirmInput {
                     id: "reason".into(),
                     visible_when_action_id: "deny".into(),
+                    visible_when_action_ids: Vec::new(),
                     always_visible: false,
                     required: false,
                     prefix_chars_by_action_id: Default::default(),
@@ -790,6 +791,7 @@ mod tests {
             input: Some(ConfirmInput {
                 id: "task".into(),
                 visible_when_action_id: "approve_once".into(),
+                visible_when_action_ids: Vec::new(),
                 always_visible: false,
                 required: true,
                 prefix_chars_by_action_id: Default::default(),
@@ -1156,5 +1158,29 @@ mod tests {
                 comment: None,
             })
         );
+    }
+
+    #[test]
+    fn feishu_and_telegram_show_input_for_additional_visible_action_ids() {
+        let mut req = request();
+        req.choices.push(ConfirmChoice {
+            id: "deny_pair".into(),
+            label: "Always deny".into(),
+            description: String::new(),
+            role: ActionRole::Destructive,
+            variant: None,
+        });
+        match &mut req.presentation {
+            ConfirmPresentation::SingleSelectSubmit { input, .. } => {
+                input.as_mut().unwrap().visible_when_action_ids = vec!["deny_pair".into()];
+            }
+        }
+        assert!(input_for_selected(&req, Some(0)).is_none());
+        assert!(input_for_selected(&req, Some(1)).is_some());
+        assert!(input_for_selected(&req, Some(2)).is_some());
+        let feishu_allow = feishu_card(&req, Some(0), "", Lang::En).to_string();
+        let feishu_deny_pair = feishu_card(&req, Some(2), "", Lang::En).to_string();
+        assert!(!feishu_allow.contains(r#""tag":"input""#));
+        assert!(feishu_deny_pair.contains(r#""tag":"input""#));
     }
 }
