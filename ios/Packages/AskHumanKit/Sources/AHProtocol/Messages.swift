@@ -38,6 +38,7 @@ public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var htmlAnnotations: Bool
     /// The Mac serves non-blocking notes.
     @OmitFalse public var notes: Bool
+    @OmitFalse public var batchNoteAck: Bool
     /// The Mac answers `history.session.get` (the earlier exchanges of an Agent session) and sends the session key
     /// with its requests (`RequestView.agentKey`; docs/specs/ios-session-history.md). A Mac without it has no
     /// history to show, so the phone offers none for it. Left out of the wire when false, like `annotations`.
@@ -79,6 +80,7 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
+        batchNoteAck: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
         self.sessionMarks = sessionMarks
@@ -104,6 +106,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.attachmentAnnotations = attachmentAnnotations
         self.htmlAnnotations = htmlAnnotations
         self.notes = notes
+        self.batchNoteAck = batchNoteAck
         self.sessionHistory = sessionHistory
         self.historyPictures = historyPictures
     }
@@ -120,6 +123,7 @@ public struct Caps: Codable, Equatable, Sendable {
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
         attachmentAnnotations = try c.decodeIfPresent(Bool.self, forKey: .attachmentAnnotations) ?? false
         htmlAnnotations = try c.decodeIfPresent(Bool.self, forKey: .htmlAnnotations) ?? false
+        batchNoteAck = try c.decodeIfPresent(Bool.self, forKey: .batchNoteAck) ?? false
         notes = try c.decodeIfPresent(Bool.self, forKey: .notes) ?? false
         trafficUsage = try c.decodeIfPresent(Bool.self, forKey: .trafficUsage) ?? false
         trafficSync = try c.decodeIfPresent(Bool.self, forKey: .trafficSync) ?? false
@@ -1412,6 +1416,42 @@ public struct AnswerAck: WireMessage {
     /// `accepted`, `lost`, `expired` or `invalid`.
     public var status: String
     public var reason: String?
+}
+
+public struct NoteAckBatch: WireMessage {
+    public static let type = "note.ackBatch"
+    public var clientMsgId: String
+    public var requestIds: [String]
+
+    public init(clientMsgId: String, requestIds: [String]) {
+        self.clientMsgId = clientMsgId
+        self.requestIds = requestIds
+    }
+}
+
+public struct NoteAckBatchItem: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var status: String
+    public var reason: String?
+
+    public init(requestId: String, status: String, reason: String? = nil) {
+        self.requestId = requestId
+        self.status = status
+        self.reason = reason
+    }
+}
+
+public struct NoteAckBatchAck: WireMessage {
+    public static let type = "note.ackBatchAck"
+    public var clientMsgId: String
+    public var results: [NoteAckBatchItem]
+    public var rev: UInt64?
+
+    public init(clientMsgId: String, results: [NoteAckBatchItem], rev: UInt64? = nil) {
+        self.clientMsgId = clientMsgId
+        self.results = results
+        self.rev = rev
+    }
 }
 
 public struct ConfirmDecide: WireMessage {
@@ -3150,7 +3190,8 @@ public enum MessageRegistry {
         Hello.self, HelloAck.self, ErrorBody.self, Resync.self, Ping.self, Pong.self, MacInfo.self,
         Unpair.self, Unpaired.self, PushRegister.self, PushState.self, InboxSnapshot.self,
         RequestNew.self, RequestGet.self, RequestFull.self, RequestAck.self, RequestSeen.self,
-        RequestResolved.self, AnswerSubmit.self, AnswerAck.self, ConfirmDecide.self, ConfirmAck.self,
+        RequestResolved.self, AnswerSubmit.self, AnswerAck.self, NoteAckBatch.self, NoteAckBatchAck.self,
+        ConfirmDecide.self, ConfirmAck.self,
         AgentsSnapshot.self, AgentsDelta.self, FollowSet.self, FollowState.self, FollowEvent.self,
         WatchOpen.self, WatchClose.self, WatchFrame.self, WatchClosed.self, InterjectSend.self,
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,

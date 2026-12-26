@@ -1928,6 +1928,10 @@ impl Actor {
                 let seen = body!(wire::RequestSeen);
                 self.on_request_seen(phone_id, &seen.request_id);
             }
+            t::NOTE_ACK_BATCH => {
+                let batch = body!(wire::NoteAckBatch);
+                self.on_note_ack_batch(phone_id, &plain.i, batch);
+            }
             t::ANSWER_SUBMIT => {
                 let submit = body!(wire::AnswerSubmit);
                 self.on_answer_submit(phone_id, submit);
@@ -2188,8 +2192,15 @@ impl Actor {
         if let Some(part) = part {
             self.count_asset_part(part, bytes.len());
         }
-        self.outbox
-            .send_with_traffic(topic, bytes, false, msg_type != "traffic.usage");
+        if matches!(
+            msg_type,
+            t::NOTE_ACK_BATCH_ACK | t::ANSWER_ACK | t::CONFIRM_ACK
+        ) {
+            self.outbox.send_priority(topic, bytes, false);
+        } else {
+            self.outbox
+                .send_with_traffic(topic, bytes, false, msg_type != "traffic.usage");
+        }
         true
     }
 

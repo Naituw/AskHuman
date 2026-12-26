@@ -20,7 +20,7 @@ use crate::config::IosChannelConfig;
 use crate::ios::crypto::{self, KeyPair, PairContext};
 use crate::ios::envelope::{self, Format, Opened, Plain, Scope};
 use crate::ios::push::{PushClient, PushOutcome};
-use crate::ios::store::{PhoneKeys, Store};
+use crate::ios::store::{JournalLookup, JournalResult, PhoneKeys, Store};
 use crate::ios::transport::{
     BrokerTransport, LoopbackBroker, LoopbackTransport, TransportEvent, Will,
 };
@@ -37,9 +37,13 @@ pub const USER: &str = "u1";
 
 // ---------------------------------------------------------------- host and push
 
+type SubmissionReceipts = HashMap<(String, String), (String, JournalResult)>;
+
 /// Clock follows tokio's (pausable) time, so tests run instantly and deterministically. The
 /// scripted fields stand in for the daemon's Agent registry, terminal and interject queue.
 pub struct TestHost {
+    pub batch_note_ack: bool,
+    pub submission_receipts: Mutex<SubmissionReceipts>,
     pub recovery: Mutex<Option<Value>>,
     pub updating: std::sync::atomic::AtomicBool,
     pub pending_ios: Mutex<Vec<String>>,
@@ -224,6 +228,8 @@ impl TestHost {
     pub fn at(name: &str, start: tokio::time::Instant) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            batch_note_ack: true,
+            submission_receipts: Mutex::default(),
             remote: Default::default(),
             muted: AtomicBool::new(false),
             mac_requests: Mutex::default(),
@@ -504,6 +510,20 @@ impl Host for TestHost {
         self.name.clone()
     }
 
+    fn submission_receipt(
+        &self,
+        id: &str,
+        phone: &str,
+        hash: &str,
+    ) -> Result<JournalLookup, String> {
+        let receipts = self.submission_receipts.lock().unwrap();
+        Ok(match receipts.get(&(phone.into(), id.into())) {
+            Some((stored, _)) if stored != hash => JournalLookup::Conflict,
+            Some((_, result)) => JournalLookup::Replay(Some(result.clone())),
+            None => JournalLookup::New,
+        })
+    }
+
     fn caps(&self) -> Caps {
         Caps {
             traffic_usage: true,
@@ -528,6 +548,7 @@ impl Host for TestHost {
             attachment_images: true,
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
+            batch_note_ack: self.batch_note_ack,
             inline_assets: true,
             message_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),

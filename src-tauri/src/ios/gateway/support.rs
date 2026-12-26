@@ -1,7 +1,7 @@
 //! Small building blocks of the gateway: publish rate limiting, message de-duplication and the
 //! ordered outbound queue.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,11 +88,30 @@ enum Out {
         retain: bool,
         announce: bool,
         receipt: Option<String>,
+        priority: bool,
     },
     Flush(oneshot::Sender<()>),
 }
 
-/// Ordered, rate-limited publisher. `send` never blocks; a background task drains the queue.
+/// Promote the earliest queued publish of any topic with a waiting priority ACK before a flush.
+fn next_index(pending: &VecDeque<Out>) -> usize {
+    let mut first_by_topic: HashMap<&str, usize> = HashMap::new();
+    for (index, item) in pending.iter().enumerate() {
+        let Out::Publish {
+            topic, priority, ..
+        } = item
+        else {
+            break;
+        };
+        let first = *first_by_topic.entry(topic.as_str()).or_insert(index);
+        if *priority {
+            return first;
+        }
+    }
+    0
+}
+
+/// Rate-limited publisher with FIFO ordering per topic.
 #[derive(Clone)]
 pub struct Outbox {
     tx: UnboundedSender<Out>,
@@ -103,19 +122,32 @@ impl Outbox {
         let (tx, mut rx) = unbounded_channel::<Out>();
         tokio::spawn(async move {
             let mut bucket = TokenBucket::new(PUBLISH_RATE_PER_SEC, PUBLISH_BURST);
-            while let Some(item) = rx.recv().await {
-                match item {
+            let mut pending = VecDeque::new();
+            loop {
+                if pending.is_empty() {
+                    let Some(item) = rx.recv().await else { break };
+                    pending.push_back(item);
+                }
+                if !matches!(pending.front(), Some(Out::Flush(_))) {
+                    let wait = bucket.reserve();
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    // Include acknowledgements that arrived while waiting for this slot.
+                    while let Ok(item) = rx.try_recv() {
+                        pending.push_back(item);
+                    }
+                }
+                let index = next_index(&pending);
+                match pending.remove(index).unwrap() {
                     Out::Publish {
                         topic,
                         payload,
                         retain,
                         announce,
                         receipt,
+                        ..
                     } => {
-                        let wait = bucket.reserve();
-                        if !wait.is_zero() {
-                            tokio::time::sleep(wait).await;
-                        }
                         // A publish the transport refuses (not connected, not authorized) is dropped.
                         let _ = transport
                             .publish_with_traffic(&topic, payload, retain, announce, receipt)
@@ -141,6 +173,18 @@ impl Outbox {
             retain,
             announce,
             receipt: None,
+            priority: false,
+        });
+    }
+
+    pub fn send_priority(&self, topic: String, payload: Vec<u8>, retain: bool) {
+        let _ = self.tx.send(Out::Publish {
+            topic,
+            payload,
+            retain,
+            announce: true,
+            receipt: None,
+            priority: true,
         });
     }
 
@@ -151,6 +195,7 @@ impl Outbox {
             retain: publication.retain,
             announce: true,
             receipt: Some(publication.id.clone()),
+            priority: false,
         });
     }
 
@@ -166,6 +211,29 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn priority_respects_topic_order_and_flush_barriers() {
+        let broker = crate::ios::transport::LoopbackBroker::new();
+        let (transport, _events) = broker.connect("publisher", None, None);
+        let outbox = Outbox::spawn(transport);
+        broker.record_trace();
+        outbox.send("a".into(), vec![1], false);
+        outbox.send("b".into(), vec![2], false);
+        outbox.send_priority("b".into(), vec![3], false);
+        outbox.send_priority("c".into(), vec![4], false);
+        let (done, flushed) = oneshot::channel();
+        outbox.tx.send(Out::Flush(done)).unwrap();
+        outbox.send_priority("d".into(), vec![5], false);
+        outbox.flush().await;
+        flushed.await.unwrap();
+        let order: Vec<_> = broker
+            .trace()
+            .into_iter()
+            .map(|(_, bytes)| bytes[0])
+            .collect();
+        assert_eq!(order, [2, 3, 4, 1, 5]);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn bucket_allows_a_burst_then_paces_at_the_rate() {

@@ -124,7 +124,7 @@ extension PhoneEngine {
         mac.ackSent = []
         mac.sessionSeq &+= 1
         // The next inbox snapshot replays outstanding answers to recover acks lost with the previous connection.
-        for item in outbox.values where item.macId == macId && item.kind == .answer {
+        for item in outbox.values where item.macId == macId && (item.kind == .answer || item.kind == .noteAckBatch) {
             cancelTimer("ack." + item.id)
         }
         mac.agents = [:]

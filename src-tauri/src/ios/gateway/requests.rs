@@ -456,7 +456,12 @@ fn directive_of(submit: &AnswerSubmit) -> Result<Option<Directive>, String> {
     }))
 }
 
-fn answer_hash(submit: &AnswerSubmit) -> String {
+fn note_ack_batch_hash(batch: &wire::NoteAckBatch) -> String {
+    let canonical = json!({ "requestIds": batch.request_ids });
+    short_hash(&serde_json::to_vec(&canonical).expect("note batch serializes"))
+}
+
+pub(super) fn answer_hash(submit: &AnswerSubmit) -> String {
     let mut canonical = json!({
         "requestId": submit.request_id,
         "action": submit.action,
@@ -1192,12 +1197,13 @@ impl Actor {
     ) -> Option<JournalLookup> {
         let lookup = self.store.journal_lookup(client_msg_id, phone_id, hash);
         // Decisions have their own durable compare-and-set and may safely resume before ACK.
-        if matches!(msg_type, t::ANSWER_SUBMIT | t::CONFIRM_DECIDE)
-            && matches!(
-                lookup,
-                JournalLookup::Interrupted | JournalLookup::Replay(None)
-            )
-        {
+        if matches!(
+            msg_type,
+            t::ANSWER_SUBMIT | t::CONFIRM_DECIDE | t::NOTE_ACK_BATCH
+        ) && matches!(
+            lookup,
+            JournalLookup::Interrupted | JournalLookup::Replay(None)
+        ) {
             return None;
         }
         if lookup == JournalLookup::New {
@@ -1215,6 +1221,213 @@ impl Actor {
             return None;
         }
         Some(lookup)
+    }
+
+    fn answer_receipt(
+        &self,
+        phone_id: &str,
+        submit: &AnswerSubmit,
+        hash: String,
+    ) -> crate::daemon::recovery::Receipt {
+        crate::daemon::recovery::Receipt {
+            winner_device: phone_id
+                .strip_prefix("mac:")
+                .and_then(|id| self.store.mesh.peers.get(id))
+                .map(|p| crate::history::WinnerDevice {
+                    kind: "mac".into(),
+                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
+                }),
+            phone_id: phone_id.to_string(),
+            client_msg_id: submit.client_msg_id.clone(),
+            hash,
+            result: JournalResult {
+                msg_type: t::ANSWER_ACK.into(),
+                body: AnswerAck {
+                    client_msg_id: submit.client_msg_id.clone(),
+                    request_id: submit.request_id.clone(),
+                    status: "accepted".into(),
+                    reason: None,
+                }
+                .to_value(),
+            },
+            at_ms: self.now(),
+        }
+    }
+
+    pub(super) fn on_note_ack_batch(
+        &mut self,
+        phone_id: &str,
+        msg_ref: &str,
+        batch: wire::NoteAckBatch,
+    ) {
+        let mut seen = HashSet::new();
+        if batch.client_msg_id.is_empty()
+            || batch.request_ids.is_empty()
+            || batch.request_ids.len() > wire::MAX_NOTE_ACK_BATCH
+            || !batch.request_ids.iter().all(|id| seen.insert(id))
+        {
+            self.send_error(phone_id, msg_ref, "bad_request", None);
+            return;
+        }
+        if !self.inbox_ready() {
+            return;
+        }
+        // Acquire every live-update guard before committing the first note.
+        let mut operations = Vec::new();
+        for id in &batch.request_ids {
+            if let Some(pending) = self.requests.find(id) {
+                match pending.sink.operation() {
+                    Ok(Some(operation)) => operations.push(operation),
+                    Ok(None) => {}
+                    Err(()) => return,
+                }
+            }
+        }
+        let hash = note_ack_batch_hash(&batch);
+        if let Some(lookup) =
+            self.replay_or_start(phone_id, &batch.client_msg_id, t::NOTE_ACK_BATCH, &hash)
+        {
+            let (status, reason) = match lookup {
+                JournalLookup::Replay(Some(mut result)) => {
+                    // Older journals may still contain an inbox revision from a previous epoch.
+                    if let Some(body) = result.body.as_object_mut() {
+                        body.remove("rev");
+                    }
+                    self.send_value(phone_id, &result.msg_type, result.body);
+                    return;
+                }
+                JournalLookup::Conflict => ("invalid", Some("conflict")),
+                _ => ("expired", None),
+            };
+            let results = batch
+                .request_ids
+                .into_iter()
+                .map(|request_id| wire::NoteAckBatchItem {
+                    request_id,
+                    status: status.into(),
+                    reason: reason.map(str::to_owned),
+                })
+                .collect();
+            self.send(
+                phone_id,
+                &wire::NoteAckBatchAck {
+                    client_msg_id: batch.client_msg_id,
+                    results,
+                    rev: None,
+                },
+            );
+            return;
+        }
+
+        let mut deferred_resolved = Vec::new();
+        let mut resolved_count = 0;
+        let mut results = Vec::with_capacity(batch.request_ids.len());
+        for request_id in batch.request_ids {
+            let submit = AnswerSubmit {
+                client_msg_id: format!("{}:{request_id}", batch.client_msg_id),
+                request_id: request_id.clone(),
+                action: "send".into(),
+                answers: vec![wire::AnswerItem {
+                    q: 0,
+                    sel: vec![0],
+                    text: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                }],
+                todo_ids: Vec::new(),
+                directive: None,
+                annotations: Vec::new(),
+                attachment_annotations: Vec::new(),
+                wake: false,
+            };
+            let hash = answer_hash(&submit);
+            let (status, reason) =
+                match self
+                    .host
+                    .submission_receipt(&submit.client_msg_id, phone_id, &hash)
+                {
+                    Ok(JournalLookup::Replay(Some(result))) => {
+                        match serde_json::from_value::<AnswerAck>(result.body) {
+                            Ok(ack) => {
+                                results.push(wire::NoteAckBatchItem {
+                                    request_id,
+                                    status: ack.status,
+                                    reason: ack.reason,
+                                });
+                                continue;
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "askhuman: cannot decode note submission receipt: {error}"
+                                );
+                                ("retry", None)
+                            }
+                        }
+                    }
+                    Ok(JournalLookup::Conflict) => ("invalid", Some("conflict".into())),
+                    Err(error) => {
+                        eprintln!("askhuman: waiting to restore note submission receipt: {error}");
+                        ("retry", None)
+                    }
+                    Ok(_) => self.submit_note_ack(phone_id, &submit, hash),
+                };
+            if status == "accepted"
+                && self.resolve_skipping_phone(
+                    &request_id,
+                    Resolution::AnsweredByDevice(phone_id.to_owned()),
+                    phone_id,
+                    &mut deferred_resolved,
+                )
+            {
+                resolved_count += 1;
+            }
+            results.push(wire::NoteAckBatchItem {
+                request_id,
+                status: status.into(),
+                reason,
+            });
+        }
+        let accepted_count = results
+            .iter()
+            .filter(|item| item.status == "accepted")
+            .count();
+        let mut ack = wire::NoteAckBatchAck {
+            client_msg_id: batch.client_msg_id,
+            results,
+            rev: None,
+        };
+        if !ack.results.iter().any(|item| item.status == "retry") {
+            self.finish_journal(&ack.client_msg_id, t::NOTE_ACK_BATCH_ACK, &ack);
+        }
+        // Only the live reply can account for revisions advanced by this batch.
+        ack.rev =
+            (resolved_count > 0 && resolved_count == accepted_count).then_some(self.revs.inbox);
+        self.send(phone_id, &ack);
+        // The phones share one rate-limited publisher. Queue the acknowledgement first.
+        for (target, msg) in deferred_resolved {
+            self.send(&target, &msg);
+        }
+    }
+
+    fn submit_note_ack(
+        &mut self,
+        phone_id: &str,
+        submit: &AnswerSubmit,
+        hash: String,
+    ) -> AnswerStatus {
+        let Some(pending) = self.requests.find(&submit.request_id) else {
+            return self.closed_status(&submit.request_id);
+        };
+        if !matches!((&pending.sink, &pending.ask), (Sink::Ask(_), Some(ask)) if ask.r#async) {
+            return ("invalid", Some("not a note".into()));
+        }
+        let prepared = match self.prepare_answer(phone_id, submit) {
+            Ok(prepared) => prepared,
+            Err(status) => return status,
+        };
+        let receipt = self.answer_receipt(phone_id, submit, hash);
+        // A pure acknowledgement has no reply to route.
+        self.try_answer(submit, &receipt, prepared, None)
     }
 
     pub(super) fn on_answer_submit(&mut self, phone_id: &str, submit: AnswerSubmit) {
@@ -1259,29 +1472,7 @@ impl Actor {
         {
             return;
         }
-        let receipt = crate::daemon::recovery::Receipt {
-            winner_device: phone_id
-                .strip_prefix("mac:")
-                .and_then(|id| self.store.mesh.peers.get(id))
-                .map(|p| crate::history::WinnerDevice {
-                    kind: "mac".into(),
-                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
-                }),
-            phone_id: phone_id.to_string(),
-            client_msg_id: submit.client_msg_id.clone(),
-            hash,
-            result: JournalResult {
-                msg_type: t::ANSWER_ACK.into(),
-                body: AnswerAck {
-                    client_msg_id: submit.client_msg_id.clone(),
-                    request_id: submit.request_id.clone(),
-                    status: "accepted".into(),
-                    reason: None,
-                }
-                .to_value(),
-            },
-            at_ms: self.now(),
-        };
+        let receipt = self.answer_receipt(phone_id, &submit, hash);
         let prepared = match self.prepare_answer(phone_id, &submit) {
             Ok(prepared) => prepared,
             Err(status) => return self.finish_answer(phone_id, &submit, status),
@@ -1873,6 +2064,33 @@ impl Actor {
         resolution: Resolution,
         approval_phone_only: bool,
     ) {
+        self.resolve_internal(request_id, resolution, approval_phone_only, None, None);
+    }
+
+    fn resolve_skipping_phone(
+        &mut self,
+        request_id: &str,
+        resolution: Resolution,
+        phone_id: &str,
+        deferred_resolved: &mut Vec<(String, wire::RequestResolved)>,
+    ) -> bool {
+        self.resolve_internal(
+            request_id,
+            resolution,
+            false,
+            Some(phone_id),
+            Some(deferred_resolved),
+        )
+    }
+
+    fn resolve_internal(
+        &mut self,
+        request_id: &str,
+        resolution: Resolution,
+        approval_phone_only: bool,
+        skip_resolved_phone: Option<&str>,
+        mut deferred_resolved: Option<&mut Vec<(String, wire::RequestResolved)>>,
+    ) -> bool {
         let Some(position) = self
             .requests
             .pending
@@ -1883,7 +2101,7 @@ impl Actor {
             // unreachable surface loss, or recovery race), persist the Mac outcome so paired
             // Macs reconciling later do not see an unresolvable ghost request.
             self.record_orphan_mac_outcome(request_id, resolution, approval_phone_only);
-            return;
+            return false;
         };
         let pending = self.requests.pending.remove(position);
         let now = self.now();
@@ -1914,17 +2132,19 @@ impl Actor {
         for phone_id in phones {
             let (how, by) = self.resolution_for(&phone_id, how, &by, winner.as_deref());
             let online = self.rt.get(&phone_id).is_some_and(|rt| rt.online);
-            if online {
-                self.send(
-                    &phone_id,
-                    &wire::RequestResolved {
-                        cancel_reason: None,
-                        rev: self.revs.inbox,
-                        request_id: request_id.to_string(),
-                        how: how.clone(),
-                        by: by.clone(),
-                    },
-                );
+            if online && skip_resolved_phone != Some(phone_id.as_str()) {
+                let msg = wire::RequestResolved {
+                    cancel_reason: None,
+                    rev: self.revs.inbox,
+                    request_id: request_id.to_string(),
+                    how: how.clone(),
+                    by: by.clone(),
+                };
+                if let Some(out) = deferred_resolved.as_mut() {
+                    out.push((phone_id.clone(), msg));
+                } else {
+                    self.send(&phone_id, &msg);
+                }
             }
             // A phone that was pushed and never opened the request still shows the alert.
             let delivery = pending.phones.get(&phone_id);
@@ -1936,6 +2156,7 @@ impl Actor {
                 self.push_resolved(&phone_id, &pending.view, &text, now);
             }
         }
+        true
     }
 
     pub(super) fn winner_name(&self, winner: &str) -> String {

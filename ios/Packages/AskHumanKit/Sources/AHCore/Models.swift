@@ -367,12 +367,29 @@ public struct EngineState: Sendable, Equatable {
     }
 }
 
+public struct RequestFinishedEvent: Equatable, Sendable {
+    public var macId: String
+    public var requestId: String
+    public var outcome: HistoryOutcome
+    public var by: String?
+    public var receivedOnly: Bool
+
+    public init(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false) {
+        self.macId = macId
+        self.requestId = requestId
+        self.outcome = outcome
+        self.by = by
+        self.receivedOnly = receivedOnly
+    }
+}
+
 /// One-off happenings the UI reacts to (notifications to clear, toasts, haptics).
 public enum EngineEvent: Sendable, Equatable {
     /// A foreground delivery. Quiet notes only light the unread indicator. Snapshots never alert.
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
     case requestArrived(macId: String, requestId: String, glowOnly: Bool = false, observedAt: ContinuousClock.Instant = .now)
     case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false)
+    case requestsFinished([RequestFinishedEvent])
     case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)
     case pairingFinished(macId: String)

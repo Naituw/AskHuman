@@ -6,7 +6,27 @@ import AHStore
 // (plan §3.4, §3.5). Submissions go through the outbox: persisted, sent under a client message
 // id, acknowledged by the Mac, and retried under the same id.
 
+extension OutboxItem {
+    var requestIds: [String] {
+        switch kind {
+        case .answer, .confirm: return subject.map { [$0] } ?? []
+        case .noteAckBatch: return (try? AHJSON.value(NoteAckBatch.self, from: body))?.requestIds ?? []
+        case .interject, .task: return []
+        }
+    }
+}
+
 extension PhoneEngine {
+    private func removeSubmission(_ id: String) {
+        outbox[id] = nil
+        store.removeOutbox(id)
+        cancelTimer("ack." + id)
+    }
+
+    private func hasRemainingRequest(_ item: OutboxItem) -> Bool {
+        item.requestIds.contains { requests[CachedRequest.key(item.macId, $0)] != nil }
+    }
+
     /// How long a submission waits for the Mac's acknowledgement before it is shown as failed.
     static let ackTimeout: TimeInterval = 30
 
@@ -36,7 +56,7 @@ extension PhoneEngine {
         // Requests that ended while we were away. One we answered stays until the Mac's reply to
         // that answer arrives (its journal knows who won, even for a request that is gone).
         for (key, runtime) in requests where runtime.cached.macId == macId && remote[runtime.cached.requestId] == nil {
-            let hasSubmission = outbox.values.contains { $0.macId == macId && $0.subject == runtime.cached.requestId }
+            let hasSubmission = outbox.values.contains { $0.macId == macId && $0.requestIds.contains(runtime.cached.requestId) }
             if !hasSubmission { finish(key, outcome: .ended, by: nil) }
         }
         var fetch: [String] = []
@@ -87,6 +107,13 @@ extension PhoneEngine {
                 } else {
                     fetch.append(summary.id)
                 }
+            }
+        }
+        for item in outbox.values where item.macId == macId && item.kind == .noteAckBatch {
+            if !hasRemainingRequest(item) {
+                removeSubmission(item.id)
+            } else if mac.caps?.batchNoteAck != true {
+                downgradeBatch(item, remote: remote)
             }
         }
         // Publish the updated inbox immediately so SwiftUI renders before any outbound PUBACK RTTs.
@@ -322,9 +349,9 @@ extension PhoneEngine {
         var choice: String?
         var input: String?
         if outcome == .answered {
-            let submissions = outbox.values.lazy.filter { $0.macId == macId && $0.subject == message.requestId }
+            let submissions = outbox.values.lazy.filter { $0.macId == macId && $0.requestIds.contains(message.requestId) }
             // Only the answer ack identifies the winning envelope and whether it sent an answer or a cancellation.
-            if submissions.contains(where: { $0.kind == .answer }) { return }
+            if submissions.contains(where: { $0.kind == .answer || $0.kind == .noteAckBatch }) { return }
             if let item = submissions.first, let decide = try? AHJSON.value(ConfirmDecide.self, from: item.body) {
                 input = decide.input
                 if let index = decide.wireIndex, let confirm = request.cached.view?.confirm {
@@ -376,32 +403,44 @@ extension PhoneEngine {
         attachmentAnnotations: [AttachmentAnnotationGroup] = [],
         confirmChoice: String? = nil, confirmInput: String? = nil
     ) {
-        guard let runtime = requests.removeValue(forKey: key) else { return }
-        let cached = runtime.cached
-        macs[cached.macId]?.fetching.remove(cached.requestId)
-        macs[cached.macId]?.seenSent.remove(cached.requestId)
-        macs[cached.macId]?.ackSent.remove(cached.requestId)
-        for item in outbox.values where item.macId == cached.macId && item.subject == cached.requestId {
-            outbox[item.clientMsgId] = nil
-            store.removeOutbox(item.clientMsgId)
-            cancelTimer("ack." + item.clientMsgId)
-        }
-        store.removeRequest(macId: cached.macId, requestId: cached.requestId)
-        store.removeDraftInBackground(key: key)
+        guard let entry = historyEntry(key, outcome: outcome, by: by, answers: answers, annotations: annotations,
+                                       attachmentAnnotations: attachmentAnnotations, confirmChoice: confirmChoice,
+                                       confirmInput: confirmInput) else { return }
+        store.appendHistory(entry, now: clock.now())
+        let event = settleMember(entry)
+        emit(.requestFinished(macId: event.macId, requestId: event.requestId, outcome: outcome,
+                              by: by, receivedOnly: event.receivedOnly))
+    }
+
+    private func historyEntry(
+        _ key: String, outcome: HistoryOutcome, by: String?, answers: [AnswerItem] = [], annotations: [AnnotationItem] = [],
+        attachmentAnnotations: [AttachmentAnnotationGroup] = [],
+        confirmChoice: String? = nil, confirmInput: String? = nil
+    ) -> HistoryEntry? {
+        guard let cached = requests[key]?.cached else { return nil }
         let name = macs[cached.macId]?.record.displayName ?? ""
         let view = cached.view ?? Self.placeholderView(for: cached.summary)
-        let entry = HistoryEntry(
+        return HistoryEntry(
             id: key, macId: cached.macId, macName: name, request: view, outcome: outcome, by: by, answers: answers,
             annotations: annotations, attachmentAnnotations: attachmentAnnotations,
             confirmChoice: confirmChoice, confirmInput: confirmInput,
             receivedAt: cached.receivedAt, finishedAt: clock.now()
         )
-        store.appendHistory(entry, now: clock.now())
+    }
+
+    private func settleMember(_ entry: HistoryEntry, preservingOutboxId: String? = nil) -> RequestFinishedEvent {
+        requests[entry.id] = nil
+        macs[entry.macId]?.fetching.remove(entry.request.id)
+        macs[entry.macId]?.seenSent.remove(entry.request.id)
+        macs[entry.macId]?.ackSent.remove(entry.request.id)
+        for item in outbox.values where item.macId == entry.macId && item.requestIds.contains(entry.request.id) {
+            if item.id != preservingOutboxId && !hasRemainingRequest(item) { removeSubmission(item.id) }
+        }
+        store.removeRequest(macId: entry.macId, requestId: entry.request.id)
+        store.removeDraftInBackground(key: entry.id)
         historyRevision += 1
-        emit(.requestFinished(
-            macId: cached.macId, requestId: cached.requestId, outcome: outcome, by: by,
-            receivedOnly: entry.isNoteReceivedOnly
-        ))
+        return RequestFinishedEvent(macId: entry.macId, requestId: entry.request.id, outcome: entry.outcome,
+                                    by: entry.by, receivedOnly: entry.isNoteReceivedOnly)
     }
 
     static func placeholderView(for summary: RequestSummary) -> RequestView {
@@ -463,6 +502,26 @@ extension PhoneEngine {
         if await send(RequestSeen(requestId: requestId), to: macId) == false { macs[macId]?.seenSent.remove(requestId) }
     }
 
+    public func submitNoteAckBatch(macId: String, requestIds: [String]) async throws -> String {
+        guard !requestIds.isEmpty, requestIds.count <= Wire.maxNoteAckBatch, Set(requestIds).count == requestIds.count
+        else { throw BackendError.invalid("Invalid note batch.") }
+        guard macs[macId]?.sync == .synced else { throw BackendError.macOffline }
+        for id in requestIds {
+            guard let request = requests[CachedRequest.key(macId, id)] else { throw BackendError.unknownRequest }
+            guard request.cached.view?.ask?.isNote == true else { throw BackendError.invalid("Expected a note.") }
+            if case .sending = request.state { throw BackendError.invalid("This request is already being sent.") }
+        }
+        if let existing = outbox.values.first(where: {
+            $0.macId == macId && $0.kind == .noteAckBatch && $0.requestIds == requestIds
+        }) {
+            return await enqueue(existing)
+        }
+        let id = Bytes.newMsgId()
+        let body = try AHJSON.tree(NoteAckBatch(clientMsgId: id, requestIds: requestIds))
+        return await enqueue(OutboxItem(clientMsgId: id, macId: macId, kind: .noteAckBatch, subject: nil,
+                                        type: NoteAckBatch.type, body: body, createdAt: clock.now()))
+    }
+
     public func submitAnswer(
         macId: String, requestId: String, action: String, answers: [AnswerItem], todoIds: [String],
         directive: AnswerDirective?, annotations: [AnnotationItem],
@@ -507,14 +566,41 @@ extension PhoneEngine {
         )
     }
 
-    func enqueue(_ item: OutboxItem) async -> String {
+    /// Stage all replacements before replay so the snapshot shows no partially converted batch.
+    @discardableResult
+    private func downgradeBatch(_ batch: OutboxItem, remote: [String: RequestSummary]? = nil) -> [OutboxItem] {
+        removeSubmission(batch.id)
+        return batch.requestIds.compactMap { requestId in
+            let key = CachedRequest.key(batch.macId, requestId)
+            guard let request = requests[key] else { return nil }
+            if let remote, remote[requestId] == nil {
+                if !handOffToRemainingSubmission(key: key, macId: batch.macId, requestId: requestId, excluding: batch.id) {
+                    finish(key, outcome: .ended, by: nil)
+                }
+                return nil
+            }
+            guard request.state.submissionId == batch.id || request.state == .pending else { return nil }
+            let id = "\(batch.id):\(requestId)"
+            let answer = AnswerSubmit(clientMsgId: id, requestId: requestId, action: "send", answers: [AnswerItem(q: 0, sel: [0])])
+            let item = OutboxItem(clientMsgId: id, macId: batch.macId, kind: .answer, subject: requestId,
+                                  type: AnswerSubmit.type, body: try! AHJSON.tree(answer), createdAt: clock.now())
+            stageSubmission(item)
+            return item
+        }
+    }
+
+    private func stageSubmission(_ item: OutboxItem) {
         outbox[item.clientMsgId] = item
         store.saveOutbox(item)
-        if let subject = item.subject {
+        for subject in item.requestIds {
             let key = CachedRequest.key(item.macId, subject)
             requests[key]?.rejectedNote = nil
-            requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: item.createdAt)
+            requests[key]?.state = .sending(clientMsgId: item.clientMsgId, since: clock.now())
         }
+    }
+
+    func enqueue(_ item: OutboxItem) async -> String {
+        stageSubmission(item)
         publish()
         await transmit(item)
         return item.clientMsgId
@@ -532,7 +618,7 @@ extension PhoneEngine {
         current.attempts += 1
         outbox[id] = current
         store.saveOutbox(current)
-        if let subject = current.subject {
+        for subject in current.requestIds {
             let key = CachedRequest.key(current.macId, subject)
             if requests[key]?.state.submissionId == id {
                 requests[key]?.state = .sending(clientMsgId: id, since: clock.now())
@@ -545,7 +631,13 @@ extension PhoneEngine {
             if prepared.wait > 0 { try? await clock.sleep(seconds: prepared.wait) }
             // Revalidate live outbox ownership and session epoch after throttling so a reply
             // discarded while waiting in the rate limiter is never handed to MQTT.
-            guard outbox[id] != nil, macs[current.macId]?.epoch == epoch, macs[current.macId]?.recoveringUpdate != true else {
+            guard outbox[id] != nil else { return }
+            if macs[current.macId]?.recoveringUpdate == true {
+                publish()
+                return
+            }
+            if macs[current.macId]?.epoch != epoch {
+                markFailed(id, reason: "not sent")
                 publish()
                 return
             }
@@ -553,10 +645,7 @@ extension PhoneEngine {
         } else {
             sent = false
         }
-        guard outbox[id] != nil else {
-            publish()
-            return
-        }
+        guard outbox[id] != nil else { return }
         if sent {
             after("ack." + id, Self.ackTimeout) { engine in await engine.ackTimedOut(id) }
         } else {
@@ -576,7 +665,7 @@ extension PhoneEngine {
         item.failure = reason
         outbox[clientMsgId] = item
         store.saveOutbox(item)
-        if let subject = item.subject {
+        for subject in item.requestIds {
             let key = CachedRequest.key(item.macId, subject)
             failRequest(key, item: item, reason: reason)
         }
@@ -585,7 +674,13 @@ extension PhoneEngine {
     public func retrySubmission(clientMsgId: String) async throws {
         if let item = outbox[clientMsgId] {
             guard macs[item.macId]?.sync == .synced else { throw BackendError.macOffline }
-            await transmit(item)
+            if item.kind == .noteAckBatch, macs[item.macId]?.caps?.batchNoteAck != true {
+                let replacements = downgradeBatch(item)
+                publish()
+                for replacement in replacements { await transmit(replacement) }
+            } else {
+                await transmit(item)
+            }
         } else {
             guard let runtime = requests.values.first(where: { $0.state.submissionId == clientMsgId }),
                   let rejected = runtime.rejectedNote, rejected.clientMsgId == clientMsgId else { throw BackendError.unknownRequest }
@@ -599,10 +694,7 @@ extension PhoneEngine {
     }
 
     public func discardSubmission(clientMsgId: String) async {
-        if outbox.removeValue(forKey: clientMsgId) != nil {
-            store.removeOutbox(clientMsgId)
-            cancelTimer("ack." + clientMsgId)
-        }
+        if outbox[clientMsgId] != nil { removeSubmission(clientMsgId) }
         // The request goes back to being answerable, whether or not the submission was still queued
         // (a rejected one is already gone from the outbox).
         for (key, runtime) in requests where runtime.state.submissionId == clientMsgId {
@@ -614,8 +706,70 @@ extension PhoneEngine {
 
     // MARK: acknowledgements
 
+    func onNoteAckBatchAck(_ macId: String, _ ack: NoteAckBatchAck) async {
+        guard let item = outbox[ack.clientMsgId], item.macId == macId, item.kind == .noteAckBatch else { return }
+        let ids = item.requestIds
+        var missing = Set(ids)
+        let answers = [AnswerItem(q: 0, sel: [0])]
+        var entries: [HistoryEntry] = []
+        var acceptedCount: UInt64 = 0
+
+        func reject(_ key: String, _ requestId: String, _ reason: String) {
+            guard requests[key]?.state.submissionId == item.id else { return }
+            let retryId = "\(item.id):\(requestId)"
+            requests[key]?.rejectedNote = AnswerSubmit(clientMsgId: retryId, requestId: requestId, action: "send", answers: answers)
+            requests[key]?.state = .failed(clientMsgId: retryId, reason: reason)
+            emit(.submissionFailed(macId: macId, requestId: requestId, reason: reason))
+        }
+
+        for result in ack.results where missing.remove(result.requestId) != nil {
+            let key = CachedRequest.key(macId, result.requestId)
+            let outcome: HistoryOutcome
+            switch result.status {
+            case "accepted":
+                acceptedCount += 1
+                outcome = .answered
+            case "lost", "expired":
+                if handOffToRemainingSubmission(key: key, macId: macId, requestId: result.requestId, excluding: item.id) { continue }
+                outcome = result.status == "lost" ? .answeredElsewhere : .expired
+            default:
+                reject(key, result.requestId, result.reason ?? result.status)
+                continue
+            }
+            if let entry = historyEntry(key, outcome: outcome, by: outcome == .answeredElsewhere ? result.reason : nil,
+                                        answers: outcome == .answered ? answers : []) {
+                entries.append(entry)
+            }
+        }
+        for id in ids where missing.contains(id) { reject(CachedRequest.key(macId, id), id, "invalid") }
+
+        // Keep the cached requests and replay envelope intact until the entire history is durable.
+        if !entries.isEmpty && !store.appendHistory(entries, now: clock.now()) {
+            cancelTimer("ack." + item.id)
+            markFailed(item.id, reason: "history write failed")
+            publish()
+            eventPublication = .published
+            return
+        }
+        let finished = entries.map { settleMember($0, preservingOutboxId: item.id) }
+        removeSubmission(item.id)
+
+        var needsResync = false
+        if let rev = ack.rev, let last = macs[macId]?.inboxRev, rev > last {
+            if rev == last + acceptedCount {
+                macs[macId]?.inboxRev = rev
+            } else {
+                needsResync = true
+            }
+        }
+        if !finished.isEmpty { emit(.requestsFinished(finished)) }
+        publish()
+        eventPublication = .published
+        if needsResync { await requestResync(macId, stream: "inbox") }
+    }
+
     func onAnswerAck(_ macId: String, _ ack: AnswerAck) async {
-        guard let item = outbox[ack.clientMsgId], item.macId == macId else { return }
+        guard let item = outbox[ack.clientMsgId], item.macId == macId, item.kind == .answer else { return }
         let key = CachedRequest.key(macId, item.subject ?? "")
         let submit = try? AHJSON.value(AnswerSubmit.self, from: item.body)
         if ack.status == "invalid", requests[key]?.state.submissionId == item.clientMsgId, requests[key]?.cached.view?.ask?.isNote == true {
@@ -635,7 +789,7 @@ extension PhoneEngine {
     }
 
     func onConfirmAck(_ macId: String, _ ack: ConfirmAck) async {
-        guard let item = outbox[ack.clientMsgId], item.macId == macId else { return }
+        guard let item = outbox[ack.clientMsgId], item.macId == macId, item.kind == .confirm else { return }
         let decide = try? AHJSON.value(ConfirmDecide.self, from: item.body)
         let key = CachedRequest.key(macId, item.subject ?? "")
         var choice: String?
@@ -646,6 +800,21 @@ extension PhoneEngine {
             item, status: ack.status, reason: ack.reason, answers: [], cancelled: decide?.dismiss == true,
             confirmChoice: choice, confirmInput: decide?.input
         )
+    }
+
+    /// A negative ack settles only this envelope. A different attempt can still have an accepted receipt.
+    private func handOffToRemainingSubmission(key: String, macId: String, requestId: String, excluding id: String) -> Bool {
+        guard let remaining = outbox.values.filter({
+            $0.macId == macId && $0.id != id && $0.requestIds.contains(requestId)
+        }).max(by: { $0.createdAt < $1.createdAt }) else { return false }
+        if requests[key]?.state.submissionId == id {
+            if let failure = remaining.failure, timers["ack." + remaining.id] == nil {
+                requests[key]?.state = .failed(clientMsgId: remaining.id, reason: failure)
+            } else {
+                requests[key]?.state = .sending(clientMsgId: remaining.id, since: clock.now())
+            }
+        }
+        return true
     }
 
     func resolveSubmission(
@@ -663,19 +832,9 @@ extension PhoneEngine {
                 confirmChoice: confirmChoice, confirmInput: confirmInput
             )
         case "lost", "expired":
-            // A negative ack settles this envelope. Another attempt for the same ask can still have an accepted receipt.
-            if item.kind == .answer, let remaining = outbox.values.filter({
-                $0.macId == item.macId && $0.subject == item.subject && $0.id != item.id
-            }).max(by: { $0.createdAt < $1.createdAt }) {
-                outbox[item.id] = nil
-                store.removeOutbox(item.id)
-                if requests[key]?.state.submissionId == item.id {
-                    if let failure = remaining.failure, timers["ack." + remaining.id] == nil {
-                        requests[key]?.state = .failed(clientMsgId: remaining.id, reason: failure)
-                    } else {
-                        requests[key]?.state = .sending(clientMsgId: remaining.id, since: clock.now())
-                    }
-                }
+            if item.kind == .answer, let requestId = item.subject,
+               handOffToRemainingSubmission(key: key, macId: item.macId, requestId: requestId, excluding: item.id) {
+                removeSubmission(item.id)
                 return
             }
             finish(key, outcome: status == "lost" ? .answeredElsewhere : .expired, by: nil)

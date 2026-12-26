@@ -35,7 +35,7 @@ public enum MockData {
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs,
+                    notes: notes, batchNoteAck: true, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs,
                     sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),

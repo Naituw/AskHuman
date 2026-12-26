@@ -685,6 +685,7 @@ pub(super) fn desktop_caps() -> Caps {
         attachment_images: true,
         asset_preview: true,
         notes: true,
+        batch_note_ack: true,
         inline_assets: true,
         message_refs: true,
         session_marks: true,
@@ -1083,6 +1084,11 @@ mod p3_tests;
 mod tests {
     use super::*;
     use crate::ios::gateway::testkit::Fixture;
+
+    #[test]
+    fn desktop_caps_advertises_batch_note_ack() {
+        assert!(desktop_caps().batch_note_ack);
+    }
 
     #[tokio::test]
     async fn the_full_phone_view_keeps_the_registry_sequence_after_recovery() {

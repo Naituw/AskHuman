@@ -261,9 +261,8 @@ public final class LocalStore: @unchecked Sendable {
         lock.lock()
         let current = cachedHistory ?? historyFile.load() ?? []
         let kept = current.filter { $0.macId != macId }
-        cachedHistory = kept
-        lock.unlock()
         saveHistory(kept)
+        lock.unlock()
         removeTitleTimelines { $0.macId == macId }
     }
 
@@ -278,35 +277,48 @@ public final class LocalStore: @unchecked Sendable {
     }
 
     public func appendHistory(_ entry: HistoryEntry, now: Date = Date()) {
-        lock.lock()
-        var all = (cachedHistory ?? historyFile.load() ?? []).filter { $0.id != entry.id }
-        all.append(entry)
-        let pruned = Self.prune(all, now: now)
-        cachedHistory = pruned
-        lock.unlock()
-        saveHistory(pruned)
+        _ = appendHistory([entry], now: now, keepCacheOnWriteFailure: true)
+    }
+
+    @discardableResult
+    public func appendHistory(_ entries: [HistoryEntry], now: Date = Date()) -> Bool {
+        appendHistory(entries, now: now, keepCacheOnWriteFailure: false)
+    }
+
+    private func appendHistory(_ entries: [HistoryEntry], now: Date, keepCacheOnWriteFailure: Bool) -> Bool {
+        let ids = Set(entries.map(\.id))
+        lock.lock(); defer { lock.unlock() }
+        var all = (cachedHistory ?? historyFile.load() ?? []).filter { !ids.contains($0.id) }
+        all.append(contentsOf: entries)
+        return saveHistory(Self.prune(all, now: now), keepCacheOnWriteFailure: keepCacheOnWriteFailure)
     }
 
     public func removeHistory(id: String) {
-        lock.lock()
-        let kept = (cachedHistory ?? historyFile.load() ?? []).filter { $0.id != id }
-        cachedHistory = kept
-        lock.unlock()
-        saveHistory(kept)
+        lock.lock(); defer { lock.unlock() }
+        saveHistory((cachedHistory ?? historyFile.load() ?? []).filter { $0.id != id })
     }
 
     public func clearHistory() {
         lock.lock()
-        cachedHistory = []
-        lock.unlock()
         saveHistory([])
+        lock.unlock()
         removeTitleTimelines { _ in true }
     }
 
-    private func saveHistory(_ entries: [HistoryEntry]) {
-        lock.lock(); defer { lock.unlock() }
-        cachedHistory = entries
-        historyFile.save(entries)
+    #if DEBUG
+    private var historyWrites = 0
+    package var historyWriteCount: Int { lock.withLock { historyWrites } }
+    #endif
+
+    /// Caller holds the store lock through the atomic replacement.
+    @discardableResult
+    private func saveHistory(_ entries: [HistoryEntry], keepCacheOnWriteFailure: Bool = true) -> Bool {
+        let saved = historyFile.save(entries)
+        if saved || keepCacheOnWriteFailure { cachedHistory = entries }
+        #if DEBUG
+        if saved { historyWrites += 1 }
+        #endif
+        return saved
     }
 
     // MARK: title timelines (docs/specs/session-title-sync.md §7.5)

@@ -189,7 +189,7 @@ public struct Draft: Codable, Equatable, Sendable {
 /// A submission waiting for its acknowledgement. Persisted so that a restart does not lose it;
 /// retries reuse `clientMsgId`, which the Mac answers idempotently.
 public struct OutboxItem: Codable, Equatable, Sendable, Identifiable {
-    public enum Kind: String, Codable, Sendable { case answer, confirm, interject, task }
+    public enum Kind: String, Codable, Sendable { case answer, noteAckBatch, confirm, interject, task }
 
     public var clientMsgId: String
     public var macId: String

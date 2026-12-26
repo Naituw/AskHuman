@@ -99,7 +99,7 @@ final class NotePageSendTests: XCTestCase {
         await assertSubmissions(["1", "2"])
         XCTAssertEqual(store.noteVisit?.members.map(\.id), [b.id, c.id])
         XCTAssertEqual(store.noteVisit?.id, a.id)
-        XCTAssertEqual(store.sentTick, 1)
+        XCTAssertEqual(store.sentTick, 0)
         XCTAssertTrue(store.finished.isEmpty)
         XCTAssertFalse(store.monitorsEndedNotice(a.id))
         XCTAssertNil(store.receipt)
@@ -107,7 +107,7 @@ final class NotePageSendTests: XCTestCase {
         await accept(b)
 
         await waitForSending(c)
-        XCTAssertEqual(store.sentTick, 2)
+        XCTAssertEqual(store.sentTick, 0)
         XCTAssertTrue(store.finished.isEmpty)
         XCTAssertNil(store.receipt)
         let submissions = await backend.submissions
@@ -118,7 +118,7 @@ final class NotePageSendTests: XCTestCase {
         await accept(c)
         await assertResult(send, .finished)
         XCTAssertFalse(store.notePageBusy)
-        XCTAssertEqual(store.sentTick, 3)
+        XCTAssertEqual(store.sentTick, 1)
         XCTAssertEqual(store.receipt?.from, a.id)
         XCTAssertEqual(Set(store.finished.keys), [a.id])
         XCTAssertNil(store.endedNotice(for: a.id))
@@ -215,6 +215,7 @@ final class NotePageSendTests: XCTestCase {
     func testBackgroundingPausesTheSuffixEvenIfTheAppReturnsBeforeTheAck() async {
         let a = note(1), b = note(2)
         await open([a, b])
+        store.composer(for: a)!.setText("First reply", question: 0)
         let first = sendPage()
         await waitForSending(a)
         await store.setForeground(false)
@@ -235,6 +236,7 @@ final class NotePageSendTests: XCTestCase {
     func testBatchSkipsExternalFinishesAndKeepsItsMembershipAfterPopAndArrival() async {
         let a = note(1), b = note(2), c = note(3), arrival = note(4)
         await open([a, b, c])
+        store.composer(for: a)!.setText("First reply", question: 0)
         let first = sendPage()
         await waitForSending(a)
         await backend.replaceInboxForTest([arrival] + store.state.inbox)
@@ -318,8 +320,9 @@ final class NotePageSendTests: XCTestCase {
     }
 
     func testReceiveAllDoesNotSendAReplyWrittenWhileAnEarlierAcknowledgementIsPending() async throws {
-        let a = note(1), b = note(2)
-        await open([a, b])
+        let prefix = (1...Wire.maxNoteAckBatch).map { note($0) }
+        let a = prefix[0], b = note(Wire.maxNoteAckBatch + 1)
+        await open(prefix + [b])
         store.inboxPath = []
         let row = try XCTUnwrap(store.requestPages(store.state.inbox).rows.first)
         let send = Task { await store.receiveAll(row) }
@@ -327,9 +330,12 @@ final class NotePageSendTests: XCTestCase {
         store.openFromList(b.id)
         let form = try XCTUnwrap(store.composer(for: b))
         form.setText("Just started writing", question: 0)
-        await accept(a)
+        let message = try XCTUnwrap(store.item(id: a.id)?.state.submissionId)
+        await backend.finishBatch(prefix.map(\.id), message: message)
         await assertResult(send, .paused)
-        await assertSubmissions([a.requestId])
+        let batches = await backend.noteAckBatches.map(\.requestIds)
+        XCTAssertEqual(batches, [prefix.map(\.requestId)])
+        await assertSubmissions([])
         XCTAssertEqual(form.answers[0].text, "Just started writing")
         XCTAssertEqual(store.item(id: b.id)?.state, .pending)
     }
@@ -337,6 +343,7 @@ final class NotePageSendTests: XCTestCase {
     func testOfflineAtSubmitStopsAtThatMemberWithoutConsumingItsDraft() async throws {
         let a = note(1), b = note(2), c = note(3)
         await open([a, b, c])
+        store.composer(for: a)!.setText("First reply", question: 0)
         let form = try XCTUnwrap(store.composer(for: b))
         form.setText("Still pending", question: 0)
         store.describeError = { _ in "Localized connection error" }
@@ -391,7 +398,10 @@ final class NotePageSendTests: XCTestCase {
         await backend.unpair(macId: a.macId)
         await assertResult(send, .stopped(id: a.id, reason: BackendError.unknownMac.localizedDescription))
         XCTAssertFalse(store.notePageBusy)
-        await assertSubmissions(["1"])
+        let batches = await backend.noteAckBatches.map(\.requestIds)
+        XCTAssertEqual(batches, [["1", "2"]])
+        await assertSubmissions([])
+        XCTAssertEqual(store.sentTick, 0)
     }
 }
 
@@ -535,5 +545,396 @@ final class NoteReceiptTests: RequestPageTestCase {
         let row = try XCTUnwrap(store.requestPages(store.state.inbox).rows.first)
         await check(Task { await store.receiveAll(row) }, .finished)
         await assertReceipt(true)
+    }
+}
+
+@MainActor
+final class NoteBatchAckTests: RequestPageTestCase {
+    private func prepare(_ items: [InboxItem], legacy: Bool = false) async {
+        await open(items, hold: legacy)
+        await backend.setBatchNoteAck(!legacy)
+        await eventually { self.store.state.macs.first { $0.id == self.mac }?.caps.batchNoteAck == !legacy }
+    }
+
+    private func assertBatches(_ groups: [[String]], file: StaticString = #filePath, line: UInt = #line) async {
+        let batches = await backend.noteAckBatches
+        XCTAssertEqual(batches, groups.map { .init(macId: mac, requestIds: $0) }, file: file, line: line)
+    }
+
+    private func checkPrefixBeforeSingle(_ item: InboxItem) async {
+        let mock = backend!
+        await mock.beforePageSendingSnapshot { [weak mock] sent in
+            guard let mock, sent.id == item.id else { return }
+            let prefix = await mock.noteAckBatches.map(\.requestIds)
+            XCTAssertEqual(prefix, [["n1", "n2"]])
+        }
+    }
+
+    func testAllReceivedUsesSingleBatchAndFiresOneHaptic() async {
+        let notes = (1...5).map(note)
+        let next = pageQuestion("next", at: 20, macId: mac, agentKey: "codex:other")
+        await prepare(notes + [next])
+        store.advanceTiming = AdvanceTiming(hold: .zero, settle: .seconds(60), note: .seconds(60))
+        await check(send(), .finished)
+        await assertBatches([notes.map(\.requestId)])
+        await assertSent([])
+        XCTAssertEqual(store.receipt?.receivedOnly, true)
+        await eventually { self.store.sentNote != nil }
+        XCTAssertEqual(store.sentNote?.receivedOnly, true)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testAllReceivedFallsBackToPipelinedSubmissionsOnLegacyMacWithOneHaptic() async {
+        let notes = (1...4).map(note)
+        await prepare(notes, legacy: true)
+        let entered = expectation(description: "All envelopes dispatched before any submit returns")
+        entered.expectedFulfillmentCount = notes.count
+        let gates = notes.map { _ in AsyncStream<Void>.makeStream() }
+        await backend.beforePageSendingSnapshot { item in
+            guard let index = notes.firstIndex(where: { $0.id == item.id }) else { return }
+            entered.fulfill()
+            for await _ in gates[index].stream {}
+        }
+        let task = send()
+        await fulfillment(of: [entered], timeout: 2)
+        for gate in gates { gate.continuation.finish() }
+        await eventually("all four submissions precede the first acknowledgement") {
+            notes.allSatisfy {
+                if case .sending = self.store.item(id: $0.id)?.state { return true }
+                return false
+            }
+        }
+        let dispatched = await backend.submissions.map(\.requestId)
+        XCTAssertEqual(dispatched.sorted(), notes.map(\.requestId))
+        await assertBatches([])
+        for item in notes {
+            await sending(item)
+            await accepted(item)
+        }
+        await check(task, .finished)
+        XCTAssertEqual(store.receipt?.receivedOnly, true)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testReceiveAllSwipeUsesBatchAndFiresOneHaptic() async throws {
+        let notes = (1...4).map(note)
+        for openPage in [false, true] {
+            await prepare(notes)
+            if !openPage { store.inboxPath = [] }
+            let row = try XCTUnwrap(store.requestPages(store.state.inbox).rows.first)
+            await check(Task { await store.receiveAll(row) }, .finished)
+            await assertBatches([notes.map(\.requestId)])
+            await assertSent([])
+            XCTAssertEqual(store.sentTick, 1)
+        }
+    }
+
+    func testMixedReplyGroupBatchesPureRunsAndFiresOneHaptic() async {
+        let notes = (1...5).map(note)
+        await prepare(notes)
+        form(notes[2]).setText("One reply", question: 0)
+        await checkPrefixBeforeSingle(notes[2])
+        await check(send(), .finished)
+        await assertBatches([["n1", "n2"], ["n4", "n5"]])
+        await assertSent(["n3"])
+        let reply = await backend.submissions.first { $0.requestId == "n3" }
+        XCTAssertEqual(reply?.answers, [AnswerItem(q: 0, text: "One reply")])
+        XCTAssertEqual(store.receipt?.receivedOnly, false)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testMixedPageSendAndCancelBatchNotesAndFireOneHaptic() async {
+        for cancel in [false, true] {
+            let q = questionCard()
+            await prepare([note(1), note(2), q])
+            await checkPrefixBeforeSingle(q)
+            if cancel {
+                let result = await store.cancelPage(capture(.cancel))
+                XCTAssertTrue(result.failures.isEmpty)
+                XCTAssertNil(result.survivors)
+            } else {
+                form(q).setText("Answer", question: 0)
+                await check(send(), .finished)
+            }
+            await assertBatches([["n1", "n2"]])
+            await assertSent(["q"])
+            let action = await backend.submissions.last?.action
+            XCTAssertEqual(action, cancel ? "cancel" : "send")
+            XCTAssertEqual(store.sentTick, 1)
+        }
+    }
+
+    func testPartialBatchFailureFiresOneHapticAndZeroWhenNothingAccepted() async {
+        let a = note(1), b = note(2), c = note(3)
+        await prepare([a, b, c])
+        form(c).setText("Keep this reply", question: 0)
+        await backend.failSubmission(id: c.id, reason: "timeout")
+        await check(send(), .stopped(id: c.id, reason: "timeout"))
+        await assertBatches([["n1", "n2"]])
+        await assertSent(["n3"])
+        XCTAssertNil(store.item(id: a.id))
+        XCTAssertNil(store.item(id: b.id))
+        XCTAssertEqual(store.sentTick, 1)
+
+        await prepare([a, b])
+        await backend.setFailNextSubmission(true)
+        await check(send(), .stopped(id: a.id, reason: "timeout"))
+        await assertBatches([["n1", "n2"]])
+        await assertSent([])
+        XCTAssertEqual(store.pendingCount, 2)
+        XCTAssertEqual(store.sentTick, 0)
+    }
+
+    func testMixedBatchReceiptIsIndependentOfSnapshotAndResultOrder() async {
+        let a = note(1), b = note(2)
+        for snapshotFirst in [false, true] {
+            for firstAccepted in [false, true] {
+                await open([a, b])
+                let task = send()
+                await sending(a)
+                if snapshotFirst { await snapshot([]) }
+                let events = [a, b].map { item in
+                    let accepted = (item.id == a.id) == firstAccepted
+                    return RequestFinishedEvent(macId: mac, requestId: item.requestId,
+                                                outcome: accepted ? .answered : .answeredElsewhere,
+                                                by: accepted ? nil : "Popup", receivedOnly: accepted)
+                }
+                await backend.eventOut.yield(.requestsFinished(events))
+                await check(task, .finished)
+                if !snapshotFirst { await snapshot([]) }
+                XCTAssertEqual(store.receipt?.from, a.id)
+                XCTAssertEqual(store.receipt?.outcome, .answered)
+                XCTAssertEqual(store.receipt?.receivedOnly, true)
+                XCTAssertNil(store.endedNotice(for: a.id))
+                XCTAssertEqual(store.sentTick, 1)
+            }
+        }
+    }
+
+    func testDirectGroupedCompletionTicksOnceWhileAnotherCardRemains() async throws {
+        let a = note(1), b = note(2), c = note(3)
+        await open([a, b, c])
+        _ = try await backend.submitNoteAckBatch(macId: mac, requestIds: [a.requestId, b.requestId])
+        await sending(a)
+        await backend.simulateBatchAcknowledgement(containing: a.requestId)
+        await eventually { self.store.noteVisit?.terminalIDs == [a.id, b.id] }
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [c.id])
+        XCTAssertNil(store.receipt)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testPartialProgressSilencesLateAcknowledgementUnlessExplicitlyRetried() async throws {
+        let a = note(1), b = note(2), c = note(3)
+        for retry in [false, true] {
+            await open([a, b])
+            await backend.failSubmission(id: b.id, reason: "timeout")
+            let task = send()
+            await sending(a)
+            await snapshot(store.state.inbox + [c])
+            await accepted(a)
+            await check(task, .stopped(id: b.id, reason: "timeout"))
+            XCTAssertEqual(store.sentTick, 1)
+            let failed = try XCTUnwrap(store.item(id: b.id))
+            let message = try XCTUnwrap(failed.state.submissionId)
+            let group = try XCTUnwrap(store.lateBatchGroups[message])
+            XCTAssertTrue(store.hapticFiredBatchGroups.contains(group))
+            if retry {
+                try await store.retry(failed)
+                await sending(b)
+            }
+            await accepted(b)
+            await eventually { self.store.noteVisit?.terminalIDs.contains(b.id) == true }
+            XCTAssertEqual(store.noteVisit?.members.map(\.id), [c.id])
+            XCTAssertTrue(store.lateBatchGroups.isEmpty)
+            XCTAssertTrue(store.hapticFiredBatchGroups.isEmpty)
+            XCTAssertEqual(store.sentTick, retry ? 2 : 1)
+        }
+    }
+
+    func testDowngradedBatchWaitsForBothLegacyEnvelopesBeforeQuestion() async throws {
+        let a = note(1), b = note(2), q = questionCard()
+        await open([a, b, q])
+        form(q).setText("Answer", question: 0)
+        let task = send()
+        await sending(a)
+        let batch = try XCTUnwrap(store.item(id: a.id)?.state.submissionId)
+        await assertBatches([["n1", "n2"]])
+        await snapshot(store.state.inbox.map { item in
+            var replacement = item
+            if item.id != q.id {
+                replacement.state = .sending(clientMsgId: "\(batch):\(item.requestId)", since: Date())
+            }
+            return replacement
+        })
+        await eventually {
+            [a, b].allSatisfy { self.store.pageSubmission?.waiters[$0.id]?.clientMsgId == "\(batch):\($0.requestId)" }
+        }
+        await accepted(a)
+        await eventually { self.store.item(id: a.id) == nil }
+        await assertSent([])
+        await accepted(b)
+        await sending(q)
+        await assertSent(["q"])
+        await accepted(q)
+        await check(task, .finished)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testLateFinalChunkAdvancesWithoutRepeatingPartialHaptic() async throws {
+        let last = note(2)
+        await open(firstChunk + [last])
+        let task = send()
+        await sending(firstChunk[0])
+        await backend.setFailNextSubmission(true)
+        try await acceptChunk(firstChunk)
+        await check(task, .stopped(id: last.id, reason: "timeout"))
+        XCTAssertEqual(store.sentTick, 1)
+        let message = try XCTUnwrap(store.item(id: last.id)?.state.submissionId)
+        // Replay below the store, without starting another user operation.
+        try await backend.retrySubmission(clientMsgId: message)
+        await sending(last)
+        await accepted(last)
+        await eventually { self.store.receipt?.receivedOnly == true }
+        XCTAssertEqual(store.sentTick, 1)
+        XCTAssertTrue(store.lateBatchGroups.isEmpty)
+        XCTAssertTrue(store.hapticFiredBatchGroups.isEmpty)
+    }
+
+    func testAllLegacyTimeoutsShareOneHapticAcrossLateAcceptances() async throws {
+        let notes = (1...3).map(note)
+        await prepare(notes, legacy: true)
+        for item in notes { await backend.failSubmission(id: item.id, reason: "timeout") }
+        await check(send(), .stopped(id: notes[0].id, reason: "timeout"))
+        XCTAssertEqual(store.sentTick, 0)
+        XCTAssertEqual(store.lateBatchGroups.count, 3)
+        XCTAssertEqual(Set(store.lateBatchGroups.values).count, 1)
+        for item in notes.reversed() {
+            let message = try XCTUnwrap(store.item(id: item.id)?.state.submissionId)
+            try await backend.retrySubmission(clientMsgId: message)
+            await sending(item)
+            await accepted(item)
+            await eventually { self.store.noteVisit?.terminalIDs.contains(item.id) == true || self.store.receipt != nil }
+            XCTAssertEqual(store.sentTick, 1)
+        }
+        XCTAssertEqual(store.receipt?.receivedOnly, true)
+        XCTAssertTrue(store.lateBatchGroups.isEmpty)
+        XCTAssertTrue(store.hapticFiredBatchGroups.isEmpty)
+    }
+
+    func testMockBatchRefusalsRetryOnlyTheSelectedNote() async throws {
+        let a = note(1), b = note(2)
+        await open([a, b])
+        for item in [a, b] { await backend.failSubmission(id: item.id, reason: "retry") }
+        let batch = try await backend.submitNoteAckBatch(macId: mac, requestIds: ["n1", "n2"])
+        await eventually { self.store.item(id: b.id)?.state == .failed(clientMsgId: "\(batch):n2", reason: "retry") }
+        try await backend.retrySubmission(clientMsgId: "\(batch):n2")
+        await sending(b)
+        XCTAssertEqual(store.item(id: a.id)?.state, .failed(clientMsgId: "\(batch):n1", reason: "retry"))
+    }
+
+    func testInheritedCancellationReceiptDoesNotTickWhenRetryOnlyEndsElsewhere() async throws {
+        let a = note(1), q = questionCard()
+        await open([a, q])
+        await backend.failSubmission(id: a.id, reason: "timeout")
+        let first = Task { await store.cancelPage(capture(.cancel)) }
+        await sending(q)
+        await backend.simulateFinished(requestId: q.requestId, outcome: .cancelled)
+        let partial = await first.value
+        let retry = try XCTUnwrap(partial.survivors)
+        XCTAssertEqual(store.sentTick, 1)
+        let second = Task { await store.cancelPage(retry) }
+        await sending(a)
+        await backend.simulateFinishedElsewhere(requestId: a.requestId)
+        let result = await second.value
+        XCTAssertNil(result.survivors)
+        XCTAssertEqual(store.receipt?.outcome, .cancelled)
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testMiddleFailureLeavesOnlyTheFailedNoteForTheNextPress() async {
+        let a = note(1), b = note(2), c = note(3)
+        await open([a, b, c], hold: false)
+        await backend.failSubmission(id: b.id, reason: "timeout")
+        await check(send(), .stopped(id: b.id, reason: "timeout"))
+        await assertBatches([["n1", "n2", "n3"]])
+        XCTAssertEqual(store.noteVisit?.members.map(\.id), [b.id])
+        XCTAssertNil(store.noteVisit?.expandedID)
+        XCTAssertEqual(store.sentTick, 1)
+        await check(send(), .finished)
+        await assertSent(["n2"])
+        XCTAssertEqual(store.receipt?.receivedOnly, true)
+        XCTAssertEqual(store.sentTick, 2)
+    }
+
+    func testBatchFinishedElsewhereDoesNotFireAHaptic() async {
+        let notes = [note(1), note(2)]
+        await open(notes)
+        let task = send()
+        await sending(notes[0])
+        for item in notes { await backend.simulateFinishedElsewhere(requestId: item.requestId) }
+        await check(task, .finished)
+        await assertBatches([["n1", "n2"]])
+        XCTAssertNil(store.receipt)
+        XCTAssertEqual(store.sentTick, 0)
+    }
+
+    func testIndividualCardCheckmarkStillFiresOneHaptic() async throws {
+        let a = note(1)
+        await prepare([a, note(2)])
+        try await store.send(form(a), item: a, noteAction: .received)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testBatchChunksBeyondMaxNoteAckBatch() async {
+        XCTAssertEqual(Wire.maxNoteAckBatch, 64)
+        let notes = (1...65).map(note)
+        await prepare(notes)
+        await check(send(), .finished)
+        await assertBatches([notes.prefix(64).map(\.requestId), ["n65"]])
+        await assertSent([])
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testDowngradedTimedOutBatchSharesOneLateHaptic() async throws {
+        let a = note(1), b = note(2)
+        await prepare([a, b])
+        await backend.setFailNextSubmission(true)
+        await check(send(), .stopped(id: a.id, reason: "timeout"))
+        XCTAssertEqual(store.sentTick, 0)
+        let batch = try XCTUnwrap(store.item(id: a.id)?.state.submissionId)
+        await snapshot(store.state.inbox.map { item in
+            var downgraded = item
+            downgraded.state = .sending(clientMsgId: "\(batch):\(item.requestId)", since: Date())
+            return downgraded
+        })
+        await accepted(a)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
+        XCTAssertEqual(store.sentTick, 1)
+        await accepted(b)
+        await eventually { self.store.receipt?.receivedOnly == true }
+        XCTAssertEqual(store.sentTick, 1)
+    }
+
+    func testSingletonResubmissionAfterPartialLegacyFailureFiresFreshHaptic() async throws {
+        let a = note(1), b = note(2)
+        await prepare([a, b], legacy: true)
+        await backend.failSubmission(id: b.id, reason: "timeout")
+        let task = send()
+        await sending(a)
+        await accepted(a)
+        await check(task, .stopped(id: b.id, reason: "timeout"))
+        XCTAssertEqual(store.sentTick, 1)
+        // Simulate singleton resubmission reusing the same submission id (as PhoneEngine does on identical note retry).
+        let existingId = try XCTUnwrap(store.item(id: b.id)?.state.submissionId)
+        let group = store.lateBatchGroups[existingId] ?? UUID()
+        store.lateBatchGroups[existingId] = group
+        store.hapticFiredBatchGroups.insert(group)
+        try await store.send(form(b), item: b, noteAction: .received)
+        XCTAssertNil(store.lateBatchGroups[existingId])
+        await sending(b)
+        await accepted(b)
+        await eventually { self.store.receipt?.receivedOnly == true }
+        XCTAssertEqual(store.sentTick, 2)
     }
 }

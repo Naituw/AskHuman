@@ -53,6 +53,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func prioritizeRequest(macId: String, requestId: String) async
     /// Wakes reconnect backoff or probes a connected link when the system network path changes.
     func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async
+    func submitNoteAckBatch(macId: String, requestIds: [String]) async throws -> String
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
     /// `directive` is the one-shot instruction (away mode on, stop using AskHuman) the user attached;

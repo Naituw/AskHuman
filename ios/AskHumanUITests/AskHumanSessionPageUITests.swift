@@ -1142,11 +1142,11 @@ extension AskHumanSessionPageUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 4))
     }
 
-    private func trace(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
+    private func trace(_ ids: [String], batches: [[String]] = [], file: StaticString = #filePath, line: UInt = #line) -> [String: Any] {
         var last: [String: Any] = [:]
-        wait("Expected ordered submissions \(ids)", file: file, line: line) {
+        wait("Expected submissions \(ids) and batches \(batches)", file: file, line: line) {
             last = self.command("trace")
-            return last["ids"] as? [String] == ids
+            return last["ids"] as? [String] == ids && last["batches"] as? [[String]] == batches
         }
         return last
     }
@@ -1362,14 +1362,14 @@ extension AskHumanSessionPageUITests {
         command("draft|" + question + "|0|")
         XCTAssertEqual(summaryText(), message, "An arrival and an edit under the dialog cannot change its summary")
         cancelDialog.buttons[cancelTitle].tap()
-        _ = trace([note])
-        command("ack|" + note)
-        _ = trace([note, second])
-        command("ack|" + second)
-        let sent = trace([note, second, question])
-        XCTAssertEqual(sent["actions"] as? [String], ["send", "send", "cancel"])
-        XCTAssertEqual(sent["choices"] as? [[[Int]]], [[[0]], [[0]], []])
-        XCTAssertEqual(sent["texts"] as? [[String]], [[""], [""], []])
+        let batches = [[note, second]]
+        _ = trace([], batches: batches)
+        command("ackBatch|" + note)
+        let sent = trace([question], batches: batches)
+        XCTAssertEqual(sent["actions"] as? [String], ["cancel"])
+        XCTAssertEqual(sent["choices"] as? [[[Int]]], [[]])
+        XCTAssertEqual(sent["texts"] as? [[String]], [[]])
+        members([late, question])
         command("ack|" + question)
         members([late])
         XCTAssertEqual((command("sample")["drafts"] as? [String: String])?[late], "outside the confirmation")

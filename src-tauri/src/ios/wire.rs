@@ -44,6 +44,7 @@ pub const ASSET_CHUNK_BYTES: usize = 192 * 1024;
 /// Number of consecutive upload chunks the receiving Mac acknowledges together (and always on the final chunk).
 pub const UPLOAD_ACK_EVERY_CHUNKS: u64 = 4;
 pub const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_NOTE_ACK_BATCH: usize = 64;
 pub const MAX_REPLY_ATTACHMENTS: usize = 5;
 pub const MAX_IMAGE_EDGE: u32 = 2048;
 pub const MAX_ASSET_CHUNKS_PER_GET: usize = 8;
@@ -190,6 +191,8 @@ pub mod t {
     pub const REQUEST_RESOLVED: &str = "request.resolved";
     pub const ANSWER_SUBMIT: &str = "answer.submit";
     pub const ANSWER_ACK: &str = "answer.ack";
+    pub const NOTE_ACK_BATCH: &str = "note.ackBatch";
+    pub const NOTE_ACK_BATCH_ACK: &str = "note.ackBatchAck";
     pub const CONFIRM_DECIDE: &str = "confirm.decide";
     pub const CONFIRM_ACK: &str = "confirm.ack";
 
@@ -377,6 +380,8 @@ pub struct Caps {
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub batch_note_ack: bool,
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1152,6 +1157,33 @@ pub struct AnswerAck {
     pub reason: Option<String>,
 }
 msg!(AnswerAck, t::ANSWER_ACK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatch {
+    pub client_msg_id: String,
+    pub request_ids: Vec<String>,
+}
+msg!(NoteAckBatch, t::NOTE_ACK_BATCH);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchItem {
+    pub request_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchAck {
+    pub client_msg_id: String,
+    pub results: Vec<NoteAckBatchItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+}
+msg!(NoteAckBatchAck, t::NOTE_ACK_BATCH_ACK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2753,6 +2785,8 @@ registry!(
     RequestResolved,
     AnswerSubmit,
     AnswerAck,
+    NoteAckBatch,
+    NoteAckBatchAck,
     ConfirmDecide,
     ConfirmAck,
     AgentsSnapshot,
@@ -3168,6 +3202,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3294,6 +3329,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3459,6 +3495,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3731,6 +3768,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
@@ -3888,6 +3926,7 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,

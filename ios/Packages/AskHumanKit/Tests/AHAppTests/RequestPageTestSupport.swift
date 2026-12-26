@@ -82,6 +82,24 @@ class RequestPageTestCase: XCTestCase {
         await backend.simulateFinished(requestId: item.requestId, macId: item.macId, outcome: .answered)
     }
 
+    // A full first chunk leaves the next note undispatched until its acknowledgement.
+    var firstChunk: [InboxItem] { ((2 - Wire.maxNoteAckBatch)...1).map(note) }
+
+    func acceptChunk(_ notes: [InboxItem]) async throws {
+        let message = try XCTUnwrap(store.item(id: notes[0].id)?.state.submissionId)
+        await backend.finishBatch(notes.map(\.id), message: message)
+    }
+
+    func assertNoteBatches(_ ids: [[String]], file: StaticString = #filePath, line: UInt = #line) async {
+        let actual = await backend.noteAckBatches.map(\.requestIds)
+        XCTAssertEqual(actual, ids, file: file, line: line)
+    }
+
+    func assertNothingSent(file: StaticString = #filePath, line: UInt = #line) async {
+        await assertSent([], file: file, line: line)
+        await assertNoteBatches([], file: file, line: line)
+    }
+
     func assertSent(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) async {
         let actual = await backend.submissions.map(\.requestId)
         XCTAssertEqual(actual, ids, file: file, line: line)
