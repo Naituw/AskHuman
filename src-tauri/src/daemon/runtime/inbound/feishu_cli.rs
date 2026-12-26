@@ -2968,6 +2968,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_shell_ask_supersedes_idle_without_auto_registering_a_session() {
+        use super::super::super::{marks_session_working, record_ask_activity, AskReport};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.config.lock().unwrap().channels.auto_activation = false;
+        let config = configured(&state);
+        let sid = "tracked-cli";
+        let kind = AgentKind::Codex;
+        let report = |auto, source| {
+            record_ask_activity(
+                &state,
+                kind,
+                sid,
+                None,
+                None,
+                marks_session_working(auto, matches!(source, AskReport::Mcp), None),
+                source,
+            )
+        };
+        assert!(!report(false, AskReport::NewShell));
+        assert!(!state.agents.knows_session(kind, sid));
+        assert!(report(true, AskReport::NewShell));
+        let check = state.agents.begin_codex_check(sid).unwrap();
+        assert!(state
+            .agents
+            .record_codex_check(sid, check, ThreadState::Idle, Some("prior")));
+        for source in [
+            AskReport::Restored,
+            AskReport::ProcessResolved,
+            AskReport::Mcp,
+        ] {
+            assert!(report(false, source));
+            assert_eq!(
+                state.agents.with_waiting_codex(sid, None, || ()),
+                Err(ThreadState::Idle)
+            );
+        }
+        assert!(report(false, AskReport::NewShell));
+        let task: TaskRequest = serde_json::from_value(json!({
+            "message": {"text":"Question","files":[]},
+            "questions":[{"message":"Continue?","predefinedOptions":[]}],
+            "isMarkdown":true,"source":"Codex","lang":"en","project":"/tmp/project",
+            "agentKind":"codex","agentSessionId":sid
+        }))
+        .unwrap();
+        let (_entry, _rx) = state.registry.create(task, None);
+        let result = dispatch(
+            &state,
+            &config,
+            &event("fresh-ask"),
+            1,
+            "queued",
+            Lang::En,
+            dir.path(),
+        )
+        .await;
+        assert!(matches!(result, Handled::Reply(_, Some(_))));
+        assert!(state.registry.waiting_for_session(sid));
+        assert_eq!(state.interject.queued_text(sid), "queued");
+    }
+
+    #[tokio::test]
     async fn a_pending_question_allows_only_a_hook_even_if_the_record_looks_idle() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());

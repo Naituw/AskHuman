@@ -4405,7 +4405,8 @@ fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&
 }
 
 enum AskReport {
-    New,
+    NewShell,
+    Mcp,
     Restored,
     ProcessResolved,
 }
@@ -4421,12 +4422,12 @@ fn record_ask_activity(
     register_working: bool,
     report: AskReport,
 ) -> bool {
-    let repeated =
-        cfg!(target_os = "macos") && kind == AgentKind::Codex && !matches!(report, AskReport::New);
+    let fresh_shell = matches!(report, AskReport::NewShell);
+    let repeated = cfg!(target_os = "macos") && kind == AgentKind::Codex && !fresh_shell;
     if register_working && !repeated {
         upsert_working_and_notify(state, kind, session, pid, cwd)
     } else {
-        state.agents.touch_activity(kind, session, pid)
+        state.agents.touch_existing(kind, session, pid, fresh_shell)
     }
 }
 
@@ -4975,8 +4976,10 @@ async fn handle_submit_recoverable(
         (Some(kind), Some(sid), pid) => {
             let report = if recovery.as_ref().is_some_and(|context| context.restoring) {
                 AskReport::Restored
+            } else if from_mcp {
+                AskReport::Mcp
             } else {
-                AskReport::New
+                AskReport::NewShell
             };
             record_ask_activity(
                 state,
@@ -10115,7 +10118,7 @@ mod tests {
                 )
             };
             assert!(!report(AskReport::Restored, None));
-            assert!(report(AskReport::New, None));
+            assert!(report(AskReport::NewShell, None));
             let check = agents.begin_codex_check(sid).unwrap();
             let prior = (status == ThreadState::Idle).then_some("previous");
             assert!(agents.record_codex_check(sid, check, status, prior));
@@ -10123,7 +10126,7 @@ mod tests {
             assert_eq!(agents.with_codex_work(sid, || ()), Err(status));
             assert!(report(AskReport::ProcessResolved, Some(std::process::id())));
             assert_eq!(agents.with_codex_work(sid, || ()), Err(status));
-            assert!(report(AskReport::New, None));
+            assert!(report(AskReport::NewShell, None));
             assert!(agents.with_codex_work(sid, || ()).is_ok());
         }
     }

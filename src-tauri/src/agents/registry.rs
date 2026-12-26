@@ -1766,6 +1766,20 @@ impl AgentRegistry {
 
     /// Refresh activity without creating a new tracked session.
     pub fn touch_activity(&self, kind: AgentKind, session_id: &str, pid: Option<u32>) -> bool {
+        self.touch_existing(kind, session_id, pid, false)
+    }
+
+    /// Auto-activation can be disabled after the CLI was registered. A fresh
+    /// shell ask supersedes older observations only for that existing CLI.
+    pub(crate) fn touch_existing(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+        fresh_shell_ask: bool,
+    ) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        let _ = fresh_shell_ask;
         if session_id.is_empty() {
             return false;
         }
@@ -1782,6 +1796,13 @@ impl AgentRegistry {
         {
             r.last_activity = now;
             binding.fill_or_strip(r);
+            #[cfg(target_os = "macos")]
+            if fresh_shell_ask
+                && kind == AgentKind::Codex
+                && r.terminal.as_deref() != Some("codex-app")
+            {
+                inner.begin_codex_work(session_id);
+            }
             true
         } else {
             false
