@@ -588,23 +588,11 @@ async fn dispatch_in(
         prepare,
     )
     .await;
-    if let Err(reason) = &submission {
-        if let Some(operation) = operation.take() {
-            operation.finish(*reason, None);
-        }
-    }
-    if blocked {
-        let text = match lang {
-            Lang::Zh => "消息未发送。原会话还有无法合并或正在交付的消息。",
-            Lang::En => {
-                "Message not sent. An earlier input is still being delivered or cannot be combined."
-            }
-        };
-        return Handled::Reply(text.to_owned(), None);
-    }
     let mut read = None;
+    let queue_changed = older
+        .as_ref()
+        .is_some_and(|prefix| prefix.batch().is_some());
     if let Some(prefix) = older {
-        let changed = prefix.batch().is_some();
         match &submission {
             Ok(_) => {
                 if let Some(batch) = prefix.batch() {
@@ -620,6 +608,7 @@ async fn dispatch_in(
                     log(&format!(
                         "cannot restore cancelled numbered input: {error:#}"
                     ));
+                    drop(operation.take());
                     broadcast_agents_state(state);
                     let warning = match lang {
                         Lang::Zh => "消息未发送。无法确认较早的消息已保存，请在重启前检查原会话的队列。",
@@ -629,9 +618,25 @@ async fn dispatch_in(
                 }
             }
         }
-        if changed {
-            broadcast_agents_state(state);
+    }
+    // Restore earlier input before recording a definitive rejection. If
+    // restoration failed, the operation above was left unknown instead.
+    if let Err(reason) = &submission {
+        if let Some(operation) = operation.take() {
+            operation.finish(*reason, None);
         }
+    }
+    if queue_changed {
+        broadcast_agents_state(state);
+    }
+    if blocked {
+        let text = match lang {
+            Lang::Zh => "消息未发送。原会话还有无法合并或正在交付的消息。",
+            Lang::En => {
+                "Message not sent. An earlier input is still being delivered or cannot be combined."
+            }
+        };
+        return Handled::Reply(text.to_owned(), None);
     }
     let result = match submission {
         Ok(pending) => {
@@ -2351,53 +2356,73 @@ mod tests {
 
     #[tokio::test]
     async fn a_binding_change_at_the_last_idle_check_restores_the_unread_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = test_state(dir.path());
-        let config = configured(&state);
-        let (home, server, sid) = codex_cli::preflight_fixture();
-        state
-            .agents
-            .upsert_working(AgentKind::Codex, sid, None, None);
-        let owner = feishu_queue_owner(&config);
-        state.interject.append_feishu(sid, "first", &owner);
-        state.interject.persist();
-        let operation = operation_id("example", "sender", "last-check");
-        let changed = std::cell::Cell::new(false);
-        let profiles = |_: &str| {
-            // Change the binding only when the earlier request has left the
-            // visible queue and the operation's dispatch record is durable.
-            if state
-                .agent_controls
-                .existing(&operation)
-                .unwrap()
-                .is_some_and(|op| op.status == "dispatched")
-            {
-                assert_eq!(state.interject.pending_count(sid), 0);
-                changed.set(true);
-                state.config.lock().unwrap().channels.feishu.open_id = "new-owner".into();
+        for fail_restore in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let path = dir.path().join("interject.json");
+            let config = configured(&state);
+            let (home, server, sid) = codex_cli::preflight_fixture();
+            state
+                .agents
+                .upsert_working(AgentKind::Codex, sid, None, None);
+            let owner = feishu_queue_owner(&config);
+            state.interject.append_feishu(sid, "first", &owner);
+            state.interject.persist();
+            let operation = operation_id("example", "sender", "last-check");
+            let changed = std::cell::Cell::new(false);
+            let profiles = |_: &str| {
+                // Change the binding only when the earlier request has left the
+                // visible queue and the operation's dispatch record is durable.
+                if state
+                    .agent_controls
+                    .existing(&operation)
+                    .unwrap()
+                    .is_some_and(|op| op.status == "dispatched")
+                {
+                    assert_eq!(state.interject.pending_count(sid), 0);
+                    changed.set(true);
+                    if fail_restore {
+                        std::fs::remove_file(&path).unwrap();
+                        std::fs::create_dir(&path).unwrap();
+                    }
+                    state.config.lock().unwrap().channels.feishu.open_id = "new-owner".into();
+                }
+                Ok(vec![home.path().to_owned()])
+            };
+            let result = dispatch_in(
+                &state,
+                &config,
+                &event("last-check"),
+                1,
+                "second",
+                Lang::En,
+                (dir.path(), profiles),
+            )
+            .await;
+            server.await.unwrap();
+            assert!(changed.get());
+            let op = state.agent_controls.existing(&operation).unwrap().unwrap();
+            assert!(!op.pending());
+            if fail_restore {
+                assert!(
+                    matches!(result, Handled::Reply(text, None) if text.contains("earlier input"))
+                );
+                assert_eq!(op.status, "unknown");
+                std::fs::remove_dir(&path).unwrap();
+                state.interject.persist();
+            } else {
+                assert!(matches!(result, Handled::Idle(SubmitOutcome::Rejected)));
+                assert_eq!(op.status, "rejected");
             }
-            Ok(vec![home.path().to_owned()])
-        };
-        let result = dispatch_in(
-            &state,
-            &config,
-            &event("last-check"),
-            1,
-            "second",
-            Lang::En,
-            (dir.path(), profiles),
-        )
-        .await;
-        server.await.unwrap();
-        assert!(changed.get());
-        assert!(matches!(result, Handled::Idle(SubmitOutcome::Rejected)));
-        assert_eq!(
-            state.interject.view_numbered_feishu(sid, &owner),
-            (1, "first".into())
-        );
-        let op = state.agent_controls.existing(&operation).unwrap().unwrap();
-        assert_eq!(op.status, "rejected");
-        assert!(!op.pending());
+            assert_eq!(
+                state.interject.view_numbered_feishu(sid, &owner),
+                (1, "first".into())
+            );
+            assert_eq!(
+                crate::agents::interject::InterjectStore::load_from(&path).snapshot(sid),
+                state.interject.snapshot(sid)
+            );
+        }
     }
 
     #[tokio::test]
