@@ -1819,10 +1819,17 @@ mod replay_entries_tests {
         for (numbered, cancelled) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("requests.sqlite3");
-            let state = test_state(dir.path());
-            state.config.lock().unwrap().experimental.agent_notes = true;
+            let mut state = test_state(dir.path());
             let runtime = Runtime::open_at(&path, &state.registry).unwrap();
-            runtime.restoring.store(false, Ordering::SeqCst);
+            // test_state starts in drain mode. Admit a real follower on a restored
+            // runtime while keeping the isolated daemon's popup surface disabled.
+            let server = Arc::get_mut(&mut state).unwrap();
+            server.recovery = Some(runtime.clone());
+            let config = server.config.get_mut().unwrap();
+            config.experimental.agent_notes = true;
+            config.channels.popup.enabled = false;
+            server.draining.store(false, Ordering::SeqCst);
+            runtime.restore(&state).await.unwrap();
             let original = Call::new();
             let follower = Call::new();
             let task = task("session", false);
@@ -1838,6 +1845,7 @@ mod replay_entries_tests {
                 .unwrap();
             let context = RequestContext::new(runtime.store.clone(), request.id.clone(), false);
             let source = SessionInterjections::for_task(&state, &task, None);
+            assert!(source.is_some());
             let (entry, mut answers) = state
                 .registry
                 .create_recoverable(task.clone(), None, None, context.clone(), source)
@@ -1876,6 +1884,10 @@ mod replay_entries_tests {
             for call in [&original, &follower].into_iter().take(cancelled) {
                 runtime.cancel(call).unwrap();
             }
+            assert_eq!(
+                runtime.store.active_calls(&request.id).unwrap(),
+                (3 - cancelled) as u64
+            );
             let answer = save_ask(&entry, answer).await;
             let outcome = Outcome::Ask(answer.clone());
             events.send_replace(Some(Event::Final {
@@ -1906,6 +1918,7 @@ mod replay_entries_tests {
                 check(index, answer);
             }
             check(2, legacy.answer(answer).unwrap());
+            let legacy_call = legacy.call.clone();
             legacy.delivered = true;
             drop(legacy);
             let mut impostor = original.clone();
@@ -1926,17 +1939,27 @@ mod replay_entries_tests {
                 runtime.store.delivered(recipient).unwrap();
             }
             runtime.store.finish(&request.id, &outcome).unwrap();
+            drop((entry, state, runtime));
             let reopened = Store::open(&path).unwrap();
-            for (index, call) in [&original, &follower].into_iter().enumerate() {
+            for (index, call) in [&original, &follower, &legacy_call].into_iter().enumerate() {
                 let saved = reopened.resume(call, None).unwrap().unwrap();
+                assert_eq!(saved.request_id, request.id);
+                assert_eq!(saved.cancelled, index < cancelled);
+                assert_eq!(saved.delivered, index == cancelled || index == 2);
                 let Some(Outcome::Ask(answer)) = saved.outcome else {
                     panic!("missing recovered answer");
                 };
                 check(index, answer);
             }
-            let late = reopened.attach(&request.id, &Call::new(), "late").unwrap();
+            let late_call = Call::new();
+            let late = reopened.attach(&request.id, &late_call, "late").unwrap();
             let Some(Outcome::Ask(answer)) = late.outcome else {
                 panic!("missing answer for late attachment");
+            };
+            check(3, answer);
+            let resumed = reopened.resume(&late_call, Some("late")).unwrap().unwrap();
+            let Some(Outcome::Ask(answer)) = resumed.outcome else {
+                panic!("missing answer after the late caller reconnects");
             };
             check(3, answer);
         }

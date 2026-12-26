@@ -2195,7 +2195,8 @@ impl AgentRegistry {
 
     /// A PID-less CLI can age out while its loaded thread is still reachable.
     /// Preserve unread numbered text for that registration across history eviction.
-    /// An explicit session end continues to clear its queue.
+    /// SessionEnd clears ordinary entries. On macOS the original Codex thread
+    /// can retain unread numbered input even after its terminal closes.
     pub(crate) fn prune_interjections(&self, store: &super::interject::InterjectStore) -> bool {
         let inner = self.inner.lock().unwrap();
         store.retain_sessions_for(|sid, _unread| {

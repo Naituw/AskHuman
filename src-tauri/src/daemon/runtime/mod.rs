@@ -110,19 +110,34 @@ impl IdleTimer {
             exiting: false,
         }
     }
+
+    fn ready(&self, state: &ServerState, timeout: Duration) -> bool {
+        !self.exiting
+            && self.last_active.elapsed() >= timeout
+            && state.active.load(Ordering::SeqCst) == 0
+    }
 }
 
+/// Only the accept loop commits automatic exit, after serializing with
+/// live updates. A pending replacement can be deferred or cancelled.
 fn begin_idle_exit(state: &Arc<ServerState>, timeout: Duration) -> bool {
-    let Some(mut idle) = idle_exit_ready(state, timeout) else {
+    if !idle_exit_due(state, timeout) {
+        return false;
+    }
+    let intent = state.exit_intent.lock().unwrap();
+    if *intent != super::handoff::Intent::Exit {
+        return false;
+    }
+    // Never hold the admission or intent lock across registry or disk I/O.
+    let Ok(mut idle) = state.idle.lock() else {
         return false;
     };
+    if !idle.ready(state, timeout) {
+        return false;
+    }
     idle.exiting = true;
+    state.closing.store(true, Ordering::SeqCst);
     true
-}
-
-#[cfg(test)]
-fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
-    idle_exit_ready(state, timeout).is_some()
 }
 
 /// Whether the daemon has been idle for `timeout` and should end itself (spec D18).
@@ -132,10 +147,7 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
 /// drain for a version update is handled apart by `begin_drain`. A `/watch` subscription keeps it
 /// up as well, because its card has to refresh in place; the subscription ends with the Agent, so
 /// the wait is bounded.
-fn idle_exit_ready(
-    state: &Arc<ServerState>,
-    timeout: Duration,
-) -> Option<std::sync::MutexGuard<'_, IdleTimer>> {
+fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
     // A card the daemon holds for the person (a todo's question, a note, a report, an Agent's
     // failure) has no caller waiting, so `active_count` leaves it out: a replacement daemon takes
     // it over from its saved record. Nothing takes over when the daemon ends itself, and the card
@@ -145,7 +157,7 @@ fn idle_exit_ready(
         if let Ok(mut idle) = state.idle.lock() {
             idle.last_active = Instant::now();
         }
-        return None;
+        return false;
     }
     let ready = state.active.load(Ordering::SeqCst) == 0
         && replacement_drain_ready(state)
@@ -163,15 +175,12 @@ fn idle_exit_ready(
             gateway.live_watch_count() == 0 && !gateway.has_active_peers_or_pending_pairing()
         });
     if !ready {
-        return None;
+        return false;
     }
-    // Hold admission closed between the final count check and the exit decision.
-    // Registry and storage checks above never run under this lock.
-    let idle = state.idle.lock().ok()?;
-    (!idle.exiting
-        && idle.last_active.elapsed() >= timeout
-        && state.active.load(Ordering::SeqCst) == 0)
-        .then_some(idle)
+    state
+        .idle
+        .lock()
+        .is_ok_and(|idle| idle.ready(state, timeout))
 }
 
 /// 「工作中」兜底超时秒数。默认 `WORKING_BACKSTOP_SECS`（30min），
@@ -1643,11 +1652,11 @@ async fn serve(
                 {
                     continue;
                 }
-                if begin_idle_exit(&state, timeout) {
-                    log("idle timeout reached; shutting down");
+                // A replacement may own the transition when this notification
+                // arrives. Leave admission and the monitor active until commit.
+                if idle_exit_due(&state, timeout) {
                     state.idle_exit.store(true, Ordering::SeqCst);
                     state.shutdown.notify_one();
-                    break;
                 }
             }
         }));
@@ -1884,8 +1893,15 @@ async fn serve(
                 let current_intent = *state.exit_intent.lock().unwrap();
                 let committed = state.recovery.as_ref().is_some_and(|r| r.committed.load(Ordering::SeqCst));
                 let force = state.force_stop.load(Ordering::SeqCst);
+                let idle_requested = state.idle_exit.swap(false, Ordering::SeqCst);
                 match current_intent {
-                    Intent::Exit if !state.idle_exit.load(Ordering::SeqCst) && !force => continue,
+                    Intent::Exit if !force => {
+                        if !idle_requested || !begin_idle_exit(&state, idle_timeout()) {
+                            continue;
+                        }
+                        log("idle timeout reached; shutting down");
+                        break;
+                    }
                     Intent::Exit => {}
                     Intent::Stop => {
                         if let Some(runtime) = &state.recovery {
@@ -8047,6 +8063,31 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_deferred_replacement_cannot_close_feishu_admission_on_idle_timeout() {
+        use super::super::handoff::Intent;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state.active.store(0, Ordering::SeqCst);
+        assert!(idle_exit_due(&state, Duration::ZERO));
+        super::request_exit(&state, Intent::ReplaceOwnBinary);
+        assert!(!super::begin_idle_exit(&state, Duration::ZERO));
+        assert!(!state.closing.load(Ordering::SeqCst));
+        let request = state.begin_feishu_request("feishu").unwrap().unwrap();
+
+        // Incompatible replacement, no drain. A later expiry can still win.
+        state.exit_intent.lock().unwrap().clear_to_exit();
+        assert!(!super::begin_idle_exit(&state, Duration::ZERO));
+        drop(request);
+        assert!(super::begin_idle_exit(&state, Duration::ZERO));
+        assert!(state.closing.load(Ordering::SeqCst));
+        assert!(state.begin_feishu_request("feishu").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn automatic_exit_and_feishu_admission_have_one_order() {
         use std::sync::atomic::Ordering;
         use std::time::Duration;
@@ -9453,7 +9494,13 @@ mod tests {
             if !interrupted_again {
                 context.finish(&Outcome::Ask(answer)).unwrap();
             }
-            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+            // A later entry does not suppress the confirmed read of the
+            // first entry. No waiter or no durable result means no receipt.
+            let consumed = waiter && !interrupted_again;
+            assert_eq!(
+                *state.interject_receipt_trace.lock().unwrap(),
+                vec![("session".to_owned(), vec!["feishu".to_owned()]); usize::from(consumed)]
+            );
             drop((state, context, coordinator));
 
             let state = super::test_state(dir.path());
@@ -9467,6 +9514,7 @@ mod tests {
                 assert!(!answer.stdout.contains("later"));
                 context.finish(&Outcome::Ask(answer)).unwrap();
             }
+            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
             let pending = state.interject.snapshot("session");
             assert_eq!(pending.len(), if waiter { 1 } else { 2 });
             if !waiter {
@@ -9843,14 +9891,16 @@ mod tests {
                     std::collections::HashSet::from(["owner".to_owned()])
                 );
                 assert_eq!(read.channels, ["feishu"]);
-                assert!(restored.interject_receipt_trace.lock().unwrap().is_empty());
             } else {
                 assert!(pending.is_none());
-                assert_eq!(
-                    *restored.interject_receipt_trace.lock().unwrap(),
-                    vec![("session".to_string(), vec!["feishu".to_string()])]
-                );
             }
+            // Exactly one batch was consumed in either case. A later
+            // append remains pending and keeps its own receipt information.
+            assert_eq!(
+                *restored.interject_receipt_trace.lock().unwrap(),
+                vec![("session".to_string(), vec!["feishu".to_string()])]
+            );
+            assert!(from_disk.interject_receipt_trace.lock().unwrap().is_empty());
         }
     }
 
