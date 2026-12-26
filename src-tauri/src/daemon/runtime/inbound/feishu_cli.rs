@@ -258,7 +258,7 @@ fn marker(root: &Path, app: &str, sender: &str, id: &str) -> PathBuf {
 // An event can be redelivered to another listener after a reconnect or a state
 // transition. Reserve the original identity before any operation on the CLI or
 // the interjection store. The private marker contains no text or raw identifier.
-fn claim(root: &Path, app: &str, sender: &str, id: &str) -> std::io::Result<bool> {
+pub(super) fn claim(root: &Path, app: &str, sender: &str, id: &str) -> std::io::Result<bool> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     if id.trim().is_empty() {
         return Err(std::io::ErrorKind::InvalidInput.into());

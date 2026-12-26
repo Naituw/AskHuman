@@ -329,6 +329,8 @@ struct HookWrite {
     receipt_channels: Vec<String>,
     checkpointed: bool,
     idle: bool,
+    // A terminal closed during a mixed write. Only numbered text can survive a failure.
+    numbered_only: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -366,6 +368,7 @@ impl Entry {
             receipt_channels: channels.to_vec(),
             checkpointed: false,
             idle,
+            numbered_only: false,
         });
         delivery
     }
@@ -959,7 +962,12 @@ impl InterjectStore {
             let mut items = Vec::new();
             for (item, hook_checkpoint) in hooks
                 .iter()
-                .flat_map(|(write, batch)| batch.iter().map(move |item| (item, write.checkpointed)))
+                .flat_map(|(write, batch)| {
+                    batch
+                        .iter()
+                        .filter(move |item| !write.numbered_only || item.feishu_owner.is_some())
+                        .map(move |item| (item, write.checkpointed))
+                })
                 .chain(entry.entries.iter().map(|item| (item, false)))
             {
                 let request = item.answer_owner().and_then(|claim| claim.request.as_ref());
@@ -2287,7 +2295,21 @@ impl InterjectStore {
         self.remove_session_for(session_id, QueueScope::Ordinary)
     }
 
+    /// A Codex terminal can close while its original thread remains loaded.
+    /// Numbered input belongs to that thread until delivery or withdrawal.
+    pub(crate) fn end_session_for(&self, sid: &str, scope: QueueScope) -> bool {
+        if cfg!(target_os = "macos") && scope == QueueScope::Codex {
+            self.clean_session(sid, QueueScope::Ordinary, true)
+        } else {
+            self.remove_session_for(sid, scope)
+        }
+    }
+
     pub(crate) fn remove_session_for(&self, sid: &str, scope: QueueScope) -> bool {
+        self.clean_session(sid, scope, false)
+    }
+
+    fn clean_session(&self, sid: &str, scope: QueueScope, codex_ended: bool) -> bool {
         let mut map = self.inner.lock().unwrap();
         let Some(entry) = map.sessions.get_mut(sid) else {
             return false;
@@ -2295,14 +2317,37 @@ impl InterjectStore {
         let before = entry.entries.len();
         let mut changed = false;
         let mut messages = false;
-        entry.writes.retain(|write| {
+        let mut unread = Vec::new();
+        entry.writes.retain_mut(|write| {
             let Some(items) = write.entries.upgrade() else {
                 return false;
             };
             if scope == QueueScope::Ordinary
                 && (write.idle || items.iter().any(|item| item.feishu_owner.is_some()))
             {
-                return true;
+                // An idle reservation still owns its prefix. Its outcome decides
+                // whether that prefix may return to the queue.
+                if !codex_ended || write.idle {
+                    return true;
+                }
+                if write.checkpointed {
+                    // The frame may have reached the hook. Leave its writer in
+                    // charge of settling the batch and discard ordinary retries.
+                    if !write.numbered_only && items.iter().any(|item| item.feishu_owner.is_none())
+                    {
+                        write.numbered_only = true;
+                        write.receipt_channels.clear();
+                        changed = true;
+                    }
+                    return true;
+                }
+                // Revoke the old hook before it can checkpoint this batch.
+                unread.extend(
+                    items
+                        .iter()
+                        .filter(|item| item.feishu_owner.is_some())
+                        .cloned(),
+                );
             }
             changed = true;
             messages |= items.iter().any(|item| !item.sender.is_notice());
@@ -2316,6 +2361,9 @@ impl InterjectStore {
             false
         });
         changed |= before != entry.entries.len();
+        if !unread.is_empty() {
+            entry.restore(unread, Vec::new());
+        }
         if changed {
             entry.receipt_channels.clear();
         }
@@ -2334,7 +2382,7 @@ impl InterjectStore {
     }
 
     /// Called while the registry is locked. Restored numbered text may outlive
-    /// the recent-session history. An explicit SessionEnd still invalidates it.
+    /// the recent-session history and the terminal that registered the thread.
     pub(crate) fn retain_sessions_for(&self, keep: impl Fn(&str, bool) -> bool) -> bool {
         let mut map = self.inner.lock().unwrap();
         let mut changed = false;
@@ -2377,7 +2425,7 @@ impl InterjectStore {
         changed
     }
 
-    /// A failed write can restore only the exact batch admitted before SessionEnd.
+    /// A failed write can restore only entries still owned by its reservation.
     pub fn requeue_front(
         &self,
         session_id: &str,
@@ -2395,8 +2443,14 @@ impl InterjectStore {
         else {
             return;
         };
-        entry.writes.remove(index);
+        let write = entry.writes.remove(index);
         let mut restored = Arc::unwrap_or_clone(delivery.entries);
+        let mut receipt_channels = receipt_channels;
+        if write.numbered_only {
+            restored.retain(|item| item.feishu_owner.is_some());
+            // Each numbered item carries its own channel and owner.
+            receipt_channels.clear();
+        }
         if let Some(tag) = &delivery.excluded_notice {
             restored.retain(|item| item.tag() != Some(tag.as_str()));
         }
@@ -4283,7 +4337,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_idle_reservation_cannot_cross_a_codex_session_end() {
+    fn an_idle_reservation_cannot_cross_an_explicit_removal() {
         let queue = InterjectStore::new();
         queue.append_feishu("s", "first", "owner");
         let guard = queue.reserve_idle_feishu("s", "owner").unwrap();
@@ -4316,7 +4370,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_ended_session_cannot_recover_an_old_failed_write() {
+    fn an_explicit_removal_cannot_recover_an_old_failed_write() {
         let store = InterjectStore::new();
         store.append_feishu("s", "one", "scope");
         let PollOutcome::Message {
@@ -4393,7 +4447,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn pruning_after_restart_keeps_only_numbered_entries_until_session_end() {
+    fn pruning_after_restart_keeps_only_numbered_entries_until_explicit_removal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("interject.json");
         let queue = InterjectStore::at(path.clone());
@@ -4428,7 +4482,7 @@ mod tests {
         assert!(restored.checkpoint_hook("s", &delivery));
         assert!(!restored.retain_sessions_for(|_, _| false));
         assert!(restored.remove_session_for("s", QueueScope::Codex));
-        // A failed write completing after SessionEnd cannot restore the batch.
+        // A failed write completing after explicit removal cannot restore the batch.
         restored.requeue_front("s", delivery, receipt_channels);
         restored.persist();
         assert!(InterjectStore::load_from(&path)
@@ -4438,7 +4492,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_retired_cli_keeps_unread_feishu_text_until_submission_or_session_end() {
+    fn a_retired_cli_keeps_unread_feishu_text_until_submission_or_explicit_removal() {
         let dir = tempfile::tempdir().unwrap();
         let s = InterjectStore::at(dir.path().join("pending.json"));
         s.append_feishu("cli", "earlier", "owner");
@@ -4450,6 +4504,137 @@ mod tests {
         assert_eq!(s.pending_count("ordinary"), 0);
         assert!(s.remove_session_for("cli", QueueScope::Codex));
         assert_eq!(s.pending_count("cli"), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_exit_preserves_numbered_owners_and_withdrawal_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let queue = InterjectStore::at(path.clone());
+        queue.reserve_feishu_append()("s", "first", "owner", "a").unwrap();
+        queue.append("s", "ordinary", vec![], Some("slack"));
+        queue.append("s", "unnumbered", vec![], Some("feishu"));
+        queue.reserve_feishu_append()("s", "second", "other", "b").unwrap();
+        assert!(queue.end_session_for("s", QueueScope::Codex));
+        assert!(!queue.end_session_for("s", QueueScope::Codex));
+        queue.persist();
+
+        let queue = InterjectStore::load_from(&path);
+        assert_eq!(queue.queued_text("s"), "first\n\nsecond");
+        assert!(matches!(queue.poll("s"), PollOutcome::None));
+        assert_eq!(
+            queue.view_numbered_feishu("s", "other"),
+            (1, "second".into())
+        );
+        assert!(queue.reserve_idle_feishu("s", "owner").is_err());
+        assert!(!queue.withdraw_numbered_feishu("s", "unknown").unwrap());
+        assert!(queue.withdraw_numbered_feishu("s", "other").unwrap());
+
+        let queue = InterjectStore::load_from(&path);
+        let batch = queue.take_idle_feishu("s", "owner").unwrap().unwrap();
+        assert_eq!(batch.operation_ids(), ["a"]);
+        assert_eq!(InterjectStore::merge_text(&batch, "new"), "first\n\nnew");
+        assert_eq!(
+            batch.read_receipts(vec!["feishu".into()]).feishu_owners,
+            HashSet::from(["owner".to_owned()])
+        );
+        assert_eq!(InterjectStore::load_from(&path).pending_count("s"), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_exit_revokes_an_unwritten_hook_and_restores_numbered_order_once() {
+        let queue = InterjectStore::new();
+        queue.append("s", "ordinary", vec![], Some("slack"));
+        queue.append_feishu("s", "first", "owner");
+        let PollOutcome::Message {
+            delivery,
+            receipt_channels,
+        } = queue.poll_codex("s")
+        else {
+            panic!()
+        };
+        queue.append_feishu("s", "second", "owner");
+        assert!(!queue.end_session_for("s", QueueScope::Ordinary));
+        assert!(queue.end_session_for("s", QueueScope::Codex));
+        assert!(!queue.checkpoint_hook("s", &delivery));
+        queue.requeue_front("s", delivery, receipt_channels);
+        let PollOutcome::Message {
+            delivery,
+            receipt_channels,
+        } = queue.poll_codex("s")
+        else {
+            panic!()
+        };
+        assert_eq!(delivery.text, "first\n\nsecond");
+        assert_eq!(receipt_channels, ["feishu"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_exit_during_a_hook_leaves_only_numbered_recovery_to_the_writer() {
+        for failed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("queue.json");
+            let queue = InterjectStore::at(path.clone());
+            queue.append("s", "ordinary", vec![], Some("slack"));
+            queue.append_feishu("s", "first", "owner");
+            let PollOutcome::Message {
+                delivery,
+                receipt_channels,
+            } = queue.poll_codex("s")
+            else {
+                panic!()
+            };
+            assert!(queue.checkpoint_hook("s", &delivery));
+            assert!(queue.end_session_for("s", QueueScope::Codex));
+            assert!(queue.reserve_idle_feishu("s", "owner").is_err());
+            queue.persist();
+            let interrupted = InterjectStore::load_from(&path);
+            let prefix = interrupted.reserve_idle_feishu("s", "owner").unwrap();
+            assert_eq!(
+                prefix.batch().unwrap().text,
+                format!("first\n{RECOVERY_WARNING}")
+            );
+            if failed {
+                queue.requeue_front("s", delivery, receipt_channels);
+            } else {
+                drop(delivery);
+            }
+            queue.persist();
+            let settled = InterjectStore::load_from(&path);
+            assert_eq!(settled.queued_text("s"), if failed { "first" } else { "" });
+            assert!(settled.reserve_idle_feishu("s", "owner").is_ok());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_exit_respects_idle_cancellation_rejection_and_uncertain_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let queue = InterjectStore::at(path.clone());
+        queue.reserve_feishu_append()("s", "first", "owner", "a").unwrap();
+        let guard = queue.reserve_idle_feishu("s", "owner").unwrap();
+        assert!(!queue.end_session_for("s", QueueScope::Codex));
+        queue.persist();
+        assert_eq!(InterjectStore::load_from(&path).queued_text("s"), "first");
+        drop(guard);
+        assert_eq!(queue.queued_text("s"), "first");
+
+        let guard = queue.reserve_idle_feishu("s", "owner").unwrap();
+        guard.checkpoint().unwrap();
+        assert!(!queue.end_session_for("s", QueueScope::Codex));
+        guard.restore().unwrap();
+        assert_eq!(InterjectStore::load_from(&path).queued_text("s"), "first");
+
+        let guard = queue.reserve_idle_feishu("s", "owner").unwrap();
+        assert!(!queue.end_session_for("s", QueueScope::Codex));
+        guard.checkpoint().unwrap();
+        drop(guard);
+        queue.persist();
+        assert_eq!(InterjectStore::load_from(&path).pending_count("s"), 0);
     }
 
     #[cfg(target_os = "macos")]

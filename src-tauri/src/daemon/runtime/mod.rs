@@ -524,6 +524,9 @@ pub(super) struct ServerState {
     failure_confirmations: failure_confirmation::Cards,
     /// Agent 插话队列（spec agent-interject）：内存常驻，变更时落盘 `interject.json`。
     interject: crate::agents::interject::InterjectStore,
+    /// Instance-local claims for explicit Feishu sends and withdrawals.
+    #[cfg(target_os = "macos")]
+    feishu_claims: std::path::PathBuf,
     /// In-flight queue acknowledgements, in append order for each CLI session.
     feishu_queued: Mutex<HashMap<String, PendingReceipts>>,
     #[cfg(test)]
@@ -694,6 +697,8 @@ fn test_state_with_native(
         interject: crate::agents::interject::InterjectStore::load_from(
             &directory.join("interject.json"),
         ),
+        #[cfg(target_os = "macos")]
+        feishu_claims: directory.join("feishu-cli-messages"),
         feishu_queued: Mutex::default(),
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
@@ -1494,6 +1499,8 @@ async fn serve(
         antigravity_trees: Default::default(),
         failure_confirmations,
         interject,
+        #[cfg(target_os = "macos")]
+        feishu_claims: crate::paths::state_dir().join("feishu-cli-messages"),
         feishu_queued: Mutex::default(),
         #[cfg(test)]
         interject_receipt_trace: Mutex::new(Vec::new()),
@@ -3285,7 +3292,7 @@ async fn control_loop_from(
                         }
                         if matches!(ev, LifecycleEvent::SessionEnd) {
                             state.agents.clear_pid_cache(&session_id);
-                            if state.interject.remove_session_for(&session_id, kind.into()) {
+                            if state.interject.end_session_for(&session_id, kind.into()) {
                                 state.interject.persist();
                             }
                             session_ended(state, &session_id);
@@ -8509,6 +8516,39 @@ mod tests {
             "duplicate hook response"
         );
         decision
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn terminal_exit_keeps_unread_numbered_text_for_the_same_loaded_cli() {
+        use crate::agents::interject::InterjectStore;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "ordinary");
+        let queue = &state.interject;
+        queue.reserve_feishu_append()(ROOT_SESSION, "first", "owner", "op-2").unwrap();
+        for event in ["turn-end", "session-end"] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"codex","event":event,"session_id":ROOT_SESSION
+                }),
+            )
+            .await;
+            assert!(action.is_none());
+        }
+        // SessionEnd retires the terminal. The same thread can still be loaded.
+        assert_eq!(queue.queued_text(ROOT_SESSION), "first");
+        assert!(queue.reserve_idle_feishu(ROOT_SESSION, "other").is_err());
+        let pending = queue.reserve_idle_feishu(ROOT_SESSION, "owner").unwrap();
+        let earlier = pending.batch().expect("lost unread input on terminal exit");
+        assert_eq!(
+            InterjectStore::merge_text(earlier, "second"),
+            "first\n\nsecond"
+        );
+        pending.checkpoint().unwrap();
+        drop(pending);
+        assert_eq!(queue.pending_count(ROOT_SESSION), 0);
     }
 
     #[tokio::test]

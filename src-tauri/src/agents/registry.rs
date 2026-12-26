@@ -3666,16 +3666,35 @@ impl AgentRegistry {
         (checks.first <= check && check <= last).then_some(state)
     }
 
-    /// Identify retained queue work before the listener can wait. The full lookup
-    /// after activation still checks the current registration and native binding.
+    /// A numbered queue can still be addressed before the idle CLI ages out.
+    /// Check the sender's queue outside the registry lock.
     #[cfg(target_os = "macos")]
-    pub(crate) fn retained_codex_number(&self, seq: u64) -> bool {
+    pub(crate) fn codex_queue_control(
+        &self,
+        seq: u64,
+        has_unread: impl FnOnce(&str) -> bool,
+    ) -> bool {
         let inner = self.inner.lock().unwrap();
-        inner
+        if inner
             .ended
             .iter()
             .any(|row| row.seq == seq && RetiredCodexCli::candidate(row).is_some())
             || inner.evicted_codex_cli.values().any(|row| row.seq == seq)
+        {
+            return true;
+        }
+        let idle = inner
+            .active
+            .iter()
+            .find(|row| {
+                row.seq == seq
+                    && row.kind == AgentKind::Codex
+                    && row.state == AgentState::Idle
+                    && row.terminal.as_deref() != Some("codex-app")
+            })
+            .map(|row| row.session_id.clone());
+        drop(inner);
+        idle.as_deref().is_some_and(has_unread)
     }
 
     /// Capture both halves of the Feishu view in one critical section. No profile

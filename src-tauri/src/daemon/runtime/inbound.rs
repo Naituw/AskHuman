@@ -509,6 +509,17 @@ enum MsgAction {
     Withdraw,
 }
 
+#[cfg(target_os = "macos")]
+fn feishu_queue_control(state: &ServerState, seq: u64, config: &AppConfig) -> bool {
+    state.agents.codex_queue_control(seq, |sid| {
+        state
+            .interject
+            .view_numbered_feishu(sid, &feishu_queue_owner(config))
+            .0
+            > 0
+    })
+}
+
 /// Resolve a stable session number and check the delivery channel when sending.
 /// Queue inspection and withdrawal can also address sessions without an active channel.
 async fn resolve_msg_target(
@@ -516,7 +527,7 @@ async fn resolve_msg_target(
     channel_id: &str,
     sel: Option<u64>,
     action: &MsgAction,
-    _guard: Option<FeishuRequest>,
+    _request: &mut Option<FeishuRequest>,
     config: &AppConfig,
     lang: Lang,
 ) -> Option<(AgentKind, String)> {
@@ -527,29 +538,28 @@ async fn resolve_msg_target(
         return None;
     };
     #[cfg(target_os = "macos")]
-    let (snapshot, retired) = if channel_id == "feishu" && !matches!(action, MsgAction::Send(_)) {
-        state.agents.feishu_snapshot()
+    let snapshot = if channel_id == "feishu" && !matches!(action, MsgAction::Send(_)) {
+        let (snapshot, retired) = state.agents.feishu_snapshot();
+        let row = retired.iter().find(|row| row["seq"] == id);
+        // The number may have retired or gained unread input while waiting.
+        // The caller owns the guard through the final reply even after revival.
+        if _request.is_none() && (row.is_some() || feishu_queue_control(state, id, config)) {
+            *_request = state.begin_feishu_request(channel_id).ok()?;
+        }
+        if let Some(row) = row {
+            if let Some(text) = feishu_cli::retired_queue_reply(state, row, action, config, lang) {
+                if status_binding_current(state, channel_id, config) {
+                    let _ = reply_channel_text(channel_id, config, &text).await;
+                }
+            }
+            return None;
+        }
+        snapshot
     } else {
-        (state.agents.snapshot(), Vec::new())
+        state.agents.snapshot()
     };
     #[cfg(not(target_os = "macos"))]
     let snapshot = state.agents.snapshot();
-    // A retained number also appears in recent history until the history fills up.
-    // Its queue has the same sender and durability rules on both sides of eviction.
-    #[cfg(target_os = "macos")]
-    if let Some(row) = retired.iter().find(|row| row["seq"] == id) {
-        // The number may have retired while the command waited for its turn.
-        let _request = match _guard {
-            Some(request) => request,
-            None => state.begin_feishu_request(channel_id).ok()??,
-        };
-        if let Some(text) = feishu_cli::retired_queue_reply(state, row, action, config, lang) {
-            if status_binding_current(state, channel_id, config) {
-                let _ = reply_channel_text(channel_id, config, &text).await;
-            }
-        }
-        return None;
-    }
     let Some(rec) = crate::autochannel::find_by_seq(&snapshot, id) else {
         let text = crate::i18n::tr(lang, "autoChannel.statusDetailNotFound")
             .replace("{id}", &id.to_string())
@@ -586,15 +596,15 @@ async fn handle_msg_cmd(
     _event: &serde_json::Value,
 ) {
     let numbered = cfg!(target_os = "macos") && channel_id == "feishu" && sel.is_some();
-    // Protect submissions and retained queue controls before the first wait.
+    // Protect submissions and numbered queue controls before the first wait.
     // Ordinary usage and composer replies leave the idle timer alone.
     #[cfg(target_os = "macos")]
     let protected = numbered
         && (matches!(action, MsgAction::Send(_))
-            || sel.is_some_and(|seq| state.agents.retained_codex_number(seq)));
+            || sel.is_some_and(|seq| feishu_queue_control(state, seq, config)));
     #[cfg(not(target_os = "macos"))]
     let protected = false;
-    let request = if protected {
+    let mut request = if protected {
         let Ok(request) = state.begin_feishu_request(channel_id) else {
             return;
         };
@@ -611,6 +621,44 @@ async fn handle_msg_cmd(
     if numbered && !feishu_command_current(state, config, _event) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if numbered && matches!(action, MsgAction::Withdraw) {
+        // A replay must not erase messages queued after the original withdrawal,
+        // even if the number was unknown or belonged to a different session.
+        let bot = &config.channels.feishu;
+        let id = _event["message"]["message_id"].as_str().unwrap_or_default();
+        let claimed = {
+            // Even an unknown number needs admission for the durable claim itself.
+            let _admission = if request.is_none() {
+                let Ok(admission) = state.begin_feishu_request(channel_id) else {
+                    return;
+                };
+                admission
+            } else {
+                None
+            };
+            feishu_cli::claim(
+                &state.feishu_claims,
+                bot.app_id.trim(),
+                bot.open_id.trim(),
+                id,
+            )
+        };
+        match claimed {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                let text = match lang {
+                    Lang::Zh => "撤回失败，无法确认飞书消息编号是否已处理。",
+                    Lang::En => "Withdrawal failed. Could not verify the Feishu message ID.",
+                };
+                if status_binding_current(state, channel_id, config) {
+                    let _ = reply_channel_text(channel_id, config, text).await;
+                }
+                return;
+            }
+        }
+    }
     // `/msg` 插话＝在该渠道主动参与 → 设为活跃槽（用户决策）。
     if !numbered || action_binding_current(state, channel_id, config) {
         activate_channel_on_action(state, channel_id, config, lang).await;
@@ -623,9 +671,16 @@ async fn handle_msg_cmd(
         (Some(_seq), ref action @ MsgAction::Send(ref content)) => {
             #[cfg(target_os = "macos")]
             if channel_id == "feishu" {
-                let claims = crate::paths::state_dir().join("feishu-cli-messages");
-                let outcome =
-                    feishu_cli::dispatch(state, config, _event, _seq, content, lang, &claims).await;
+                let outcome = feishu_cli::dispatch(
+                    state,
+                    config,
+                    _event,
+                    _seq,
+                    content,
+                    lang,
+                    &state.feishu_claims,
+                )
+                .await;
                 if !feishu_command_current(state, config, _event) {
                     return;
                 }
@@ -649,7 +704,8 @@ async fn handle_msg_cmd(
                 }
             }
             let Some((kind, sid)) =
-                resolve_msg_target(state, channel_id, sel, action, None, config, lang).await
+                resolve_msg_target(state, channel_id, sel, action, &mut request, config, lang)
+                    .await
             else {
                 return;
             };
@@ -669,7 +725,8 @@ async fn handle_msg_cmd(
         // Open a composer for a messageable session, or show its pending queue.
         (Some(_), action @ MsgAction::Inspect) => {
             let Some((kind, sid)) =
-                resolve_msg_target(state, channel_id, sel, &action, request, config, lang).await
+                resolve_msg_target(state, channel_id, sel, &action, &mut request, config, lang)
+                    .await
             else {
                 return;
             };
@@ -701,7 +758,7 @@ async fn handle_msg_cmd(
             handle_msg_compose_auto(state, channel_id, config, lang).await;
         }
         (_, MsgAction::Withdraw) => {
-            handle_msg_clear_cmd(state, channel_id, sel, request, config, lang).await;
+            handle_msg_clear_cmd(state, channel_id, sel, &mut request, config, lang).await;
         }
     }
 }
@@ -1665,7 +1722,7 @@ async fn handle_msg_clear_cmd(
     state: &Arc<ServerState>,
     channel_id: &str,
     sel: Option<u64>,
-    request: Option<FeishuRequest>,
+    request: &mut Option<FeishuRequest>,
     config: &AppConfig,
     lang: Lang,
 ) {
@@ -4127,6 +4184,14 @@ mod status_page_tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn queue_event(command: &str, id: &str) -> Value {
+        let mut event = status_event();
+        event["message"]["message_id"] = json!(id);
+        event["message"]["content"] = json!({"text": command}).to_string().into();
+        event
+    }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn retained_queue_controls_hold_activity_before_the_first_wait() {
         let dir = tempfile::tempdir().unwrap();
@@ -4141,17 +4206,41 @@ mod status_page_tests {
             now_secs() - 7200,
         );
         assert!(state.agents.ttl_sweep(&mut Vec::new()));
+        for sid in ["idle", "other-owner", "ordinary"] {
+            state.agents.apply_event(
+                AgentKind::Codex,
+                crate::agents::LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                now_secs(),
+            );
+        }
         let mut messages = Vec::new();
         with_fake_feishu(&state, &mut messages, None, async {
             state.config.lock().unwrap().channels.auto_activation = true;
-            let event = status_event();
+            let owner = feishu_queue_owner(&state.config_snapshot());
+            state.interject.append_feishu("idle", "unread", &owner);
+            state
+                .interject
+                .append_feishu("other-owner", "private", "another");
+            state
+                .interject
+                .append("ordinary", "other", vec![], Some("slack"));
             let _busy = state.inbound_listeners.feishu_numbered.lock().await;
             for (command, held) in [
                 ("/msg 1", 1),
                 ("/msg-clear 1", 1),
+                ("/msg 2", 1),
+                ("/msg-clear 2", 1),
+                ("/msg 3", 0),
+                ("/msg-clear 3", 0),
+                ("/msg 4", 0),
+                ("/msg-clear 4", 0),
                 ("/msg 7", 0),
                 ("/msg-clear 7", 0),
             ] {
+                let event = queue_event(command, command);
                 let mut request = Box::pin(handle_inbound(&state, "feishu", Some(command), &event));
                 assert!(!receipt_ready(request.as_mut()));
                 assert_eq!(state.active.load(Ordering::SeqCst), held, "{command}");
@@ -4161,6 +4250,107 @@ mod status_page_tests {
         })
         .await;
         assert!(messages.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn withdrawal_keeps_activity_through_the_reply_across_retirement_and_revival() {
+        use crate::agents::LifecycleEvent;
+        for initially_retired in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            state.active.store(0, Ordering::SeqCst);
+            let sid = "changing";
+            state.agents.apply_event(
+                AgentKind::Codex,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                now_secs() - 7200,
+            );
+            if initially_retired {
+                assert!(state.agents.ttl_sweep(&mut Vec::new()));
+            }
+            let mut messages = Vec::new();
+            with_fake_feishu(&state, &mut messages, None, async {
+                let command = "/msg-clear 1";
+                let event = queue_event(command, "withdraw");
+                let busy = state.inbound_listeners.feishu_numbered.lock().await;
+                let mut request = Box::pin(handle_inbound(&state, "feishu", Some(command), &event));
+                assert!(!receipt_ready(request.as_mut()));
+                assert_eq!(
+                    state.active.load(Ordering::SeqCst),
+                    usize::from(initially_retired)
+                );
+                if initially_retired {
+                    assert!(state
+                        .agents
+                        .upsert_working(AgentKind::Codex, sid, None, None));
+                    assert!(state.agents.force_idle(sid));
+                } else {
+                    assert!(state.agents.ttl_sweep(&mut Vec::new()));
+                }
+                let owner = feishu_queue_owner(&state.config_snapshot());
+                state.interject.append_feishu(sid, "pending", &owner);
+                drop(busy);
+                // The fake HTTP responder cannot run while this future is being polled.
+                assert!(!receipt_ready(request.as_mut()));
+                assert_eq!(state.interject.pending_count(sid), 0);
+                assert_eq!(state.active.load(Ordering::SeqCst), 1);
+                assert!(!idle_exit_due(&state, Duration::ZERO));
+                request.await;
+                assert!(idle_exit_due(&state, Duration::ZERO));
+            })
+            .await;
+            assert_eq!(messages.len(), 1);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn withdrawals_require_a_new_durable_identity_before_touching_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.active.store(0, Ordering::SeqCst);
+        let mut messages = Vec::new();
+        with_fake_feishu(&state, &mut messages, None, async {
+            let command = "/msg-clear 1";
+            let unknown = queue_event(command, "unknown");
+            handle_inbound(&state, "feishu", Some(command), &unknown).await;
+            let sid = "new";
+            state
+                .agents
+                .upsert_working(AgentKind::Codex, sid, None, None);
+            assert!(state.agents.force_idle(sid));
+            let owner = feishu_queue_owner(&state.config_snapshot());
+            state.interject.append_feishu(sid, "later", &owner);
+            handle_inbound(&state, "feishu", Some(command), &unknown).await;
+            let mut missing = queue_event(command, "missing");
+            missing["message"]
+                .as_object_mut()
+                .unwrap()
+                .remove("message_id");
+            handle_inbound(&state, "feishu", Some(command), &missing).await;
+            let saved = dir.path().join("claims");
+            std::fs::rename(&state.feishu_claims, &saved).unwrap();
+            std::fs::write(&state.feishu_claims, b"").unwrap();
+            let failed = queue_event(command, "failed");
+            handle_inbound(&state, "feishu", Some(command), &failed).await;
+            std::fs::remove_file(&state.feishu_claims).unwrap();
+            std::fs::rename(&saved, &state.feishu_claims).unwrap();
+            assert!(begin_idle_exit(&state, Duration::ZERO));
+            let late = queue_event(command, "late");
+            handle_inbound(&state, "feishu", Some(command), &late).await;
+            assert_eq!(std::fs::read_dir(&state.feishu_claims).unwrap().count(), 1);
+            assert_eq!(state.interject.view_numbered_feishu(sid, &owner).1, "later");
+        })
+        .await;
+        assert_eq!(messages.len(), 3);
+        for (_, message) in &messages[1..] {
+            let text = message["text"].as_str().unwrap();
+            assert!(text.contains("消息编号") || text.contains("message ID"));
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -4195,8 +4385,11 @@ mod status_page_tests {
             state
                 .interject
                 .append(sid, "ordinary", vec![], Some("slack"));
-            let event = status_event();
-            for cmd in ["/msg 1", "/msg-clear 1", "/msg 1", "/msg-clear 1"] {
+            for (i, cmd) in ["/msg 1", "/msg-clear 1", "/msg 1", "/msg-clear 1"]
+                .into_iter()
+                .enumerate()
+            {
+                let event = queue_event(cmd, &format!("command-{i}"));
                 handle_inbound(&state, "feishu", Some(cmd), &event).await;
             }
         })
@@ -4242,7 +4435,7 @@ mod status_page_tests {
             let owner = feishu_queue_owner(&state.config_snapshot());
             state.interject.append_feishu(sid, "first", &owner);
             state.interject.persist();
-            let event = status_event();
+            let event = queue_event("/msg-clear 1", "first-attempt");
             let before = state
                 .interject
                 .view_with_revision_for(sid, QueueScope::Codex, false);
@@ -4263,6 +4456,7 @@ mod status_page_tests {
                 (1, "first".to_owned())
             );
 
+            let event = queue_event("/msg-clear 1", "second-attempt");
             handle_inbound(&state, "feishu", Some("/msg-clear 1"), &event).await;
             let restarted = InterjectStore::load_from(&path);
             assert!(restarted.recovery_available());
@@ -4321,7 +4515,7 @@ mod status_page_tests {
             }
             assert!(!state.agents.prune_interjections(&state.interject));
             let before = state.agents.snapshot();
-            let event = status_event();
+            let event = queue_event("/msg-clear 1", "withdraw-retired");
             state
                 .interject
                 .append_feishu(sid, "another sender", "unrelated");
@@ -4331,9 +4525,21 @@ mod status_page_tests {
             let mut other = event.clone();
             other["sender"]["sender_id"]["open_id"] = json!("former-owner");
             handle_inbound(&state, "feishu", Some("/msg-clear 1"), &other).await;
-            for cmd in ["/msg 1", "/msg-clear 1", "/msg 1"] {
-                handle_inbound(&state, "feishu", Some(cmd), &event).await;
-            }
+            handle_inbound(
+                &state,
+                "feishu",
+                Some("/msg 1"),
+                &queue_event("/msg 1", "before"),
+            )
+            .await;
+            handle_inbound(&state, "feishu", Some("/msg-clear 1"), &event).await;
+            handle_inbound(
+                &state,
+                "feishu",
+                Some("/msg 1"),
+                &queue_event("/msg 1", "after"),
+            )
+            .await;
             assert_eq!(state.interject.view_numbered_feishu(sid, &owner).0, 0);
             assert_eq!(
                 state.interject.queued_text(sid),
@@ -4342,6 +4548,16 @@ mod status_page_tests {
             assert_eq!(
                 crate::autochannel::find_by_seq(&state.agents.snapshot(), 1).is_some(),
                 crate::autochannel::find_by_seq(&before, 1).is_some()
+            );
+            // Replaying the old withdrawal must not touch a later numbered message.
+            state.interject.append_feishu(sid, "later", &owner);
+            state.interject.persist();
+            handle_inbound(&state, "feishu", Some("/msg-clear 1"), &event).await;
+            assert_eq!(state.interject.view_numbered_feishu(sid, &owner).1, "later");
+            let restarted = test_state(dir.path());
+            assert_eq!(
+                restarted.interject.view_numbered_feishu(sid, &owner).1,
+                "later"
             );
         })
         .await;

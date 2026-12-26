@@ -4397,7 +4397,7 @@ mod tests {
                 &row,
                 None,
                 numbered::WorkMode::Live,
-                || permitted.load(std::sync::atomic::Ordering::SeqCst),
+                |_| permitted.load(std::sync::atomic::Ordering::SeqCst),
                 || -> Result<(usize, ()), String> { panic!("revoked operation reached a hook") },
             )
             .await;
