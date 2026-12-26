@@ -390,17 +390,18 @@ extension PhoneEngine {
         store.removeDraftInBackground(key: key)
         let name = macs[cached.macId]?.record.displayName ?? ""
         let view = cached.view ?? Self.placeholderView(for: cached.summary)
-        store.appendHistory(
-            HistoryEntry(
-                id: key, macId: cached.macId, macName: name, request: view, outcome: outcome, by: by, answers: answers,
-                annotations: annotations, attachmentAnnotations: attachmentAnnotations,
-                confirmChoice: confirmChoice, confirmInput: confirmInput,
-                receivedAt: cached.receivedAt, finishedAt: clock.now()
-            ),
-            now: clock.now()
+        let entry = HistoryEntry(
+            id: key, macId: cached.macId, macName: name, request: view, outcome: outcome, by: by, answers: answers,
+            annotations: annotations, attachmentAnnotations: attachmentAnnotations,
+            confirmChoice: confirmChoice, confirmInput: confirmInput,
+            receivedAt: cached.receivedAt, finishedAt: clock.now()
         )
+        store.appendHistory(entry, now: clock.now())
         historyRevision += 1
-        emit(.requestFinished(macId: cached.macId, requestId: cached.requestId, outcome: outcome, by: by))
+        emit(.requestFinished(
+            macId: cached.macId, requestId: cached.requestId, outcome: outcome, by: by,
+            receivedOnly: entry.isNoteReceivedOnly
+        ))
     }
 
     static func placeholderView(for summary: RequestSummary) -> RequestView {

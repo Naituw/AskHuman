@@ -28,6 +28,68 @@ final class NoteEngineTests: XCTestCase {
         }
     }
 
+    func testRequestFinishedReportsOnlyPureNoteAcknowledgements() async throws {
+        let received = AnswerItem(q: 0, sel: [0])
+        let annotation = AnnotationItem(quote: "database", note: "Which version?")
+        for (isNote, answer, annotations, expected) in [
+            (true, received, [], true),
+            (true, AnswerItem(q: 0, text: "Reply"), [], false),
+            (true, received, [annotation], false),
+            (false, received, [], false)
+        ] {
+            let h = Harness()
+            await h.pair()
+            let request: RequestView
+            if isNote {
+                request = await deliverNote(h)
+            } else {
+                request = sampleAsk()
+                await h.mac.deliver(request)
+                await eventually("question") { await h.state().firstInbox?.view != nil }
+            }
+            _ = try await h.engine.submitAnswer(
+                macId: h.mac.macId, requestId: request.id, action: "send", answers: [answer], todoIds: [],
+                directive: nil, annotations: annotations, attachmentAnnotations: [], wake: false
+            )
+            await eventually("accepted submission") {
+                h.events.contains(.requestFinished(
+                    macId: h.mac.macId, requestId: request.id, outcome: .answered, by: nil, receivedOnly: expected
+                ))
+            }
+            let entry = try unwrap(await h.engine.history().first)
+            XCTAssertEqual(entry.isNoteReceivedOnly, expected)
+        }
+    }
+
+    func testLateAcceptedAckUsesOriginalNotePayloadInBothOrders() async throws {
+        let received = AnswerItem(q: 0, sel: [0])
+        let reply = AnswerItem(q: 0, text: "Follow-up")
+        for (original, replacement, expected) in [(reply, received, false), (received, reply, true)] {
+            let h = Harness()
+            await h.pair()
+            let note = await deliverNote(h)
+            h.mac.ignoreAnswers = true
+            let first = try await h.engine.submitAnswer(
+                macId: h.mac.macId, requestId: note.id, action: "send", answers: [original]
+            )
+            await h.advance(until: { await h.state().firstInbox?.state == .failed(clientMsgId: first, reason: "timeout") })
+            let second = try await h.engine.submitAnswer(
+                macId: h.mac.macId, requestId: note.id, action: "send", answers: [replacement]
+            )
+            XCTAssertNotEqual(first, second)
+            let ack = AnswerAck(clientMsgId: first, requestId: note.id, status: "accepted", reason: nil)
+            await h.mac.sendDown(ack, to: h.phoneId)
+            await eventually("original submission accepted") {
+                h.events.contains(.requestFinished(
+                    macId: h.mac.macId, requestId: note.id, outcome: .answered, by: nil, receivedOnly: expected
+                ))
+            }
+            let entry = try unwrap(await h.engine.history().first)
+            XCTAssertEqual(entry.answers, [original])
+            XCTAssertEqual(entry.isNoteReceivedOnly, expected)
+        }
+    }
+
     func testNeedsWakeIsNotRetriedUntilThePhoneSubmitsWithConsent() async throws {
         let h = Harness()
         await h.pair()

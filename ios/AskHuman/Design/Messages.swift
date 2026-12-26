@@ -76,6 +76,20 @@ extension MacLink {
     }
 }
 
+extension HistoryEntry {
+    var outcomeTitle: String {
+        isNoteReceivedOnly ? String(localized: "note.received", defaultValue: "Received") : outcome.title(by: by)
+    }
+
+    var outcomeColor: Color {
+        isNoteReceivedOnly ? NoteAppearance.ink : outcome.color
+    }
+
+    var outcomeSymbol: String {
+        outcome.symbol
+    }
+}
+
 extension HistoryOutcome {
     func title(by: String?) -> String {
         switch self {

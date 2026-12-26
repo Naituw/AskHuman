@@ -143,9 +143,12 @@ struct HistoryDetailScreen: View {
             .contentShape(.rect)
             .onTapGesture { showSessionInfo = true }
             .sessionMarkMenu(SessionMarkTarget(history: entry))
-            Label(entry.outcome.title(by: entry.by), systemImage: entry.outcome.symbol)
+            Label(entry.outcomeTitle, systemImage: entry.outcomeSymbol)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(entry.outcome.color)
+                .foregroundStyle(entry.outcomeColor)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(entry.outcomeTitle)
+                .accessibilityIdentifier("history-outcome")
             Text("Asked \(entry.receivedAt.formatted(.dateTime.month().day().hour().minute())) · Finished \(entry.finishedAt.formatted(.dateTime.month().day().hour().minute()))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -335,7 +338,7 @@ struct HistoryDetailScreen: View {
             }
             .card()
             .accessibilityIdentifier("history-note-reply")
-        } else if entry.outcome == .answered, entry.by == nil, answer?.sel == [0] {
+        } else if entry.isNoteReceivedOnly {
             HistoryNoteReceived()
                 .accessibilityIdentifier("history-note-received")
         }
@@ -355,6 +358,7 @@ struct HistoryDetailScreen: View {
                             .foregroundStyle(chosen ? Color.accentColor : Color(.tertiaryLabel))
                         FindableText(text: option.text).fontWeight(chosen ? .semibold : .regular).foregroundStyle(chosen ? .primary : .secondary)
                     }
+                    .accessibilityIdentifier("history-question-option-\(index)-\(optionIndex)")
                 }
                 if let text = answer?.text, !text.isEmpty {
                     Divider()

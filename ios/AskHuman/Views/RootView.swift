@@ -97,7 +97,7 @@ struct RootView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: store.arrivalTick)
         // The Mac took our reply: a success for an answer, a lighter tap for a cancellation.
         .sensoryFeedback(trigger: store.sentTick) { _, _ in
-            store.receipt?.outcome == .answered ? .success : .impact(weight: .light)
+            store.receipt?.outcome == .answered && store.receipt?.receivedOnly != true ? .success : .impact(weight: .light)
         }
         // Keep the todo subscription in sync even when its hosted screen is offscreen.
         .onChange(of: store.tab, initial: true) { _, tab in store.todos.setVisible(tab == .todos) }
@@ -219,8 +219,12 @@ private struct SentPill: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-            Text("Sent · \(note.remaining) left").font(.subheadline.weight(.semibold))
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(note.receivedOnly ? NoteAppearance.ink : .green)
+            if note.receivedOnly {
+                Text("Received · \(note.remaining) left").font(.subheadline.weight(.semibold))
+            } else {
+                Text("Sent · \(note.remaining) left").font(.subheadline.weight(.semibold))
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

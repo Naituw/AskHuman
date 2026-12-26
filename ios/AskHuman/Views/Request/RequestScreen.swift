@@ -424,7 +424,7 @@ private struct SentReceiptPage: View {
             VStack(spacing: 16) {
                 Image(systemName: receipt.outcome.symbol)
                     .font(.system(size: 72))
-                    .foregroundStyle(receipt.outcome.color)
+                    .foregroundStyle(receipt.outcome == .answered && receipt.receivedOnly ? NoteAppearance.ink : receipt.outcome.color)
                     .symbolEffect(.bounce, options: .nonRepeating, value: shown)
                     .scaleEffect(shown || reduceMotion ? 1 : 0.5)
                     .opacity(shown || reduceMotion ? 1 : 0)
@@ -457,7 +457,7 @@ private struct SentReceiptPage: View {
 
     private var title: Text {
         switch receipt.outcome {
-        case .answered: Text("Sent")
+        case .answered: receipt.receivedOnly ? Text("note.received") : Text("Sent")
         case .cancelled: Text("Cancelled")
         case .dismissed: Text("Dismissed")
         default: Text(receipt.outcome.title(by: nil))

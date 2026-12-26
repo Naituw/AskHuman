@@ -88,6 +88,64 @@ final class LocalStoreTests: XCTestCase {
         )
     }
 
+    private func acknowledgedNote() -> HistoryEntry {
+        var request = view("note")
+        request.ask?.isNote = true
+        return HistoryEntry(
+            id: "entry", macId: "mac", macName: "Home", request: request, outcome: .answered,
+            answers: [AnswerItem(q: 0, sel: [0])], receivedAt: Date(), finishedAt: Date()
+        )
+    }
+
+    func testNoteReceivedOnlyAcceptsEmptyAndWhitespaceReplies() {
+        var entry = acknowledgedNote()
+        XCTAssertTrue(entry.isNoteReceivedOnly)
+        entry.answers[0].text = " \n\t "
+        XCTAssertTrue(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyExcludesReplyContent() {
+        var entry = acknowledgedNote()
+        for answer in [
+            AnswerItem(q: 0, text: "  Reply  "), AnswerItem(q: 0, images: ["image"]), AnswerItem(q: 0, files: ["file"])
+        ] {
+            entry.answers = [answer]
+            XCTAssertFalse(entry.isNoteReceivedOnly, "\(answer)")
+        }
+        entry = acknowledgedNote()
+        entry.annotations = [AnnotationItem(quote: "hi", note: "Explain")]
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+        entry.annotations = []
+        entry.attachmentAnnotations = [
+            .text(target: .attachment(index: 0), entries: [TextAttachmentEntry(quote: "line", note: "Review")])
+        ]
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyRequiresLocalAnswer() {
+        var entry = acknowledgedNote()
+        for outcome: HistoryOutcome in [.answeredElsewhere, .cancelled, .expired, .ended] {
+            entry.outcome = outcome
+            XCTAssertFalse(entry.isNoteReceivedOnly, outcome.rawValue)
+        }
+        entry.outcome = .answered
+        entry.by = "Popup"
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyExcludesQuestionsAndConfirmations() {
+        var entry = acknowledgedNote()
+        entry.request.ask?.isNote = false
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+        entry.request.kind = "confirm"
+        entry.request.ask = nil
+        entry.request.confirm = ConfirmView(
+            title: "Proceed?", context: [], detail: ConfirmDetailView(summary: "Continue", bodyMd: ""),
+            choices: [], submitLabel: "Send", expiresAt: 1_900_000_000_000
+        )
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+    }
+
     func testRequestCacheRoundTrip() {
         let summary = RequestSummary(
             id: "r1", kind: "ask", project: ProjectRef(key: "k", name: "proj"), agent: AgentRef(kind: "codex", label: "Codex"),

@@ -67,6 +67,7 @@ final class PageSubmission {
     var terminalIDs: Set<String> = []
     var questionFinish: FinishedRequest?
     var submittedQuestion = false
+    var acceptedAgentReply = false
     var failures: [RequestPageCancelResult.Failure] = []
     var waiter: PageMemberWaiter?
 
@@ -80,12 +81,16 @@ final class PageSubmission {
         return end
     }
 
-    func finish(_ id: String, _ end: FinishedRequest) {
+    func finish(_ id: String, _ end: FinishedRequest, receivedOnly: Bool) {
         terminalIDs.insert(id)
         if batch.questionID == id { questionFinish = end }
         if let waiter, waiter.item.id == id {
             let expected = batch.questionID == id ? batch.questionOutcome : .answered
-            waiter.resolve(end.outcome == expected && end.by == nil ? .accepted : .ended)
+            let accepted = end.outcome == expected && end.by == nil
+            if accepted, end.outcome == .answered, !receivedOnly {
+                acceptedAgentReply = true
+            }
+            waiter.resolve(accepted ? .accepted : .ended)
         }
     }
 }

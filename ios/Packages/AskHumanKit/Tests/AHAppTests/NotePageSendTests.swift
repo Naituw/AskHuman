@@ -398,3 +398,142 @@ final class NotePageSendTests: XCTestCase {
 extension MockBackend {
     func holdNoteAcknowledgements() { holdsSubmissionAcknowledgements = true }
 }
+
+@MainActor
+final class NoteReceiptTests: RequestPageTestCase {
+    private func openWithNext(_ items: [InboxItem], hold: Bool = false) async {
+        let next = pageQuestion("next", at: 20, macId: mac, agentKey: "codex:other")
+        await open(items + [next], hold: hold)
+        store.advanceTiming = AdvanceTiming(hold: .zero, settle: .seconds(60), note: .seconds(60))
+    }
+
+    private func assertReceipt(_ receivedOnly: Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        await eventually("answered receipt", file: file, line: line) { self.store.receipt != nil }
+        XCTAssertEqual(store.receipt?.outcome, .answered, file: file, line: line)
+        XCTAssertEqual(store.receipt?.receivedOnly, receivedOnly, file: file, line: line)
+    }
+
+    private func assertReceiptAndPill(_ receivedOnly: Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        await assertReceipt(receivedOnly, file: file, line: line)
+        await eventually("advanced to next request", file: file, line: line) { self.store.sentNote != nil }
+        XCTAssertEqual(store.sentNote?.receivedOnly, receivedOnly, file: file, line: line)
+    }
+
+    func testSingleReceivedReceiptAndPill() async throws {
+        let a = note(1)
+        await openWithNext([a])
+        try await store.send(form(a), item: a, noteAction: .received)
+        await assertReceiptAndPill(true)
+    }
+
+    func testSingleInterjectReceiptAndPill() async throws {
+        let a = note(1)
+        await openWithNext([a])
+        form(a).setText("One reply", question: 0)
+        try await store.send(form(a), item: a, noteAction: .interject)
+        await assertReceiptAndPill(false)
+    }
+
+    func testSingleWakeReceipt() async throws {
+        var a = note(1)
+        a.view?.ask?.replyMode = NoteReplyMode.wake.rawValue
+        await open([a], hold: false)
+        form(a).setText("Wake up", question: 0)
+        try await store.send(form(a), item: a, noteAction: .wake)
+        await assertReceipt(false)
+    }
+
+    func testAllReceivedReceiptAndPill() async {
+        await openWithNext([note(1), note(2)])
+        await check(send(), .finished)
+        await assertReceiptAndPill(true)
+    }
+
+    func testFirstReplyThenReceivedReceiptAndPill() async {
+        let a = note(1)
+        await openWithNext([a, note(2)])
+        form(a).setText("First reply", question: 0)
+        await check(send(), .finished)
+        await assertReceiptAndPill(false)
+    }
+
+    func testReplyLostElsewhereBeforeReceivedFinalCardShowsReceivedReceipt() async {
+        let a = note(1), b = note(2)
+        await openWithNext([a, b], hold: true)
+        form(a).setText("Lost reply", question: 0)
+        let batch = send()
+        await sending(a)
+        await backend.simulateFinishedElsewhere(requestId: a.requestId)
+        await sending(b)
+        await accepted(b)
+        await check(batch, .finished)
+        await assertReceiptAndPill(true)
+    }
+
+    func testMiddleReplyThenReceivedReceipt() async {
+        let b = note(2)
+        await open([note(1), b, note(3)], hold: false)
+        form(b).setText("Middle reply", question: 0)
+        await check(send(), .finished)
+        await assertReceipt(false)
+    }
+
+    func testIndividuallyReceivedNotesReceipt() async throws {
+        let a = note(1), b = note(2)
+        await open([a, b], hold: false)
+        try await store.send(form(a), item: a, noteAction: .received)
+        await eventually { self.store.noteVisit?.terminalIDs.contains(a.id) == true }
+        XCTAssertNil(store.receipt)
+        try await store.send(form(b), item: b, noteAction: .received)
+        await assertReceipt(true)
+    }
+
+    func testAllReceivedAfterClearingFailedReply() async {
+        let a = note(1)
+        await open([a, note(2)], hold: false)
+        form(a).setText("Unsent reply", question: 0)
+        await backend.setFailNextSubmission(true)
+        await check(send(), .stopped(id: a.id, reason: "timeout"))
+        store.clearNoteReply(a)
+        await check(send(), .finished)
+        await assertReceipt(true)
+    }
+
+    func testMixedPageReceiptAndPill() async {
+        let q = questionCard()
+        await openWithNext([note(1), q])
+        form(q).setText("Answer", question: 0)
+        await check(send(), .finished)
+        await assertSent(["n1", "q"])
+        await assertReceiptAndPill(false)
+    }
+
+    func testRetriedReceivedReceipt() async throws {
+        let a = note(1)
+        await open([a], hold: false)
+        await backend.setFailNextSubmission(true)
+        try await store.send(form(a), item: a, noteAction: .received)
+        await eventually {
+            if case .failed(_, "timeout") = self.store.item(id: a.id)?.state { return true }
+            return false
+        }
+        try await store.retry(XCTUnwrap(store.item(id: a.id)))
+        await assertReceipt(true)
+    }
+
+    func testRestoredInFlightReceivedReceipt() async {
+        var a = note(1)
+        a.state = .sending(clientMsgId: "restored", since: Date())
+        a.submissionAction = "send"
+        await open([a])
+        _ = await backend.finishEvent(a, .answered, receivedOnly: true)
+        await assertReceipt(true)
+    }
+
+    func testReceiveAllOnOpenPageReceipt() async throws {
+        await open([note(1), note(2)], hold: false)
+        let row = try XCTUnwrap(store.requestPages(store.state.inbox).rows.first)
+        await check(Task { await store.receiveAll(row) }, .finished)
+        await assertReceipt(true)
+    }
+}

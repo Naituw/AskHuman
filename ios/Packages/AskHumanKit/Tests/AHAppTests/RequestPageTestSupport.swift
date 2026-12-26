@@ -97,8 +97,8 @@ extension MockBackend {
         publish()
     }
 
-    func finishEvent(_ item: InboxItem, _ outcome: HistoryOutcome, by: String? = nil) -> String {
-        eventOut.yield(.requestFinished(macId: item.macId, requestId: item.requestId, outcome: outcome, by: by))
+    func finishEvent(_ item: InboxItem, _ outcome: HistoryOutcome, by: String? = nil, receivedOnly: Bool = false) -> String {
+        eventOut.yield(.requestFinished(macId: item.macId, requestId: item.requestId, outcome: outcome, by: by, receivedOnly: receivedOnly))
         return eventBarrier(item.macId)
     }
 

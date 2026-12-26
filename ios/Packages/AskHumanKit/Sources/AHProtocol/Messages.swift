@@ -489,6 +489,21 @@ public struct AskView: Codable, Equatable, Hashable, Sendable {
         self.replyMode = replyMode
     }
 
+    /// Whether an accepted `send` payload is a pure note acknowledgement (no reply text,
+    /// attachments, or annotations were sent to the Agent).
+    public func isNoteReceivedOnly(
+        answers: [AnswerItem],
+        annotations: [AnnotationItem],
+        attachmentAnnotations: [AttachmentAnnotationGroup]
+    ) -> Bool {
+        guard isNote, annotations.isEmpty, attachmentAnnotations.isEmpty else { return false }
+        for answer in answers {
+            if let text = answer.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+            if !answer.images.isEmpty || !answer.files.isEmpty { return false }
+        }
+        return answers.first?.sel == [0]
+    }
+
     public var noteReplyMode: NoteReplyMode { replyMode.flatMap(NoteReplyMode.init(rawValue:)) ?? .off }
 
     /// The todos among the options are the project's live queue: What's next's, or a Stop confirmation's.

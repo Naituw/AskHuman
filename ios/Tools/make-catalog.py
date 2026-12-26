@@ -591,6 +591,7 @@ ZH = {
     "Next": "下一题",
     "Next question": "下一个问题",
     "Sent · %lld left": "已发送 · 还剩 %lld 条",
+    "Received · %lld left": "已收到 · 还剩 %lld 条",
     "Mac offline": "Mac 离线",
     "Broker unreachable": "无法连接 Broker",
     "Answered": "已回答",

@@ -248,9 +248,9 @@ private struct HistoryRow: View {
                 }
                 FlowLayout(spacing: 6, lineSpacing: 4) {
                     Chip(
-                        verbatim: entry.outcome.title(by: entry.by),
-                        systemImage: entry.outcome.symbol,
-                        tint: entry.outcome.color
+                        verbatim: entry.outcomeTitle,
+                        systemImage: entry.outcomeSymbol,
+                        tint: entry.outcomeColor
                     )
                     if let ask = entry.ask, ask.isNote {
                         ask.noteChip

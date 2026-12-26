@@ -274,6 +274,7 @@ public actor MockBackend: RemoteBackend {
     public var watchTick: Double?
 
     public private(set) var submissions: [Submission] = []
+    private var pendingSubmissions: [String: Submission] = [:]
     public private(set) var uploads: [UploadSource] = []
     public private(set) var seen: [String] = []
     /// The requests taken off the lists with "Remove for now": out of `state.inbox` until their Mac is back (`setLink`).
@@ -613,6 +614,7 @@ public actor MockBackend: RemoteBackend {
 
     public func unpair(macId: String) async {
         guard let mac = state.macs.first(where: { $0.id == macId }) else { return }
+        pendingSubmissions = pendingSubmissions.filter { $0.value.macId != macId }
         state.macs.removeAll { $0.id == macId }
         state.inbox.removeAll { $0.macId == macId }
         removedForNow.removeAll { $0.macId == macId }
@@ -629,6 +631,7 @@ public actor MockBackend: RemoteBackend {
             eventOut.yield(.macUnpaired(macId: mac.id, macName: mac.name))
             dropAgents(of: mac.id)
         }
+        pendingSubmissions.removeAll()
         state.macs = []
         state.inbox = []
         removedForNow = []
@@ -675,11 +678,11 @@ public actor MockBackend: RemoteBackend {
         // As on the Mac, a cancellation drops the notes.
         let notes = action == "cancel" ? [] : annotations
         let attNotes = action == "cancel" ? [] : attachmentAnnotations
-        submissions.append(Submission(
+        let submission = Submission(
             macId: macId, requestId: requestId, action: action, answers: answers, wireIndex: nil, dismiss: false, input: nil,
             todoIds: todoIds, directive: action == "cancel" ? nil : directive, annotations: notes,
             attachmentAnnotations: attNotes, wake: wake
-        ))
+        )
         if let ask = state.inbox[index].view?.ask, ask.isNote,
            !notes.isEmpty || !attNotes.isEmpty || answers.contains(where: { $0.text != nil || !$0.images.isEmpty || !$0.files.isEmpty }) {
             let rejection: NoteReplyRejection?
@@ -690,9 +693,7 @@ public actor MockBackend: RemoteBackend {
             }
             if let rejection {
                 return try await settle(
-                    index: index, outcome: .answered, answers: answers, annotations: notes,
-                    attachmentAnnotations: attNotes,
-                    choice: nil, input: nil, refusal: rejection.rawValue, action: action
+                    index: index, outcome: .answered, submission: submission, refusal: rejection.rawValue
                 )
             }
         }
@@ -701,17 +702,15 @@ public actor MockBackend: RemoteBackend {
         let refused = action == "send" && !todoIds.isEmpty
             && !hasPickedTodos(macId: macId, projectKey: state.inbox[index].summary.project.key, ids: todoIds)
         return try await settle(
-            index: index, outcome: action == "cancel" ? .cancelled : .answered, answers: answers, annotations: notes,
-            attachmentAnnotations: attNotes,
-            choice: nil, input: nil, refusal: refused ? Wire.todoGone : nil, action: action
+            index: index, outcome: action == "cancel" ? .cancelled : .answered, submission: submission,
+            refusal: refused ? Wire.todoGone : nil
         )
     }
 
     public func submitConfirm(macId: String, requestId: String, wireIndex: Int?, dismiss: Bool, input: String?) async throws -> String {
         let index = try inboxIndex(macId: macId, requestId: requestId, kind: "confirm")
-        submissions.append(Submission(macId: macId, requestId: requestId, action: "decide", answers: [], wireIndex: wireIndex, dismiss: dismiss, input: input))
-        let label = state.inbox[index].view?.confirm?.choices.first { $0.wireIndex == wireIndex }?.label
-        return try await settle(index: index, outcome: dismiss ? .dismissed : .answered, answers: [], choice: label, input: input)
+        let submission = Submission(macId: macId, requestId: requestId, action: "decide", answers: [], wireIndex: wireIndex, dismiss: dismiss, input: input)
+        return try await settle(index: index, outcome: dismiss ? .dismissed : .answered, submission: submission)
     }
 
     private func inboxIndex(macId: String, requestId: String, kind: String) throws -> Int {
@@ -724,15 +723,16 @@ public actor MockBackend: RemoteBackend {
     }
 
     private func settle(
-        index: Int, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [],
-        attachmentAnnotations: [AttachmentAnnotationGroup] = [], choice: String?,
-        input: String?, refusal: String? = nil, action: String? = nil
+        index: Int, outcome: HistoryOutcome, submission: Submission, refusal: String? = nil
     ) async throws -> String {
         let item = state.inbox[index]
         counter += 1
         let clientMsgId = "mock-msg-\(counter)"
         let injected = submissionRefusals.removeValue(forKey: item.id)
-        state.inbox[index].submissionAction = injected == nil && refusal == nil ? action : nil
+        submissions.append(submission)
+        if let previous = item.state.submissionId { pendingSubmissions[previous] = nil }
+        pendingSubmissions[clientMsgId] = submission
+        state.inbox[index].submissionAction = injected == nil && refusal == nil && item.view?.ask != nil ? submission.action : nil
         if let rejection = injected.flatMap(NoteReplyRejection.init(rawValue:)) {
             state.inbox[index].view?.ask?.replyMode = rejection.mode.rawValue
         }
@@ -746,40 +746,39 @@ public actor MockBackend: RemoteBackend {
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
         await beforeSendingSnapshot?(item)
         publish()
-        if holdsSubmissionAcknowledgements { return clientMsgId }
-        // The Mac acknowledges after a moment; the request then moves into the history.
-        let delay = latency * 0.7
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            await self?.finish(
-                item.id, outcome: outcome, answers: answers, annotations: annotations,
-                attachmentAnnotations: attachmentAnnotations, choice: choice, input: input
-            )
-        }
+        scheduleFinish(item.id, outcome: outcome, submission: submission)
         return clientMsgId
     }
 
+    private func scheduleFinish(_ id: String, outcome: HistoryOutcome, submission: Submission?) {
+        if holdsSubmissionAcknowledgements { return }
+        let delay = latency * 0.7
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            await self?.finish(id, outcome: outcome, submission: submission)
+        }
+    }
+
     /// `by` names the other phone that finished the request; it is `nil` when our own submission did.
-    private func finish(
-        _ id: String, outcome: HistoryOutcome, answers: [AnswerItem], annotations: [AnnotationItem] = [],
-        attachmentAnnotations: [AttachmentAnnotationGroup] = [], choice: String?,
-        input: String?, by: String? = nil
-    ) {
+    private func finish(_ id: String, outcome: HistoryOutcome, submission: Submission?, by: String? = nil) {
         guard let index = state.inbox.firstIndex(where: { $0.id == id }), let view = state.inbox[index].view else { return }
         let item = state.inbox.remove(at: index)
-        entries.insert(
-            HistoryEntry(
-                id: item.id, macId: item.macId, macName: item.macName, request: view, outcome: outcome, answers: answers,
-                annotations: annotations, attachmentAnnotations: attachmentAnnotations, confirmChoice: choice,
-                confirmInput: input, receivedAt: item.receivedAt,
-                finishedAt: now()
-            ),
-            at: 0
+        if let message = item.state.submissionId { pendingSubmissions[message] = nil }
+        let choice = submission?.wireIndex.flatMap { index in view.confirm?.choices.first { $0.wireIndex == index }?.label }
+        let entry = HistoryEntry(
+            id: item.id, macId: item.macId, macName: item.macName, request: view, outcome: outcome, by: by,
+            answers: submission?.answers ?? [], annotations: submission?.annotations ?? [],
+            attachmentAnnotations: submission?.attachmentAnnotations ?? [], confirmChoice: choice,
+            confirmInput: submission?.input, receivedAt: item.receivedAt, finishedAt: now()
         )
+        entries.insert(entry, at: 0)
         state.historyRevision += 1
         refreshCounts()
         publish()
-        eventOut.yield(.requestFinished(macId: item.macId, requestId: item.requestId, outcome: outcome, by: by))
+        eventOut.yield(.requestFinished(
+            macId: item.macId, requestId: item.requestId, outcome: outcome, by: by,
+            receivedOnly: entry.isNoteReceivedOnly
+        ))
     }
 
     public func retrySubmission(clientMsgId: String) async throws {
@@ -793,13 +792,10 @@ public actor MockBackend: RemoteBackend {
         #endif
         state.inbox[index].state = .sending(clientMsgId: clientMsgId, since: now())
         publish()
-        if holdsSubmissionAcknowledgements { return }
-        let delay = latency * 0.7
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            await self?.finish(item.id, outcome: item.submissionAction == "cancel" ? .cancelled : .answered,
-                               answers: [], choice: nil, input: nil)
-        }
+        scheduleFinish(
+            item.id, outcome: item.submissionAction == "cancel" ? .cancelled : .answered,
+            submission: pendingSubmissions[clientMsgId]
+        )
     }
 
     public func discardSubmission(clientMsgId: String) async {
@@ -808,6 +804,7 @@ public actor MockBackend: RemoteBackend {
             case .failed(let id, _) where id == clientMsgId, .sending(let id, _) where id == clientMsgId:
                 state.inbox[index].state = .pending
                 state.inbox[index].submissionAction = nil
+                pendingSubmissions[clientMsgId] = nil
             default: break
             }
         }
@@ -913,7 +910,8 @@ public actor MockBackend: RemoteBackend {
     /// surface (`by` names it), cancelled by the Agent, timed out, or ended some other way.
     public func simulateFinished(requestId: String, macId: String = MockData.homeMacId, outcome: HistoryOutcome, by: String? = nil) {
         guard let item = state.inbox.first(where: { $0.macId == macId && $0.requestId == requestId }) else { return }
-        finish(item.id, outcome: outcome, answers: [], choice: nil, input: nil, by: by)
+        let submission = item.state.submissionId.flatMap { pendingSubmissions[$0] }
+        finish(item.id, outcome: outcome, submission: by == nil && outcome == .answered ? submission : nil, by: by)
     }
 
     /// Delivers a new request, as if the Agent on `macId` had just asked (from a session called

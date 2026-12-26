@@ -39,6 +39,7 @@ public struct SentReceipt: Equatable, Sendable {
     /// The request that was sent (`macId/requestId`).
     public var from: String
     public var outcome: HistoryOutcome
+    public var receivedOnly: Bool = false
     /// Who asked, as it was when the request was sent. The receipt outlives the request (it is shown
     /// again on the next page as that one slides in, when the request is closed and its details are
     /// forgotten), so it has to bring its own copy.
@@ -53,6 +54,7 @@ public struct SentNote: Identifiable, Equatable, Sendable {
     public var id = UUID()
     /// Inbox rows still waiting, the one on screen included.
     public var remaining: Int
+    public var receivedOnly: Bool = false
 }
 
 /// How long the steps of moving on last; tests shorten them.
@@ -657,12 +659,12 @@ public final class AppStore {
                   presentedArrivalIds[key] == nil, pendingArrivals[key] == nil else { return }
             pendingArrivals[key] = RequestArrival(macId: macId, requestId: requestId, glowOnly: glowOnly)
             presentArrivals()
-        case .requestFinished(let macId, let requestId, let outcome, let by):
+        case .requestFinished(let macId, let requestId, let outcome, let by, let receivedOnly):
             let key = CachedRequest.key(macId, requestId)
             let accepted = by == nil && (outcome == .answered || outcome == .cancelled || outcome == .dismissed)
             let end = FinishedRequest(outcome: outcome, by: by, at: Date())
             let operation = pageSubmission.flatMap { $0.batch.ids.contains(key) ? $0 : nil }
-            operation?.finish(key, end)
+            operation?.finish(key, end, receivedOnly: receivedOnly)
             var pageID = noteVisit?.id != key && inboxPath.contains(key) ? key : nil
             // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
             // after it disappears from the snapshot. A separate question from the same session never does.
@@ -693,8 +695,19 @@ public final class AppStore {
                     } else if case .sending = retained[key]?.item.state {
                         sentHere = submissionEpoch == nil || submissionEpoch == requestNavigationEpoch
                     } else { sentHere = false }
-                    if accepted, sentHere { advance(from: pageID, outcome: outcome) }
-                    else if operation.map({ $0.batch.epoch == requestNavigationEpoch }) ?? true {
+                    if accepted, sentHere {
+                        let receiptReceivedOnly: Bool
+                        if outcome == .answered {
+                            if let operation {
+                                receiptReceivedOnly = operation.batch.questionID == nil && !operation.acceptedAgentReply && receivedOnly
+                            } else {
+                                receiptReceivedOnly = receivedOnly
+                            }
+                        } else {
+                            receiptReceivedOnly = false
+                        }
+                        advance(from: pageID, outcome: outcome, receivedOnly: receiptReceivedOnly)
+                    } else if operation.map({ $0.batch.epoch == requestNavigationEpoch }) ?? true {
                         prepareEndedCountdown(for: pageID)
                     }
                 }
@@ -903,8 +916,8 @@ public final class AppStore {
     /// requests last: the system's own push would need the sent page kept underneath and dropped later,
     /// and dropping a page from under the visible one makes SwiftUI show the dropped page's last frame
     /// again and carries its scroll position over to the next request.
-    public func advance(from id: String, outcome: HistoryOutcome = .answered) {
-        advance(SentReceipt(from: id, outcome: outcome, summary: displayItem(id: id)?.summary))
+    public func advance(from id: String, outcome: HistoryOutcome = .answered, receivedOnly: Bool = false) {
+        advance(SentReceipt(from: id, outcome: outcome, receivedOnly: receivedOnly, summary: displayItem(id: id)?.summary))
     }
 
     private func advance(_ receipt: SentReceipt) {
@@ -935,7 +948,7 @@ public final class AppStore {
             self.receipt?.next = next.id
             beginRequestNavigation(filter: .all, current: next.id)
             selectRequest(next.id)
-            showSentNote(remaining: inboxRowCount)
+            showSentNote(remaining: inboxRowCount, receivedOnly: receipt.receivedOnly)
         } else {
             inboxPath = []
         }
@@ -944,8 +957,8 @@ public final class AppStore {
         if self.receipt?.id == receipt.id { self.receipt = nil }
     }
 
-    private func showSentNote(remaining: Int) {
-        let note = SentNote(remaining: remaining)
+    private func showSentNote(remaining: Int, receivedOnly: Bool = false) {
+        let note = SentNote(remaining: remaining, receivedOnly: receivedOnly)
         sentNote = note
         noteTask?.cancel()
         let duration = advanceTiming.note

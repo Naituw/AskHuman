@@ -131,7 +131,7 @@ public enum RequestState: Sendable, Equatable {
     /// The last submission did not get through (timeout, rejected as invalid, …).
     case failed(clientMsgId: String, reason: String)
 
-    var submissionId: String? {
+    package var submissionId: String? {
         switch self {
         case .pending: nil
         case .sending(let id, _), .failed(let id, _): id
@@ -372,7 +372,7 @@ public enum EngineEvent: Sendable, Equatable {
     /// A foreground delivery. Quiet notes only light the unread indicator. Snapshots never alert.
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
     case requestArrived(macId: String, requestId: String, glowOnly: Bool = false, observedAt: ContinuousClock.Instant = .now)
-    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?)
+    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false)
     case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)
     case pairingFinished(macId: String)
