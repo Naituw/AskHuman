@@ -3545,13 +3545,8 @@ async fn control_loop_from(
             }
             // 撤回待送达。
             ClientMsg::InterjectClear { session_id } => {
-                if state
-                    .interject
-                    .clear_for(&session_id, QueueScope::for_session_id(state, &session_id))
-                {
-                    state.interject.persist();
-                    broadcast_agents_state(state);
-                }
+                let scope = QueueScope::for_session_id(state, &session_id);
+                let _ = clear_interjections(state, &session_id, scope);
             }
             // 查询待送达全文（composer 预填 / IM 回显）。
             ClientMsg::InterjectQuery {
@@ -5660,6 +5655,10 @@ async fn handle_coalesced(
         }
     };
 
+    let outcome = match (&legacy, outcome) {
+        (Some(waiter), Some(answer)) => waiter.answer(answer),
+        (_, outcome) => outcome,
+    };
     let received = outcome.is_some();
     let outcome = outcome.unwrap_or_else(|| {
         interrupted_ask("The shared request ended before this coalesced caller received the reply")

@@ -369,17 +369,12 @@ pub(super) async fn edit_queue(
     )
 }
 
-/// Withdraws what is queued for a session; `true` when there was something.
+/// Return true only after the visible messages have been durably withdrawn.
 pub(super) fn interject_clear(state: &Arc<ServerState>, agent_key: &str) -> bool {
     let Some((kind, session_id)) = split_key(agent_key) else {
         return false;
     };
-    let had = state.interject.clear_for(session_id, kind.into());
-    if had {
-        state.interject.persist();
-        broadcast_agents_state(state);
-    }
-    had
+    clear_interjections(state, session_id, kind.into()).unwrap_or(false)
 }
 
 pub(super) fn interject_query(

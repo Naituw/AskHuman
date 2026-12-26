@@ -1302,10 +1302,10 @@ impl InterjectStore {
 
     #[cfg(test)]
     pub fn clear(&self, session_id: &str) -> bool {
-        self.clear_for(session_id, QueueScope::Ordinary)
+        self.clear_for(session_id, QueueScope::Ordinary).unwrap()
     }
 
-    pub(crate) fn clear_for(&self, session_id: &str, scope: QueueScope) -> bool {
+    pub(crate) fn clear_for(&self, session_id: &str, scope: QueueScope) -> anyhow::Result<bool> {
         self.clear_matching(session_id, |item| scope.includes(item))
     }
 
@@ -1314,29 +1314,29 @@ impl InterjectStore {
         session_id: &str,
         scope: QueueScope,
         feishu_owner: Option<&str>,
-    ) -> bool {
+    ) -> anyhow::Result<bool> {
         self.clear_matching(session_id, |item| scope.includes_im(item, feishu_owner))
     }
 
-    fn clear_matching(&self, session_id: &str, include: impl Fn(&InterjectEntry) -> bool) -> bool {
-        let mut map = self.inner.lock().unwrap();
-        let Some(e) = map.sessions.get_mut(session_id) else {
-            return false;
-        };
-        let before = e.entries.len();
-        e.entries
-            .retain(|entry| !entry.visible() || !include(entry));
-        if !e.has_messages() {
-            e.receipt_channels.clear();
-        }
-        let changed = e.entries.len() != before;
-        if e.is_empty() {
-            map.sessions.remove(session_id);
-        }
-        if changed {
-            map.bump(session_id);
-        }
-        changed
+    fn clear_matching(
+        &self,
+        session_id: &str,
+        include: impl Fn(&InterjectEntry) -> bool,
+    ) -> anyhow::Result<bool> {
+        self.remove_durably(session_id, |entry| {
+            let before = entry.entries.len();
+            entry
+                .entries
+                .retain(|item| !item.visible() || !include(item));
+            if entry.entries.len() == before {
+                return Ok(None);
+            }
+            if !entry.has_messages() {
+                entry.receipt_channels.clear();
+            }
+            Ok(Some(()))
+        })
+        .map(|result| result.is_some())
     }
 
     /// Read text, count and files under the same lock. A hook can poll during composition.
@@ -1770,20 +1770,14 @@ impl InterjectStore {
     ) -> Option<ReadReceipts> {
         let mut map = self.inner.lock().unwrap();
         let entry = map.sessions.get_mut(sid)?;
-        let (removed, mut channels) = entry.take(|item| {
+        let (removed, channels) = entry.take(|item| {
             scope.includes(item) && ids.contains(&item.id) && item.answer_owner().is_some()
         });
         if removed.is_empty() {
             return None;
         }
-        // The numbered channel acknowledges the sender's queue as a whole.
-        // Never acknowledge later unread input with an earlier answer.
-        if removed.iter().any(|item| item.feishu_owner.is_some())
-            && !removed.iter().any(|item| item.unscoped_feishu)
-            && entry.entries.iter().any(|item| item.feishu_owner.is_some())
-        {
-            channels.retain(|channel| channel != "feishu");
-        }
+        // A receipt describes the consumed batch. An append that raced
+        // with this answer gets its own receipt only when actually read.
         if entry.is_empty() {
             map.sessions.remove(sid);
         }
@@ -2175,7 +2169,6 @@ impl InterjectStore {
     }
 
     /// Publish only after the removal and the new revision are on disk.
-    #[cfg(target_os = "macos")]
     fn remove_durably<T>(
         &self,
         sid: &str,
@@ -2936,6 +2929,49 @@ mod tests {
     }
 
     #[test]
+    fn withdrawal_rolls_back_on_write_failure_and_commits_only_visible_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let saved = dir.path().join("saved.json");
+        let queue = InterjectStore::load_from(&path);
+        queue.append("s", "claimed", vec![], Some("slack"));
+        let (claimed, _) = queue.claim_ids("s", None).pop().unwrap();
+        queue.upsert_tagged_notice("s", "inbox", "notice");
+        queue.append(
+            "s",
+            "visible",
+            vec![attachment("/tmp/example.png")],
+            Some("telegram"),
+        );
+        let before = queue.view_with_revision("s", false);
+        let ids = queue.snapshot("s");
+
+        // A directory at the file path rejects the final rename even as root.
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(queue.clear_for("s", QueueScope::Ordinary).is_err());
+        assert_eq!(queue.view_with_revision("s", false), before);
+        assert_eq!(queue.snapshot("s"), ids);
+        assert!(queue.has_tagged_notice("s", "inbox"));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&saved, &path).unwrap();
+
+        assert!(queue.clear_for("s", QueueScope::Ordinary).unwrap());
+        assert!(!queue.clear_for("s", QueueScope::Ordinary).unwrap());
+        assert_eq!(queue.view_with_revision("s", false).3, before.3 + 1);
+        assert!(queue.has_tagged_notice("s", "inbox"));
+        assert!(queue.snapshot("s").is_empty());
+        queue.release_claimed("s", &[claimed]);
+        assert_eq!(queue.queued_text("s"), "claimed");
+        let restarted = InterjectStore::load_from(&path);
+        assert_eq!(restarted.queued_text("s"), "claimed");
+        assert!(matches!(
+            restarted.poll("s"),
+            PollOutcome::Message { receipt_channels, .. } if receipt_channels == ["slack"]
+        ));
+    }
+
+    #[test]
     fn composer_edits_only_ordinary_interjections_and_explicit_clear_removes_all() {
         let store = InterjectStore::new();
         let ordinary = attachment("/tmp/ordinary.png");
@@ -3616,8 +3652,8 @@ mod tests {
             store.view_with_revision_for("s", scope, true).0,
             "replacement"
         );
-        assert!(store.clear_for("s", scope));
-        assert!(!store.clear_for("s", scope));
+        assert!(store.clear_for("s", scope).unwrap());
+        assert!(!store.clear_for("s", scope).unwrap());
         assert!(!store.remove_session_for("s", scope));
         let PollOutcome::Message {
             delivery,
@@ -3847,8 +3883,8 @@ mod tests {
         let batch = queue.snapshot_for_answer("s", owner.clone());
         let ids: Vec<_> = batch.iter().map(|(id, _)| id.clone()).collect();
         assert!(queue.checkpoint_answer("s", &owner, &ids, "request"));
-        assert!(!queue.clear_for("s", scope));
-        assert!(!queue.clear_for("s", QueueScope::Ordinary));
+        assert!(!queue.clear_for("s", scope).unwrap());
+        assert!(!queue.clear_for("s", QueueScope::Ordinary).unwrap());
         assert!(queue.snapshot("s").is_empty());
         assert!(queue.pending_sessions().is_empty());
         assert_eq!(queue.pending_for("s", scope), 0);
@@ -3860,7 +3896,7 @@ mod tests {
             "first\n\nsecond"
         );
         assert_eq!(queue.attachments("s"), [file]);
-        assert!(queue.clear_for("s", scope));
+        assert!(queue.clear_for("s", scope).unwrap());
         assert!(!queue.checkpoint_answer("s", &owner, &ids, "request"));
     }
 
@@ -3883,8 +3919,8 @@ mod tests {
         queue.submit("s", "edited", vec![]);
         assert_eq!(queue.view_with_revision_for("s", scope, true).0, "edited");
         assert_eq!(queue.append_feishu("s", "last", "other"), 2);
-        assert!(queue.clear_for("s", scope));
-        assert!(!queue.clear_for("s", scope));
+        assert!(queue.clear_for("s", scope).unwrap());
+        assert!(!queue.clear_for("s", scope).unwrap());
         assert!(queue.snapshot("s").is_empty());
         queue.persist();
         let on_disk = InterjectStore::load_from(&path);
@@ -3930,6 +3966,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_later_withdrawal_cannot_erase_a_consumed_answer_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = InterjectStore::at(dir.path().join("queue.json"));
+        queue.append_feishu("s", "first", "sender");
+        let guard = Arc::new(());
+        let owner = Arc::downgrade(&guard);
+        let first = queue.snapshot_for_answer("s", owner.clone());
+        let ids = [first[0].0.clone()];
+        assert!(queue.checkpoint_answer("s", &owner, &ids, "request"));
+        queue.reserve_feishu_append()("s", "later", "sender", "second").unwrap();
+        let read = queue
+            .remove_delivered("s", QueueScope::Codex, &ids)
+            .unwrap();
+        assert_eq!(read.channels, ["feishu"]);
+        assert_eq!(read.feishu_owners, HashSet::from(["sender".into()]));
+        assert_eq!(
+            queue.view_numbered_feishu("s", "sender"),
+            (1, "later".into())
+        );
+        assert!(queue.withdraw_numbered_feishu("s", "sender").unwrap());
+        assert_eq!(queue.pending_count("s"), 0);
+        assert!(queue
+            .remove_delivered("s", QueueScope::Codex, &ids)
+            .is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn mixed_answer_settles_only_its_own_receipts_before_later_numbered_input() {
         for restart in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -3955,7 +4019,7 @@ mod tests {
                 let read = queue
                     .remove_delivered("s", QueueScope::Codex, &ids)
                     .unwrap();
-                assert_eq!(read.channels, ["ios:phone"]);
+                assert_eq!(read.channels, ["ios:phone", "feishu"]);
                 assert_eq!(read.feishu_owners, HashSet::from(["old".into()]));
                 queue
             };

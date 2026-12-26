@@ -152,7 +152,7 @@ fn can_queue_after_refusal(adapter: Transport, reason: &str) -> bool {
 }
 
 pub(crate) enum Working<R> {
-    Delivered(DeliveryOutcome),
+    Immediate(DeliveryOutcome),
     Queued(usize, R),
     Refused(String),
 }
@@ -239,7 +239,7 @@ pub(crate) async fn working<R>(
                 {
                     CodexCliSend::Delivered { .. } => {
                         submission.finish(SubmitOutcome::Interjected, None);
-                        return Ok(Working::Delivered(DeliveryOutcome::Delivered {
+                        return Ok(Working::Immediate(DeliveryOutcome::Delivered {
                             tier: first.tier(),
                             transport: first.name(),
                             woke: false,
@@ -254,10 +254,27 @@ pub(crate) async fn working<R>(
                 }
             }
             (Transport::Rex, None) => {
-                let op = deliver_immediate(state, request, &LiveChats, first, &target, row)
-                    .await
-                    .map_err(|_| Unknown)?;
-                saved_outcome(state, &op)
+                let mode = DeliveryMode::WorkingSteerNoWake;
+                match terminal_owner(state, &LiveChats, request, mode) {
+                    Ok(pid) => {
+                        let op = send_to_terminal(
+                            state,
+                            &LiveChats,
+                            request,
+                            pid,
+                            &request.text,
+                            mode,
+                            || current() && !waiting() && !queued(),
+                        )
+                        .await
+                        .map_err(|_| Unknown)?;
+                        saved_outcome(state, &op)
+                    }
+                    Err(reason) => {
+                        store.reject(id, reason).map_err(|_| Unknown)?;
+                        DeliveryOutcome::rejected(reason)
+                    }
+                }
             }
             _ => {
                 submission.reject();
@@ -277,7 +294,7 @@ pub(crate) async fn working<R>(
                 submission.settled = false;
             }
             DeliveryOutcome::Unknown { .. } => return Err(Unknown),
-            other => return Ok(Working::Delivered(other)),
+            other => return Ok(Working::Immediate(other)),
         }
     }
     if !current() {

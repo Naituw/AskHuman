@@ -1621,7 +1621,8 @@ async fn feishu_composer_callbacks_show_only_the_current_app_and_sender() {
     }
     assert!(state
         .interject
-        .clear_im(sid, QueueScope::Codex, other.as_deref()));
+        .clear_im(sid, QueueScope::Codex, other.as_deref())
+        .unwrap());
     assert_eq!(
         state.interject.queued_text(sid),
         "other app\n\nown input\n\nother sender"

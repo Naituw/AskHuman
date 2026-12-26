@@ -799,10 +799,10 @@ impl QueuedReceipt {
         state: &Arc<ServerState>,
         session_id: &str,
         text: &str,
-        owner: &str,
+        (owner, operation_id): (&str, &str),
         lang: Lang,
         observed: Option<(u64, &str)>,
-        operation_id: &str,
+        authorized: impl FnOnce() -> bool,
     ) -> Result<(usize, Self), String> {
         let (mut sessions, enqueue) = state
             .agents
@@ -813,6 +813,11 @@ impl QueuedReceipt {
                 )
             })
             .map_err(|status| feishu_cli::work_refusal(status, lang))?;
+        // Acquiring the queue can wait for an unrelated snapshot. Use only
+        // the listener binding here, without reacquiring the agent registry.
+        if !authorized() {
+            return Err(agent_control::message_refusal("stateChanged", lang));
+        }
         let count = enqueue(session_id, text, owner, operation_id).map_err(|_| match lang {
             Lang::Zh => "消息未发送，无法保存到原会话的待送达队列。",
             Lang::En => "Message not sent. Could not save the input to the conversation queue.",
@@ -1164,10 +1169,13 @@ fn queue_numbered_for_test(state: &Arc<ServerState>, sid: &str, text: &str) -> Q
         state,
         sid,
         text,
-        &feishu_queue_owner(&state.config_snapshot()),
+        (
+            &feishu_queue_owner(&state.config_snapshot()),
+            &uuid::Uuid::new_v4().to_string(),
+        ),
         Lang::En,
         None,
-        &uuid::Uuid::new_v4().to_string(),
+        || true,
     )
     .expect("queue numbered message")
     .1
@@ -1589,17 +1597,26 @@ async fn handle_msg_clear_cmd(
         return;
     }
     let owner = im_queue_owner(channel_id, config);
-    let text = if state
+    let text = match state
         .interject
         .clear_im(&sid, kind.into(), owner.as_deref())
     {
-        state.interject.persist();
-        broadcast_agents_state(state);
-        crate::i18n::tr(lang, "autoChannel.msgCleared")
-    } else {
-        crate::i18n::tr(lang, "autoChannel.msgNone")
+        Ok(true) => {
+            broadcast_agents_state(state);
+            crate::i18n::tr(lang, "autoChannel.msgCleared")
+        }
+        Ok(false) => crate::i18n::tr(lang, "autoChannel.msgNone"),
+        Err(error) => {
+            log(&format!("IM withdrawal failed: {error:#}"));
+            match lang {
+                Lang::Zh => "撤回失败，无法保存待送达队列。请先检查队列再继续发送。",
+                Lang::En => "Withdrawal failed. The queue could not be saved. Check pending messages before sending more.",
+            }
+        }
     };
-    let _ = reply_channel_text(channel_id, config, text).await;
+    if status_binding_current(state, channel_id, config) {
+        let _ = reply_channel_text(channel_id, config, text).await;
+    }
 }
 
 pub(super) async fn start_new_task_flow(
@@ -4117,6 +4134,63 @@ mod status_page_tests {
         let disk =
             crate::agents::interject::InterjectStore::load_from(&dir.path().join("interject.json"));
         assert_eq!(disk.queued_text(sid), retained);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn live_withdrawal_reports_a_failed_save_and_never_replays_a_success_after_restart() {
+        use crate::agents::interject::InterjectStore;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interject.json");
+        let saved = dir.path().join("saved.json");
+        let state = test_state(dir.path());
+        let sid = "working";
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let mut messages = Vec::new();
+        with_fake_feishu(&state, &mut messages, None, async {
+            let owner = feishu_queue_owner(&state.config_snapshot());
+            state.interject.append_feishu(sid, "first", &owner);
+            state.interject.persist();
+            let event = status_event();
+            let before = state
+                .interject
+                .view_with_revision_for(sid, QueueScope::Codex, false);
+
+            std::fs::rename(&path, &saved).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            handle_inbound(&state, "feishu", Some("/msg-clear 1"), &event).await;
+            assert_eq!(
+                state
+                    .interject
+                    .view_with_revision_for(sid, QueueScope::Codex, false),
+                before
+            );
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(&saved, &path).unwrap();
+            assert_eq!(
+                InterjectStore::load_from(&path).view_numbered_feishu(sid, &owner),
+                (1, "first".to_owned())
+            );
+
+            handle_inbound(&state, "feishu", Some("/msg-clear 1"), &event).await;
+            let restarted = InterjectStore::load_from(&path);
+            assert!(restarted.recovery_available());
+            assert!(restarted.take_idle_feishu(sid, &owner).unwrap().is_none());
+        })
+        .await;
+        assert_eq!(messages.len(), 2);
+        let lang = Lang::current();
+        let failure = match lang {
+            Lang::Zh => "撤回失败",
+            Lang::En => "Withdrawal failed",
+        };
+        assert!(messages[0].1["text"].as_str().unwrap().starts_with(failure));
+        assert_eq!(
+            messages[1].1["text"],
+            crate::i18n::tr(lang, "autoChannel.msgCleared")
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -19,6 +19,7 @@ pub const VERSION: u32 = 1;
 const SCHEMA_VERSION: u32 = 6;
 pub(super) const RENDERED_INTERJECTIONS: &str = "ask/rendered-interjections";
 pub(super) const REPLAY_ANSWER: &str = "replay_answer";
+const NUMBERED_RECIPIENT: &str = "numbered_recipient";
 
 /// Returned when the on-disk recovery database has a newer `user_version` than this binary supports.
 #[derive(Debug)]
@@ -986,13 +987,18 @@ impl Store {
         {
             // Cancellation can race rendering and history writes. Decide whether
             // to include the reserved batch in the same transaction as the result.
-            let waiting: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0)",
-                [request_id],
-                |row| row.get(0),
-            )?;
-            if waiting {
-                rendered = Some(batch);
+            // The original caller owns the request ID. If it left, choose the
+            // earliest remaining waiter, including a coalesced legacy caller.
+            let recipient: Option<String> = transaction
+                .query_row(
+                    "SELECT id FROM calls WHERE request_id=?1 AND cancelled=0 AND delivered=0
+                     ORDER BY (id=?1) DESC, rowid LIMIT 1",
+                    [request_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(recipient) = recipient {
+                rendered = Some((batch, recipient));
             } else {
                 let answer = Outcome::Ask(batch.without_queue.clone());
                 encoded = serde_json::to_string(&answer)?;
@@ -1011,7 +1017,7 @@ impl Store {
         )?;
         // Only an actual successful rendering can settle a stale queue. The
         // evidence and terminal result must survive or roll back together.
-        if let Some(batch) = rendered.filter(|batch| !batch.ids.is_empty()) {
+        if let Some((batch, recipient)) = rendered.filter(|(batch, _)| !batch.ids.is_empty()) {
             transaction.execute(
                 "INSERT INTO checkpoints(request_id,channel,payload) VALUES(?1,?2,?3)",
                 params![
@@ -1037,6 +1043,7 @@ impl Store {
                             .any(|id| batch.ids.iter().any(|sent| sent == id))
                     });
                 if numbered {
+                    decision[NUMBERED_RECIPIENT] = recipient.into();
                     decision[REPLAY_ANSWER] = serde_json::to_value(&batch.without_queue)?;
                     transaction.execute(
                         "UPDATE requests SET decision=?2 WHERE id=?1",
@@ -1369,10 +1376,22 @@ fn lookup(
     call: &Call,
     task_hash: Option<&str>,
 ) -> Result<Option<Resumed>> {
-    type CallRow = (String, String, String, bool, bool, Option<String>, bool);
+    type CallRow = (
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        bool,
+        Option<String>,
+    );
     let row: Option<CallRow> = connection
         .query_row(
-            "SELECT c.secret_hash,c.task_hash,c.request_id,c.cancelled,c.delivered,r.outcome,r.decision IS NOT NULL
+            "SELECT c.secret_hash,c.task_hash,c.request_id,c.cancelled,c.delivered,r.outcome,r.decision IS NOT NULL,
+                    CASE WHEN r.outcome IS NOT NULL AND EXISTS(
+                        SELECT 1 FROM calls other WHERE other.request_id=r.id AND other.id<>c.id
+                    ) THEN r.decision END
          FROM calls c JOIN requests r ON r.id=c.request_id WHERE c.id=?1",
             [&call.id],
             |row| {
@@ -1384,23 +1403,41 @@ fn lookup(
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((secret_hash, saved_hash, request_id, cancelled, delivered, outcome, decided)) = row
+    let Some((secret_hash, saved_hash, request_id, cancelled, delivered, outcome, decided, shared)) =
+        row
     else {
         return Ok(None);
     };
     if secret_hash != call.secret_hash() || task_hash.is_some_and(|hash| hash != saved_hash) {
         bail!("recovery identity or request content does not match");
     }
+    // A single request can have multiple authenticated calls. They share the
+    // human answer, but only the recorded recipient may recover numbered input.
+    // Older decisions carry neither field and keep their original outcome.
+    let mut outcome = outcome
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?;
+    if let Some(shared) = shared {
+        let mut decision: Value = serde_json::from_str(&shared)?;
+        if decision.get(NUMBERED_RECIPIENT).is_some() || decision.get(REPLAY_ANSWER).is_some() {
+            let recipient = decision[NUMBERED_RECIPIENT]
+                .as_str()
+                .context("invalid numbered recipient")?;
+            if recipient != call.id {
+                let answer = serde_json::from_value(decision[REPLAY_ANSWER].take())?;
+                outcome = Some(Outcome::Ask(answer));
+            }
+        }
+    }
     Ok(Some(Resumed {
         request_id,
         decided,
-        outcome: outcome
-            .map(|value| serde_json::from_str(&value))
-            .transpose()?,
+        outcome,
         cancelled,
         delivered,
     }))

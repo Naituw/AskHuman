@@ -561,7 +561,7 @@ async fn local_interject(
     op_id: String,
     op: ipc::InterjectOp,
 ) -> Result<(), String> {
-    ios_agents::split_key(&key).ok_or("unknown agent key")?;
+    let (kind, sid) = ios_agents::split_key(&key).ok_or("unknown agent key")?;
     let editable = matches!(op, ipc::InterjectOp::Query { editable: true });
     let status = match op {
         ipc::InterjectOp::Query { .. } => "ok",
@@ -602,7 +602,7 @@ async fn local_interject(
             result.status
         }
         ipc::InterjectOp::Clear => {
-            ios_agents::interject_clear(state, &key);
+            subs::clear_interjections(state, sid, kind.into())?;
             "cleared"
         }
         ipc::InterjectOp::Send { text, files } => {
@@ -633,6 +633,50 @@ async fn local_interject(
     )
     .await
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_withdrawal_sends_an_operation_error_and_preserves_the_phone_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let key = ios_agents::agent_key(AgentKind::Claude, "s");
+    state.interject.append("s", "pending", vec![], None);
+    let before = ios_agents::interject_query(&state, &key, false, false);
+    let path = dir.path().join("interject.json");
+    std::fs::rename(&path, dir.path().join("saved.json")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    state.draining.store(false, Ordering::SeqCst);
+    *state.exit_intent.lock().unwrap() = crate::daemon::handoff::Intent::Exit;
+    let (client, writer) = tokio::io::duplex(4096);
+    desktop_connection(
+        &state,
+        DesktopOp::ConsoleInterject {
+            target_host: "local".into(),
+            agent_key: key.clone(),
+            op_id: "clear".into(),
+            operation: ipc::InterjectOp::Clear,
+        },
+        Box::new(tokio::io::BufReader::new(tokio::io::empty())),
+        Box::new(writer),
+    )
+    .await;
+    let mut reader = tokio::io::BufReader::new(client);
+    let Some(ServerMsg::DesktopV7(event)) = ipc::read_msg(&mut reader).await.unwrap() else {
+        panic!("expected a desktop operation error");
+    };
+    assert!(matches!(
+        *event,
+        DesktopEvent::OperationError { op_id, error, .. }
+            if op_id == "clear" && error.starts_with("queue: ")
+    ));
+    assert!(!ios_agents::interject_clear(&state, &key));
+    assert_eq!(
+        ios_agents::interject_query(&state, &key, false, false),
+        before
+    );
+}
+
 async fn local_task(
     state: &Arc<ServerState>,
     writer: &mut Writer,

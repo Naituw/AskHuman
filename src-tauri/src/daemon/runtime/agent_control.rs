@@ -1286,7 +1286,9 @@ async fn deliver_immediate(
                 }
             };
             match terminal_owner(state, chats, request, mode) {
-                Ok(pid) => return send_to_terminal(state, chats, request, pid, &text, mode).await,
+                Ok(pid) => {
+                    return send_to_terminal(state, chats, request, pid, &text, mode, || true).await
+                }
                 Err(reason) => store.reject(id, reason)?,
             }
         }
@@ -1528,6 +1530,7 @@ async fn send_to_terminal(
     pid: u32,
     text: &str,
     mode: DeliveryMode,
+    permitted: impl FnOnce() -> bool,
 ) -> anyhow::Result<Operation> {
     use rex_terminal::Outcome;
     use sha2::{Digest, Sha256};
@@ -1545,6 +1548,10 @@ async fn send_to_terminal(
             owner_error = owner
                 .err()
                 .filter(|code| matches!(*code, "notWorking" | "stateChanged"));
+            return false;
+        }
+        if !permitted() {
+            owner_error = Some("stateChanged");
             return false;
         }
         if !steering {
@@ -4369,6 +4376,36 @@ mod tests {
                 assert!(rex.typed().is_empty());
                 assert_eq!(state.interject.pending_count("s"), 0);
             }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn numbered_steer_checks_the_listener_before_enter() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let mut request = working_request(&state, AgentKind::Codex);
+            request.allow_wake = false;
+            let row = record(&state, "s");
+            let permitted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                let permitted = permitted.clone();
+                move || permitted.store(false, std::sync::atomic::Ordering::SeqCst)
+            })));
+            let res = numbered::working(
+                &state,
+                &request,
+                &row,
+                None,
+                numbered::WorkMode::Live,
+                || permitted.load(std::sync::atomic::Ordering::SeqCst),
+                || -> Result<(usize, ()), String> { panic!("revoked operation reached a hook") },
+            )
+            .await;
+            assert!(
+                matches!(res, Ok(numbered::Working::Immediate(DeliveryOutcome::Rejected { reason })) if reason == "stateChanged")
+            );
+            assert_eq!(rex.typed().len(), 1);
+            assert!(!rex.typed()[0].entered);
         }
 
         #[tokio::test]

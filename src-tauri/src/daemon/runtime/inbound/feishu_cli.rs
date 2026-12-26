@@ -456,22 +456,22 @@ async fn dispatch_in(
                 state,
                 sid,
                 body,
-                &feishu_queue_owner(config),
+                (&feishu_queue_owner(config), &message.operation_id),
                 lang,
                 check,
-                &message.operation_id,
+                still_authorized,
             )
         };
         let steer = command(false);
         match numbered::working(state, &steer, &current, running, mode, valid, append).await {
-            Ok(Working::Delivered(sent)) => Handled::Reply(msg_receipt(sent, lang), None),
+            Ok(Working::Immediate(sent)) => Handled::Reply(msg_receipt(sent, lang), None),
             Ok(Working::Queued(count, receipt)) => {
                 let text = crate::i18n::tr(lang, "autoChannel.msgQueued")
                     .replace("{n}", &count.to_string());
                 Handled::Reply(text, Some(receipt))
             }
             Ok(Working::Refused(reason)) => Handled::Reply(reason, None),
-            Err(reason) => Handled::Idle(reason),
+            Err(reason) => Handled::Reply(receipt(reason, lang), None),
         }
     };
     let was_working = record["state"] == "working";
@@ -563,6 +563,12 @@ async fn dispatch_in(
             SubmitOutcome::Rejected
         })?;
         older = Some(prefix);
+        // Both journal dispatch and the queue checkpoint can wait on disk.
+        // Recheck after both, while the adapter still has not written a byte.
+        if let Err(reason) = revalidate(true) {
+            cancelled_wake = reason == SubmitOutcome::Working;
+            return Err(reason);
+        }
         Ok(text)
     };
     let submission = codex_cli::submit_idle(
@@ -1501,7 +1507,9 @@ mod tests {
                         if text == crate::i18n::tr(Lang::En, "autoChannel.msgDeliveredNow")
                 ));
             } else {
-                assert!(matches!(result, Handled::Idle(SubmitOutcome::Unknown)));
+                assert!(
+                    matches!(result, Handled::Reply(text, None) if text == receipt(SubmitOutcome::Unknown, Lang::En))
+                );
             }
             tokio::time::timeout(std::time::Duration::from_secs(4), server)
                 .await
@@ -1928,6 +1936,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_revoked_listener_cannot_commit_a_reserved_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let sid = "pending";
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let config = configured(&state);
+        let result = QueuedReceipt::append(
+            &state,
+            sid,
+            "command",
+            (&feishu_queue_owner(&config), "revoked"),
+            Lang::En,
+            None,
+            || {
+                state.config.lock().unwrap().channels.feishu.enabled = false;
+                status_binding_current(&state, "feishu", &config)
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(state.interject.pending_count(sid), 0);
+        assert!(state.feishu_queued.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn explicit_feishu_interjection_rechecks_the_work_record_at_enqueue() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
@@ -1945,10 +1979,10 @@ mod tests {
             &state,
             sid,
             "hello",
-            &feishu_queue_owner(&config),
+            (&feishu_queue_owner(&config), "stale-operation"),
             Lang::En,
             None,
-            "stale-operation",
+            || true,
         );
         assert_eq!(state.interject.pending_count(sid), 0);
         assert_eq!(
@@ -2203,6 +2237,57 @@ mod tests {
         server.await.unwrap();
         assert!(matches!(result, Handled::Reply(..)));
         assert_eq!(state.interject.pending_count(sid), 1);
+    }
+
+    #[tokio::test]
+    async fn a_binding_change_at_the_last_idle_check_restores_the_unread_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let config = configured(&state);
+        let (home, server, sid) = codex_cli::preflight_fixture();
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let owner = feishu_queue_owner(&config);
+        state.interject.append_feishu(sid, "first", &owner);
+        state.interject.persist();
+        let operation = operation_id("example", "sender", "last-check");
+        let changed = std::cell::Cell::new(false);
+        let profiles = |_: &str| {
+            // Change the binding only when the earlier request has left the
+            // visible queue and the operation's dispatch record is durable.
+            if state
+                .agent_controls
+                .existing(&operation)
+                .unwrap()
+                .is_some_and(|op| op.status == "dispatched")
+            {
+                assert_eq!(state.interject.pending_count(sid), 0);
+                changed.set(true);
+                state.config.lock().unwrap().channels.feishu.open_id = "new-owner".into();
+            }
+            Ok(vec![home.path().to_owned()])
+        };
+        let result = dispatch_in(
+            &state,
+            &config,
+            &event("last-check"),
+            1,
+            "second",
+            Lang::En,
+            (dir.path(), profiles),
+        )
+        .await;
+        server.await.unwrap();
+        assert!(changed.get());
+        assert!(matches!(result, Handled::Idle(SubmitOutcome::Rejected)));
+        assert_eq!(
+            state.interject.view_numbered_feishu(sid, &owner),
+            (1, "first".into())
+        );
+        let op = state.agent_controls.existing(&operation).unwrap().unwrap();
+        assert_eq!(op.status, "rejected");
+        assert!(!op.pending());
     }
 
     #[tokio::test]

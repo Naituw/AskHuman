@@ -412,6 +412,23 @@ pub(super) async fn handle_tray_sub(mut reader: Reader, w: Writer, state: &Arc<S
     state.active.fetch_add(1, Ordering::SeqCst);
 }
 
+/// The legacy streams have no reply frame for a withdrawal. Log a failed
+/// checkpoint here so those clients and the phone keep the original queue.
+pub(super) fn clear_interjections(
+    state: &Arc<ServerState>,
+    sid: &str,
+    scope: QueueScope,
+) -> Result<bool, String> {
+    let changed = state.interject.clear_for(sid, scope).map_err(|error| {
+        log(&format!("interjection withdrawal failed: {error:#}"));
+        format!("queue: {error:#}")
+    })?;
+    if changed {
+        broadcast_agents_state(state);
+    }
+    Ok(changed)
+}
+
 pub(super) fn interject_state(state: &ServerState, sid: &str, editable: bool) -> ServerMsg {
     let scope = QueueScope::for_session_id(state, sid);
     let (text, entries, attachments, revision) =
@@ -491,10 +508,7 @@ pub(super) async fn handle_interject_composer(
             }
             ClientMsg::InterjectClear { session_id } => {
                 let scope = QueueScope::for_session_id(state, &session_id);
-                if state.interject.clear_for(&session_id, scope) {
-                    state.interject.persist();
-                    broadcast_agents_state(state);
-                }
+                let _ = clear_interjections(state, &session_id, scope);
             }
             ClientMsg::InterjectQuery { session_id, .. } => {
                 if let Err(error) =

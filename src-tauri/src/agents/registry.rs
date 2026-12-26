@@ -1474,8 +1474,19 @@ impl AgentRegistry {
                 changed |= record.last_turn_result.take().is_some();
                 changed |= record.pending_turn_result.take().is_some();
                 let id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
-                changed |= record.active_turn_id != id;
-                record.active_turn_id = id;
+                if record.active_turn_id != id {
+                    // Codex does not poll at tool start. If TurnEnd was missed,
+                    // this may be the only record of the displaced turn. Retire
+                    // it even when the new TurnStart has no ID of its own.
+                    #[cfg(target_os = "macos")]
+                    if kind == AgentKind::Codex {
+                        if let Some(previous) = record.active_turn_id.as_deref() {
+                            remember_closed_turn(&mut record.closed_turn_ids, previous);
+                        }
+                    }
+                    record.active_turn_id = id;
+                    changed = true;
+                }
             }
             (LifecycleEvent::Activity, obs) => {
                 if obs.is_some_and(|o| o.tool_started) {
@@ -5755,6 +5766,98 @@ mod tests {
         assert!(apply(LifecycleEvent::TurnEnd, "new").accepted);
         assert!(!apply(LifecycleEvent::Activity, "new").accepted);
         assert!(poll("new").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_turn_start_retires_an_unpolled_turn_even_when_its_end_was_missed() {
+        use crate::agents::interject::{InterjectStore, PollOutcome};
+        use crate::agents::result::TurnOutcome;
+        use LifecycleEvent::{Activity, TurnEnd, TurnStart};
+
+        for start in [
+            Some(observed("b", None)),
+            Some(Observation::default()),
+            None,
+        ] {
+            let r = reg();
+            let queue = InterjectStore::new();
+            let sid = "missed-end";
+            let kind = AgentKind::Codex;
+            let apply = |event, report: Option<&Observation>| {
+                r.apply_observed(kind, event, sid, None, None, 0, report)
+                    .accepted
+            };
+            let poll = |id| {
+                let mut post = observed(id, None);
+                post.tool_finished = true;
+                r.with_codex_poll(sid, &post, |turn, _| queue.poll_for_turn(sid, turn, false))
+            };
+
+            let first = observed("a", None);
+            let pre = Observation {
+                tool_started: true,
+                ..first.clone()
+            };
+            assert!(apply(TurnStart, Some(&first)));
+            assert!(apply(Activity, Some(&pre)));
+            assert!(!r.inner.lock().unwrap().codex_polls.contains_key(sid));
+
+            // The first tool still has not returned when a new prompt arrives.
+            assert!(apply(TurnStart, start.as_ref()));
+            assert_eq!(
+                r.with_codex_interjection(sid, None, || queue
+                    .append_feishu(sid, "pending", "owner")),
+                Ok(1)
+            );
+            assert!(poll("a").is_none());
+            assert!(!apply(TurnEnd, Some(&first)));
+            assert!(r.session_working(kind, sid));
+
+            let mut interrupted = observed("b", Some(TurnOutcome::Interrupted));
+            if start.as_ref().is_none_or(|report| report.turn_id.is_none()) {
+                interrupted.turn_id = None;
+                interrupted.result.as_mut().unwrap().turn_id = None;
+            }
+            assert!(apply(TurnEnd, Some(&interrupted)));
+            let result = r.last_turn_result(kind, sid).unwrap();
+            assert_eq!(result.turn_id, interrupted.turn_id);
+            assert!(poll("a").is_none());
+            assert!(!apply(TurnStart, Some(&first)));
+            assert!(!apply(Activity, Some(&pre)));
+            assert!(!r.session_working(kind, sid));
+            assert_eq!(queue.view_numbered_feishu(sid, "owner").1, "pending");
+
+            assert!(apply(TurnStart, Some(&observed("c", None))));
+            let Some(PollOutcome::Message { delivery, .. }) = poll("c") else {
+                panic!("only a current tool can take the pending input");
+            };
+            assert_eq!(delivery.text, "pending");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn matching_start_and_anonymous_activity_preserve_the_codex_turn() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let sid = "matching-start";
+        let current = observed("current", None);
+        let apply = |event, report: &Observation| {
+            r.apply_observed(kind, event, sid, None, None, 0, Some(report))
+                .accepted
+        };
+        // A tool poll can identify a turn before its own start hook registers it.
+        let turn = r.with_codex_poll(sid, &current, |turn, _| turn).unwrap();
+        assert!(apply(LifecycleEvent::TurnStart, &current));
+        assert!(!apply(LifecycleEvent::TurnStart, &current));
+        assert!(apply(LifecycleEvent::Activity, &Observation::default()));
+        let continued = r.with_codex_poll(sid, &current, |turn, _| turn).unwrap();
+        assert!(turn.ptr_eq(&continued));
+        assert_eq!(
+            r.inner.lock().unwrap().active_turn(kind, sid),
+            Some("current")
+        );
     }
 
     #[cfg(target_os = "macos")]

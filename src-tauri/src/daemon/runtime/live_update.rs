@@ -124,6 +124,42 @@ pub(super) struct LegacyWaiter {
     pub delivered: bool,
 }
 
+// A shared worker announces the terminal result to every waiter. Resolve a
+// successful answer through the same authenticated call as a reconnect, including
+// callers that were moved from a second worker onto the first request.
+fn event_for_call(store: &Store, call: &Call, event: Event) -> Event {
+    if !matches!(&event, Event::Final { outcome: Outcome::Ask(answer) } if answer.exit_code == 0) {
+        return event;
+    }
+    match store.resume(call, None) {
+        Ok(Some(saved)) => match saved.outcome {
+            Some(outcome @ Outcome::Ask(_)) => Event::Final { outcome },
+            _ => Event::Unavailable,
+        },
+        Err(error) => {
+            log(&format!(
+                "cannot resolve the answer for a recovery caller: {error}"
+            ));
+            Event::Unavailable
+        }
+        Ok(None) => Event::Unavailable,
+    }
+}
+
+impl LegacyWaiter {
+    pub(super) fn answer(&self, answer: RenderOutcome) -> Option<RenderOutcome> {
+        let event = Event::Final {
+            outcome: Outcome::Ask(answer),
+        };
+        match event_for_call(&self.store, &self.call, event) {
+            Event::Final {
+                outcome: Outcome::Ask(answer),
+            } => Some(answer),
+            _ => None,
+        }
+    }
+}
+
 impl Drop for LegacyWaiter {
     fn drop(&mut self) {
         let saved = if self.delivered {
@@ -379,8 +415,13 @@ impl Runtime {
                             && entry.request().recovery.is_some()
                     });
                 if let Some(entry) = existing {
-                    self.store.attach(&entry.request_id, call, &hash)?;
-                    return self.subscribe(entry.request_id.clone(), None, false, state);
+                    let attached = self.store.attach(&entry.request_id, call, &hash)?;
+                    return self.subscribe(
+                        attached.request_id,
+                        attached.outcome,
+                        attached.cancelled,
+                        state,
+                    );
                 }
             }
         }
@@ -414,12 +455,15 @@ impl Runtime {
         if let Some(worker) = self.workers.lock().unwrap().get(&request_id) {
             return Ok(worker.events.subscribe());
         }
-        let request = self
+        let saved = self
             .store
             .request(&request_id)?
-            .context("saved request is missing")?
-            .request;
-        Ok(self.start(request, true, state).events.subscribe())
+            .context("saved request is missing")?;
+        // The worker may have committed and retired between attach and subscribe.
+        if let Some(outcome) = saved.outcome {
+            return Ok(watch::channel(Some(Event::Final { outcome })).1);
+        }
+        Ok(self.start(saved.request, true, state).events.subscribe())
     }
 
     fn start(
@@ -952,6 +996,7 @@ pub(super) async fn handle(
     loop {
         let event = events.borrow_and_update().clone();
         if let Some(event) = event {
+            let event = event_for_call(&runtime.store, &call, event);
             let finished = matches!(event, Event::Final { .. } | Event::Unavailable);
             if send(&mut writer, event).await.is_err() || finished {
                 return;
@@ -1757,6 +1802,144 @@ mod replay_entries_tests {
         assert!(result.stdout.is_empty());
         let reason = result.stderr.unwrap();
         assert!(reason.contains("cancelled") && reason.contains("show_last"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn coalesced_calls_share_the_answer_but_only_one_gets_the_numbered_batch() {
+        use crate::onboarding::testutil;
+
+        // This is an ordinary history-enabled ask, isolated from the user's history.
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "coalesced_calls_share_the_answer_but_only_one_gets_the_numbered_batch",
+            );
+        }
+        for (numbered, cancelled) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("requests.sqlite3");
+            let state = test_state(dir.path());
+            state.config.lock().unwrap().experimental.agent_notes = true;
+            let runtime = Runtime::open_at(&path, &state.registry).unwrap();
+            runtime.restoring.store(false, Ordering::SeqCst);
+            let original = Call::new();
+            let follower = Call::new();
+            let task = task("session", false);
+            let request = Request {
+                id: original.id.clone(),
+                task: Task::Ask(Box::new(task.clone())),
+                show: None,
+                created_at_ms: NOW,
+            };
+            runtime
+                .store
+                .accept(&request, &original, "original")
+                .unwrap();
+            let context = RequestContext::new(runtime.store.clone(), request.id.clone(), false);
+            let source = SessionInterjections::for_task(&state, &task, None);
+            let (entry, mut answers) = state
+                .registry
+                .create_recoverable(task.clone(), None, None, context.clone(), source)
+                .unwrap();
+            // Supply the worker's shared notification without starting a real prompt.
+            let (events, first) = watch::channel(None);
+            runtime.workers.lock().unwrap().insert(
+                request.id.clone(),
+                Arc::new(Worker {
+                    context,
+                    tasks: Mutex::default(),
+                    events: events.clone(),
+                    caller: Mutex::default(),
+                }),
+            );
+            let second = runtime
+                .submit(&follower, request.task.clone(), &state)
+                .await
+                .unwrap();
+            let mut legacy = legacy_waiter(&task, &entry).unwrap().unwrap();
+            assert_eq!(runtime.store.active_calls(&request.id).unwrap(), 3);
+            if numbered {
+                state
+                    .interject
+                    .append_feishu("session", "numbered", "owner");
+            }
+            state.interject.append("session", "ordinary", vec![], None);
+            let mut result = ChannelResult::cancel("popup");
+            result.action = ChannelAction::Send;
+            result.answers.push(crate::models::QuestionAnswer {
+                user_input: Some("shared answer".into()),
+                ..Default::default()
+            });
+            assert!(entry.coordinator.try_submit(result));
+            let answer = answers.recv().await.unwrap();
+            for call in [&original, &follower].into_iter().take(cancelled) {
+                runtime.cancel(call).unwrap();
+            }
+            let answer = save_ask(&entry, answer).await;
+            let outcome = Outcome::Ask(answer.clone());
+            events.send_replace(Some(Event::Final {
+                outcome: outcome.clone(),
+            }));
+            let check = |index: usize, answer: RenderOutcome| {
+                assert!(answer.stdout.contains("shared answer"));
+                assert_eq!(
+                    answer.stdout.contains("numbered"),
+                    numbered && index == cancelled
+                );
+                assert_eq!(
+                    answer.stdout.contains("ordinary"),
+                    !numbered || index == cancelled
+                );
+            };
+            for (index, (call, receiver)) in [(&original, first), (&follower, second)]
+                .into_iter()
+                .enumerate()
+            {
+                let event = receiver.borrow().clone().unwrap();
+                let Event::Final {
+                    outcome: Outcome::Ask(answer),
+                } = event_for_call(&runtime.store, call, event)
+                else {
+                    panic!("missing shared answer");
+                };
+                check(index, answer);
+            }
+            check(2, legacy.answer(answer).unwrap());
+            legacy.delivered = true;
+            drop(legacy);
+            let mut impostor = original.clone();
+            impostor.secret = Call::new().secret;
+            assert!(matches!(
+                event_for_call(
+                    &runtime.store,
+                    &impostor,
+                    Event::Final {
+                        outcome: outcome.clone()
+                    }
+                ),
+                Event::Unavailable
+            ));
+
+            // Neither an acknowledgement nor a repeated finalizer can move the batch.
+            if let Some(recipient) = [&original, &follower].get(cancelled) {
+                runtime.store.delivered(recipient).unwrap();
+            }
+            runtime.store.finish(&request.id, &outcome).unwrap();
+            let reopened = Store::open(&path).unwrap();
+            for (index, call) in [&original, &follower].into_iter().enumerate() {
+                let saved = reopened.resume(call, None).unwrap().unwrap();
+                let Some(Outcome::Ask(answer)) = saved.outcome else {
+                    panic!("missing recovered answer");
+                };
+                check(index, answer);
+            }
+            let late = reopened.attach(&request.id, &Call::new(), "late").unwrap();
+            let Some(Outcome::Ask(answer)) = late.outcome else {
+                panic!("missing answer for late attachment");
+            };
+            check(3, answer);
+        }
     }
 
     #[test]
