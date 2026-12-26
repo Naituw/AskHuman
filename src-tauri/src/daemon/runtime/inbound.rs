@@ -1436,7 +1436,7 @@ async fn restored_codex_read_reserves_the_current_number_before_tool_registratio
     };
     assert!(state.interject.checkpoint_hook(sid, &delivery));
     let receipts = delivery.read_receipts(receipt_channels);
-    drop(delivery);
+    state.interject.commit_hook(sid, delivery);
     state.interject.persist();
     // Complete the read before either tool has finished its optional metadata lookup.
     let latest = agents

@@ -321,24 +321,37 @@ pub enum PollOutcome {
     },
 }
 
-// A writer may need to put its batch back after an IPC failure. The weak
-// reference lets later saves observe it without extending its lifetime.
+// Before the IPC write the caller owns its reservation. A numbered hook
+// checkpoint must survive cancellation of that caller: another session can
+// still save the entire queue while the daemon is shutting down.
+#[derive(Clone)]
+enum WriteStage {
+    Hook,
+    WritingHook(Arc<Vec<InterjectEntry>>),
+    Idle,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    DispatchedIdle,
+}
+
 #[derive(Clone)]
 struct HookWrite {
     entries: Weak<Vec<InterjectEntry>>,
     receipt_channels: Vec<String>,
-    checkpointed: bool,
-    idle: bool,
+    stage: WriteStage,
     // A terminal closed during a mixed write. Only numbered text can survive a failure.
     numbered_only: bool,
 }
 
-#[cfg(target_os = "macos")]
 impl HookWrite {
+    fn idle(&self) -> bool {
+        matches!(self.stage, WriteStage::Idle | WriteStage::DispatchedIdle)
+    }
+
+    #[cfg(target_os = "macos")]
     fn blocks_idle(&self) -> bool {
         self.entries
             .upgrade()
-            .is_some_and(|items| self.idle || items.iter().any(|item| !item.sender.is_notice()))
+            .is_some_and(|items| self.idle() || items.iter().any(|item| !item.sender.is_notice()))
     }
 }
 
@@ -366,8 +379,11 @@ impl Entry {
         self.writes.push(HookWrite {
             entries: Arc::downgrade(&delivery.entries),
             receipt_channels: channels.to_vec(),
-            checkpointed: false,
-            idle,
+            stage: if idle {
+                WriteStage::Idle
+            } else {
+                WriteStage::Hook
+            },
             numbered_only: false,
         });
         delivery
@@ -379,7 +395,7 @@ impl Entry {
             .any(|item| item.feishu_owner.is_some() && item.claimed())
             || self.writes.iter().any(|write| {
                 write.entries.upgrade().is_some_and(|items| {
-                    write.idle || items.iter().any(|item| item.feishu_owner.is_some())
+                    write.idle() || items.iter().any(|item| item.feishu_owner.is_some())
                 })
             })
     }
@@ -579,7 +595,7 @@ impl IdleReservation<'_> {
         entry
             .writes
             .iter()
-            .position(|w| w.idle && w.entries.ptr_eq(&key))
+            .position(|w| w.idle() && w.entries.ptr_eq(&key))
     }
 
     fn mark_dispatch(&self, entry: &mut Entry) -> anyhow::Result<()> {
@@ -587,7 +603,7 @@ impl IdleReservation<'_> {
             .writer(entry)
             .ok_or_else(|| anyhow::anyhow!("idle reservation expired"))?;
         anyhow::ensure!(
-            !entry.writes[index].checkpointed
+            matches!(entry.writes[index].stage, WriteStage::Idle)
                 && !entry.has_messages()
                 && !entry
                     .writes
@@ -596,7 +612,7 @@ impl IdleReservation<'_> {
                     .any(|(i, w)| i != index && w.blocks_idle()),
             "idle queue changed"
         );
-        entry.writes[index].checkpointed = true;
+        entry.writes[index].stage = WriteStage::DispatchedIdle;
         Ok(())
     }
 
@@ -621,7 +637,7 @@ impl IdleReservation<'_> {
     fn put_back(&self, map: &mut Queues, rejected: bool) -> Option<bool> {
         let entry = map.sessions.get_mut(&self.sid)?;
         let index = self.writer(entry)?;
-        let checkpointed = entry.writes[index].checkpointed;
+        let checkpointed = matches!(entry.writes[index].stage, WriteStage::DispatchedIdle);
         if checkpointed && !rejected {
             return None;
         }
@@ -946,7 +962,7 @@ impl InterjectStore {
             let hooks: Vec<_> = entry
                 .writes
                 .iter()
-                .filter(|w| !w.idle || !w.checkpointed)
+                .filter(|w| !matches!(w.stage, WriteStage::DispatchedIdle))
                 .filter_map(|w| Some((w, w.entries.upgrade()?)))
                 .filter(|(_, items)| items.iter().any(|item| item.feishu_owner.is_some()))
                 .collect();
@@ -966,7 +982,7 @@ impl InterjectStore {
                     batch
                         .iter()
                         .filter(move |item| !write.numbered_only || item.feishu_owner.is_some())
-                        .map(move |item| (item, write.checkpointed))
+                        .map(move |item| (item, matches!(write.stage, WriteStage::WritingHook(_))))
                 })
                 .chain(entry.entries.iter().map(|item| (item, false)))
             {
@@ -2093,22 +2109,38 @@ impl InterjectStore {
         let Some(entry) = map.sessions.get_mut(sid) else {
             return false;
         };
-        let Some(index) = entry
-            .writes
-            .iter()
-            .position(|w| !w.idle && w.entries.ptr_eq(&Arc::downgrade(&delivery.entries)))
-        else {
+        let Some(index) = entry.writes.iter().position(|w| {
+            matches!(w.stage, WriteStage::Hook)
+                && w.entries.ptr_eq(&Arc::downgrade(&delivery.entries))
+        }) else {
             return false;
         };
-        entry.writes[index].checkpointed = true;
+        entry.writes[index].stage = WriteStage::WritingHook(delivery.entries.clone());
         if let Err(error) =
             self.write_snapshot(&self.path, Self::snapshot_for_disk(&map), &mut durable)
         {
-            map.sessions.get_mut(sid).unwrap().writes[index].checkpointed = false;
+            map.sessions.get_mut(sid).unwrap().writes[index].stage = WriteStage::Hook;
             eprintln!("askhuman: cannot checkpoint numbered hook delivery: {error}");
             return false;
         }
         true
+    }
+
+    /// A successful IPC write settles exactly this batch. A known failure
+    /// calls requeue_front instead. Cancellation leaves the checkpoint intact.
+    pub(crate) fn commit_hook(&self, sid: &str, delivery: InterjectDelivery) {
+        if !delivery.has_numbered_feishu() {
+            return;
+        }
+        let mut map = self.inner.lock().unwrap();
+        if let Some(entry) = map.sessions.get_mut(sid) {
+            entry.writes.retain(|write| {
+                !matches!(&write.stage, WriteStage::WritingHook(batch) if Arc::ptr_eq(batch, &delivery.entries))
+            });
+            if entry.is_empty() {
+                map.sessions.remove(sid);
+            }
+        }
     }
 
     /// Acquire the queue under the registry guard, then release the registry
@@ -2323,14 +2355,14 @@ impl InterjectStore {
                 return false;
             };
             if scope == QueueScope::Ordinary
-                && (write.idle || items.iter().any(|item| item.feishu_owner.is_some()))
+                && (write.idle() || items.iter().any(|item| item.feishu_owner.is_some()))
             {
                 // An idle reservation still owns its prefix. Its outcome decides
                 // whether that prefix may return to the queue.
-                if !codex_ended || write.idle {
+                if !codex_ended || write.idle() {
                     return true;
                 }
-                if write.checkpointed {
+                if matches!(write.stage, WriteStage::WritingHook(_)) {
                     // The frame may have reached the hook. Leave its writer in
                     // charge of settling the batch and discard ordinary retries.
                     if !write.numbered_only && items.iter().any(|item| item.feishu_owner.is_none())
@@ -2404,7 +2436,7 @@ impl InterjectStore {
                     false
                 });
                 entry.writes.retain(|write| {
-                    write.idle
+                    write.idle()
                         || write.entries.upgrade().is_some_and(|batch| {
                             batch.iter().any(|item| item.restored_feishu.is_some())
                         })
@@ -2443,10 +2475,10 @@ impl InterjectStore {
         else {
             return;
         };
-        let write = entry.writes.remove(index);
+        let numbered_only = entry.writes.remove(index).numbered_only;
         let mut restored = Arc::unwrap_or_clone(delivery.entries);
         let mut receipt_channels = receipt_channels;
-        if write.numbered_only {
+        if numbered_only {
             restored.retain(|item| item.feishu_owner.is_some());
             // Each numbered item carries its own channel and owner.
             receipt_channels.clear();
@@ -3882,7 +3914,7 @@ mod tests {
             panic!()
         };
         assert_eq!(receipt_channels, ["slack", "telegram"]);
-        drop(delivery);
+        queue.commit_hook("s", delivery);
         queue.persist();
         assert_eq!(InterjectStore::load_from(&path).queued_text("s"), "later");
     }
@@ -4600,7 +4632,7 @@ mod tests {
             if failed {
                 queue.requeue_front("s", delivery, receipt_channels);
             } else {
-                drop(delivery);
+                queue.commit_hook("s", delivery);
             }
             queue.persist();
             let settled = InterjectStore::load_from(&path);

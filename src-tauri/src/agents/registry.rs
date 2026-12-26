@@ -4838,7 +4838,7 @@ mod tests {
             };
             assert_eq!(delivery.text, "queued");
             assert!(queue.checkpoint_hook(sid, &delivery));
-            drop(delivery);
+            queue.commit_hook(sid, delivery);
             assert!(matches!(poll(&next), Some(PollOutcome::None)));
         }
     }
@@ -5218,7 +5218,7 @@ mod tests {
             };
             assert_eq!(delivery.text, "queued");
             assert!(queue.checkpoint_hook(sid, &delivery));
-            drop(delivery);
+            queue.commit_hook(sid, delivery);
             assert!(matches!(poll(&next), Some(PollOutcome::None)));
             assert!(poll(&prior).is_none());
             assert!(r.with_codex_work(sid, || ()).is_ok());

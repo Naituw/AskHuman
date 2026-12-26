@@ -418,6 +418,14 @@ async fn dispatch_in(
     let request = command(true);
     let message = &request;
     let roots = &profiles;
+    // Resolve the number again on each check, including after asynchronous discovery.
+    let current_cli = |waking: bool| {
+        target(state, seq).filter(|row| {
+            row["sessionId"] == sid
+                && (!waking || eligible(row))
+                && cli_target(row, crate::codex_desktop::queue_send_available)
+        })
+    };
     let working = |observed: Option<(u64, String)>,
                    service: Option<(PathBuf, Vec<PathBuf>)>,
                    mode: numbered::WorkMode| async move {
@@ -427,9 +435,7 @@ async fn dispatch_in(
         if !still_authorized() {
             return Handled::Silent;
         }
-        let Some(current) = target(state, seq).filter(|row| {
-            row["sessionId"] == sid && cli_target(row, crate::codex_desktop::queue_send_available)
-        }) else {
+        let Some(current) = current_cli(false) else {
             return Handled::Idle(SubmitOutcome::Rejected);
         };
         let check = observed.as_ref().map(|(id, turn)| (*id, turn.as_str()));
@@ -449,10 +455,7 @@ async fn dispatch_in(
                     || (transport == Transport::Lossless
                         && state.registry.waiting_on_known_agent(sid, AgentKind::Codex)
                         && state.agents.with_waiting_codex(sid, check, || ()).is_ok()))
-                && target(state, seq).is_some_and(|r| {
-                    r["sessionId"] == sid
-                        && cli_target(&r, crate::codex_desktop::queue_send_available)
-                })
+                && current_cli(false).is_some()
         };
         let append = || {
             QueuedReceipt::append(
@@ -503,11 +506,8 @@ async fn dispatch_in(
     };
     let validate_target = |reserved: bool, waking: bool| {
         let current_homes = profiles(sid);
-        let current = target(state, seq).ok_or(SubmitOutcome::Rejected)?;
-        if current["sessionId"] != sid
-            || (waking && !eligible(&current))
-            || !cli_target(&current, crate::codex_desktop::queue_send_available)
-            || current_homes? != homes
+        let current = current_cli(waking).ok_or(SubmitOutcome::Rejected)?;
+        if current_homes? != homes
             || (waking
                 && state
                     .registry

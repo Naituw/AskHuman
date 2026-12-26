@@ -1702,16 +1702,24 @@ impl RequestRegistry {
     /// Returns the number of requests affected, so the caller can decide whether to wait for the
     /// IM finalize HTTP calls to land before the runtime exits.
     pub fn cancel_all_requests(&self) -> usize {
-        let inner = self.inner.lock().unwrap();
-        for entry in inner.by_id.values() {
+        // Snapshot both sets before taking any coordinator's submit lock. A submission can
+        // wait on the interjection queue while its writer checks this registry.
+        let (asks, confirmations) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.by_id.values().cloned().collect::<Vec<_>>(),
+                inner.confirm_by_id.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        for entry in &asks {
             entry.coordinator.cancel_request(String::new(), "system");
             entry.cancel.notify_waiters();
         }
-        for entry in inner.confirm_by_id.values() {
+        for entry in &confirmations {
             entry.coordinator.daemon_stopped();
             entry.cancel.notify_waiters();
         }
-        inner.by_id.len() + inner.confirm_by_id.len()
+        asks.len() + confirmations.len()
     }
 
     /// 向所有已连上的活动 GUI Helper 广播一条消息（如 `ConfigChanged` 实时切主题/语言，A12）。
@@ -2041,6 +2049,49 @@ mod tests {
             "agentSessionId": session,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn shutdown_releases_the_registry_before_cancelling_a_single_snapshot() {
+        use crate::app::confirm_coordinator::ConfirmTerminalKind;
+        use crate::channels::{Channel, ConversationOrigin, Interruption, ResultSink};
+
+        struct RemoveConfirmation {
+            registry: std::sync::Weak<RequestRegistry>,
+            confirm: Arc<ConfirmEntry>,
+        }
+
+        impl Channel for RemoveConfirmation {
+            fn id(&self) -> &str {
+                "test"
+            }
+
+            fn start(&self, _: &AskRequest, _: &ConversationOrigin, _: ResultSink) {}
+
+            fn interrupt(&self, _: &Interruption) {
+                let registry = self.registry.upgrade().unwrap();
+                assert!(registry.inner.try_lock().is_ok());
+                assert!(!self.confirm.coordinator.is_terminal());
+                registry.remove_confirm(&self.confirm.request_id);
+            }
+        }
+
+        let registry = RequestRegistry::new();
+        let mut task = ask_task(None, "continue?");
+        task.record_history = false;
+        let (ask, _ask_rx) = registry.create(task, None);
+        let (confirm, _confirm_rx) = registry.create_confirm(confirm_task(), None).unwrap();
+        assert!(ask.coordinator.register(Arc::new(RemoveConfirmation {
+            registry: Arc::downgrade(&registry),
+            confirm: confirm.clone(),
+        })));
+
+        assert_eq!(registry.cancel_all_requests(), 2);
+        assert!(registry.in_flight_confirm_entries().is_empty());
+        assert_eq!(
+            confirm.coordinator.terminal_kind(),
+            Some(ConfirmTerminalKind::DaemonStopped)
+        );
     }
 
     #[test]

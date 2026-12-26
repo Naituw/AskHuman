@@ -2498,7 +2498,7 @@ async fn answer_interject_batch(
     let receipts = delivery.read_receipts(receipt_channels);
     let operations = (!partial_split).then(|| delivery.operation_ids());
     // Release the in-flight handoff before persisting the consumed queue.
-    drop(delivery);
+    state.interject.commit_hook(session_id, delivery);
     interjections_consumed(state, session_id, receipts, pending);
     if let Some(ids) = operations {
         meta.record(state, kind, session_id, &ids);

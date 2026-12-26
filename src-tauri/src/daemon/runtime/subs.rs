@@ -721,6 +721,72 @@ mod numbered_tests {
     }
 
     #[tokio::test]
+    async fn saving_another_session_after_hook_cancellation_preserves_one_numbered_retry() {
+        const SID: &str = "interrupted";
+
+        async fn cancel_write(state: Arc<ServerState>, other: &str) {
+            let batch = take_with_receipts(&state, SID, || state.interject.poll_codex(SID));
+            let PollOutcome::Message {
+                delivery,
+                receipt_channels,
+            } = &batch.0
+            else {
+                panic!("expected the mixed batch")
+            };
+            assert_eq!(receipt_channels.as_slice(), ["slack", "feishu", "telegram"]);
+            assert_eq!(
+                delivery
+                    .read_receipts(receipt_channels.clone())
+                    .feishu_owners,
+                std::collections::HashSet::from(["owner".to_owned()])
+            );
+            let (_hook, daemon) = duplex(1);
+            let mut writer: Writer = Box::new(daemon);
+            {
+                let mut write = std::pin::pin!(write_batch(&state, &mut writer, SID, batch));
+                assert!(futures_util::poll!(write.as_mut()).is_pending());
+            }
+            // The connection task is gone before another session saves the entire queue.
+            state.interject.append("other", other, vec![], None);
+            assert!(state.interject_receipt_trace.lock().unwrap().is_empty());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.interject.append(SID, "before", vec![], Some("slack"));
+        state.interject.append_feishu(SID, "numbered", "owner");
+        state
+            .interject
+            .append(SID, "after", vec![], Some("telegram"));
+        let mut expected = state.interject.snapshot(SID);
+        cancel_write(state, "first").await;
+
+        let restarted = test_state(dir.path());
+        assert_eq!(restarted.interject.queued_text("other"), "first");
+        let recovered = restarted.interject.snapshot(SID);
+        assert_eq!(recovered.len(), 3);
+        assert_eq!(recovered[0], expected[0]);
+        assert_eq!(recovered[1].0, expected[1].0);
+        let message = &recovered[1].1.message;
+        assert!(message.starts_with("numbered\n[AskHuman recovery]"));
+        assert_eq!(message.matches("[AskHuman recovery]").count(), 1);
+        assert_eq!(recovered[2], expected[2]);
+        cancel_write(restarted, "second").await;
+
+        let twice = test_state(dir.path());
+        assert_eq!(twice.interject.pending_count("other"), 2);
+        expected.remove(1);
+        assert_eq!(twice.interject.snapshot(SID), expected);
+        let PollOutcome::Message {
+            receipt_channels, ..
+        } = twice.interject.poll_codex(SID)
+        else {
+            panic!("expected only the ordinary messages")
+        };
+        assert_eq!(receipt_channels, ["slack", "telegram"]);
+    }
+
+    #[tokio::test]
     async fn failed_numbered_checkpoint_keeps_the_batch_without_acknowledging() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
