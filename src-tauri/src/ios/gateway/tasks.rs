@@ -79,7 +79,11 @@ fn task_identity(create: &wire::TaskCreate) -> serde_json::Value {
 }
 
 fn interject_identity(send: &wire::InterjectSend) -> serde_json::Value {
-    json!({"agentKey": send.agent_key, "text": send.text, "files": send.files})
+    let mut identity = json!({"agentKey": send.agent_key, "text": send.text, "files": send.files});
+    if let Some(revision) = send.expected_revision {
+        identity["expectedRevision"] = json!(revision);
+    }
+    identity
 }
 
 /// Fit the whole JSON body, including the echoed request fields and JSON-escaped catalog text.
@@ -167,6 +171,7 @@ impl Actor {
         if let Some(lookup) =
             self.replay_or_start(phone_id, &send.client_msg_id, t::INTERJECT_SEND, &hash)
         {
+            self.release_reused_uploads(phone_id, &send.files);
             match lookup {
                 JournalLookup::Replay(Some(result)) => {
                     self.send_value(phone_id, &result.msg_type, result.body);
@@ -183,9 +188,12 @@ impl Actor {
             }
             return;
         }
-        let files = match self.prepare_interject(phone_id, &send) {
+        let files = match self.prepare_interject(phone_id, &send, mode) {
             Ok(files) => files,
-            Err(result) => return self.finish_interject(phone_id, &send, result),
+            Err(result) => {
+                self.discard_agent_uploads(phone_id, &send.agent_key, &send.files);
+                return self.finish_interject(phone_id, &send, result);
+            }
         };
         self.live
             .interject_inflight
@@ -204,6 +212,7 @@ impl Actor {
                             &message.agent_key,
                             message.text.trim(),
                             files,
+                            message.expected_revision,
                         )
                         .await;
                 }
@@ -256,12 +265,14 @@ impl Actor {
         &mut self,
         phone_id: &str,
         send: &wire::InterjectSend,
+        mode: Option<QueueEdit>,
     ) -> Result<Vec<StagedFile>, InterjectResult> {
         let text = send.text.trim();
         if text.chars().count() > MAX_INTERJECT_CHARS {
             return Err(InterjectResult::rejected("tooLong"));
         }
-        if text.is_empty() && send.files.is_empty() {
+        let replace = matches!(mode, Some(QueueEdit::Replace));
+        if !replace && text.is_empty() && send.files.is_empty() {
             return Err(InterjectResult::rejected("empty"));
         }
         // The state decides whether the text can still reach the Agent: never go by the cache.
@@ -275,7 +286,7 @@ impl Actor {
         else {
             return Err(InterjectResult::rejected("notFound"));
         };
-        if !agent.can_interject.ok {
+        if !replace && !agent.can_interject.ok {
             let reason = agent
                 .can_interject
                 .reason
@@ -300,30 +311,84 @@ impl Actor {
         Ok(staged)
     }
 
-    pub(super) fn on_interject_clear(&mut self, phone_id: &str, agent_key: &str) {
-        self.host.interject_clear(agent_key);
-        let (pending, _) = self.host.interject_state(agent_key);
+    pub(super) fn on_interject_clear(&mut self, phone_id: &str, clear: wire::InterjectClear) {
+        self.host.interject_clear(&clear.agent_key);
+        let mut state = self.host.interject_query(&clear.agent_key, false, false);
+        state.client_msg_id = Some(clear.client_msg_id);
+        state.text = None;
         self.live.agents_at = 0;
-        self.send(
-            phone_id,
-            &wire::InterjectState {
-                agent_key: agent_key.to_string(),
-                pending,
-                text: None,
-            },
-        );
+        self.send(phone_id, &state);
     }
 
-    pub(super) fn on_interject_query(&mut self, phone_id: &str, agent_key: &str) {
-        let (pending, text) = self.host.interject_state(agent_key);
-        self.send(
-            phone_id,
-            &wire::InterjectState {
-                agent_key: agent_key.to_string(),
-                pending,
-                text: Some(text),
-            },
-        );
+    pub(super) fn on_interject_query(&mut self, phone_id: &str, query: wire::InterjectQuery) {
+        if query.take {
+            let recall_id = query.client_msg_id.as_deref();
+            if let Some(id) = recall_id {
+                let hash = body_hash(
+                    &json!({"agentKey": query.agent_key, "editable": query.editable, "take": true}),
+                );
+                match self.replay_or_start(phone_id, id, t::INTERJECT_QUERY, &hash) {
+                    Some(JournalLookup::Replay(Some(result))) => {
+                        self.send_value(phone_id, &result.msg_type, result.body);
+                        return;
+                    }
+                    Some(_) => {
+                        // Conflict or interrupted journal before commit: reply read-only without mutating.
+                        let mut fallback =
+                            self.host.interject_query(&query.agent_key, false, false);
+                        fallback.client_msg_id = query.client_msg_id;
+                        fallback.text = None;
+                        fallback.recalled = None;
+                        self.send(phone_id, &fallback);
+                        return;
+                    }
+                    None => {}
+                }
+            }
+            let client_msg_id = query.client_msg_id.clone();
+            let host = self.host.clone();
+            let taken = host.interject_take_editable(
+                &query.agent_key,
+                wire::MAX_ENVELOPE_BYTES,
+                &mut |reply| {
+                    let mut reply = reply.clone();
+                    reply.client_msg_id = client_msg_id.clone();
+                    if !self.fits_downlink(
+                        phone_id,
+                        t::INTERJECT_STATE,
+                        wire::Msg::to_value(&reply),
+                    ) {
+                        return Err("tooLarge".into());
+                    }
+                    if let Some(id) = recall_id {
+                        self.finish_journal_checked(id, t::INTERJECT_STATE, &reply)?;
+                    }
+                    Ok(())
+                },
+            );
+            if let Some(mut state) = taken {
+                state.client_msg_id = query.client_msg_id.clone();
+                if state.recalled.is_some_and(|n| n > 0) {
+                    self.live.agents_at = 0;
+                }
+                self.send(phone_id, &state);
+            } else {
+                let mut refused = self.host.interject_query(&query.agent_key, false, false);
+                refused.client_msg_id = query.client_msg_id.clone();
+                refused.text = None;
+                refused.recalled = None;
+                if let Some(id) = recall_id {
+                    let _ = self.finish_journal_checked(id, t::INTERJECT_STATE, &refused);
+                }
+                self.send(phone_id, &refused);
+            }
+            return;
+        }
+        let mut state = self
+            .host
+            .interject_query(&query.agent_key, query.editable, false);
+        state.client_msg_id = query.client_msg_id.clone();
+        self.send(phone_id, &state);
     }
 
     pub(super) fn on_interject_consumed(&mut self, phone_id: &str, agent_key: &str) {
@@ -691,6 +756,7 @@ mod tests {
     #[test]
     fn a_free_message_keeps_the_identity_its_journal_entries_were_written_with() {
         let send = wire::InterjectSend {
+            expected_revision: None,
             client_msg_id: "one".into(),
             agent_key: "cursor:s".into(),
             text: "Continue".into(),

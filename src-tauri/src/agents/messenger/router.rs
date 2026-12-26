@@ -104,7 +104,7 @@ impl DeliveryAdapter for Transport {
                         EffectiveState::WaitingHuman | EffectiveState::Ended => false,
                     }
             }
-            Lossless | Deny => !wake && self == Self::hook(kind),
+            Lossless | Deny => !wake && !target.silent && self == Self::hook(kind),
         }
     }
 
@@ -148,7 +148,10 @@ impl Transport {
                 tier: self.tier(),
                 pending,
             },
-            Err(error) => DeliveryOutcome::Rejected {
+            Err(crate::agents::interject::EnqueueError::QueueChanged) => {
+                DeliveryOutcome::rejected("queueChanged")
+            }
+            Err(crate::agents::interject::EnqueueError::Io(error)) => DeliveryOutcome::Rejected {
                 reason: format!("queue: {error:#}"),
             },
         }
@@ -159,6 +162,7 @@ impl Transport {
 pub(crate) struct AgentMessenger {
     pub kind: AgentKind,
     pub state: EffectiveState,
+    pub silent: bool,
     pub legacy_desktop: bool,
     /// The existing desktop chat or sidecar can start a turn.
     pub native: bool,
@@ -202,12 +206,24 @@ impl AgentMessenger {
     ) -> DeliveryOutcome {
         // Replacing an existing draft edits the queue in place, even if a visible
         // transport became available since the window opened. Clearing never wakes a turn.
-        if request.queue_mode == QueueMode::ReplaceOrdinary
-            && matches!(request.sender, Sender::Human { .. })
-            && ((request.text.trim().is_empty() && request.attachments.is_empty())
-                || queue.ordinary_count(&request.session_id) > 0)
+        if request.queue_mode != QueueMode::Append && matches!(request.sender, Sender::Human { .. })
         {
-            return Transport::hook(self.kind).enqueue(request, queue);
+            let empty = request.text.trim().is_empty() && request.attachments.is_empty();
+            if empty
+                || request.expected_queue_revision.is_some()
+                || match request.queue_mode {
+                    QueueMode::ReplaceOrdinary => queue.ordinary_count(&request.session_id) > 0,
+                    QueueMode::ReplacePlainOrdinary => {
+                        queue.editable_plain_count(&request.session_id) > 0
+                    }
+                    QueueMode::Append => false,
+                }
+            {
+                if !empty && self.silent {
+                    return DeliveryOutcome::rejected(self.unavailable);
+                }
+                return Transport::hook(self.kind).enqueue(request, queue);
+            }
         }
         if self.state.wakes() && !request.allow_wake {
             return DeliveryOutcome::rejected("notWorking");
@@ -244,6 +260,7 @@ mod tests {
         AgentMessenger {
             kind,
             state,
+            silent: false,
             native: true,
             legacy_desktop: false,
             dsh_send: true,
@@ -329,6 +346,7 @@ mod tests {
                         .send(&request, &queue, |adapter| {
                             assert_eq!(Some(adapter), expected);
                             std::future::ready(AdapterResult::Final(DeliveryOutcome::Delivered {
+                                woke: state.wakes(),
                                 tier: adapter.tier(),
                                 transport: adapter.name(),
                                 started_control: None,
@@ -337,7 +355,7 @@ mod tests {
                         .await;
                     match result {
                         DeliveryOutcome::HookQueued { tier, pending } => {
-                            assert_eq!(pending, 1);
+                            assert_eq!(pending, usize::from(!request.sender.is_notice()));
                             assert_eq!(tier, expected.unwrap().tier());
                             let PollOutcome::Message { delivery, .. } = queue.poll("s") else {
                                 panic!()
@@ -486,6 +504,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guarded_edits_never_wake_an_idle_agent_or_overwrite_a_changed_queue() {
+        let target = target(AgentKind::Codex, EffectiveState::Idle);
+        for mode in [QueueMode::ReplaceOrdinary, QueueMode::ReplacePlainOrdinary] {
+            let queue = InterjectStore::new();
+            queue.append("s", "draft", vec![], None);
+            let mut edit =
+                MessageRequest::new(target.kind, "s", Sender::human("console"), "edited", vec![]);
+            edit.queue_mode = mode;
+            edit.expected_queue_revision = Some(queue.view_with_revision("s", true).3);
+            queue.poll("s");
+            for text in ["", "refilled"] {
+                if !text.is_empty() {
+                    queue.append("s", text, vec![], None);
+                }
+                let outcome = target
+                    .send(&edit, &queue, |_| async { panic!("unexpected wake") })
+                    .await;
+                assert!(
+                    matches!(outcome, DeliveryOutcome::Rejected {reason} if reason == "queueChanged")
+                );
+                assert_eq!(queue.full_text("s"), text);
+            }
+            edit.expected_queue_revision = Some(queue.view_plain_editable("s").2);
+            queue.append("s", "concurrent", vec![], None);
+            edit.text.clear();
+            let outcome = target
+                .send(&edit, &queue, |_| async { panic!("unexpected wake") })
+                .await;
+            assert!(
+                matches!(outcome, DeliveryOutcome::Rejected {reason} if reason == "queueChanged")
+            );
+            assert_eq!(queue.pending_count("s"), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn replacing_a_queue_draft_never_sends_a_second_copy_to_a_visible_transport() {
         let queue = InterjectStore::new();
         queue.append("s", "first", vec![], None);
@@ -506,6 +560,72 @@ mod tests {
         target
             .send(&clear, &queue, |_| async { panic!("clearing cannot send") })
             .await;
+        assert_eq!(queue.pending_count("s"), 0);
+    }
+
+    #[tokio::test]
+    async fn silent_working_sessions_never_offer_or_fall_back_to_hooks() {
+        use AgentKind::*;
+        for (kind, visible) in [
+            (Cursor, None),
+            (Claude, Some(Rex)),
+            (Grok, Some(GrokRpc)),
+            (Antigravity, Some(AntigravityLs)),
+        ] {
+            let mut target = target(kind, EffectiveState::Working);
+            target.silent = true;
+            target.rex = false;
+            target.grok_rpc = false;
+            target.antigravity_ls = false;
+            let request = MessageRequest::new(kind, "s", Sender::human("console"), "hello", vec![]);
+            assert!(target.can_send(&request.sender).is_err());
+            let Some(visible) = visible else { continue };
+            target.rex = visible == Rex;
+            target.grok_rpc = visible == GrokRpc;
+            target.antigravity_ls = visible == AntigravityLs;
+            assert_eq!(target.can_send(&request.sender), Ok(visible));
+            let queue = InterjectStore::new();
+            let outcome = target
+                .send(&request, &queue, |adapter| {
+                    assert_eq!(adapter, visible);
+                    std::future::ready(AdapterResult::NotSent("nativeUnavailable".into()))
+                })
+                .await;
+            assert_eq!(outcome, DeliveryOutcome::rejected("nativeUnavailable"));
+            assert_eq!(queue.pending_count("s"), 0);
+        }
+        // A pre-upgrade queued draft on a silent session can still be cleared, but cannot be
+        // replaced with a new hook-only message — even when a visible native adapter exists.
+        let mut pi = target(Pi, EffectiveState::Working);
+        pi.silent = true;
+        pi.pi_host = true;
+        let queue = InterjectStore::new();
+        queue.submit("s", "stale draft", vec![]);
+        let mut replace =
+            MessageRequest::new(Pi, "s", Sender::human("interject"), "updated", vec![]);
+        replace.queue_mode = QueueMode::ReplaceOrdinary;
+        let refused = pi
+            .send(&replace, &queue, |_| {
+                panic!("silent draft replacement must not invoke native adapter");
+                #[allow(unreachable_code)]
+                std::future::ready(AdapterResult::Unknown)
+            })
+            .await;
+        assert!(matches!(refused, DeliveryOutcome::Rejected { .. }));
+        assert_eq!(queue.full_text("s"), "stale draft");
+        let mut clear = MessageRequest::new(Pi, "s", Sender::human("interject"), "", vec![]);
+        clear.queue_mode = QueueMode::ReplaceOrdinary;
+        let cleared = pi
+            .send(&clear, &queue, |_| {
+                panic!("clearing a draft must not invoke native adapter");
+                #[allow(unreachable_code)]
+                std::future::ready(AdapterResult::Unknown)
+            })
+            .await;
+        assert!(matches!(
+            cleared,
+            DeliveryOutcome::HookQueued { pending: 0, .. }
+        ));
         assert_eq!(queue.pending_count("s"), 0);
     }
 

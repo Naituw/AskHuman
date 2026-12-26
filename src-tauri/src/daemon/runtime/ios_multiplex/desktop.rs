@@ -300,39 +300,50 @@ async fn desktop_op(
             }
             let g = gateway()?;
             match operation {
-                ipc::InterjectOp::Query => {
-                    state
-                        .remote
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .interject
-                        .insert((target_host.clone(), agent_key.clone()), op_id);
-                    g.remote_send(&target_host, &wire::InterjectQuery { agent_key })
+                ipc::InterjectOp::Query { .. } | ipc::InterjectOp::Clear => {
+                    let key = (target_host.clone(), agent_key.clone());
+                    state.remote.inner.lock().unwrap().push_interject(
+                        key.clone(),
+                        op_id.clone(),
+                        std::time::Instant::now(),
+                    );
+                    let result = if let ipc::InterjectOp::Query { editable } = operation {
+                        g.remote_send(
+                            &target_host,
+                            &wire::InterjectQuery {
+                                client_msg_id: Some(op_id.clone()),
+                                agent_key,
+                                editable,
+                                take: false,
+                            },
+                        )
                         .await
-                }
-                ipc::InterjectOp::Clear => {
-                    state
-                        .remote
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .interject
-                        .insert((target_host.clone(), agent_key.clone()), op_id.clone());
-                    g.remote_send(
-                        &target_host,
-                        &wire::InterjectClear {
-                            client_msg_id: op_id,
-                            agent_key,
-                        },
-                    )
-                    .await
+                    } else {
+                        g.remote_send(
+                            &target_host,
+                            &wire::InterjectClear {
+                                client_msg_id: op_id.clone(),
+                                agent_key,
+                            },
+                        )
+                        .await
+                    };
+                    if result.is_err() {
+                        state
+                            .remote
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .finish_interject(key, op_id);
+                    }
+                    result
                 }
                 ipc::InterjectOp::Append { text, files } => {
                     g.remote_queue_edit(
                         &target_host,
                         crate::ios::gateway::QueueEdit::Append,
                         wire::InterjectSend {
+                            expected_revision: None,
                             agent_key,
                             client_msg_id: op_id,
                             text,
@@ -345,6 +356,7 @@ async fn desktop_op(
                     g.remote_send(
                         &target_host,
                         &wire::InterjectSend {
+                            expected_revision: None,
                             agent_key,
                             client_msg_id: op_id,
                             text,
@@ -353,7 +365,11 @@ async fn desktop_op(
                     )
                     .await
                 }
-                ipc::InterjectOp::Replace { text } => {
+                ipc::InterjectOp::Replace {
+                    text,
+                    files,
+                    expected_revision,
+                } => {
                     g.remote_queue_edit(
                         &target_host,
                         crate::ios::gateway::QueueEdit::Replace,
@@ -361,7 +377,8 @@ async fn desktop_op(
                             agent_key,
                             client_msg_id: op_id,
                             text,
-                            files: vec![],
+                            files,
+                            expected_revision,
                         },
                     )
                     .await
@@ -545,16 +562,22 @@ async fn local_interject(
     op: ipc::InterjectOp,
 ) -> Result<(), String> {
     ios_agents::split_key(&key).ok_or("unknown agent key")?;
+    let editable = matches!(op, ipc::InterjectOp::Query { editable: true });
     let status = match op {
-        ipc::InterjectOp::Query => "ok",
-        ipc::InterjectOp::Replace { text } => {
+        ipc::InterjectOp::Query { .. } => "ok",
+        ipc::InterjectOp::Replace {
+            text,
+            files,
+            expected_revision,
+        } => {
             let result = ios_agents::edit_queue(
                 state,
                 crate::ios::gateway::QueueEdit::Replace,
                 &key,
                 &text,
-                vec![],
+                local_files(files).await?,
                 &op_id,
+                expected_revision,
             )
             .await;
             if let Some(reason) = result.reason {
@@ -570,6 +593,7 @@ async fn local_interject(
                 &text,
                 local_files(files).await?,
                 &op_id,
+                None,
             )
             .await;
             if let Some(reason) = result.reason {
@@ -597,13 +621,14 @@ async fn local_interject(
             result.status
         }
     };
-    let (pending, text) = ios_agents::interject_state(state, &key);
+    let mut body = json!(ios_agents::interject_query(state, &key, editable, false));
+    body["status"] = json!(status);
     write_event(
         writer,
         DesktopEvent::InterjectResult {
             host_id: "local".into(),
             op_id,
-            body: json!({"agentKey":key,"status":status,"pending":pending,"text":text}),
+            body,
         },
     )
     .await

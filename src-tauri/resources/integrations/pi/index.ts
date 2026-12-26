@@ -23,7 +23,7 @@ let controlGeneration = randomUUID();
 let bridge: ChildProcessWithoutNullStreams | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 const pendingOperations = new Map<string, {
-  text: string; timestamp: number; agent: boolean; idle: boolean; delivered: boolean;
+  text: string; images: string; timestamp: number; custom: boolean; idle: boolean; delivered: boolean;
 }>();
 let pendingControlId: string | undefined;
 let activeReportTurnId: string | undefined;
@@ -148,7 +148,7 @@ type PiFile = { path: string; name: string; isImage: boolean };
 type PiAgentSender = { kind: string; sessionId: string; title?: string };
 type SendCommand = {
   kind: "send"; sessionId: string; operationId: string; text: string; files: PiFile[];
-  mode: "steer" | "idle"; senderAgent?: PiAgentSender;
+  mode: "steer" | "idle"; noWake?: boolean; senderAgent?: PiAgentSender;
 };
 type RenameCommand = { kind: "rename"; sessionId: string; title: string; previous?: string };
 const IMAGE_TYPES: Record<string, string> = {
@@ -159,13 +159,21 @@ function isIdle(ctx: ExtensionContext): boolean {
   return ctx.isIdle() && !ctx.hasPendingMessages();
 }
 
+function imageSignature(parts?: readonly { type?: string; mimeType?: string; data?: string }[]): string {
+  if (!Array.isArray(parts) || !parts.length) return "";
+  return parts
+    .filter((part) => !part.type || part.type === "image")
+    .map((part) => `${part.mimeType ?? ""}:${typeof part.data === "string" ? part.data : ""}`)
+    .join("\0");
+}
+
 function messageContent(command: SendCommand) {
-  let text = command.text;
+  let text = command.text.trim() ? command.text : "";
   const { senderAgent } = command;
   if (senderAgent) {
     const { kind, sessionId, title } = senderAgent;
     const header = `[Message from Agent ${kind}:${sessionId.slice(0, 8)}${title ? ` (${title.trim()})` : ""}]`;
-    if (!text.startsWith(header)) text = `${header}\n${text}`;
+    if (!text.startsWith(header)) text = text ? `${header}\n${text}` : header;
   }
   const images: ImageContent[] = [], paths: string[] = [];
   for (const file of command.files) {
@@ -178,10 +186,13 @@ function messageContent(command: SendCommand) {
   }
   if (paths.length) {
     const label = senderAgent ? "Agent attachments" : "User attachments";
-    text += `\n\n${label} (read the files as needed):\n${paths.join("\n")}`;
+    const block = `${label} (read the files as needed):\n${paths.join("\n")}`;
+    text = text ? `${text}\n\n${block}` : block;
   }
-  const caption: TextContent = { type: "text", text };
-  return { text, content: images.length ? [caption, ...images] : text };
+  const parts: (TextContent | ImageContent)[] = [];
+  if (text) parts.push({ type: "text", text });
+  parts.push(...images);
+  return { text, images: imageSignature(images), content: images.length ? parts : text };
 }
 
 function writeBridge(frame: JsonObject): void {
@@ -192,15 +203,21 @@ function hostEvent(ctx: ExtensionContext, operationId: string, status: "delivere
   writeBridge({ type: "event", sessionId: sessionPayload(ctx).session_id, operationId, status });
 }
 
-function matchingUser(text: string, timestamp: number, input = false): string | undefined {
+function matchingUser(text: string, timestamp: number, input = false, images?: string): string | undefined {
   for (const [id, op] of pendingOperations) {
-    if (!op.agent && op.text === text && timestamp >= op.timestamp && !(input && op.delivered)) return id;
+    if (op.custom || op.text !== text || timestamp < op.timestamp || (input && op.delivered)) continue;
+    if (images !== undefined) {
+      if (op.images !== images) continue;
+    } else if (!text && op.images) {
+      continue;
+    }
+    return id;
   }
 }
 
 function customOperation(details: unknown): string | undefined {
   const id = (details as JsonObject | undefined)?.operationId;
-  if (typeof id === "string" && pendingOperations.get(id)?.agent) return id;
+  if (typeof id === "string" && pendingOperations.get(id)?.custom) return id;
 }
 
 function observeDelivery(ctx: ExtensionContext, id: string, ended: boolean): void {
@@ -225,19 +242,29 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, command: SendComman
     return { ok: true, data: { status: "applied" } };
   }
   if (command.kind !== "send") return { ok: false, code: "unsupported", message: "Unknown Pi command" };
+  if (!command.text.trim() && !command.files.length) {
+    return { ok: false, code: "invalid", message: "Empty Pi message" };
+  }
   const { operationId, senderAgent } = command;
-  const { text, content } = messageContent(command);
-  const idle = isIdle(ctx);
+  const sessionIdle = ctx.isIdle();
+  if (command.mode === "steer" && sessionIdle) {
+    return { ok: false, code: "notWorking", message: "Pi session is idle" };
+  }
+  const idle = sessionIdle && !ctx.hasPendingMessages();
+  const custom = !!senderAgent || (command.mode === "steer" && command.noWake === true);
+  const { text, images, content } = messageContent(command);
   // Both Pi calls return void. Record the operation before invoking them, including when
   // input fires synchronously, and keep it for the later native delivery or turn event.
-  pendingOperations.set(operationId, { text, timestamp: Date.now(), agent: !!senderAgent, idle, delivered: false });
+  pendingOperations.set(operationId, { text, images, timestamp: Date.now(), custom, idle, delivered: false });
   if (idle) pendingControlId ??= operationId;
   try {
-    if (senderAgent) {
+    if (custom) {
+      // Pi steers synchronously only when triggerTurn is omitted. False defers the message.
       pi.sendMessage({
-        customType: "askhuman-agent-message", content, display: true,
-        details: { sender: senderAgent, operationId },
-      }, { triggerTurn: true, deliverAs: "steer" });
+        customType: senderAgent ? "askhuman-agent-message" : "askhuman-interject",
+        content, display: true,
+        details: senderAgent ? { sender: senderAgent, operationId } : { operationId },
+      }, command.mode === "idle" ? { triggerTurn: true, deliverAs: "steer" } : { deliverAs: "steer" });
     } else {
       pi.sendUserMessage(content, idle ? undefined : { deliverAs: "steer" });
     }
@@ -311,7 +338,7 @@ function startBridge(pi: ExtensionAPI, ctx: ExtensionContext): void {
     });
     writeBridge({
       type: "hello", id: randomUUID(), pid: process.pid, generation: lease,
-      sessionId: sessionPayload(ctx).session_id, idle: isIdle(ctx),
+      sessionId: sessionPayload(ctx).session_id, idle: isIdle(ctx), strictSteer: true,
     });
   }
   connect();
@@ -409,16 +436,22 @@ export default function askHumanExtension(pi: ExtensionAPI) {
   });
 
   pi.on("input", (event, ctx) => {
+    const eventImages = event.images === undefined ? undefined : imageSignature(event.images);
     if (event.source && event.source !== "extension") {
       // A manual retry can have exactly the text of an extension prompt that never ran.
-      if (pendingControlId && pendingOperations.get(pendingControlId)?.text === event.text) {
-        pendingOperations.delete(pendingControlId);
+      const pending = pendingControlId ? pendingOperations.get(pendingControlId) : undefined;
+      if (
+        pending &&
+        pending.text === event.text &&
+        (eventImages === undefined ? !pending.images : pending.images === eventImages)
+      ) {
+        pendingOperations.delete(pendingControlId!);
       }
       pendingControlId = undefined;
       pendingContinuation = undefined;
       return;
     }
-    const id = matchingUser(event.text, Date.now(), true);
+    const id = matchingUser(event.text, Date.now(), true, eventImages);
     if (id) observeDelivery(ctx, id, false);
     else if (!event.streamingBehavior) pendingControlId = undefined;
   });
@@ -426,12 +459,13 @@ export default function askHumanExtension(pi: ExtensionAPI) {
   pi.on("message_end", ({ message }, ctx) => {
     if (!pendingOperations.size) return;
     let id;
-    if (message.role === "custom" && message.customType === "askhuman-agent-message") {
+    if (message.role === "custom" && (message.customType === "askhuman-agent-message" || message.customType === "askhuman-interject")) {
       id = customOperation(message.details);
     } else if (message.role === "user") {
       const text = typeof message.content === "string" ? message.content
         : message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
-      id = matchingUser(text, message.timestamp ?? Date.now());
+      const images = Array.isArray(message.content) ? imageSignature(message.content) : "";
+      id = matchingUser(text, message.timestamp ?? Date.now(), false, images);
     }
     if (id) observeDelivery(ctx, id, true);
   });
@@ -439,7 +473,9 @@ export default function askHumanExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event) => {
     // Unlike agent_start, this event identifies the actual prompt that won the idle turn.
     if (event.messageType === "user") {
-      if (pendingControlId) pendingControlId = matchingUser(event.prompt, Date.now());
+      const eventImages = (event as { images?: readonly { type?: string; mimeType?: string; data?: string }[] }).images;
+      const images = eventImages === undefined ? undefined : imageSignature(eventImages);
+      if (pendingControlId) pendingControlId = matchingUser(event.prompt, Date.now(), false, images);
       if (event.prompt !== pendingContinuation?.text) pendingContinuation = undefined;
     } else if (event.messageType === "custom") {
       pendingControlId = customOperation(event.message.details);

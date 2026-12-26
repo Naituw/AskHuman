@@ -18,7 +18,7 @@ use crate::agents::messenger::{MessageRequest, QueueMode, Sender};
 use crate::agents::session_info::SessionInfo;
 use crate::agents::LifecycleEvent;
 use crate::ios::gateway::{AgentEventKind, FrameData, InterjectResult, StagedFile};
-use crate::ios::wire::{AgentView, CanInterject, ProjectRef};
+use crate::ios::wire::{self, AgentView, CanInterject, ProjectRef};
 use crate::models::FileAttachment;
 use crate::todo_sync::identity::{FsResolver, IdentityResolver};
 
@@ -125,6 +125,7 @@ fn clip(text: &str, max: usize) -> String {
 fn agent_view_with(
     rec: &Value,
     pending: u64,
+    editable: u64,
     projects: &ProjectCache,
     can_interject: CanInterject,
 ) -> Option<AgentView> {
@@ -186,6 +187,7 @@ fn agent_view_with(
             .map(str::to_string),
         waiting_request_id,
         pending_interject: pending,
+        editable_interject: Some(editable),
         last_turn_failed: false,
         last_turn_result: rec
             .get("lastTurnResult")
@@ -214,6 +216,7 @@ pub(super) fn agent_views(state: &Arc<ServerState>, projects: &ProjectCache) -> 
             agent_view_with(
                 rec,
                 rec["pendingInterjectCount"].as_u64().unwrap_or_default(),
+                state.interject.editable_plain_count(text(rec, "sessionId")) as u64,
                 projects,
                 agent_control::can_send(state, rec),
             )
@@ -341,6 +344,7 @@ pub(super) async fn edit_queue(
     text: &str,
     files: Vec<StagedFile>,
     operation_id: &str,
+    expected_revision: Option<u64>,
 ) -> InterjectResult {
     use crate::ios::gateway::QueueEdit;
     let Some((kind, sid)) = split_key(key) else {
@@ -355,9 +359,10 @@ pub(super) async fn edit_queue(
     );
     request.operation_id = agent_control::operation_id("mac-console", operation_id);
     request.allow_wake = false;
+    request.expected_queue_revision = expected_revision;
     request.queue_mode = match mode {
         QueueEdit::Append => QueueMode::Append,
-        QueueEdit::Replace => QueueMode::ReplaceOrdinary,
+        QueueEdit::Replace => QueueMode::ReplacePlainOrdinary,
     };
     agent_control::wire_receipt(
         agent_control::deliver(state, &request, &agent_control::LiveChats).await,
@@ -377,13 +382,73 @@ pub(super) fn interject_clear(state: &Arc<ServerState>, agent_key: &str) -> bool
     had
 }
 
-/// `(queued entries, their full text)` for a session, excluding system notices.
-pub(super) fn interject_state(state: &Arc<ServerState>, agent_key: &str) -> (u64, String) {
-    let Some((_, session_id)) = split_key(agent_key) else {
-        return (0, String::new());
+pub(super) fn interject_query(
+    state: &Arc<ServerState>,
+    agent_key: &str,
+    editable: bool,
+    take: bool,
+) -> wire::InterjectState {
+    let mut result = wire::InterjectState {
+        agent_key: agent_key.into(),
+        ..Default::default()
     };
-    let (text, count, _) = state.interject.view(session_id, false);
-    (count as u64, text)
+    let Some((_, sid)) = split_key(agent_key) else {
+        return result;
+    };
+    let queue = &state.interject;
+    let (text, pending, count, revision) = if editable && take {
+        let (text, taken, remaining, revision) = queue.take_editable_plain(sid);
+        if taken > 0 {
+            queue.persist();
+            broadcast_agents_state(state);
+        }
+        result.recalled = Some(taken as u64);
+        (text, remaining, 0, revision)
+    } else {
+        queue.view_remote(sid, editable)
+    };
+    result.pending = pending as u64;
+    result.text = Some(text);
+    result.editable = Some(count as u64);
+    result.revision = Some(revision);
+    result
+}
+
+pub(super) fn interject_take_editable(
+    state: &Arc<ServerState>,
+    agent_key: &str,
+    max_bytes: usize,
+    commit: &mut dyn FnMut(&wire::InterjectState) -> Result<(), String>,
+) -> Option<wire::InterjectState> {
+    let (_, sid) = split_key(agent_key)?;
+    let (text, taken, remaining, revision) = state.interject.take_editable_plain_checked(
+        sid,
+        max_bytes,
+        |text, taken, remaining, revision| {
+            let reply = wire::InterjectState {
+                client_msg_id: None,
+                agent_key: agent_key.into(),
+                pending: remaining as u64,
+                text: Some(text.to_owned()),
+                editable: Some(0),
+                revision: Some(revision),
+                recalled: Some(taken as u64),
+            };
+            commit(&reply)
+        },
+    )?;
+    if taken > 0 {
+        broadcast_agents_state(state);
+    }
+    Some(wire::InterjectState {
+        client_msg_id: None,
+        agent_key: agent_key.into(),
+        pending: remaining as u64,
+        text: Some(text),
+        editable: Some(0),
+        revision: Some(revision),
+        recalled: Some(taken as u64),
+    })
 }
 
 /// The phone an `ios:<phoneId>` receipt channel names.
@@ -402,6 +467,7 @@ mod tests {
         agent_view_with(
             rec,
             pending,
+            0,
             projects,
             agent_control::can_send_with(&state, rec, &|_, _| false),
         )
@@ -768,6 +834,45 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn editable_query_recalls_only_plain_messages_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "s1", None, None);
+        state.interject.append(
+            "s1",
+            "keep",
+            vec![FileAttachment {
+                name: "sample.txt".into(),
+                path: "/tmp/sample.txt".into(),
+                size: 1,
+                is_image: false,
+            }],
+            None,
+        );
+        state.interject.append("s1", "draft", vec![], None);
+        let before = interject_query(&state, "claude:s1", true, false);
+        assert_eq!(before.text.as_deref(), Some("draft"));
+        assert_eq!(
+            (before.pending, before.editable, before.recalled),
+            (2, Some(1), None)
+        );
+        let taken = interject_query(&state, "claude:s1", true, true);
+        assert_eq!(taken.text, before.text);
+        assert_eq!(
+            (taken.pending, taken.editable, taken.recalled),
+            (1, Some(0), Some(1))
+        );
+        assert!(taken.revision > before.revision);
+        let again = interject_query(&state, "claude:s1", true, true);
+        assert_eq!(again.recalled, Some(0));
+        assert_eq!(again.revision, taken.revision);
+        assert_eq!(state.interject.queued_text("s1"), "keep");
+        assert_eq!(state.interject.queued_attachments("s1").len(), 1);
+    }
+
     #[test]
     fn interject_state_excludes_system_notices_from_count_and_text() {
         let directory = tempfile::tempdir().unwrap();
@@ -775,8 +880,13 @@ mod tests {
         state
             .interject
             .upsert_tagged_notice("s1", "inbox", "Pending child question");
-        assert_eq!(interject_state(&state, "claude:s1"), (0, String::new()));
+        let result = interject_query(&state, "claude:s1", false, false);
+        assert_eq!((result.pending, result.text.as_deref()), (0, Some("")));
         state.interject.submit("s1", "continue", Vec::new());
-        assert_eq!(interject_state(&state, "claude:s1"), (1, "continue".into()));
+        let result = interject_query(&state, "claude:s1", false, false);
+        assert_eq!(
+            (result.pending, result.text.as_deref()),
+            (1, Some("continue"))
+        );
     }
 }

@@ -141,13 +141,27 @@ extension TestMac {
         case InterjectClear.type:
             guard let clear = try? plain.body(as: InterjectClear.self) else { return }
             lock.withLock { interjectQueue = [] }
-            await sendDown(InterjectState(agentKey: clear.agentKey, pending: 0, text: nil), to: phoneId)
+            await sendDown(InterjectState(agentKey: clear.agentKey, pending: 0, text: nil, clientMsgId: supportsAtomicRecall ? clear.clientMsgId : nil), to: phoneId)
         case InterjectQuery.type:
             guard let query = try? plain.body(as: InterjectQuery.self) else { return }
-            let queued = lock.withLock { interjectQueue }
-            await sendDown(
-                InterjectState(agentKey: query.agentKey, pending: UInt64(queued.count), text: queued.joined(separator: "\n\n")), to: phoneId
-            )
+            let state = lock.withLock { () -> InterjectState? in
+                let id = supportsAtomicRecall ? query.clientMsgId : nil
+                if query.take == true, let id, let replay = recallJournal[id] { return replay }
+                let text = interjectQueue.joined(separator: "\n\n")
+                let count = UInt64(interjectQueue.count)
+                var result = InterjectState(agentKey: query.agentKey, pending: count, text: text, clientMsgId: id)
+                if supportsAtomicRecall, query.editable == true, query.take == true {
+                    interjectQueue.removeAll()
+                    result = InterjectState(agentKey: query.agentKey, pending: 0, text: text, editable: 0, revision: 2, recalled: count, clientMsgId: id)
+                    if let id { recallJournal[id] = result }
+                }
+                if dropInterjectReplies > 0 {
+                    dropInterjectReplies -= 1
+                    return nil
+                }
+                return result
+            }
+            if let state { await sendDown(state, to: phoneId) }
         case TaskOptionsGet.type:
             guard !ignoreTaskOptions, let request = try? plain.body(as: TaskOptionsGet.self) else { return }
             var options = taskOptions

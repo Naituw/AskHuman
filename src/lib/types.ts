@@ -1537,6 +1537,7 @@ export interface AgentDetailFrame {
 
 /** 插话 composer 窗口 init 负载。 */
 export interface InterjectInit {
+  revision?: number | null;
   theme: ThemeMode;
   lang: string;
   /** 待送达全文（预填编辑；空 = 无待送达）。 */

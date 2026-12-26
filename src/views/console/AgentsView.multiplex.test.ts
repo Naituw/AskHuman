@@ -299,7 +299,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await w.get("button.send").trigger("click");
       await flushPromises();
       expect(mocks.invoke).toHaveBeenCalledWith("interject_append", {
-        sessionId: "first", text: "check logs", filePaths: [], pastedImages: [],
+        sessionId: "first", text: "check logs", filePaths: [], pastedImages: [], operationId: expect.any(String),
       });
       expect(w.get('.interact [role="alert"]').text()).toBe("IPC write failed");
       await vi.advanceTimersByTimeAsync(200);
@@ -309,10 +309,12 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await w.get("textarea").setValue("other draft");
       await select("first");
       expect(w.get("textarea").element.value).toBe("check logs");
+      expect(w.get("textarea").element.readOnly).toBe(true);
       let finish!: () => void;
-      append.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      append.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ status: "accepted" }); }));
       await w.get("button.send").trigger("click");
       expect(w.get("textarea").element.readOnly).toBe(true);
+      expect(calls("interject_append")[1]).toEqual(calls("interject_append")[0]);
       await select("second");
       expect(w.get("textarea").element.readOnly).toBe(false);
       const beforeSuccess = peeks().length;
@@ -899,7 +901,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       wrappers.push(w);
       await flushPromises();
       const query = mocks.v7Sent.find((op) => op.op === "consoleInterject")!;
-      expect(query.operation).toEqual({ kind: "query" });
+      expect(query.operation).toEqual({ kind: "query", editable: true });
       mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: query.opId as string, body: { pending: 0 } });
       await flushPromises();
       return w;
@@ -935,15 +937,28 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       });
     }
 
-    it("retries the same upload and operation after the console's acknowledgement timer expires", async () => {
+    it("keeps the composer editable if the upload fails before dispatch", async () => {
       const w = await consoleComposer();
+      await paste(w);
+      mocks.uploadFiles.mockReset().mockRejectedValueOnce(new Error("Upload failed"));
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(w.get('[role="alert"]').text()).toContain("Upload failed");
+      expect(w.get("textarea").element.readOnly).toBe(false);
+      expect(w.get("button.send").attributes("disabled")).toBeUndefined();
+      expect(w.find(".thumb").exists()).toBe(true);
+    });
+
+    it.each(["Agents", "Interject"])("reuses the same upload and operation after the %s acknowledgement timer expires", async (view) => {
+      const w = view === "Agents" ? await consoleComposer() : await interjectComposer();
+      const button = view === "Agents" ? "button.send" : ".ij-footer .btn-primary";
       await paste(w);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const first = await send(w);
+        const first = await send(w, button);
         await vi.advanceTimersByTimeAsync(15_000);
         expect(w.get('[role="alert"]').text()).toContain("timed out");
-        expect(await send(w)).toEqual(first);
+        expect(await send(w, button)).toEqual(first);
         expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
@@ -961,7 +976,6 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await flushPromises();
       expect(await send(w, button)).toEqual(first);
       expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
-
       mocks.emitV7(timeout);
       await flushPromises();
       await w.get(".thumb .remove").trigger("click");
@@ -973,23 +987,123 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(next.operation).toEqual({ kind: "send", text: "check logs", files: ["upload-2"] });
     });
 
-    it.each(["timeout", "controlUnknown", "desktopUnknown"])(
-      "keeps an unresolved %s operation until a terminal response",
+    it("keeps a timed-out console operation ID across a subsequent offline admission error", async () => {
+      const w = await consoleComposer();
+      await w.get("textarea").setValue("check logs");
+      await paste(w);
+      const first = await send(w);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });
+      await flushPromises();
+      const second = await send(w);
+      expect(second.opId).toBe(first.opId);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "host offline" });
+      await flushPromises();
+      const third = await send(w);
+      expect(third.opId).toBe(first.opId);
+      expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks pending queue withdrawal while a timed-out remote send retains its operation ID", async () => {
+      const w = await consoleComposer("claude", "working");
+      const hosts = sampleHosts({
+        key: "claude:s-same",
+        kind: "claude",
+        kindLabel: "claude",
+        state: "working",
+        pendingInterject: 1,
+        canInterject: { ok: true },
+      });
+      mocks.emitV7({ event: "consoleState", hosts });
+      await flushPromises();
+      const query = mocks.v7Sent
+        .filter((op) => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === "query")
+        .pop()!;
+      mocks.emitV7({
+        event: "interjectResult",
+        hostId: "mac-a",
+        opId: query.opId as string,
+        body: { pending: 1, text: "queued earlier" },
+      });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+
+      await w.get("textarea").setValue("check logs");
+      const first = await send(w);
+      mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeDefined();
+
+      const beforeClick = mocks.v7Sent.length;
+      await w.get(".ij-pending .pending-revoke").trigger("click");
+      await flushPromises();
+      expect(
+        mocks.v7Sent
+          .slice(beforeClick)
+          .some((op) => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === "clear"),
+      ).toBe(false);
+
+      const retried = await send(w);
+      expect(retried.opId).toBe(first.opId);
+      mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId: retried.opId, body: { status: "queued" } });
+      await flushPromises();
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+    });
+
+    it.each(["local", "remote"])("restores %s terminalLeftover review when returning to the session", async (source) => {
+      const w = await consoleComposer();
+      mocks.emitTauri("agents-updated", [
+        { kind: "claude", sessionId: "first", state: "working", startedAt: 1, lastActivity: 2, cwd: "/work/app" },
+      ]);
+      const select = async (local: boolean) => {
+        mocks.emitTauri("agents-goto", local ? { session: "first" } : { session: "s-same", targetHost: "mac-a" });
+        await flushPromises();
+      };
+      const local = source === "local";
+      await select(local);
+      await w.get("textarea").setValue("keep this");
+      if (local) {
+        const invoke = mocks.invoke.getMockImplementation()!;
+        mocks.invoke.mockImplementation(async (cmd: string) => cmd === "interject_append"
+          ? { status: "unknown", reason: "terminalLeftover", message: "Check terminal" } : invoke(cmd));
+        await w.get("button.send").trigger("click");
+      } else {
+        await paste(w);
+        const { opId } = await send(w);
+        mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId, body: { status: "unknown", reason: "terminalLeftover" } });
+      }
+      await flushPromises();
+      const alert = w.get('.interact [role="alert"]').text();
+      expect(alert).toContain(local ? "Check terminal" : "terminalLeftover");
+      await select(!local);
+      expect(w.get("textarea").element.readOnly).toBe(false);
+      expect(w.get("textarea").element.value).toBe("");
+      await select(local);
+      expect(w.get("textarea").element.value).toBe("keep this");
+      expect(w.get("textarea").element.readOnly).toBe(true);
+      expect(w.get("button.send").attributes("disabled")).toBeDefined();
+      expect(w.get('.interact [role="alert"]').text()).toBe(alert);
+      if (!local) expect(w.find(".thumb").exists()).toBe(true);
+      await w.get(".composer-stack .pending-revoke").trigger("click");
+      expect(w.get("button.send").attributes("disabled")).toBeUndefined();
+    });
+
+    it.each(["controlUnknown", "desktopUnknown", "interrupted", "conflict", "terminalLeftover"])(
+      "retains the %s operation ID until review",
       async (reason) => {
         const w = await consoleComposer();
         await paste(w);
         const first = await send(w);
         const target = { hostId: "mac-a", opId: first.opId };
-        if (reason === "timeout") {
-          mocks.emitV7({ ...target, event: "operationError", error: "timeout" });
-        } else {
-          mocks.emitV7({ ...target, event: "interjectResult", body: { status: "rejected", reason } });
-        }
+        mocks.emitV7({ ...target, event: "interjectResult", body: { status: "rejected", reason } });
         await flushPromises();
-        expect(await send(w)).toEqual(first);
-        mocks.emitV7({ ...target, event: "interjectResult", body: { status: "delivered" } });
+        expect(w.get("button.send").attributes("disabled")).toBeDefined();
+        // Exercise the parent callback independently of the locked composer.
+        const retry = w.getComponent(InteractSlot).props("remoteSend")!("", [], [image]);
         await flushPromises();
-        await paste(w);
+        expect(mocks.v7Sent[mocks.v7Sent.length - 1]).toEqual(first);
+        mocks.emitV7({ ...target, event: "operationError", error: reason });
+        expect(await retry).toMatchObject({ unresolved: true });
+        await w.get(".composer-stack .pending-revoke").trigger("click");
         const next = await send(w);
         expect(next.opId).not.toBe(first.opId);
         expect(next.operation).toEqual({ kind: "send", text: "", files: ["upload-2"] });
@@ -1001,7 +1115,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
   it("shows a local Interject submission error and leaves the draft editable", async () => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "interject_init") return { theme: "light", lang: "en", text: "", entries: 0, attachments: [] };
-      if (cmd === "interject_submit") throw new Error("Missing attachment");
+      if (cmd === "interject_append") return { status: "rejected", message: "Missing attachment" };
     });
     const w = mount(InterjectView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
@@ -1016,7 +1130,8 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await w.get(".ij-footer .btn:not(.btn-primary)").trigger("click");
     await flushPromises();
     expect(calls("interject_cancel")).toHaveLength(1);
-    expect(calls("interject_submit")).toHaveLength(1);
+    expect(calls("interject_append")).toHaveLength(1);
+    expect(calls("interject_submit")).toHaveLength(0);
     expect(calls("interject_clear")).toHaveLength(0);
   });
 

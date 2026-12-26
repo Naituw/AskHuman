@@ -6565,6 +6565,16 @@
         }
       }
     },
+    "Retry loading draft" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试加载草稿"
+          }
+        }
+      }
+    },
     "Rocket" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7779,6 +7789,16 @@
         }
       }
     },
+    "The Agent reads them at its next step. Until then you can withdraw them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 会在下一步读取它们。在此之前你可以撤回。"
+          }
+        }
+      }
+    },
     "The Agent receives reading instructions for the selected skills." : {
       "localizations" : {
         "en" : {
@@ -7861,6 +7881,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agent 因无法继续推进而停止。"
+          }
+        }
+      }
+    },
+    "The Agent’s terminal input box is not ready right now, so nothing was sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 的终端输入框此刻未就绪，未发送。"
           }
         }
       }
@@ -8241,6 +8271,16 @@
         }
       }
     },
+    "The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the terminal before sending another message." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消息已打进终端输入框，但未能确认发送或清除。再次发送前，请先检查终端输入框。"
+          }
+        }
+      }
+    },
     "The model list could not be read. The Agent's default model will be used." : {
       "localizations" : {
         "en" : {
@@ -8327,6 +8367,16 @@
         }
       }
     },
+    "The queued message changed or was already read by the Agent while you were editing, so nothing was sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排队中的消息在你编辑期间已被 Agent 读取或修改，未发送。"
+          }
+        }
+      }
+    },
     "The request shows up here when it is back, if it is still waiting." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8383,6 +8433,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任务没有启动"
+          }
+        }
+      }
+    },
+    "The terminal of this session could not be used, so nothing was sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法操作这个会话所在的终端，未发送。"
+          }
+        }
+      }
+    },
+    "The terminal’s input box has an unsent draft, so nothing was sent to avoid overwriting it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端输入框里有一段草稿，为避免覆盖，未发送。"
           }
         }
       }
@@ -8563,6 +8633,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本机图标"
+          }
+        }
+      }
+    },
+    "This message cannot be typed into the terminal as it is, so nothing was sent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这条消息不能原样打进终端，未发送。"
           }
         }
       }
@@ -8751,6 +8831,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "该会话已结束。"
+          }
+        }
+      }
+    },
+    "This session is silent and cannot receive queued messages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该会话处于静音模式，无法接收排队消息。"
           }
         }
       }
@@ -9703,6 +9793,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的回答"
+          }
+        }
+      }
+    },
+    "Your queued draft may have been recalled on the Mac. Retry loading it into the composer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排队中的草稿可能已在 Mac 上撤回。请重试将其加载到输入框。"
           }
         }
       }

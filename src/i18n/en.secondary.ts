@@ -2201,6 +2201,7 @@ export default {
     hint: "Messages are sent immediately through the Agent’s native channel or terminal when available. Otherwise, they’re queued for the next hook.",
     placeholder: "Type the message to send to this Agent…",
     overwriteNote: "{n} queued message(s) prefilled — submitting overwrites them",
+    reloadQueue: "Reload queue",
     addAttachment: "Add attachment",
     attachmentUnavailable: "Source file is unavailable",
     send: "Send",

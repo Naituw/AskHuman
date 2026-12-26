@@ -84,6 +84,8 @@ pub struct StartedControl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
+    #[serde(default = "default_wakes")]
+    pub wakes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<Transport>,
     pub id: String,
@@ -98,6 +100,10 @@ pub struct Operation {
     #[serde(default)]
     pub reason: Option<String>,
     pub turn_id: Option<String>,
+}
+
+fn default_wakes() -> bool {
+    true
 }
 
 impl Operation {
@@ -214,7 +220,7 @@ impl ControlStore {
         if operation.id != id {
             bail!("control receipt identity differs");
         }
-        if operation.pending() {
+        if operation.pending() || operation.status == "hookPending" {
             operation.status = "unknown".into();
             self.persist(&operation)?;
         }
@@ -240,16 +246,18 @@ impl ControlStore {
             }
             return Ok(previous);
         }
-        if inner.operations.values().any(|other| {
-            other.kind == operation.kind
-                && other.session_id == operation.session_id
-                && other.pending()
-        }) {
-            bail!("another message is waiting to start");
-        }
-        // A steer belongs to a running turn. Only idle submissions can be cancelled by a new turn.
-        if operation.status != "steering" {
-            operation.status = "queued".into();
+        if !matches!(operation.status.as_str(), "hookPending" | "hookQueued") {
+            if inner.operations.values().any(|other| {
+                other.kind == operation.kind
+                    && other.session_id == operation.session_id
+                    && other.pending()
+            }) {
+                bail!("another message is waiting to start");
+            }
+            // A steer belongs to a running turn. Only idle submissions can be cancelled by a new turn.
+            if operation.status != "steering" {
+                operation.status = "queued".into();
+            }
         }
         self.persist(&operation)?;
         inner
@@ -371,11 +379,17 @@ impl ControlStore {
         {
             return Ok(());
         }
-        operation.status = status.into();
+        let mut next = operation.clone();
+        next.status = status.into();
         if turn_id.is_some() {
-            operation.turn_id = turn_id;
+            next.turn_id = turn_id;
         }
-        self.persist(operation)?;
+        if let Err(err) = self.persist(&next) {
+            operation.status = "unknown".into();
+            self.changed.notify_waiters();
+            return Err(err);
+        }
+        *operation = next;
         self.changed.notify_waiters();
         Ok(())
     }
@@ -420,9 +434,16 @@ impl ControlStore {
         if matches!(operation.status.as_str(), "started" | "confirmed") {
             return Ok(());
         }
-        operation.status = "rejected".into();
-        operation.reason = Some(reason.into());
-        self.persist(operation)?;
+        let mut next = operation.clone();
+        next.status = "rejected".into();
+        next.reason = Some(reason.into());
+        if let Err(err) = self.persist(&next) {
+            operation.status = "unknown".into();
+            operation.reason = None;
+            self.changed.notify_waiters();
+            return Err(err);
+        }
+        *operation = next;
         self.changed.notify_waiters();
         Ok(())
     }
@@ -758,6 +779,7 @@ mod tests {
 
     fn operation(id: String, generation: &str) -> Operation {
         Operation {
+            wakes: true,
             transport: None,
             id,
             kind: AgentKind::Pi,
@@ -773,10 +795,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hook_receipts_can_coexist_with_a_pending_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::new(dir.path().into());
+        let wake = operation(uuid::Uuid::new_v4().to_string(), "g");
+        store.begin(wake.clone()).unwrap();
+        let hook = Operation {
+            id: uuid::Uuid::new_v4().to_string(),
+            status: "hookQueued".into(),
+            wakes: false,
+            generation: None,
+            transport: Some(Transport::hook(wake.kind)),
+            ..wake
+        };
+        assert!(!store.begin(hook).unwrap().pending());
+        assert!(store.pending(AgentKind::Pi, "s"));
+    }
+
+    #[test]
+    fn legacy_operations_default_to_wakes() {
+        let mut value = serde_json::to_value(operation("old".into(), "g")).unwrap();
+        value.as_object_mut().unwrap().remove("wakes");
+        assert!(serde_json::from_value::<Operation>(value).unwrap().wakes);
+    }
+
     fn rex_steer(store: &ControlStore) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         store
             .begin(Operation {
+                wakes: false,
                 kind: AgentKind::Claude,
                 transport: Some(Transport::Rex),
                 status: "steering".into(),
@@ -1100,5 +1148,40 @@ mod tests {
         assert!(store.poll("s", &signal).unwrap().operation.is_none());
         signal.generation = generation;
         assert!(store.poll("s", &signal).is_err());
+    }
+
+    #[test]
+    fn hook_pending_recovers_to_unknown_and_never_blocks_native_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("receipts");
+        let store = ControlStore::new(root.clone());
+        let hook_id = uuid::Uuid::new_v4().to_string();
+        let mut hook = operation(hook_id.clone(), "g");
+        hook.status = "hookPending".into();
+        hook.wakes = false;
+        let saved = store.begin(hook).unwrap();
+        assert_eq!(saved.status, "hookPending");
+        assert!(!store.pending(saved.kind, &saved.session_id));
+
+        let native_id = uuid::Uuid::new_v4().to_string();
+        assert!(store.begin(operation(native_id, "g")).is_ok());
+
+        let recovered = ControlStore::new(root.clone());
+        assert_eq!(
+            recovered.existing(&hook_id).unwrap().unwrap().status,
+            "unknown"
+        );
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let root2 = dir2.path().join("receipts");
+        let store2 = ControlStore::new(root2.clone());
+        let id2 = uuid::Uuid::new_v4().to_string();
+        let mut hook2 = operation(id2.clone(), "g");
+        hook2.status = "hookPending".into();
+        store2.begin(hook2).unwrap();
+        std::fs::rename(&root2, dir2.path().join("saved")).unwrap();
+        std::fs::write(&root2, b"blocked").unwrap();
+        assert!(store2.finish(&id2, "hookQueued", None).is_err());
+        assert_eq!(store2.existing(&id2).unwrap().unwrap().status, "unknown");
     }
 }

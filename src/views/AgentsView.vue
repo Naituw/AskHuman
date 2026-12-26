@@ -3,7 +3,7 @@
 // task, Mac and state filters, sessions by project, the other windows) beside a paper column (the selected session, or the
 // page of a new task). Data: the daemon snapshot subscription (agents-updated) plus the detail frame of the focused session
 // (agent-detail, pushed when its signature changes).
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useWindowListeners } from "./console/useWindowListeners";
 import "../styles/workspace-shared.css";
@@ -67,12 +67,14 @@ import AdoptModal from "./console/AdoptModal.vue";
 import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
-import InteractSlot from "./console/InteractSlot.vue";
+import InteractSlot, { type ComposerSendState } from "./console/InteractSlot.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
   connectDesktopV7,
   extractRemoteAgents,
   recordSelectionKey,
+  REVIEW_REQUIRED_REMOTE_REASONS,
+  UNRESOLVED_REMOTE_REASONS,
   sessionSelectionKey,
   watchFrameToDetail,
   type AwayResult,
@@ -195,22 +197,23 @@ let v7ReconnectAttempt = 0;
 let unmounted = false;
 let focusGeneration = 0;
 const transcriptWaiters = new Map<string, (page: RemoteTranscriptPage) => void>();
-type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown> };
+type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown>; authoritative?: boolean };
 const interjectWaiters = new Map<string, (result: InterjectResult) => void>();
 const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
-const draftsByKey = ref<Record<string, string>>({});
-const pendingRemoteSends = new Map<string, { sig: string; opId: string; files: string[] }>();
+const sendStateByKey = reactive<Record<string, ComposerSendState>>({});
+const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[] }>());
 
-function onDraftChange(key: string, text: string): void {
-  if (!text) {
-    if (key in draftsByKey.value) {
-      const next = { ...draftsByKey.value };
-      delete next[key];
-      draftsByKey.value = next;
-    }
-  } else if (draftsByKey.value[key] !== text) {
-    draftsByKey.value = { ...draftsByKey.value, [key]: text };
-  }
+function hasUnresolvedSend(key: string): boolean {
+  const saved = sendStateByKey[key];
+  return (
+    pendingRemoteSends.has(key) ||
+    Boolean(saved?.busy || saved?.remoteUnknown || saved?.localPending || saved?.direct || saved?.pending)
+  );
+}
+
+function onSendStateChange(key: string, state: ComposerSendState | null) {
+  if (state) sendStateByKey[key] = state;
+  else delete sendStateByKey[key];
 }
 
 // ===== Away mode (docs/specs/special-replies.md D25) =====
@@ -1047,11 +1050,15 @@ async function fetchRemoteTranscript(cursor: string | null, generation: number):
   });
 }
 
+function clearRemotePending(key: string) {
+  pendingRemoteSends.delete(key);
+}
+
 async function onRemoteSend(
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; unresolved?: boolean }> {
   const a = sel.value;
   if (!a || !a.hostId || a.hostId === "local" || !v7Client) {
     return { ok: false, error: "Remote host unavailable" };
@@ -1066,14 +1073,18 @@ async function onRemoteSend(
   let files: string[];
   let opId: string;
   const cached = pendingRemoteSends.get(key);
-  if (cached && cached.sig === sig) {
+  const wasCached = Boolean(cached && cached.sig === sig);
+  if (wasCached && cached) {
     files = cached.files;
     opId = cached.opId;
   } else {
-    files =
-      filePaths.length || pastedImages.length
+    try {
+      files = filePaths.length || pastedImages.length
         ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
         : [];
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
     opId = crypto.randomUUID();
     pendingRemoteSends.set(key, { sig, opId, files });
   }
@@ -1100,21 +1111,16 @@ async function onRemoteSend(
         reject(err);
       });
   });
-  // Unresolved outcomes can still reach Origin or have already been delivered; keep opId for dedup retries.
-  const unresolved =
-    result.error === "timeout" ||
-    result.error === "controlUnknown" ||
-    result.error === "desktopUnknown";
-  if (pendingRemoteSends.get(key)?.opId === opId && (result.ok || !unresolved)) {
+  // Keep a timed-out operation's ID across subsequent offline/admission errors until Origin settles it.
+  const reason = result.ok ? "" : result.error ?? "";
+  const retain = !result.ok && (UNRESOLVED_REMOTE_REASONS.has(reason) || (!result.authoritative && wasCached));
+  if (pendingRemoteSends.get(key)?.opId === opId && !retain) {
     pendingRemoteSends.delete(key);
   }
   if (result.ok) {
-    if ((draftsByKey.value[key] ?? "").trim() === text) {
-      onDraftChange(key, "");
-    }
     window.setTimeout(() => void refreshPending(), 200);
   }
-  return result;
+  return { ...result, unresolved: REVIEW_REQUIRED_REMOTE_REASONS.has(reason) };
 }
 
 // A switch can change both the key and the pending flag in the same snapshot.
@@ -1136,17 +1142,13 @@ watch(
 );
 
 async function onSend(
+  sessionId: string,
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<AgentMessageReceipt | void> {
-  const a = sel.value;
-  if (!a) return;
-  const key = recordSelectionKey(a);
-  const receipt = await interjectAppend(a.sessionId, text, filePaths, pastedImages);
-  if ((draftsByKey.value[key] ?? "").trim() === text) {
-    onDraftChange(key, "");
-  }
+  operationId?: string,
+): Promise<AgentMessageReceipt> {
+  const receipt = await interjectAppend(sessionId, text, filePaths, pastedImages, operationId);
   void refreshPending();
   return receipt;
 }
@@ -1154,6 +1156,7 @@ async function onSend(
 async function onRevoke(): Promise<void> {
   const a = sel.value;
   if (!a) return;
+  if (hasUnresolvedSend(recordSelectionKey(a))) return;
   if (a.hostId && a.hostId !== "local" && v7Client) {
     const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
     const opId = crypto.randomUUID();
@@ -1598,6 +1601,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
           ok,
           error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status,
           body: ev.body,
+          authoritative: true,
         });
       }
       break;
@@ -1642,7 +1646,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       const iw = interjectWaiters.get(ev.opId);
       if (iw) {
         interjectWaiters.delete(ev.opId);
-        iw({ ok: false, error: ev.error });
+        iw({ ok: false, error: ev.error, authoritative: false });
       }
       const aw = awayWaiters.get(ev.opId);
       if (aw) {
@@ -2170,12 +2174,14 @@ onBeforeUnmount(() => {
           :pending-attachment-count="pendingAttachmentCount"
           :new-task-supported="newTaskSupported"
           :host-online="selHostOnline"
-          :saved-draft="draftsByKey[recordSelectionKey(sel)] ?? ''"
-          :local-send="!isRemoteSel ? onSend : undefined"
+          :saved-send-state="sendStateByKey[recordSelectionKey(sel)]"
+          :revoke-disabled="hasUnresolvedSend(recordSelectionKey(sel))"
+          :local-send="!isRemoteSel ? onSend.bind(null, sel.sessionId) : undefined"
           :remote-send="isRemoteSel ? onRemoteSend : undefined"
+          @clear-remote-review="clearRemotePending"
           @revoke="onRevoke"
           @new-task="(path) => onPlus(path, sel?.hostId)"
-          @update:draft="onDraftChange"
+          @update:send-state="onSendStateChange"
         />
       </template>
 

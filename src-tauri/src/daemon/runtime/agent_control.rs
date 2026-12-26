@@ -3,7 +3,7 @@ use super::*;
 use crate::agents::control::{ConsoleMessage, Operation};
 use crate::agents::messenger::{
     AdapterResult, AgentMessenger, DeliveryAdapter, DeliveryOutcome, EffectiveState,
-    MessageRequest, NativeDelivery, Sender, Transport,
+    MessageRequest, NativeDelivery, QueueMode, Sender, Transport,
 };
 use crate::agents::registry::AgentState;
 use crate::agents::result::{Observation, TurnOutcome, TurnResult};
@@ -660,6 +660,7 @@ fn messenger_for_state(
         return None;
     }
     let wake = effective.wakes();
+    let silent = rec["silent"] == true;
     let live = matches!(effective, EffectiveState::Idle | EffectiveState::Working);
     let legacy_desktop = rec["desktop"]["connected"] == true;
     let native = wake
@@ -680,6 +681,7 @@ fn messenger_for_state(
     Some(AgentMessenger {
         kind,
         state: effective,
+        silent,
         legacy_desktop,
         native,
         dsh_send: kind == AgentKind::Dsh && wake && has_chat(kind, sid),
@@ -703,6 +705,8 @@ fn messenger_for_state(
         pending: pending(kind, sid),
         unavailable: if kind == AgentKind::Codex && crate::codex_desktop::is_desktop_session(rec) {
             "desktopDisconnected"
+        } else if silent && !wake {
+            "nativeUnavailable"
         } else {
             "idleUnsupported"
         },
@@ -781,9 +785,14 @@ fn saved_outcome(state: &ServerState, op: &Operation) -> DeliveryOutcome {
         Receipt::Delivered => DeliveryOutcome::Delivered {
             tier,
             transport,
+            woke: op.wakes,
             started_control: op.started_control(),
         },
-        Receipt::NativeQueued => DeliveryOutcome::NativeQueued { tier, transport },
+        Receipt::NativeQueued => DeliveryOutcome::NativeQueued {
+            woke: op.wakes,
+            tier,
+            transport,
+        },
         Receipt::HookQueued => DeliveryOutcome::HookQueued {
             tier,
             pending: state.interject.pending_count(&op.session_id),
@@ -902,6 +911,12 @@ async fn deliver_checked(
     let id = &request.operation_id;
     let sid = &request.session_id;
     let kind = request.kind;
+    let receipt = |op: &Operation| match saved_outcome(state, op) {
+        DeliveryOutcome::Rejected { reason } if !request.allow_wake && reason == "stateChanged" => {
+            DeliveryOutcome::rejected("notWorking")
+        }
+        outcome => outcome,
+    };
     match store.existing(id) {
         Ok(Some(previous)) => {
             if previous.kind != kind
@@ -913,7 +928,7 @@ async fn deliver_checked(
             {
                 return DeliveryOutcome::rejected("conflict");
             }
-            return saved_outcome(state, &previous);
+            return receipt(&previous);
         }
         Err(error) => {
             log(&format!("cannot read delivery receipt: {error:#}"));
@@ -943,8 +958,34 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("resultChanged");
         }
     }
-    // The gate protects receipt lookup and initial reservation only. Hook deliveries
-    // stay in the queue and never create a pending native operation.
+    let operation = |adapter, status: &str, wakes| Operation {
+        wakes,
+        transport: Some(adapter),
+        id: id.clone(),
+        kind,
+        session_id: sid.clone(),
+        phone_id: request.sender.surface().into(),
+        generation: None,
+        text: operation_text(request),
+        files: request.attachments.clone(),
+        expected_result_id: request.expected_result_id.clone(),
+        status: status.into(),
+        reason: None,
+        turn_id: None,
+    };
+    // Reserve the receipt before a hook can consume the append.
+    let pure_hook = request.queue_mode == QueueMode::Append
+        && matches!(request.sender, Sender::Human { .. } | Sender::Agent { .. })
+        && matches!(
+            target.can_send(&request.sender),
+            Ok(Transport::Lossless | Transport::Deny)
+        );
+    if pure_hook {
+        if let Err(error) = store.begin(operation(Transport::hook(kind), "hookPending", false)) {
+            log(&format!("cannot reserve hook receipt: {error:#}"));
+            return DeliveryOutcome::rejected("controlUnknown");
+        }
+    }
     let outcome = target
         .send(request, &state.interject, |adapter| {
             let target = &target;
@@ -965,22 +1006,10 @@ async fn deliver_checked(
                     "queued"
                 };
                 let reservation = if let Some(guard) = initial_guard {
-                    let operation = Operation {
-                        transport: Some(adapter),
-                        id: id.clone(),
-                        kind,
-                        session_id: sid.clone(),
-                        phone_id: request.sender.surface().into(),
-                        generation: (kind == AgentKind::Pi && !target.pi_host)
-                            .then(|| store.pi_generation(sid))
-                            .flatten(),
-                        text: operation_text(request),
-                        files: request.attachments.clone(),
-                        expected_result_id: request.expected_result_id.clone(),
-                        status: status.into(),
-                        reason: None,
-                        turn_id: None,
-                    };
+                    let mut operation = operation(adapter, status, target.state.wakes());
+                    if kind == AgentKind::Pi && !target.pi_host {
+                        operation.generation = store.pi_generation(sid);
+                    }
                     let result = store.begin(operation).map(|_| ());
                     drop(guard);
                     result
@@ -1011,14 +1040,18 @@ async fn deliver_checked(
                     }
                 }
                 match deliver_immediate(state, request, chats, adapter, target, rec).await {
-                    Ok(op) => match saved_outcome(state, &op) {
+                    Ok(op) => match receipt(&op) {
                         DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
                             AdapterResult::Leftover
                         }
-                        // A wake cancelled because the session already started a turn must not
-                        // fall back to another wake adapter.
+                        // A turn transition invalidated the requested delivery mode.
                         DeliveryOutcome::Rejected { reason }
-                            if target.state.wakes() && reason == "stateChanged" =>
+                            if (target.state.wakes() && reason == "stateChanged")
+                                || (!request.allow_wake
+                                    && matches!(
+                                        reason.as_str(),
+                                        "notWorking" | "stateChanged"
+                                    )) =>
                         {
                             AdapterResult::Final(DeliveryOutcome::Rejected { reason })
                         }
@@ -1033,16 +1066,27 @@ async fn deliver_checked(
             }
         })
         .await;
-    let used_journal = guard.is_none();
-    drop(guard);
     if let DeliveryOutcome::HookQueued { .. } = outcome {
-        if used_journal {
-            let adapter = Transport::hook(kind);
-            if let Err(error) = store.fallback(id, adapter, "hookQueued") {
+        if pure_hook {
+            if let Err(error) = store.finish(id, "hookQueued", None) {
+                log(&format!("cannot save hook receipt: {error:#}"));
+                drop(guard);
+                broadcast_agents_state(state);
+                let transport = Transport::hook(kind);
+                return DeliveryOutcome::Unknown {
+                    tier: transport.tier(),
+                    transport: transport.name(),
+                };
+            }
+        } else if guard.is_none() {
+            if let Err(error) = store.fallback(id, Transport::hook(kind), "hookQueued") {
                 log(&format!("cannot save hook fallback receipt: {error:#}"));
             }
         }
+        drop(guard);
         broadcast_agents_state(state);
+    } else if pure_hook && matches!(outcome, DeliveryOutcome::Rejected { .. }) {
+        let _ = store.reject(id, "queue");
     }
     outcome
 }
@@ -1074,6 +1118,7 @@ fn pi_command(request: &MessageRequest, text: String, mode: PiSendMode) -> pi_ho
             })
             .collect(),
         mode,
+        no_wake: !request.allow_wake,
         sender_agent,
     }
 }
@@ -1144,9 +1189,18 @@ async fn deliver_immediate(
     } else {
         operation_text(request)
     };
+    if request.reply_context.is_none()
+        && !request.attachments.is_empty()
+        && request.text.trim().is_empty()
+    {
+        text.truncate(text.trim_end().len());
+    }
     if request.reply_context.is_none() && text_only {
         for file in &request.attachments {
-            text.push_str(&format!("\n\nAttached file: {} ({})", file.name, file.path));
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&format!("Attached file: {} ({})", file.name, file.path));
         }
     }
     let owner = rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
@@ -1165,6 +1219,7 @@ async fn deliver_immediate(
             let mode = match effective {
                 EffectiveState::Idle => DeliveryMode::Idle,
                 EffectiveState::Parked => DeliveryMode::Parked,
+                EffectiveState::Working if !request.allow_wake => DeliveryMode::WorkingSteerNoWake,
                 EffectiveState::Working => DeliveryMode::WorkingSteer,
                 EffectiveState::WaitingHuman | EffectiveState::Ended => {
                     unreachable!("Rex is unavailable")
@@ -1240,10 +1295,13 @@ async fn deliver_immediate(
                     .map(|file| file.path.clone())
                     .collect(),
             };
-            let result = if mid_turn {
-                crate::codex_desktop::shared().execute(native).await
+            let desktop = crate::codex_desktop::shared();
+            let result = if !mid_turn {
+                desktop.execute_idle(native).await
+            } else if request.allow_wake {
+                desktop.execute(native).await
             } else {
-                crate::codex_desktop::shared().execute_idle(native).await
+                desktop.execute_active(native).await
             };
             match result {
                 Ok(result) if result["status"] == "queued" => {
@@ -1259,7 +1317,9 @@ async fn deliver_immediate(
                 }
                 Err(error) => store.reject(
                     id,
-                    if error.contains("chat started another turn") {
+                    if error.contains("chat is no longer active") {
+                        "notWorking"
+                    } else if error.contains("chat started another turn") {
                         "stateChanged"
                     } else {
                         "nativeUnavailable"
@@ -1378,10 +1438,14 @@ fn terminal_owner(
                 return Err("stateChanged");
             }
         }
-        DeliveryMode::WorkingSteer => {
-            if effective == EffectiveState::WaitingHuman
-                || !matches!(owner.state, AgentState::Idle | AgentState::Working)
-            {
+        DeliveryMode::WorkingSteer | DeliveryMode::WorkingSteerNoWake => {
+            if effective == EffectiveState::WaitingHuman {
+                return Err("stateChanged");
+            }
+            if mode == DeliveryMode::WorkingSteerNoWake && owner.state != AgentState::Working {
+                return Err("notWorking");
+            }
+            if !matches!(owner.state, AgentState::Idle | AgentState::Working) {
                 return Err("stateChanged");
             }
         }
@@ -1412,16 +1476,22 @@ async fn send_to_terminal(
     let kind = request.kind;
     let sid = &request.session_id;
     let store = &state.agent_controls;
-    let steering = mode == DeliveryMode::WorkingSteer;
+    let steering = mode.steering();
     let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
+    let mut owner_error: Option<&'static str> = None;
     let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
-        if terminal_owner(state, chats, request, mode) != Ok(pid) {
+        let owner = terminal_owner(state, chats, request, mode);
+        if owner != Ok(pid) {
+            owner_error = owner
+                .err()
+                .filter(|code| matches!(*code, "notWorking" | "stateChanged"));
             return false;
         }
         if !steering {
             return store.dispatch(id, &uuid::Uuid::new_v4().to_string());
         }
         if !state.agents.has_active_session(kind, sid) {
+            owner_error = Some("stateChanged");
             return false;
         }
         if correlate {
@@ -1452,7 +1522,8 @@ async fn send_to_terminal(
                 .existing(id)?
                 .is_some_and(|op| matches!(op.status.as_str(), "queued" | "steering"))
             {
-                store.reject(id, reason.code())?;
+                let code = owner_error.unwrap_or_else(|| reason.code());
+                store.reject(id, code)?;
             }
         }
         Outcome::Left => store.reject(id, "terminalLeftover")?,
@@ -1528,6 +1599,8 @@ pub(super) fn mark_messageable(
 pub(super) fn message_refusal(reason: &str, lang: crate::i18n::Lang) -> String {
     use crate::i18n::Lang::{En, Zh};
     match (reason, lang) {
+        ("conflict", Zh) => "这条消息已有一次处理中的发送记录，请先查看原会话确认后再发。".into(),
+        ("conflict", En) => "An earlier send for this message is already recorded. Check the original session before sending again.".into(),
         (CHAT_NOT_LOADED, Zh) => "Cursor 里没有打开这个聊天，没有发送。请先在 Cursor 里打开它，再试一次。".into(),
         (CHAT_NOT_LOADED, En) => "Cursor has not opened this chat in any window, so nothing was sent. Open it in Cursor and try again.".into(),
         ("nativeUnavailable" | "idleUnsupported" | "desktopDisconnected", Zh) => "原会话的消息通道暂不可用，没有发送。请在 Agent 中打开原会话后重试。".into(),
@@ -1544,6 +1617,8 @@ pub(super) fn message_refusal(reason: &str, lang: crate::i18n::Lang) -> String {
         ("terminalDraft", En) => "The terminal’s input box holds a draft that cannot be kept safely, so nothing was sent to avoid overwriting it.".into(),
         ("terminalRefusedText", Zh) => "这条消息不能原样打进终端（为空、超过 8000 字，或以 / 之类 Agent 会当成命令的字符开头），没有发送。".into(),
         ("terminalRefusedText", En) => "This message cannot be typed into the terminal as it is (empty, longer than 8000 characters, or starting with a character such as / that the Agent takes for a command), so nothing was sent.".into(),
+        ("queueChanged", Zh) => "排队中的消息在你编辑期间已被 Agent 读取或修改，未发送。".into(),
+        ("queueChanged", En) => "The queued message changed or was already read by the Agent while you were editing, so nothing was sent.".into(),
         ("terminalLeftover", Zh) => "消息已经打进终端的输入框，但没能确认发送，也没能清掉。请到终端里查看输入框。".into(),
         ("terminalLeftover", En) => "The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the input box in the terminal.".into(),
         ("notFound", Zh) => "找不到这个会话，没有发送。".into(),
@@ -1639,6 +1714,9 @@ pub(super) fn console_receipt(outcome: DeliveryOutcome, lang: Lang) -> Value {
     match outcome {
         DeliveryOutcome::Unknown { .. } => {
             json!({"status":"unknown","message":message_unknown(lang)})
+        }
+        DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
+            json!({"status":"unknown","reason":reason,"message":message_refusal("terminalLeftover",lang)})
         }
         DeliveryOutcome::Rejected { reason }
             if matches!(
@@ -2158,6 +2236,7 @@ mod tests {
         state
             .agent_controls
             .begin(Operation {
+                wakes: true,
                 transport: Some(adapter),
                 id: request.operation_id.clone(),
                 kind,
@@ -2195,6 +2274,25 @@ mod tests {
             DeliveryOutcome::rejected("stateChanged")
         );
         assert!(chat2.antigravity_sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pi_idle_refusal_stops_a_no_wake_steer_before_hook_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Pi;
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0);
+        let chat = Chat::native(NativeDelivery::NotSent("notWorking"));
+        let mut request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+        request.allow_wake = false;
+        assert_eq!(
+            deliver(&state, &request, &chat).await,
+            DeliveryOutcome::rejected("notWorking")
+        );
+        assert_eq!(chat.calls.lock().unwrap()[0].0, Call::Pi(PiSendMode::Steer));
+        assert_eq!(state.interject.pending_count("s"), 0);
     }
 
     #[tokio::test]
@@ -2257,11 +2355,13 @@ mod tests {
                 let outcome = deliver(&state, &request, &chat).await;
                 let expected = match answer {
                     Delivered => DeliveryOutcome::Delivered {
+                        woke: false,
                         tier: NativeProtocol,
                         transport,
                         started_control: None,
                     },
                     Accepted => DeliveryOutcome::NativeQueued {
+                        woke: false,
                         tier: NativeProtocol,
                         transport,
                     },
@@ -2279,6 +2379,7 @@ mod tests {
                     },
                 };
                 assert_eq!(outcome, expected, "{kind:?} {phase:?} {answer:?}");
+                assert!(json!(outcome).get("woke").is_none());
                 assert_eq!(deliver(&state, &request, &chat).await, expected);
                 let calls = chat.calls.lock().unwrap();
                 assert_eq!(calls.len(), 1);
@@ -2294,6 +2395,54 @@ mod tests {
                     crate::agents::control::ControlStore::new(dir.path().join("controls"));
                 let receipt = restarted.existing(&request.operation_id).unwrap().unwrap();
                 assert_eq!(saved_outcome(&state, &receipt), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn attachment_only_messages_use_native_pi_and_dsh_routes() {
+        use AgentKind::{Dsh, Pi};
+        use LifecycleEvent::{SessionStart, TurnStart};
+        for (kind, event, call) in [
+            (Pi, SessionStart, Some(Call::Pi(PiSendMode::Idle))),
+            (Pi, TurnStart, Some(Call::Pi(PiSendMode::Steer))),
+            (Dsh, TurnStart, Some(Call::DshSteer)),
+            (Dsh, SessionStart, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            state.agents.apply_event(kind, event, "s", None, None, 0);
+            let chat =
+                Chat::native(NativeDelivery::Accepted).dsh(true, Some(NativeDelivery::Accepted));
+            let request = MessageRequest::new(
+                kind,
+                "s",
+                Sender::human("console"),
+                "",
+                vec![FileAttachment {
+                    name: "a.png".into(),
+                    path: "/tmp/a.png".into(),
+                    size: 42,
+                    is_image: true,
+                }],
+            );
+            let outcome = deliver(&state, &request, &chat).await;
+            assert!(
+                matches!(outcome, DeliveryOutcome::NativeQueued { .. }),
+                "{kind:?}: {outcome:?}"
+            );
+            if let Some(call) = call {
+                assert_eq!(*chat.calls.lock().unwrap(), [(call, String::new())]);
+            } else {
+                assert_eq!(
+                    chat.dsh_sent(),
+                    [(
+                        "s".to_string(),
+                        request.operation_id,
+                        "Attached file: a.png (/tmp/a.png)".to_string(),
+                        None,
+                    )]
+                );
             }
         }
     }
@@ -2517,6 +2666,22 @@ mod tests {
     }
 
     #[test]
+    fn silent_working_cursor_is_not_messageable() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path());
+        let mut snapshot =
+            json!([{"kind":"cursor","sessionId":"chat","state":"working","silent":true}]);
+        let can = can_send_with(&state, &snapshot[0], &|_, _| true);
+        assert!(!can.ok);
+        assert_eq!(can.reason.as_deref(), Some("nativeUnavailable"));
+        mark_messageable(&state, &mut snapshot, &|_, _| true);
+        assert_eq!(
+            snapshot[0]["canInterject"],
+            json!({"ok":false,"reason":"nativeUnavailable"})
+        );
+    }
+
+    #[test]
     fn an_ended_cursor_chat_can_be_messaged_while_the_chat_still_exists() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
@@ -2682,6 +2847,7 @@ mod tests {
 
     fn queued_operation() -> Operation {
         Operation {
+            wakes: true,
             transport: None,
             id: operation_id("mac-console", "earlier"),
             kind: AgentKind::Cursor,
@@ -3249,6 +3415,7 @@ mod tests {
             let store = &state.agent_controls;
             store
                 .begin(Operation {
+                    wakes: true,
                     transport: Some(transport),
                     id: id.clone(),
                     kind,
@@ -3288,6 +3455,7 @@ mod tests {
         state
             .agent_controls
             .begin(Operation {
+                wakes: true,
                 transport: None,
                 id: id.clone(),
                 kind: AgentKind::Antigravity,
@@ -3686,6 +3854,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pure_hook_requires_a_durable_receipt_and_rejects_a_failed_enqueue() {
+        for failed_path in ["controls", "interject.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Cursor;
+            state
+                .agents
+                .apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0);
+            let chat = Chat::new(true, None);
+            let request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+            if failed_path == "controls" {
+                std::fs::write(dir.path().join(failed_path), "unwritable").unwrap();
+                assert_eq!(
+                    deliver(&state, &request, &chat).await,
+                    DeliveryOutcome::rejected("controlUnknown")
+                );
+            } else {
+                std::fs::create_dir(dir.path().join(failed_path)).unwrap();
+                assert!(matches!(
+                    deliver(&state, &request, &chat).await,
+                    DeliveryOutcome::Rejected { .. }
+                ));
+                assert_eq!(
+                    deliver(&state, &request, &chat).await,
+                    DeliveryOutcome::rejected("queue")
+                );
+            }
+            assert_eq!(state.interject.pending_count("s"), 0);
+            assert!(chat.sent().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn consumed_hook_append_replays_without_requeueing_or_waking_an_idle_chat() {
+        use crate::agents::messenger::DeliveryTier::HookDeny;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Cursor;
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 0);
+        let chat = Chat::new(true, None);
+        let mut request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+        let queued = |pending| DeliveryOutcome::HookQueued {
+            tier: HookDeny,
+            pending,
+        };
+        assert_eq!(deliver(&state, &request, &chat).await, queued(1));
+        assert!(!state.agent_controls.pending(kind, "s"));
+        let disk = crate::agents::control::ControlStore::new(dir.path().join("controls"));
+        let op = disk.existing(&request.operation_id).unwrap().unwrap();
+        assert_eq!(op.status, "hookQueued");
+        assert!(!op.wakes);
+        assert_eq!(op.transport, Some(Transport::hook(kind)));
+        let second = MessageRequest::new(kind, "s", Sender::human("console"), "next", vec![]);
+        assert_eq!(deliver(&state, &second, &chat).await, queued(2));
+        assert!(matches!(
+            state.interject.poll("s"),
+            crate::agents::interject::PollOutcome::Message { .. }
+        ));
+        state
+            .agents
+            .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
+        assert_eq!(record(&state, "s")["state"], "idle");
+        assert_eq!(deliver(&state, &request, &chat).await, queued(0));
+        request.text = "changed".into();
+        assert_eq!(
+            deliver(&state, &request, &chat).await,
+            DeliveryOutcome::rejected("conflict")
+        );
+        assert_eq!(state.interject.pending_count("s"), 0);
+        assert!(chat.sent().is_empty());
+    }
+
+    #[tokio::test]
     async fn working_cursor_only_queues_and_an_unknown_chat_is_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let state = state(directory.path());
@@ -3901,6 +4144,7 @@ mod tests {
                 assert_eq!(
                     outcome,
                     DeliveryOutcome::Delivered {
+                        woke: false,
                         tier: RexTerminal,
                         transport: "rexTerminal",
                         started_control: None,
@@ -3936,6 +4180,7 @@ mod tests {
                 assert_eq!(
                     outcome,
                     DeliveryOutcome::NativeQueued {
+                        woke: false,
                         tier: RexTerminal,
                         transport: "rexTerminal"
                     }
@@ -3995,30 +4240,82 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_steer_stops_before_submission_if_the_session_ends_or_needs_an_answer() {
-            for waiting in [true, false] {
+        async fn no_wake_native_state_change_never_reaches_rex_or_a_hook() {
+            for kind in [AgentKind::Grok, AgentKind::Codex] {
                 let dir = tempfile::tempdir().unwrap();
                 let state = state(dir.path());
-                let kind = AgentKind::Claude;
-                let request = working_request(&state, kind);
-                let rex = fake::install(Some(Script::new(submitted()).while_typing({
-                    let state = state.clone();
-                    move || {
-                        if waiting {
-                            let task = serde_json::from_value(json!({
-                                "message":{"text":"Question","files":[]},
-                                "questions":[{"message":"Continue?", "predefinedOptions":[]}],
-                                "isMarkdown":true, "source":"Claude", "lang":"en", "project":"/tmp/project",
-                                "agentKind":"claude", "agentSessionId":"s"
-                            })).unwrap();
-                            state.registry.create(task, None);
-                        } else {
-                            state.agents.apply_event(kind, LifecycleEvent::SessionEnd, "s", None, None, 0);
+                let mut request = working_request(&state, kind);
+                request.allow_wake = false;
+                let rex = fake::install(Some(Script::new(submitted())));
+                let chat = Chat::native(NativeDelivery::NotSent("stateChanged"));
+                for _ in 0..2 {
+                    assert_eq!(
+                        deliver(&state, &request, &chat).await,
+                        DeliveryOutcome::rejected("notWorking")
+                    );
+                }
+                assert_eq!(chat.calls.lock().unwrap().len(), 1);
+                assert!(rex.typed().is_empty());
+                assert_eq!(state.interject.pending_count("s"), 0);
+            }
+        }
+
+        #[tokio::test]
+        async fn no_wake_steer_stops_before_enter_when_the_turn_ends_while_typing() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Claude;
+            let mut request = working_request(&state, kind);
+            request.allow_wake = false;
+            let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                let state = state.clone();
+                move || {
+                    state
+                        .agents
+                        .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
+                }
+            })));
+            assert_eq!(
+                deliver(&state, &request, &no_app_chat()).await,
+                DeliveryOutcome::rejected("notWorking")
+            );
+            assert_eq!(rex.typed()[0].mode, DeliveryMode::WorkingSteerNoWake);
+            assert!(!rex.typed()[0].entered);
+            assert_eq!(state.interject.pending_count("s"), 0);
+        }
+
+        #[tokio::test]
+        async fn a_steer_stops_before_submission_if_the_session_ends_or_needs_an_answer() {
+            for waiting in [true, false] {
+                for allow_wake in [true, false] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let state = state(dir.path());
+                    let kind = AgentKind::Claude;
+                    let mut request = working_request(&state, kind);
+                    request.allow_wake = allow_wake;
+                    let rex = fake::install(Some(Script::new(submitted()).while_typing({
+                        let state = state.clone();
+                        move || {
+                            if waiting {
+                                let task = serde_json::from_value(json!({
+                                    "message":{"text":"Question","files":[]},
+                                    "questions":[{"message":"Continue?", "predefinedOptions":[]}],
+                                    "isMarkdown":true, "source":"Claude", "lang":"en", "project":"/tmp/project",
+                                    "agentKind":"claude", "agentSessionId":"s"
+                                })).unwrap();
+                                state.registry.create(task, None);
+                            } else {
+                                state.agents.apply_event(kind, LifecycleEvent::SessionEnd, "s", None, None, 0);
+                            }
                         }
+                    })));
+                    let outcome = deliver(&state, &request, &no_app_chat()).await;
+                    assert!(!rex.typed()[0].entered);
+                    if !allow_wake {
+                        assert_eq!(outcome, DeliveryOutcome::rejected("notWorking"));
+                        assert_eq!(state.interject.pending_count("s"), 0);
                     }
-                })));
-                let _ = deliver(&state, &request, &no_app_chat()).await;
-                assert!(!rex.typed()[0].entered);
+                }
             }
         }
 
@@ -4170,7 +4467,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(answer["status"], "rejected", "{reason}");
+                let expected_status = if reason == "terminalLeftover" {
+                    "unknown"
+                } else {
+                    "rejected"
+                };
+                assert_eq!(answer["status"], expected_status, "{reason}");
                 assert_eq!(answer["reason"], reason);
                 let words = answer["message"].as_str().unwrap();
                 assert!(!words.contains(reason), "{words}");
@@ -4769,6 +5071,8 @@ mod tests {
                 "first",
                 vec![],
                 crate::agents::messenger::QueueMode::Append,
+                None,
+                None,
             )
             .await
             .unwrap();
@@ -4806,6 +5110,7 @@ mod tests {
                 state
                     .agent_controls
                     .begin(Operation {
+                        wakes: true,
                         transport: None,
                         id: id.clone(),
                         kind,
@@ -4854,6 +5159,19 @@ mod tests {
     }
 
     #[test]
+    fn terminal_leftover_is_unknown_with_the_specific_explanation() {
+        for lang in [Lang::Zh, Lang::En] {
+            let receipt = console_receipt(DeliveryOutcome::rejected("terminalLeftover"), lang);
+            assert_eq!(receipt["status"], "unknown");
+            assert_eq!(receipt["reason"], "terminalLeftover");
+            assert_eq!(
+                receipt["message"],
+                message_refusal("terminalLeftover", lang)
+            );
+        }
+    }
+
+    #[test]
     fn every_refusal_the_console_can_get_is_worded_in_both_languages() {
         for reason in [
             CHAT_NOT_LOADED,
@@ -4871,6 +5189,7 @@ mod tests {
             "terminalDraft",
             "terminalRefusedText",
             "terminalLeftover",
+            "queueChanged",
             "something-new",
         ] {
             let zh = message_refusal(reason, Lang::Zh);
@@ -4953,6 +5272,7 @@ mod tests {
                 state
                     .agent_controls
                     .begin(Operation {
+                        wakes: true,
                         transport: None,
                         id: id.clone(),
                         kind: AgentKind::Codex,

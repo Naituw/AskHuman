@@ -484,9 +484,12 @@ impl Store {
     }
 
     fn save_journal(&self) {
-        if let Ok(bytes) = serde_json::to_vec(&self.journal) {
-            let _ = write_private(&self.dir.join("journal.json"), &bytes);
-        }
+        let _ = self.save_journal_checked();
+    }
+
+    fn save_journal_checked(&self) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&self.journal).map_err(|error| error.to_string())?;
+        write_private(&self.dir.join("journal.json"), &bytes).map_err(|error| error.to_string())
     }
 
     // ------------------------------------------------------------ keys
@@ -667,6 +670,27 @@ impl Store {
             entry.ts = now_ms;
             self.save_journal();
         }
+    }
+
+    pub fn journal_finish_checked(
+        &mut self,
+        client_msg_id: &str,
+        result: JournalResult,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let Some(previous) = self.journal.entries.get(client_msg_id).cloned() else {
+            return Err("journal entry missing".into());
+        };
+        if let Some(entry) = self.journal.entries.get_mut(client_msg_id) {
+            entry.status = "done".into();
+            entry.result = Some(result);
+            entry.ts = now_ms;
+        }
+        if let Err(error) = self.save_journal_checked() {
+            self.journal.entries.insert(client_msg_id.into(), previous);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Drops entries older than the retention window and caps the total count.

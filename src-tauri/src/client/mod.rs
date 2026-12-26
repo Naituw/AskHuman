@@ -1894,7 +1894,15 @@ async fn interject_exchange(request: ClientMsg) -> Result<ServerMsg, String> {
 
 pub async fn interject_init(
     session_id: String,
-) -> Result<(String, usize, Vec<crate::models::FileAttachment>), String> {
+) -> Result<
+    (
+        String,
+        usize,
+        Vec<crate::models::FileAttachment>,
+        Option<u64>,
+    ),
+    String,
+> {
     match interject_exchange(ClientMsg::InterjectQuery {
         session_id,
         editable: true,
@@ -1905,7 +1913,8 @@ pub async fn interject_init(
             text,
             entries,
             attachments,
-        } => Ok((text, entries, attachments)),
+            revision,
+        } => Ok((text, entries, attachments, revision)),
         _ => Err("Unexpected queue response".into()),
     }
 }
@@ -1914,41 +1923,37 @@ async fn interject_send(request: ClientMsg) -> Result<serde_json::Value, String>
     let ServerMsg::AgentMessage { result } = interject_exchange(request).await? else {
         return Err("Missing delivery receipt. Check the chat before retrying.".into());
     };
-    let value = result?;
-    if value["status"] == "accepted" {
-        Ok(value)
-    } else {
-        Err(value["message"]
-            .as_str()
-            .or_else(|| value["reason"].as_str())
-            .unwrap_or("Unknown delivery status")
-            .to_owned())
-    }
+    result
 }
 
 pub async fn interject_submit(
     session_id: String,
     text: String,
     attachments: Vec<crate::models::FileAttachment>,
-) -> Result<(), String> {
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
+) -> Result<serde_json::Value, String> {
     interject_send(ClientMsg::InterjectSubmit {
         session_id,
         text,
         attachments,
+        operation_id,
+        expected_revision,
     })
     .await
-    .map(|_| ())
 }
 
 pub async fn interject_append(
     session_id: String,
     text: String,
     attachments: Vec<crate::models::FileAttachment>,
+    operation_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     interject_send(ClientMsg::InterjectAppend {
         session_id,
         text,
         attachments,
+        operation_id,
     })
     .await
 }
@@ -1975,6 +1980,7 @@ pub async fn interject_peek(
                     text,
                     entries,
                     attachments,
+                    ..
                 })) => return Some((text, entries, attachments)),
                 Ok(Some(_)) => continue,
                 _ => return None,

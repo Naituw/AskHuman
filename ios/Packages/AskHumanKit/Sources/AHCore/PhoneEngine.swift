@@ -149,8 +149,12 @@ public actor PhoneEngine: RemoteBackend {
     var watchHealth: [String: WatchHealth] = [:]
     /// The Agent of the last `follow.set` per Mac, to name the one a `limit` refusal is about.
     var followRequests: [String: String] = [:]
+    // Keep completed uploads across disconnects until the Mac acknowledges the message.
+    var interjectUploadedIds: [String: [String: Date]] = [:]
     var interjectBoxes: [String: ReplyMailbox<InterjectAck>] = [:]
-    var interjectStateBoxes: [String: ReplyMailbox<InterjectState>] = [:]
+    var interjectStateByIdBoxes: [String: ReplyMailbox<InterjectState>] = [:]
+    /// Index the same mailboxes by Agent for legacy replies without a request id.
+    var interjectStateBoxes: [String: Set<String>] = [:]
     /// Todo requests waiting for their answer (`PhoneEngine+Todos.swift`), and the Macs whose todo
     /// changes the screen wants to hear about.
     var todoBoxes: [String: ReplyMailbox<TodoReply>] = [:]

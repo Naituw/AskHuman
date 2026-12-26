@@ -695,8 +695,22 @@ impl Host for TestHost {
         true
     }
 
-    fn interject_state(&self, _agent_key: &str) -> (u64, String) {
-        self.interject_pending.lock().unwrap().clone()
+    fn interject_query(&self, agent_key: &str, editable: bool, take: bool) -> wire::InterjectState {
+        let mut queue = self.interject_pending.lock().unwrap();
+        let (count, text) = if editable && take {
+            std::mem::take(&mut *queue)
+        } else {
+            queue.clone()
+        };
+        wire::InterjectState {
+            client_msg_id: None,
+            agent_key: agent_key.into(),
+            pending: queue.0,
+            text: Some(text),
+            editable: Some(queue.0),
+            recalled: (editable && take).then_some(count),
+            revision: None,
+        }
     }
 
     async fn task_choices(&self, request: wire::TaskOptionsGet) -> TaskChoices {
@@ -856,6 +870,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         silent: false,
         placement_label: None,
         pending_interject: 0,
+        editable_interject: Some(0),
         last_turn_failed: false,
         last_turn_result: None,
         can_interject: CanInterject {

@@ -1238,41 +1238,19 @@ async fn send(
         return Ok(error("waitingHuman"));
     }
     let target = format!("{}:{id}", kind.as_str());
+    let plan = messenger.can_send(&sender);
     if dry_run {
-        let plan = messenger.can_send(&sender);
+        let can_deliver = plan.is_ok();
         return Ok(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
             "tier":plan.ok().map(|t|t.tier()),"transport":plan.ok().map(|t|t.name()),"reason":plan.err(),
-            "policy":policy.as_str(),"wouldWake":wake,"requiresApproval":wake && from_kind.is_some() && policy==CollabPolicy::Ask}),
+            "policy":policy.as_str(),"wouldWake":can_deliver && wake,"requiresApproval":can_deliver && wake && from_kind.is_some() && policy==CollabPolicy::Ask}),
         );
-    }
-    if let Err(e) = state
-        .collab_rate_limiter
-        .lock()
-        .unwrap()
-        .check(&label, &target, Instant::now())
-    {
-        return Ok(e);
     }
     let mut summary = message.chars().take(240).collect::<String>();
     if !attachments.is_empty() {
         summary.push_str(&format!(" [{} files]", attachments.len()));
     }
-    let attachment_names: Vec<String> = attachments
-        .iter()
-        .map(|file| {
-            let name = file.name.trim();
-            if name.is_empty() {
-                std::path::Path::new(&file.path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&file.path)
-                    .to_owned()
-            } else {
-                name.to_owned()
-            }
-        })
-        .collect();
     let mut request = MessageRequest::new(kind, id, sender, &message, attachments);
     request.allow_wake = wake;
     let mut audit = PeerAuditEntry {
@@ -1290,34 +1268,57 @@ async fn send(
         transport: None,
         reason: None,
     };
+    if wake && from_kind.is_some() && policy == CollabPolicy::Deny {
+        state
+            .collab_audit
+            .append(audit)
+            .map_err(|e| e.to_string())?;
+        return Ok(denied_error(None));
+    }
+    if let Err(code) = plan {
+        return Ok(error(code));
+    }
+    if let Err(e) =
+        state
+            .collab_rate_limiter
+            .lock()
+            .unwrap()
+            .check(&audit.from_label, &target, Instant::now())
+    {
+        return Ok(e);
+    }
     let lang = Lang::resolve(&cfg.general.language);
-    if let Some(from) = from_kind.filter(|_| wake) {
-        let decision = match policy {
-            CollabPolicy::Allow => AuthDecision {
-                allowed: true,
-                reason: None,
+    if let Some(from) = from_kind.filter(|_| wake && policy == CollabPolicy::Ask) {
+        let attachment_names: Vec<String> = request
+            .attachments
+            .iter()
+            .map(|file| {
+                let name = file.name.trim();
+                if name.is_empty() {
+                    std::path::Path::new(&file.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&file.path)
+                        .to_owned()
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        let ctx = ApprovalContext {
+            from_kind: from,
+            from_session_id: audit.from_session_id.as_deref().unwrap_or_default(),
+            from_title: caller.title(),
+            to_kind: kind,
+            cwd: r["cwd"].as_str().unwrap_or_default(),
+            action: ApprovalAction::Send {
+                target_title: audit.to_title.as_deref(),
+                target_session_id: id,
+                message: &message,
+                attachments: &attachment_names,
             },
-            CollabPolicy::Deny => AuthDecision {
-                allowed: false,
-                reason: None,
-            },
-            CollabPolicy::Ask => {
-                let ctx = ApprovalContext {
-                    from_kind: from,
-                    from_session_id: audit.from_session_id.as_deref().unwrap_or_default(),
-                    from_title: caller.title(),
-                    to_kind: kind,
-                    cwd: r["cwd"].as_str().unwrap_or_default(),
-                    action: ApprovalAction::Send {
-                        target_title: audit.to_title.as_deref(),
-                        target_session_id: id,
-                        message: &message,
-                        attachments: &attachment_names,
-                    },
-                };
-                authorize(state, lang, &ctx).await?
-            }
         };
+        let decision = authorize(state, lang, &ctx).await?;
         if !decision.allowed {
             audit.reason = decision.reason.clone();
             state
@@ -1327,45 +1328,51 @@ async fn send(
             return Ok(denied_error(decision.reason.as_deref()));
         }
     }
-    let gate = state.agent_controls.send_gate.lock().await;
-    let outcome =
-        agent_control::deliver_agent_message(state, &request, messenger.state, gate).await;
-    let mut result = agent_control::console_receipt(outcome, lang);
-    let accepted = result["status"] == "accepted";
-    result["ok"] = json!(accepted);
-    result["operationId"] = json!(audit.id);
-    audit.at = now_ms();
-    audit.outcome = result["status"].as_str().unwrap().into();
-    audit.transport = result["delivery"]["transport"]
-        .as_str()
-        .or_else(|| result["delivery"]["tier"].as_str())
-        .map(str::to_owned);
-    if accepted {
-        if let (Some(k), Some(sid)) = (from_kind, &audit.from_session_id) {
-            state
-                .activity_timeline
-                .message(k, sid, "sent", target, &audit.summary, audit.at);
-        }
-        state.activity_timeline.message(
-            kind,
-            id,
-            "received",
-            audit.from_label.clone(),
-            &audit.summary,
-            audit.at,
-        );
-        state.watch.notify.notify_one();
-    } else {
-        result["code"] = result["reason"]
+    // Approval remains cancellable. Once authorized, finish the receipt and audit even on EOF.
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let gate = state.agent_controls.send_gate.lock().await;
+        let outcome =
+            agent_control::deliver_agent_message(&state, &request, messenger.state, gate).await;
+        let mut result = agent_control::console_receipt(outcome, lang);
+        let accepted = result["status"] == "accepted";
+        result["ok"] = json!(accepted);
+        result["operationId"] = json!(audit.id);
+        audit.at = now_ms();
+        audit.outcome = result["status"].as_str().unwrap().into();
+        audit.transport = result["delivery"]["transport"]
             .as_str()
-            .unwrap_or("deliveryUnknown")
-            .into();
-    }
-    if let Err(e) = state.collab_audit.append(audit) {
-        result["auditError"] = json!(e.to_string());
-        super::log(&format!("Cannot persist collaboration delivery: {e:#}"));
-    }
-    Ok(result)
+            .or_else(|| result["delivery"]["tier"].as_str())
+            .map(str::to_owned);
+        if accepted {
+            if let (Some(k), Some(sid)) = (from_kind, &audit.from_session_id) {
+                state
+                    .activity_timeline
+                    .message(k, sid, "sent", target, &audit.summary, audit.at);
+            }
+            state.activity_timeline.message(
+                kind,
+                &request.session_id,
+                "received",
+                audit.from_label.clone(),
+                &audit.summary,
+                audit.at,
+            );
+            state.watch.notify.notify_one();
+        } else {
+            result["code"] = result["reason"]
+                .as_str()
+                .unwrap_or("deliveryUnknown")
+                .into();
+        }
+        if let Err(e) = state.collab_audit.append(audit) {
+            result["auditError"] = json!(e.to_string());
+            super::log(&format!("Cannot persist collaboration delivery: {e:#}"));
+        }
+        result
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[derive(Default)]
@@ -2356,7 +2363,7 @@ pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
             "Agent collaboration disabled. Please answer this request.",
         );
     }
-    for sid in state.interject.pending_sessions() {
+    for sid in state.interject.queued_sessions() {
         state.interject.remove_tagged_notice(&sid, INBOX_TAG);
     }
     notify(state);
@@ -3408,6 +3415,135 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disconnect_during_pi_steer_still_settles_and_audits_delivery() {
+        use crate::pi_host::{self, Down, Outcome};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let manager = pi_host::manager();
+        let mut info = pi_host::fixtures::check_in("host");
+        info.session_id = uuid::Uuid::new_v4().to_string();
+        info.idle = false;
+        let sid = &info.session_id;
+        let mut outbound = manager.register(&info).unwrap();
+        let kind = AgentKind::Pi;
+        state.agents.upsert_working(kind, sid, None, None);
+        let snapshot = state.agents.snapshot();
+        let cfg = AppConfig::default();
+        let action = CollabAction::Send {
+            target: sid.clone(),
+            message: "hello".into(),
+            attachments: vec![],
+            no_wake: false,
+            idle_only: false,
+            dry_run: false,
+        };
+        // Receiving the command drops the losing send future, just like CLI EOF.
+        let command = tokio::select! {
+            result = send(&state, &cfg, &VerifiedCaller::HumanScript, &snapshot[0], action) => panic!("early send result: {result:?}"),
+            command = outbound.recv() => command.unwrap(),
+        };
+        let Down::Run {
+            command_id,
+            command: pi_host::Command::Send { operation_id, .. },
+        } = command.frame
+        else {
+            panic!("expected a Pi send");
+        };
+        assert!(state.agent_controls.pending(kind, sid));
+        command.written.send(true).unwrap();
+        assert!(manager.complete(
+            sid,
+            &info.id,
+            &command_id,
+            Outcome::Ok {
+                data: json!({"accepted": true})
+            }
+        ));
+        tokio::time::timeout(Duration::from_secs(2), state.watch.notify.notified())
+            .await
+            .expect("detached delivery should settle and notify watch");
+        manager.unregister(sid, &info.id);
+        assert!(!state.agent_controls.pending(kind, sid));
+        let audit = state.collab_audit.query(Some(sid), 2).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].id, operation_id);
+        assert_eq!(audit[0].outcome, "accepted");
+        assert_eq!(
+            state.activity_timeline.recent(kind, sid, 1)[0].name,
+            "received"
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_rejected_pi_wake_clears_pending_and_writes_audit() {
+        use crate::pi_host::{self, Down, Outcome};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let manager = pi_host::manager();
+        let mut info = pi_host::fixtures::check_in("host");
+        info.session_id = uuid::Uuid::new_v4().to_string();
+        info.idle = true;
+        let sid = &info.session_id;
+        let mut outbound = manager.register(&info).unwrap();
+        let kind = AgentKind::Pi;
+        state.agents.upsert_working(kind, sid, None, None);
+        state.agents.force_idle(sid);
+        let snapshot = state.agents.snapshot();
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration
+            .pairs
+            .insert("claude->pi".into(), CollabPolicy::Allow);
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Claude,
+            session_id: "sender".into(),
+            title: None,
+        };
+        let action = CollabAction::Send {
+            target: sid.clone(),
+            message: "wake up".into(),
+            attachments: vec![],
+            no_wake: false,
+            idle_only: false,
+            dry_run: false,
+        };
+        let command = tokio::select! {
+            result = send(&state, &cfg, &caller, &snapshot[0], action) => panic!("early send result: {result:?}"),
+            command = outbound.recv() => command.unwrap(),
+        };
+        let Down::Run {
+            command_id,
+            command: pi_host::Command::Send { operation_id, .. },
+        } = command.frame
+        else {
+            panic!("expected a Pi wake");
+        };
+        assert!(state.agent_controls.pending(kind, sid));
+        command.written.send(true).unwrap();
+        assert!(manager.complete(
+            sid,
+            &info.id,
+            &command_id,
+            Outcome::Err {
+                code: "sessionNotFound".into(),
+                message: "gone".into(),
+            }
+        ));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.agent_controls.pending(kind, sid)
+            || state.collab_audit.query(Some(sid), 2).unwrap().is_empty()
+        {
+            assert!(Instant::now() < deadline, "detached rejection timed out");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        manager.unregister(sid, &info.id);
+        assert!(!state.agent_controls.pending(kind, sid));
+        let audit = state.collab_audit.query(Some(sid), 2).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].id, operation_id);
+        assert_eq!(audit[0].outcome, "rejected");
+    }
+
+    #[tokio::test]
     async fn dry_run_does_not_consume_budget_or_audit_and_wake_denial_is_audited() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
@@ -3415,9 +3551,6 @@ mod tests {
         state.agents.upsert_working(kind, "receiver", None, None);
         state.agents.force_idle("receiver");
         let mut cfg = AppConfig::default();
-        cfg.agent_collaboration
-            .pairs
-            .insert("pi->dsh".into(), CollabPolicy::Deny);
         let caller = VerifiedCaller::Agent {
             kind: AgentKind::Pi,
             session_id: "sender".into(),
@@ -3432,6 +3565,24 @@ mod tests {
             dry_run,
         };
         let snapshot = state.agents.snapshot();
+        cfg.agent_collaboration
+            .pairs
+            .insert("pi->dsh".into(), CollabPolicy::Ask);
+        let plan = send(&state, &cfg, &caller, &snapshot[0], action(true))
+            .await
+            .unwrap();
+        assert_eq!(plan["policy"], "ask");
+        assert_eq!(plan["reason"], "idleUnsupported");
+        assert_eq!(plan["wouldWake"], false);
+        assert_eq!(plan["requiresApproval"], false);
+        let result = send(&state, &cfg, &caller, &snapshot[0], action(false))
+            .await
+            .unwrap();
+        assert_eq!(result["code"], "idleUnsupported");
+        assert_eq!(state.registry.active_count(), 0);
+        cfg.agent_collaboration
+            .pairs
+            .insert("pi->dsh".into(), CollabPolicy::Deny);
         for _ in 0..7 {
             let plan = send(&state, &cfg, &caller, &snapshot[0], action(true))
                 .await
@@ -3447,6 +3598,12 @@ mod tests {
             state.collab_audit.query(Some("sender"), 30).unwrap()[0].outcome,
             "denied"
         );
+        let mut limiter = state.collab_rate_limiter.lock().unwrap();
+        for _ in 0..6 {
+            limiter
+                .check("pi:sender", "dsh:receiver", Instant::now())
+                .unwrap();
+        }
     }
 }
 
@@ -3767,7 +3924,8 @@ mod supervision_tests {
         let state = fixture(dir.path());
         let (a, _, _) = submit(&state, task("first", false));
         let (b, _, _) = submit(&state, task("second", true));
-        assert_eq!(state.interject.pending_count(SID), 1);
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert_eq!(state.interject.pending_count(SID), 0);
         assert!(state.registry.in_flight_human_agent_requests().is_empty());
         assert_eq!(state.registry.in_flight_agent_session_ids().len(), 2);
         let rows = super::super::agents_snapshot_for_gui(&state);
@@ -3884,7 +4042,8 @@ mod supervision_tests {
         let (ask, mut rx, supervised) = submit(&state, parent);
         assert!(!supervised);
         let (child, _, _) = submit(&state, task("first", false));
-        assert_eq!(state.interject.pending_count(SID), 1);
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert_eq!(state.interject.pending_count(SID), 0);
         assert!(ask.coordinator.try_submit(human_answer()));
         let outcome = finish_answer(&state, &ask, rx.recv().await.unwrap());
         assert!(outcome
@@ -4068,6 +4227,7 @@ mod supervision_tests {
             }
             assert!(state.registry.pending_inbox_counts().is_empty());
             assert_eq!(state.interject.pending_count(SID), 0);
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
             assert_eq!(state.interject.pending_count("other"), 1);
             assert!(pointer_items(&state, &(PARENT, "other".into())).is_empty());
             assert!(task_supervisor(&state, &task("first", false)).is_none());

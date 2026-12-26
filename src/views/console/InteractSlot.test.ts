@@ -1,7 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import { agentsMessage, type AgentMessageReceipt } from "../../lib/ipc";
+import { agentsMessage, codexDesktopAttachments, type AgentMessageReceipt } from "../../lib/ipc";
 import { fileToDataUrl } from "../../lib/theme";
 import type { AgentRecord } from "../../lib/types";
 import InteractSlot from "./InteractSlot.vue";
@@ -42,7 +42,7 @@ afterEach(() => {
 
 describe("local console messages", () => {
   function composer(session = record) {
-    const localSend = vi.fn(async (): Promise<AgentMessageReceipt | void> => {});
+    const localSend = vi.fn<NonNullable<InstanceType<typeof InteractSlot>["$props"]["localSend"]>>().mockResolvedValue(undefined);
     const wrapper = mount(InteractSlot, {
       props: {
         record: session, localSend, submitBareEnter: true, pendingText: "",
@@ -52,6 +52,49 @@ describe("local console messages", () => {
     });
     return { wrapper, localSend, input: wrapper.get("textarea"), send: wrapper.get(".send") };
   }
+
+  it("keeps an uncertain append locked until reviewed and spends a rejected ID", async () => {
+    const { wrapper, input, send, localSend } = composer();
+    localSend.mockResolvedValueOnce({ status: "unknown", reason: "terminalLeftover", message: "Check terminal" })
+      .mockResolvedValueOnce({ status: "rejected", reason: "offline" });
+    await input.setValue("continue");
+    await send.trigger("click");
+    await flushPromises();
+    expect(input.element.readOnly).toBe(true);
+    expect(input.element.value).toBe("continue");
+    expect(send.attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[role="alert"]').text()).toBe("Check terminal");
+    await input.trigger("keydown", { key: "Enter" });
+    expect(localSend).toHaveBeenCalledTimes(1);
+    await wrapper.get(".pending-revoke").trigger("click");
+    expect(input.element.readOnly).toBe(false);
+    await send.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe("offline");
+    await send.trigger("click");
+    await flushPromises();
+    expect(new Set(localSend.mock.calls.map(call => call[3])).size).toBe(3);
+    wrapper.unmount();
+  });
+
+  it.each(["terminalLeftover", "interrupted", "conflict"])("locks remote %s until review", async (error) => {
+    const { wrapper, input, send } = composer({ ...record, hostId: "peer" });
+    const remoteSend = vi.fn(async () => ({ ok: false, error, unresolved: true }));
+    await wrapper.setProps({ remoteSend, hostOnline: true });
+    await input.setValue("continue");
+    await send.trigger("click");
+    await flushPromises();
+    expect(input.element.readOnly).toBe(true);
+    expect(send.attributes("disabled")).toBeDefined();
+    await input.trigger("keydown", { key: "Enter" });
+    expect(remoteSend).toHaveBeenCalledTimes(1);
+    await wrapper.get(".pending-revoke").trigger("click");
+    expect(wrapper.emitted("clearRemoteReview")).toEqual([["peer::session-1"]]);
+    expect(input.element.readOnly).toBe(false);
+    expect(input.element.value).toBe("continue");
+    expect(send.attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
 
   describe.each(["localSend", "sendDirect"])("%s receipts", (path) => {
     const direct = path === "sendDirect";
@@ -83,7 +126,7 @@ describe("local console messages", () => {
       if (direct) {
         vi.mocked(agentsMessage).mockResolvedValueOnce({ status: "rejected", reason: "notFound", message: "Session gone" });
       } else {
-        localSend.mockRejectedValueOnce("Session gone");
+        localSend.mockResolvedValueOnce({ status: "rejected", message: "Session gone" });
       }
       await input.setValue("continue");
       await send.trigger("click");
@@ -103,7 +146,7 @@ describe("local console messages", () => {
     await input.setValue("continue");
     await send.trigger("click");
     await flushPromises();
-    expect(localSend).toHaveBeenCalledWith("continue", [], []);
+    expect(localSend).toHaveBeenCalledWith("continue", [], [], expect.any(String));
     expect(input.element.value).toBe("");
     wrapper.unmount();
   });
@@ -204,7 +247,7 @@ describe("local console messages", () => {
     await input.setValue("check logs");
     await send.trigger("click");
     await flushPromises();
-    expect(localSend).toHaveBeenCalledWith("check logs", [], []);
+    expect(localSend).toHaveBeenCalledWith("check logs", [], [], expect.any(String));
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
     const remote = { ...grok, hostId: "mac-a" };
     await wrapper.setProps({ record: remote, hostOnline: true });
@@ -222,6 +265,8 @@ describe("local console messages", () => {
     vi.mocked(openDialog).mockResolvedValueOnce(["/tmp/notes.txt"]);
     await wrapper.get(".composer-bar .ws-icon-btn").trigger("click");
     const image = { data: "data:image/png;base64,AA==", mediaType: "image/png", filename: "note.png" };
+    const materialized = ["/tmp/notes.txt", "/tmp/materialized.png"];
+    vi.mocked(codexDesktopAttachments).mockClear().mockResolvedValueOnce(materialized);
     vi.mocked(fileToDataUrl).mockResolvedValueOnce(image.data);
     const file = new File(["image"], image.filename, { type: image.mediaType });
     await input.trigger("paste", {
@@ -235,20 +280,22 @@ describe("local console messages", () => {
     expect(send.attributes("disabled")).toBeDefined();
     await input.trigger("keydown", { key: "Enter" });
     expect(localSend).toHaveBeenCalledTimes(1);
-    expect(localSend).toHaveBeenCalledWith("check this", ["/tmp/notes.txt"], [image]);
+    expect(codexDesktopAttachments).toHaveBeenCalledWith(["/tmp/notes.txt"], [image]);
+    expect(localSend).toHaveBeenCalledWith("check this", materialized, [], expect.any(String));
     expect(wrapper.emitted("send")).toBeUndefined();
 
     rejectWrite(new Error("Missing attachment"));
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toBe("Missing attachment");
-    expect(input.element.readOnly).toBe(false);
+    expect(input.element.readOnly).toBe(true);
     expect(input.element.value).toBe("  check this  ");
     expect(wrapper.get(".reply-file").text()).toContain("notes.txt");
     expect(wrapper.get(".thumb img").attributes("src")).toBe(image.data);
 
     await send.trigger("click");
     await flushPromises();
-    expect(localSend).toHaveBeenNthCalledWith(2, "check this", ["/tmp/notes.txt"], [image]);
+    expect(codexDesktopAttachments).toHaveBeenCalledTimes(1);
+    expect(localSend).toHaveBeenNthCalledWith(2, "check this", materialized, [], localSend.mock.calls[0][3]);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     expect(input.element.value).toBe("");
     expect(wrapper.find(".composer-attachments").exists()).toBe(false);
@@ -263,7 +310,7 @@ describe("local console messages", () => {
     await flushPromises();
     await send.trigger("click");
     await flushPromises();
-    expect(localSend).toHaveBeenCalledWith("", ["/tmp/notes.txt"], []);
+    expect(localSend).toHaveBeenCalledWith("", ["/tmp/notes.txt"], [], expect.any(String));
     expect(wrapper.find(".composer-attachments").exists()).toBe(false);
     wrapper.unmount();
   });

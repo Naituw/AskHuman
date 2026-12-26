@@ -644,7 +644,11 @@ function validMessage({ sessionId, operationId, text }) {
 }
 
 function validText(text) {
-  return typeof text === "string" && text.trim() !== "" && !text.includes("\0") && Buffer.byteLength(text) <= MAX_COMMAND_TEXT_BYTES;
+  return validOptionalText(text) && text.trim() !== "";
+}
+
+function validOptionalText(text) {
+  return typeof text === "string" && !text.includes("\0") && Buffer.byteLength(text) <= MAX_COMMAND_TEXT_BYTES;
 }
 
 // A title is a short single line; the daemon cleans it first and the same limits hold here.
@@ -759,8 +763,7 @@ function createHostLink(ctx) {
   }
 
   async function steerContent(text, files, agent, useController) {
-    const first = { type: "text", text };
-    const content = [first];
+    const media = [];
     const paths = [];
     for (const file of files) {
       const mediaType = file.isImage && IMAGE_TYPES[path.extname(file.path).toLowerCase()];
@@ -778,21 +781,30 @@ function createHostLink(ctx) {
       }
       const data = bytes.toString("base64");
       if (mediaType) {
-        content.push({ type: "image", mediaType, data, name: file.name });
+        media.push({ type: "image", mediaType, data, name: file.name });
       } else {
         const { receiptId } = await ctx.fileUploads.upload(agent, { data, name: file.name }, AbortSignal.timeout(PROMPT_ADMISSION_MS));
-        content.push({ type: "file", receiptId });
+        media.push({ type: "file", receiptId });
       }
     }
-    if (paths.length) first.text += "\n\nFiles:\n" + paths.join("\n");
+    if (paths.length) {
+      const block = `Files:\n${paths.join("\n")}`;
+      text = text ? `${text}\n\n${block}` : block;
+    }
+    const content = [];
+    if (text) content.push({ type: "text", text });
+    content.push(...media);
     return content;
   }
 
   async function runSteer(command) {
     const { sessionId, operationId, files = [], senderAgent: sender } = command;
     if (
-      !validMessage(command) ||
+      !validId(sessionId) ||
+      !validId(operationId) ||
+      !validOptionalText(command.text) ||
       !Array.isArray(files) ||
+      (!command.text.trim() && !files.length) ||
       !files.every((file) => validText(file?.path) && validText(file.name) && typeof file.isImage === "boolean") ||
       (sender != null && (!validId(sender.kind) || !validId(sender.sessionId) || (sender.title != null && !validTitle(sender.title))))
     ) {
@@ -803,14 +815,14 @@ function createHostLink(ctx) {
     const agent = ctx.agents?.get?.(sessionId);
     if (!useController && !has(agent, "steer")) return failed("sessionNotFound", "Live session is not held by this host");
 
-    let text = command.text;
+    let text = command.text.trim() ? command.text : "";
     let source = MESSAGE_SOURCE;
     if (sender) {
       source = sender.kind === "dsh"
         ? { kind: "agent-message", form: "relay", senderSessionId: sender.sessionId }
         : { kind: "askhuman-agent", fromKind: sender.kind, fromSessionId: sender.sessionId };
       const header = `[Message from Agent ${sender.kind}:${sender.sessionId.slice(0, 8)}${sender.title ? ` (${sender.title.trim()})` : ""}]`;
-      if (!text.startsWith(header)) text = `${header}\n${text}`;
+      if (!text.startsWith(header)) text = text ? `${header}\n${text}` : header;
     }
     const content = await steerContent(text, files, agent, useController);
     const now = Date.now();

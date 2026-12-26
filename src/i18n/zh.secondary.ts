@@ -2175,6 +2175,7 @@ export default {
     hint: "有可用的原生通道或终端时，消息会立即发送。否则，消息将排队等待下一次 Hook 触发时送达。",
     placeholder: "输入要发给该 Agent 的消息…",
     overwriteNote: "已预填 {n} 条待送达消息，提交将整体覆盖",
+    reloadQueue: "重新加载队列",
     addAttachment: "添加附件",
     attachmentUnavailable: "源文件已不可用",
     send: "发送",

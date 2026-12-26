@@ -1214,6 +1214,8 @@ pub struct AgentView {
     pub waiting_preview: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pending_interject: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_interject: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub last_turn_failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1323,6 +1325,8 @@ pub struct InterjectSend {
     pub text: String,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
 }
 msg!(InterjectSend, t::INTERJECT_SEND);
 
@@ -1352,18 +1356,32 @@ msg!(InterjectClear, t::INTERJECT_CLEAR);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
     pub agent_key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take: bool,
 }
 msg!(InterjectQuery, t::INTERJECT_QUERY);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
     pub agent_key: String,
     pub pending: u64,
     /// Full text of the queued interjections (for recall), when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled: Option<u64>,
 }
 msg!(InterjectState, t::INTERJECT_STATE);
 

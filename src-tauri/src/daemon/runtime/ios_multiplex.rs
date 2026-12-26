@@ -189,8 +189,10 @@ struct BridgeState {
     task: Map<(String, String), (String, u64, u64)>,
     task_seq: u64,
     todos: Map<(String, String), Vec<(PopupRef, String)>>,
-    interject: Map<(String, String), String>,
+    interject: Map<(String, String), VecDeque<(String, std::time::Instant)>>,
 }
+
+const LEGACY_INTERJECT_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
 const MAX_PENDING_OPTIONS_PER_HOST: usize = 8;
 
@@ -199,6 +201,55 @@ fn options_key(req_id: Option<&str>) -> String {
 }
 
 impl BridgeState {
+    pub(super) fn push_interject(
+        &mut self,
+        key: (String, String),
+        op_id: String,
+        now: std::time::Instant,
+    ) {
+        let waiters = self.interject.entry(key).or_default();
+        while waiters
+            .front()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) > LEGACY_INTERJECT_TTL)
+        {
+            waiters.pop_front();
+        }
+        waiters.push_back((op_id, now));
+    }
+
+    fn drain_interject_for_host(&mut self, origin: &str) -> Vec<String> {
+        let mut dropped = Vec::new();
+        self.interject.retain(|(host, _), waiters| {
+            if host != origin {
+                return true;
+            }
+            dropped.extend(waiters.drain(..).map(|(id, _)| id));
+            false
+        });
+        dropped
+    }
+
+    // Older origins omit clientMsgId, so only their replies use request order.
+    fn finish_interject(&mut self, key: (String, String), mut op: String) -> String {
+        if let Some(waiters) = self.interject.get_mut(&key) {
+            if op.is_empty() {
+                let now = std::time::Instant::now();
+                while waiters.front().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) > LEGACY_INTERJECT_TTL
+                }) {
+                    waiters.pop_front();
+                }
+                op = waiters.pop_front().map(|(id, _)| id).unwrap_or_default();
+            } else {
+                waiters.retain(|(id, _)| id != &op);
+            }
+            if waiters.is_empty() {
+                self.interject.remove(&key);
+            }
+        }
+        op
+    }
+
     fn options_reply_key(&self, host: &str, req_id: Option<&str>) -> String {
         let key = options_key(req_id);
         if req_id.is_some_and(|id| !id.is_empty()) {
@@ -568,8 +619,13 @@ impl RemoteBridge {
         }
     }
 
-    pub(super) fn hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
+    pub(super) fn hello(
+        &self,
+        peer: &crate::ios::multiplex::store::MacPeer,
+        ack: &wire::HelloAck,
+    ) -> Vec<String> {
         let mut inner = self.inner.lock().unwrap();
+        let dropped = inner.drain_interject_for_host(&peer.host_id);
         let host = inner.hosts.entry(peer.host_id.clone()).or_default();
         host.name = peer.alias.clone().unwrap_or_else(|| ack.mac_name.clone());
         host.icon = peer
@@ -583,6 +639,7 @@ impl RemoteBridge {
         host.paused = peer.receive_paused;
         host.epoch = Some(ack.epoch.clone());
         host.caps = Some(ack.caps.clone());
+        dropped
     }
     pub(super) fn update_peer(&self, peer: &crate::ios::multiplex::store::MacPeer) {
         let mut inner = self.inner.lock().unwrap();
@@ -590,9 +647,14 @@ impl RemoteBridge {
         host.name = peer.alias.clone().unwrap_or_else(|| peer.name.clone());
         host.icon = peer.effective_icon().map(str::to_string);
     }
-    pub(super) fn connection(&self, origin: &str, online: bool) {
+    pub(super) fn connection(&self, origin: &str, online: bool) -> Vec<String> {
         let mut inner = self.inner.lock().unwrap();
         inner.hosts.entry(origin.into()).or_default().online = online;
+        if !online {
+            inner.drain_interject_for_host(origin)
+        } else {
+            Vec::new()
+        }
     }
     pub(super) fn agents(&self, origin: &str, agents: &[wire::AgentView]) {
         self.inner
@@ -893,21 +955,19 @@ impl RemoteBridge {
                     body: b.clone(),
                 }
             }
-            wire::t::INTERJECT_ACK | wire::t::INTERJECT_CONSUMED | wire::t::INTERJECT_STATE => {
-                let op_id = if op.is_empty() {
-                    inner
-                        .interject
-                        .remove(&(
-                            host.clone(),
-                            b["agentKey"].as_str().unwrap_or_default().into(),
-                        ))
-                        .unwrap_or_default()
-                } else {
-                    op
-                };
+            wire::t::INTERJECT_CONSUMED => DesktopEvent::InterjectResult {
+                host_id: host,
+                op_id: String::new(),
+                body: b.clone(),
+            },
+            wire::t::INTERJECT_ACK | wire::t::INTERJECT_STATE => {
+                let key = (
+                    host.clone(),
+                    b["agentKey"].as_str().unwrap_or_default().into(),
+                );
                 DesktopEvent::InterjectResult {
                     host_id: host,
-                    op_id,
+                    op_id: inner.finish_interject(key, op),
                     body: b.clone(),
                 }
             }
@@ -1088,6 +1148,24 @@ impl RemoteBridge {
                 .mirrors()
                 .iter()
                 .any(|e| e.held.load(Ordering::SeqCst))
+    }
+}
+
+pub(super) fn fail_interject_waiters(
+    state: &Arc<ServerState>,
+    host: &str,
+    op_ids: Vec<String>,
+    reason: &str,
+) {
+    for op_id in op_ids {
+        emit(
+            state,
+            DesktopEvent::OperationError {
+                host_id: host.into(),
+                op_id,
+                error: reason.into(),
+            },
+        );
     }
 }
 
@@ -1958,6 +2036,133 @@ mod broadcast_tests {
         .unwrap();
         assert!(state.remote.inner.lock().unwrap().asset_links.is_empty());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn interject_replies_match_overlapping_queries_and_ignore_consumption() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut events = state.remote.events.subscribe();
+        let key = ("mac".to_owned(), "claude:s1".to_owned());
+        let enqueue = || {
+            let now = std::time::Instant::now();
+            state.remote.inner.lock().unwrap().interject.insert(
+                key.clone(),
+                VecDeque::from([("preview".into(), now), ("editor".into(), now)]),
+            );
+        };
+        let mut reply = |message_type, body, expected: &str| {
+            RemoteBridge::reply(
+                &state,
+                RemoteReply {
+                    origin: "mac",
+                    message_type,
+                    body: &body,
+                },
+            );
+            let DesktopEvent::InterjectResult {
+                op_id,
+                body: actual,
+                ..
+            } = events.try_recv().unwrap()
+            else {
+                panic!("expected interjection result")
+            };
+            assert_eq!(op_id, expected);
+            assert_eq!(actual, body);
+        };
+        enqueue();
+        reply(
+            wire::t::INTERJECT_CONSUMED,
+            json!({"agentKey":"claude:s1"}),
+            "",
+        );
+        assert_eq!(state.remote.inner.lock().unwrap().interject[&key].len(), 2);
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","clientMsgId":"editor","text":"draft"}),
+            "editor",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","clientMsgId":"preview","text":"draft and reply"}),
+            "preview",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+
+        // Peer disconnect drops abandoned legacy FIFO waiters and emits OperationError for each.
+        enqueue();
+        let mut disconnect_events = state.remote.events.subscribe();
+        let dropped = state.remote.connection("mac", false);
+        assert_eq!(dropped, vec!["preview".to_string(), "editor".to_string()]);
+        fail_interject_waiters(&state, "mac", dropped, "Origin disconnected");
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+        for expected in ["preview", "editor"] {
+            let DesktopEvent::OperationError { host_id, op_id, .. } =
+                disconnect_events.try_recv().unwrap()
+            else {
+                panic!("expected operation error on disconnect")
+            };
+            assert_eq!((host_id.as_str(), op_id.as_str()), ("mac", expected));
+        }
+        // Drain the two OperationError events from the main receiver before testing reply().
+        let _ = reply;
+        let _ = events.try_recv().unwrap();
+        let _ = events.try_recv().unwrap();
+        let mut reply = |message_type, body, expected: &str| {
+            RemoteBridge::reply(
+                &state,
+                RemoteReply {
+                    origin: "mac",
+                    message_type,
+                    body: &body,
+                },
+            );
+            let DesktopEvent::InterjectResult {
+                op_id,
+                body: actual,
+                ..
+            } = events.try_recv().unwrap()
+            else {
+                panic!("expected interjection result")
+            };
+            assert_eq!(op_id, expected);
+            assert_eq!(actual, body);
+        };
+
+        // Expired legacy FIFO waiters are purged so an abandoned lost reply cannot steal a fresh one.
+        let stale = std::time::Instant::now()
+            .checked_sub(LEGACY_INTERJECT_TTL + std::time::Duration::from_secs(1))
+            .unwrap();
+        let fresh = std::time::Instant::now();
+        state.remote.inner.lock().unwrap().interject.insert(
+            key.clone(),
+            VecDeque::from([("lost".into(), stale), ("fresh".into(), fresh)]),
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"fresh reply"}),
+            "fresh",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
+
+        enqueue();
+        reply(
+            wire::t::INTERJECT_CONSUMED,
+            json!({"agentKey":"claude:s1"}),
+            "",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"draft and reply"}),
+            "preview",
+        );
+        reply(
+            wire::t::INTERJECT_STATE,
+            json!({"agentKey":"claude:s1","text":"draft"}),
+            "editor",
+        );
+        assert!(state.remote.inner.lock().unwrap().interject.is_empty());
     }
 
     #[tokio::test]

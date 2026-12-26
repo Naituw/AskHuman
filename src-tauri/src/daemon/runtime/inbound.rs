@@ -601,17 +601,22 @@ pub(super) fn spawn_read_receipts(
 
 /// `/msg <编号>`（无内容）回显该 agent 待送达全文（无则「暂无待送达」）。
 pub(super) fn msg_echo_text(state: &Arc<ServerState>, session_id: &str, lang: Lang) -> String {
-    let full = state.interject.queued_text(session_id);
-    if full.is_empty() {
-        crate::i18n::tr(lang, "autoChannel.msgNone").to_string()
-    } else {
-        let n = state.interject.pending_count(session_id);
-        format!(
-            "{}\n{}",
-            crate::i18n::tr(lang, "autoChannel.msgEchoHeader").replace("{n}", &n.to_string()),
-            full
-        )
+    let (mut full, n, files) = state.interject.view(session_id, false);
+    if n == 0 {
+        return crate::i18n::tr(lang, "autoChannel.msgNone").to_string();
     }
+    if full.is_empty() {
+        full = files
+            .iter()
+            .map(|f| format!("- {}", f.name))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    format!(
+        "{}\n{}",
+        crate::i18n::tr(lang, "autoChannel.msgEchoHeader").replace("{n}", &n.to_string()),
+        full
+    )
 }
 
 /// Whether this session has a native message channel or a working interjection hook.
@@ -2899,11 +2904,13 @@ pub(super) fn fs_text_and_sender(event: &serde_json::Value) -> Option<(String, S
 fn msg_receipts_distinguish_native_terminal_and_hook_delivery() {
     use DeliveryTier::*;
     let delivered = |tier| DeliveryOutcome::Delivered {
+        woke: false,
         tier,
         transport: "test",
         started_control: None,
     };
     let queued = |tier| DeliveryOutcome::NativeQueued {
+        woke: false,
         tier,
         transport: "test",
     };
@@ -2939,6 +2946,66 @@ fn msg_receipts_distinguish_native_terminal_and_hook_delivery() {
 #[cfg(test)]
 mod task_input_tests {
     use super::*;
+
+    #[test]
+    fn msg_echo_shows_attachment_names_and_skips_notices_and_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.interject.upsert_tagged_notice("s", "inbox", "hidden");
+        state.interject.append("s", "claimed", vec![], None);
+        state.interject.claim_ids("s", None);
+        assert_eq!(
+            msg_echo_text(&state, "s", Lang::En),
+            crate::i18n::tr(Lang::En, "autoChannel.msgNone")
+        );
+        state.interject.append(
+            "s",
+            "",
+            vec![crate::models::FileAttachment {
+                name: "sample.txt".into(),
+                path: "/tmp/sample.txt".into(),
+                size: 1,
+                is_image: false,
+            }],
+            None,
+        );
+        let header = crate::i18n::tr(Lang::En, "autoChannel.msgEchoHeader").replace("{n}", "1");
+        assert_eq!(
+            msg_echo_text(&state, "s", Lang::En),
+            format!("{header}\n- sample.txt")
+        );
+    }
+
+    #[test]
+    fn msg_pick_deliver_preserves_full_receipt_on_working_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "s1", None, None);
+        state.interject.append("s1", "first", vec![], None);
+        let snapshot = state.agents.snapshot();
+        let rec = find_agent_by_session(&snapshot, "s1").expect("working session");
+        let seq = rec["seq"].as_u64().unwrap_or(0);
+
+        let label = super::super::select::msg_pick_deliver(
+            &state,
+            "feishu",
+            "s1",
+            Some(rec),
+            "second",
+            Lang::En,
+        );
+        let queued = crate::i18n::tr(Lang::En, "autoChannel.msgQueued").replace("{n}", "2");
+        assert_eq!(
+            label,
+            crate::i18n::tr(Lang::En, "select.msgSentCard")
+                .replace("{id}", &seq.to_string())
+                .replace("{note}", &queued)
+        );
+        assert!(!crate::i18n::tr(Lang::En, "autoChannel.msgDeliveredNow").contains("waiting"));
+        assert!(!crate::i18n::tr(Lang::Zh, "autoChannel.msgDeliveredNow").contains("正在等待"));
+    }
 
     fn todo(text: &str) -> crate::todos::TodoEntry {
         crate::todos::TodoEntry {

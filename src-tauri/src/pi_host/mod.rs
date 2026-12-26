@@ -46,6 +46,7 @@ pub(crate) mod fixtures {
             session_id: "session-1".into(),
             generation: "lease-1".into(),
             idle: true,
+            strict_steer: true,
         }
     }
 
@@ -56,6 +57,7 @@ pub(crate) mod fixtures {
             text: text.into(),
             files: vec![],
             mode: PiSendMode::Steer,
+            no_wake: false,
             sender_agent: None,
         }
     }

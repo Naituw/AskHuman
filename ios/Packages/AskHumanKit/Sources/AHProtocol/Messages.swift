@@ -1476,6 +1476,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var waitingRequestId: String?
     public var waitingPreview: String?
     @OmitZero public var pendingInterject: UInt64
+    public var editableInterject: UInt64? = nil
     @OmitFalse public var lastTurnFailed: Bool
     public var lastTurnResult: AgentTurnResult?
     public var canInterject: CanInterject
@@ -1492,7 +1493,8 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public init(
         key: String, kind: String, kindLabel: String, sessionId: String, title: String, project: ProjectRef, state: String,
         startedAt: Int64, lastActivityAt: Int64, activeElapsedSecs: UInt64 = 0, turnSteps: UInt64 = 0, currentTool: String? = nil,
-        waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, lastTurnFailed: Bool = false,
+        waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, editableInterject: UInt64? = nil,
+        lastTurnFailed: Bool = false,
         lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false,
         parentSessionId: String? = nil, spawnLabel: String? = nil, supervisorSessionId: String? = nil,
         waitingSupervisor: Bool = false, silent: Bool = false, placementLabel: String? = nil
@@ -1512,6 +1514,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.waitingRequestId = waitingRequestId
         self.waitingPreview = waitingPreview
         self.pendingInterject = pendingInterject
+        self.editableInterject = editableInterject
         self.lastTurnFailed = lastTurnFailed
         self.lastTurnResult = lastTurnResult
         self.canInterject = canInterject
@@ -1612,12 +1615,14 @@ public struct InterjectSend: WireMessage {
     public var agentKey: String
     public var text: String
     @DefaultEmpty public var files: [String]
+    public var expectedRevision: UInt64? = nil
 
-    public init(clientMsgId: String, agentKey: String, text: String, files: [String] = []) {
+    public init(clientMsgId: String, agentKey: String, text: String, files: [String] = [], expectedRevision: UInt64? = nil) {
         self.clientMsgId = clientMsgId
         self.agentKey = agentKey
         self.text = text
         self.files = files
+        self.expectedRevision = expectedRevision
     }
 }
 
@@ -1646,8 +1651,16 @@ public struct InterjectClear: WireMessage {
 public struct InterjectQuery: WireMessage {
     public static let type = "interject.query"
     public var agentKey: String
+    public var editable: Bool? = nil
+    public var take: Bool? = nil
+    public var clientMsgId: String? = nil
 
-    public init(agentKey: String) { self.agentKey = agentKey }
+    public init(agentKey: String, editable: Bool? = nil, take: Bool? = nil, clientMsgId: String? = nil) {
+        self.agentKey = agentKey
+        self.editable = editable == true ? true : nil
+        self.take = take == true ? true : nil
+        self.clientMsgId = clientMsgId
+    }
 }
 
 public struct InterjectState: WireMessage {
@@ -1656,6 +1669,10 @@ public struct InterjectState: WireMessage {
     public var pending: UInt64
     /// Full text of the queued interjections (for recall), when requested.
     public var text: String?
+    public var editable: UInt64? = nil
+    public var revision: UInt64? = nil
+    public var recalled: UInt64? = nil
+    public var clientMsgId: String? = nil
 }
 
 public struct InterjectConsumed: WireMessage {

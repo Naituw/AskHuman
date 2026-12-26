@@ -52,10 +52,11 @@ private struct AgentDetailContent: View {
                 if item.view.state == "waiting", let requestId = item.view.waitingRequestId {
                     WaitingCard(item: item) { store.open(macId: item.macId, requestId: requestId) }
                 }
-                if item.view.pendingInterject > 0 {
-                    PendingCard(item: item) { recalled in
+                let composer = store.interjectComposer(for: item)
+                if item.view.pendingInterject > 0 || composer.pendingRecallId != nil {
+                    PendingCard(item: item, live: live, composer: composer) { recalled in
+                        guard !recalled.isEmpty else { return }
                         // The recalled text goes in front of what is already being written.
-                        let composer = store.interjectComposer(for: item)
                         composer.text = composer.trimmedText.isEmpty ? recalled : recalled + "\n\n" + composer.text
                     } onProblem: { problem = $0 }
                 }
@@ -269,28 +270,72 @@ private struct WaitingCard: View {
 /// Messages the Agent has not picked up yet: they can be taken back.
 private struct PendingCard: View {
     let item: AgentItem
+    let live: Bool
+    let composer: InterjectComposer
     var onRecalled: (String) -> Void
     var onProblem: (String) -> Void
 
     @Environment(AppStore.self) private var store
     @State private var busy = false
 
+    private var canEdit: Bool {
+        live && item.view.canInterject.ok && (item.view.editableInterject ?? 0) > 0
+            && !composer.isSending && !composer.isRecalling && !composer.needsDeliveryReview
+            && composer.pendingMessageId == nil && composer.pendingRecallId == nil
+    }
+
+    private var canWithdraw: Bool {
+        live && !busy && !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil
+    }
+
     var body: some View {
+        if composer.pendingRecallId != nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your queued draft may have been recalled on the Mac. Retry loading it into the composer.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button("Retry loading draft") { act(recall: true) }
+                        .disabled(busy || !live || composer.isRecalling || composer.isSending)
+                        .accessibilityIdentifier("interject-recall-retry")
+                    Button("Dismiss") { store.dismissPendingRecall(item) }
+                        .disabled(busy || composer.isRecalling || composer.isSending)
+                        .accessibilityIdentifier("interject-recall-dismiss")
+                }
+                .buttonStyle(.bordered)
+            }
+            .card()
+        }
+        if item.view.pendingInterject > 0 {
+            queuedMessages
+        }
+    }
+
+    private var queuedMessages: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("\(item.view.pendingInterject) queued", systemImage: "paperplane.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.blue)
-            Text("The Agent reads them at its next step. Until then you can edit or withdraw them.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Group {
+                if canEdit {
+                    Text("The Agent reads them at its next step. Until then you can edit or withdraw them.")
+                } else {
+                    Text("The Agent reads them at its next step. Until then you can withdraw them.")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
             HStack(spacing: 10) {
-                Button("Edit") { act(recall: true) }
-                    .accessibilityIdentifier("interject-edit")
+                if canEdit {
+                    Button("Edit") { act(recall: true) }
+                        .accessibilityIdentifier("interject-edit")
+                }
                 Button("Withdraw", role: .destructive) { act(recall: false) }
+                    .disabled(!canWithdraw)
                     .accessibilityIdentifier("interject-withdraw")
             }
             .buttonStyle(.bordered)
-            .disabled(busy)
+            .disabled(busy || !live)
         }
         .card()
         .accessibilityElement(children: .contain)

@@ -2106,10 +2106,23 @@ async fn answer_interject_poll(
 ) -> Option<Control> {
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
-    let poll = if stop_drain {
-        state.interject.poll_for_stop(session_id)
+    use crate::prompts;
+    let (poll, split) = if kind == AgentKind::Grok {
+        let render = if stop_drain {
+            prompts::stop_interjection_prompt
+        } else {
+            prompts::interject_lossless_context
+        };
+        state.interject.poll_budgeted(
+            session_id,
+            stop_drain,
+            prompts::GROK_HOOK_CONTEXT_CHARS,
+            |entries| render(entries).chars().count(),
+        )
+    } else if stop_drain {
+        (state.interject.poll_for_stop(session_id), None)
     } else {
-        state.interject.poll(session_id)
+        (state.interject.poll(session_id), None)
     };
     match poll {
         PollOutcome::None => {
@@ -2143,16 +2156,24 @@ async fn answer_interject_poll(
             .await
             .is_ok();
             if !delivered {
-                collab::restore_failed_delivery(
-                    state,
-                    kind,
-                    session_id,
-                    delivery,
-                    receipt_channels,
-                );
+                if let Some(split) = split {
+                    state.interject.rollback_split(session_id, split);
+                } else {
+                    collab::restore_failed_delivery(
+                        state,
+                        kind,
+                        session_id,
+                        delivery,
+                        receipt_channels,
+                    );
+                }
                 state.interject.persist();
                 broadcast_agents_state(state);
                 return Some(Control::Closed);
+            }
+            let mut receipt_channels = receipt_channels;
+            if let Some(split) = split {
+                receipt_channels.extend(state.interject.commit_split(session_id, split));
             }
             interjections_consumed(state, session_id, receipt_channels);
             None
@@ -3117,6 +3138,8 @@ async fn control_loop_from(
                 session_id,
                 text,
                 attachments,
+                operation_id,
+                expected_revision,
             } => {
                 let result = submit_interjection(
                     state,
@@ -3124,6 +3147,8 @@ async fn control_loop_from(
                     &text,
                     attachments,
                     crate::agents::messenger::QueueMode::ReplaceOrdinary,
+                    operation_id,
+                    expected_revision,
                 )
                 .await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
@@ -3132,6 +3157,7 @@ async fn control_loop_from(
                 session_id,
                 text,
                 attachments,
+                operation_id,
             } => {
                 note_requested_ask(state, &session_id, &text);
                 let result = submit_interjection(
@@ -3140,6 +3166,8 @@ async fn control_loop_from(
                     &text,
                     attachments,
                     crate::agents::messenger::QueueMode::Append,
+                    operation_id,
+                    None,
                 )
                 .await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
@@ -7629,7 +7657,7 @@ mod tests {
         state.interject.append("session", "second", vec![], None);
         assert_eq!(
             super::subs::agents_snapshot_for_gui(&state)[0]["pendingInterjectCount"],
-            2
+            1
         );
         let PollOutcome::Message { delivery, .. } = state.interject.poll("session") else {
             panic!()

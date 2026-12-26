@@ -999,6 +999,10 @@ pub enum ClientMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<u64>,
     },
     /// Append a message without replacing existing entries.
     InterjectAppend {
@@ -1006,6 +1010,8 @@ pub enum ClientMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
     },
     /// 撤回：清空该 session 的待送达队列（AgentsView 撤回按钮 / IM `/msg-clear`）。即发即走。
     InterjectClear {
@@ -1346,6 +1352,8 @@ pub enum ServerMsg {
         entries: usize,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<FileAttachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     /// 权限授权管理面板回帧（D→设置进程，§6.3）。
     PermissionRules {
@@ -1364,6 +1372,34 @@ pub enum ServerMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interject_revision_fields_are_optional_on_v7() {
+        use serde_json::{from_value, json, to_value};
+        for body in [
+            json!({"kind":"query"}),
+            json!({"kind":"query","editable":true}),
+            json!({"kind":"replace","text":"draft"}),
+            json!({"kind":"replace","text":"edit","files":["file"],"expectedRevision":42}),
+        ] {
+            assert_eq!(
+                to_value(from_value::<InterjectOp>(body.clone()).unwrap()).unwrap(),
+                body
+            );
+        }
+        for kind in ["interjectSubmit", "interjectAppend"] {
+            let body = json!({"type":kind,"session_id":"s","text":"draft"});
+            assert_eq!(
+                to_value(from_value::<ClientMsg>(body.clone()).unwrap()).unwrap(),
+                body
+            );
+        }
+        let old = json!({"type":"interjectState","text":"draft","entries":1});
+        assert_eq!(
+            to_value(from_value::<ServerMsg>(old.clone()).unwrap()).unwrap(),
+            old
+        );
+    }
 
     #[test]
     fn task_request_history_flag_defaults_true_and_false_is_transmitted() {
@@ -2322,11 +2358,16 @@ mod tests {
                 session_id: "s1".into(),
             },
             ClientMsg::InterjectSubmit {
+                operation_id: None,
+                expected_revision: None,
+
                 session_id: "s1".into(),
                 text: "调整方向".into(),
                 attachments: Vec::new(),
             },
             ClientMsg::InterjectAppend {
+                operation_id: None,
+
                 session_id: "s1".into(),
                 text: "马上提问".into(),
                 attachments: Vec::new(),

@@ -113,6 +113,7 @@ pub trait Host: Send + Sync + 'static {
         _agent_key: &str,
         _text: &str,
         _files: Vec<StagedFile>,
+        _expected_revision: Option<u64>,
     ) -> InterjectResult {
         InterjectResult::rejected("unsupported")
     }
@@ -270,9 +271,48 @@ pub trait Host: Send + Sync + 'static {
     fn interject_clear(&self, _agent_key: &str) -> bool {
         false
     }
-    /// Number and full text of the interjections still waiting for the Agent.
-    fn interject_state(&self, _agent_key: &str) -> (u64, String) {
-        (0, String::new())
+    fn interject_query(
+        &self,
+        agent_key: &str,
+        _editable: bool,
+        _take: bool,
+    ) -> wire::InterjectState {
+        wire::InterjectState {
+            agent_key: agent_key.into(),
+            ..Default::default()
+        }
+    }
+    /// Atomically take plain editable entries only when they fit `max_bytes` and `commit` succeeds.
+    fn interject_take_editable(
+        &self,
+        agent_key: &str,
+        max_bytes: usize,
+        commit: &mut dyn FnMut(&wire::InterjectState) -> Result<(), String>,
+    ) -> Option<wire::InterjectState> {
+        let preview = self.interject_query(agent_key, true, false);
+        if preview
+            .text
+            .as_deref()
+            .is_some_and(|text| text.len() > max_bytes)
+        {
+            return None;
+        }
+        let recalled = preview.editable.unwrap_or(preview.pending);
+        let candidate = wire::InterjectState {
+            client_msg_id: None,
+            agent_key: preview.agent_key.clone(),
+            pending: preview.pending.saturating_sub(recalled),
+            text: preview.text.clone(),
+            editable: Some(0),
+            revision: preview
+                .revision
+                .map(|r| if recalled > 0 { r + 1 } else { r }),
+            recalled: Some(recalled),
+        };
+        if commit(&candidate).is_err() {
+            return None;
+        }
+        Some(self.interject_query(agent_key, true, true))
     }
     /// Workspaces and Agents a new task can use.
     async fn task_choices(&self, _request: wire::TaskOptionsGet) -> TaskChoices {
@@ -1935,11 +1975,11 @@ impl Actor {
             }
             t::INTERJECT_CLEAR => {
                 let clear = body!(wire::InterjectClear);
-                self.on_interject_clear(phone_id, &clear.agent_key);
+                self.on_interject_clear(phone_id, clear);
             }
             t::INTERJECT_QUERY => {
                 let query = body!(wire::InterjectQuery);
-                self.on_interject_query(phone_id, &query.agent_key);
+                self.on_interject_query(phone_id, query);
             }
             t::TASK_OPTIONS_GET => {
                 let get = body!(wire::TaskOptionsGet);
@@ -2013,20 +2053,15 @@ impl Actor {
         self.send_value_as(phone_id, msg_type, body, None)
     }
 
-    /// Like [`Self::send_value`]; the sealed bytes are also counted under `part` of the attachment traffic.
-    pub(crate) fn send_value_as(
-        &mut self,
+    fn seal_downlink(
+        &self,
         phone_id: &str,
         msg_type: &str,
-        body: Value,
-        part: Option<AssetPart>,
-    ) -> bool {
-        let Some((device_id, keys)) = self.downlink_keys(phone_id) else {
-            return false;
-        };
+        mut body: Value,
+    ) -> Option<(String, Vec<u8>)> {
+        let (device_id, keys) = self.downlink_keys(phone_id)?;
         // The list streams go compressed to a phone that said it opens them (docs/specs/ios-traffic-reduction.md §3.3).
         // Never compress an `inbox.snapshot` that carries full request text in `inlineViews`.
-        let mut body = body;
         let has_inline_views = msg_type == t::INBOX_SNAPSHOT
             && body
                 .get("inlineViews")
@@ -2071,6 +2106,24 @@ impl Actor {
             compress,
             format,
         );
+        Some((topic, bytes))
+    }
+
+    pub(super) fn fits_downlink(&self, phone_id: &str, msg_type: &str, body: Value) -> bool {
+        self.seal_downlink(phone_id, msg_type, body)
+            .is_some_and(|(_, bytes)| bytes.len() <= wire::MAX_ENVELOPE_BYTES)
+    }
+
+    pub(crate) fn send_value_as(
+        &mut self,
+        phone_id: &str,
+        msg_type: &str,
+        body: Value,
+        part: Option<AssetPart>,
+    ) -> bool {
+        let Some((topic, bytes)) = self.seal_downlink(phone_id, msg_type, body) else {
+            return false;
+        };
         self.queue_down(topic, msg_type, bytes, part)
     }
 

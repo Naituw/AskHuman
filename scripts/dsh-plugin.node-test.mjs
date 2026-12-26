@@ -758,6 +758,31 @@ const steerFrame = (operationId, extra = {}) => ({
   command: { kind: 'steer', sessionId: 'live', operationId, text: 'Keep going', ...extra },
 });
 
+test('controller steering sends an image without an empty caption', async (t) => {
+  const host = await startHost(t, {
+    bridgeScript(workspace) {
+      const file = path.join(workspace, 'a.png');
+      fs.writeFileSync(file, Buffer.from([1, 2, 3]));
+      return [steerFrame('photo', { text: '', files: [{ path: file, name: 'a.png', isImage: true }] })];
+    },
+  });
+  assert.equal((await waitFor(() => host.done()[0], 'image admission')).outcome.ok, true);
+  assert.deepEqual(host.record.prompts, [{
+    requestId: 'photo', sessionId: 'live', mode: 'steer',
+    content: [{ type: 'image', mediaType: 'image/png', name: 'a.png', data: 'AQID' }],
+  }]);
+});
+
+test('headless file-only steering starts with the file list', async (t) => {
+  const host = await startHost(t, {
+    withServices: false,
+    bridgeScript: [steerFrame('file', { text: '', files: [{ path: '/tmp/a.txt', name: 'a.txt', isImage: false }] })],
+  });
+  const agent = host.agent({ id: 'live' });
+  assert.equal((await waitFor(() => host.done()[0], 'file admission')).outcome.ok, true);
+  assert.deepEqual(agent.steered[0].content, [{ type: 'text', text: 'Files:\n/tmp/a.txt' }]);
+});
+
 test('steering admits native images and staged files and confirms only the matching RPC', async (t) => {
   const host = await startHost(t, {
     bridgeScript(workspace) {
@@ -858,7 +883,7 @@ test('agent steering preserves identity and transcript text even when a controll
 });
 
 test('malformed steers never reach the controller', async (t) => {
-  const invalid = [{ sessionId: 'bad id' }, { operationId: null }, { text: 'a\0b' }, { files: [{}] }, { senderAgent: { kind: 'dsh' } }];
+  const invalid = [{ text: '', files: [] }, { text: '  ' }, { sessionId: 'bad id' }, { operationId: null }, { text: 'a\0b' }, { files: [{}] }, { senderAgent: { kind: 'dsh' } }];
   const host = await startHost(t, { bridgeScript: invalid.map((extra, i) => steerFrame('bad-' + i, extra)) });
   await waitFor(() => host.done().length === invalid.length, 'invalid replies');
   assert.ok(host.done().every((frame) => frame.outcome.code === 'invalid'));

@@ -355,7 +355,10 @@ pub(super) fn drain_stop(
     match outcome {
         crate::client::InterjectPollOutcome::Message(entries) => Some(continuation_output(
             kind,
-            &crate::prompts::stop_interjection_prompt(kind, &entries),
+            &crate::prompts::hook_context_limit(
+                kind,
+                crate::prompts::stop_interjection_prompt(&entries),
+            ),
         )),
         crate::client::InterjectPollOutcome::Allow => None,
     }

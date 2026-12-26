@@ -86,6 +86,7 @@ pub(crate) enum DeliveryTier {
 pub(crate) enum QueueMode {
     Append,
     ReplaceOrdinary,
+    ReplacePlainOrdinary,
 }
 
 pub(crate) struct MessageRequest {
@@ -98,6 +99,7 @@ pub(crate) struct MessageRequest {
     pub reply_context: Option<InterjectReply>,
     pub expected_result_id: Option<String>,
     pub continuation_instruction: Option<String>,
+    pub expected_queue_revision: Option<u64>,
     pub queue_mode: QueueMode,
     /// Explicit queue edits and unconfirmed note replies cannot start a new turn.
     pub allow_wake: bool,
@@ -121,6 +123,7 @@ impl MessageRequest {
             reply_context: None,
             expected_result_id: None,
             continuation_instruction: None,
+            expected_queue_revision: None,
             queue_mode: QueueMode::Append,
             allow_wake: true,
         }
@@ -176,11 +179,15 @@ impl MessageRequest {
 )]
 pub(crate) enum DeliveryOutcome {
     Delivered {
+        #[serde(skip_serializing)]
+        woke: bool,
         tier: DeliveryTier,
         transport: &'static str,
         started_control: Option<StartedControl>,
     },
     NativeQueued {
+        #[serde(skip_serializing)]
+        woke: bool,
         tier: DeliveryTier,
         transport: &'static str,
     },

@@ -442,17 +442,18 @@ pub fn interject_lossless_context(entries: &[Interjection]) -> String {
     interject_text("\n", entries)
 }
 
-pub fn stop_interjection_prompt(kind: AgentKind, entries: &[Interjection]) -> String {
-    let prompt = format!(
+pub const GROK_HOOK_CONTEXT_CHARS: usize = 10_000;
+
+pub fn stop_interjection_prompt(entries: &[Interjection]) -> String {
+    format!(
         "Continue this turn to address the following messages.\n\n{}",
         interject_lossless_context(entries)
-    );
-    hook_context_limit(kind, prompt)
+    )
 }
 
 pub(crate) fn hook_context_limit(kind: AgentKind, mut context: String) -> String {
     if kind == AgentKind::Grok {
-        if let Some((end, _)) = context.char_indices().nth(10_000) {
+        if let Some((end, _)) = context.char_indices().nth(GROK_HOOK_CONTEXT_CHARS) {
             context.truncate(end);
         }
     }

@@ -414,8 +414,9 @@ pub(super) async fn handle_tray_sub(mut reader: Reader, w: Writer, state: &Arc<S
 }
 
 pub(super) fn interject_state(state: &ServerState, sid: &str, editable: bool) -> ServerMsg {
-    let (text, entries, attachments) = state.interject.view(sid, editable);
+    let (text, entries, attachments, revision) = state.interject.view_with_revision(sid, editable);
     ServerMsg::InterjectState {
+        revision: Some(revision),
         text,
         entries,
         attachments,
@@ -428,6 +429,8 @@ pub(super) async fn submit_interjection(
     text: &str,
     attachments: Vec<crate::models::FileAttachment>,
     mode: QueueMode,
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     let snapshot = state.agents.snapshot();
     let record = inbound::find_agent_by_session(&snapshot, sid).ok_or("notFound")?;
@@ -442,6 +445,13 @@ pub(super) async fn submit_interjection(
     };
     let mut request = MessageRequest::new(kind, sid, Sender::human(surface), text, attachments);
     request.queue_mode = mode;
+    if let Some(id) = operation_id.filter(|id| !id.is_empty()) {
+        request.operation_id = agent_control::operation_id(surface, &id);
+    }
+    if expected_revision.is_some() {
+        request.expected_queue_revision = expected_revision;
+        request.allow_wake = false;
+    }
     let verdict = agent_control::deliver(state, &request, &agent_control::LiveChats).await;
     Ok(agent_control::console_receipt(verdict, Lang::current()))
 }
@@ -459,6 +469,8 @@ pub(super) async fn handle_interject_composer(
                 session_id,
                 text,
                 attachments,
+                operation_id,
+                expected_revision,
             } => {
                 match submit_interjection(
                     state,
@@ -466,6 +478,8 @@ pub(super) async fn handle_interject_composer(
                     &text,
                     attachments,
                     QueueMode::ReplaceOrdinary,
+                    operation_id,
+                    expected_revision,
                 )
                 .await
                 {
@@ -522,6 +536,46 @@ pub(super) async fn handle_stop_gate_hold(
 mod tests {
     use super::remote_tray_preview;
     use crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+
+    #[test]
+    fn tray_and_gui_hide_notices_and_claimed_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state
+            .agents
+            .upsert_working(crate::agents::AgentKind::Claude, "chat", None, None);
+        state
+            .interject
+            .upsert_tagged_notice("chat", "inbox", "notice");
+        let check = |pending: bool| {
+            let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+                panic!()
+            };
+            assert_eq!(agents[0].pending_interject, pending);
+            let rows = super::agents_snapshot_for_gui(&state);
+            assert_eq!(rows[0]["pendingInterject"], pending);
+            assert_eq!(rows[0]["pendingInterjectCount"], usize::from(pending));
+        };
+        check(false);
+        state.interject.append("chat", "hello", vec![], None);
+        check(true);
+        state.interject.claim_ids("chat", None);
+        check(false);
+    }
+
+    #[test]
+    fn tray_disables_sending_to_working_silent_cursor() {
+        use crate::agents::AgentKind::Cursor;
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state.agents.upsert_working(Cursor, "chat", None, None);
+        state.agents.set_silent(Cursor, "chat", true);
+        let super::ServerMsg::TrayState { agents, .. } = super::build_tray_state(&state) else {
+            panic!("expected tray state");
+        };
+        assert_eq!(agents[0].state, "working");
+        assert_eq!(agents[0].can_send, Some(false));
+    }
 
     #[test]
     fn tray_reports_whether_idle_claude_can_receive_a_message() {

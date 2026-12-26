@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, type Ref } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fileToDataUrl } from "../../lib/theme";
 import { useLocalImageUrls } from "../../lib/localImageUrls";
@@ -22,25 +22,32 @@ function fileName(path: string): string {
   return path.replace(/\\/g, "/").split("/").pop() || path;
 }
 
-export function useInterjectAttachments() {
-  const paths = ref<PathDraft[]>([]);
-  const pasted = ref<PastedDraft[]>([]);
+export interface AttachmentDraft {
+  paths: PathDraft[];
+  pasted: PastedDraft[];
+  pastedSequence: number;
+}
+
+export function useInterjectAttachments(
+  draft: Readonly<Ref<AttachmentDraft>> = ref({ paths: [], pasted: [], pastedSequence: 0 }),
+) {
+  const paths = computed(() => draft.value.paths);
+  const pasted = computed(() => draft.value.pasted);
   const owner = ref(0);
   const previews = useLocalImageUrls(computed(() => paths.value.filter(item => item.isImage && item.available).map(item => item.path)), { owner });
   const thumbnails = previews.urls;
   const error = ref("");
   const busy = ref(false);
-  let pastedSequence = 0;
 
   function reset(initial: InterjectAttachment[] = []): void {
     owner.value++;
-    paths.value = initial.map((attachment) => ({
+    draft.value.paths = initial.map((attachment) => ({
       path: attachment.path,
       name: attachment.name || fileName(attachment.path),
       isImage: attachment.isImage,
       available: attachment.available,
     }));
-    pasted.value = [];
+    draft.value.pasted = [];
     error.value = "";
   }
 
@@ -84,7 +91,7 @@ export function useInterjectAttachments() {
       );
       pasted.value.push(
         ...next.map((image) => ({
-          key: `pasted-${++pastedSequence}`,
+          key: `pasted-${++draft.value.pastedSequence}`,
           image,
         })),
       );

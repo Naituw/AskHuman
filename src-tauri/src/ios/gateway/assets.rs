@@ -133,7 +133,7 @@ impl SentChunks {
 }
 
 /// An upload nobody referenced is dropped after this long.
-const UPLOAD_IDLE_MS: i64 = 30 * 60 * 1000;
+pub(super) const UPLOAD_IDLE_MS: i64 = 30 * 60 * 1000;
 /// Staged upload files are removed from disk after this long, whatever happened to them.
 const UPLOAD_FILE_MAX_AGE_MS: i64 = 24 * 3_600_000;
 const MAX_STAGED_UPLOADS_PER_PHONE: usize = 12;
@@ -163,6 +163,13 @@ pub(crate) struct Upload {
     file: Option<std::fs::File>,
     complete: bool,
     touched_ms: i64,
+    /// A retry can reference a file already handed to the host.
+    #[serde(default = "default_owns_file")]
+    owns_file: bool,
+}
+
+fn default_owns_file() -> bool {
+    true
 }
 
 /// A finished upload, ready to be attached to an answer.
@@ -173,9 +180,26 @@ pub(crate) struct UploadedFile {
     pub path: PathBuf,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ConsumedUpload {
+    phone_id: String,
+    name: String,
+    mime: String,
+    size: u64,
+    chunks: u64,
+    sha256: String,
+    request_id: Option<String>,
+    agent_key: Option<String>,
+    task_id: Option<String>,
+    path: PathBuf,
+    consumed_ms: i64,
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Uploads {
     by_id: HashMap<String, Upload>,
+    #[serde(default)]
+    consumed: HashMap<String, ConsumedUpload>,
 }
 
 impl Uploads {
@@ -190,42 +214,67 @@ impl Uploads {
 
     pub fn restore(value: serde_json::Value, directory: &Path) -> anyhow::Result<Self> {
         let mut uploads: Self = serde_json::from_value(value)?;
-        uploads.by_id.retain(|_, upload| upload.path.exists());
-        for (id, upload) in &mut uploads.by_id {
+        uploads.consumed.retain(|id, entry| {
             let expected = directory
                 .join("uploads")
                 .join(id)
-                .join(safe_file_name(&upload.name));
-            anyhow::ensure!(
-                crypto::is_valid_id(id) && upload.path == expected,
-                "invalid saved upload path"
-            );
-            anyhow::ensure!(
-                upload.size <= MAX_ASSET_BYTES
-                    && upload.received <= upload.size
-                    && upload.next <= upload.chunks,
-                "invalid saved upload size"
-            );
-            let mut file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&upload.path)?;
-            anyhow::ensure!(
-                file.metadata()?.len() >= upload.received,
-                "saved upload is incomplete"
-            );
-            file.set_len(upload.received)?;
-            let mut data = Vec::with_capacity(upload.received as usize);
-            std::io::Read::read_to_end(&mut file, &mut data)?;
-            upload.hasher.update(&data);
-            if upload.complete {
+                .join(safe_file_name(&entry.name));
+            crypto::is_valid_id(id) && entry.path == expected && entry.path.exists()
+        });
+        uploads.by_id.retain(|_, upload| upload.path.exists());
+        let mut drop_borrowed = Vec::new();
+        for (id, upload) in &mut uploads.by_id {
+            let mut verify = || -> anyhow::Result<()> {
+                let expected = directory
+                    .join("uploads")
+                    .join(id)
+                    .join(safe_file_name(&upload.name));
                 anyhow::ensure!(
-                    upload.received == upload.size && crypto::sha256_hex(&data) == upload.sha256,
-                    "saved upload failed verification"
+                    crypto::is_valid_id(id) && upload.path == expected,
+                    "invalid saved upload path"
                 );
-            } else {
-                upload.file = Some(file);
+                anyhow::ensure!(
+                    upload.size <= MAX_ASSET_BYTES
+                        && upload.received <= upload.size
+                        && upload.next <= upload.chunks,
+                    "invalid saved upload size"
+                );
+                let mut file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(!upload.complete)
+                    .open(&upload.path)?;
+                anyhow::ensure!(
+                    file.metadata()?.len() >= upload.received,
+                    "saved upload is incomplete"
+                );
+                if !upload.complete {
+                    file.set_len(upload.received)?;
+                }
+                let mut data = Vec::with_capacity(upload.received as usize);
+                std::io::Read::read_to_end(&mut file, &mut data)?;
+                if upload.complete {
+                    anyhow::ensure!(
+                        upload.received == upload.size
+                            && data.len() as u64 == upload.size
+                            && crypto::sha256_hex(&data) == upload.sha256,
+                        "saved upload failed verification"
+                    );
+                } else {
+                    upload.hasher.update(&data);
+                    upload.file = Some(file);
+                }
+                Ok(())
+            };
+            if let Err(error) = verify() {
+                if !upload.owns_file {
+                    drop_borrowed.push(id.clone());
+                } else {
+                    return Err(error);
+                }
             }
+        }
+        for id in drop_borrowed {
+            uploads.by_id.remove(&id);
         }
         Ok(uploads)
     }
@@ -563,7 +612,8 @@ impl Actor {
         if !crypto::is_valid_id(&id) {
             return reject(self, "invalid");
         }
-        if let Some(upload) = self.uploads.by_id.get(&id) {
+        let now = self.now();
+        if let Some(upload) = self.uploads.by_id.get_mut(&id) {
             let matches = upload.phone_id == phone_id
                 && upload.name == safe_file_name(&begin.name)
                 && upload.mime == begin.mime.chars().take(100).collect::<String>()
@@ -576,6 +626,7 @@ impl Actor {
             if !matches {
                 return reject(self, "invalid");
             }
+            upload.touched_ms = now;
             let next = upload.next;
             let status = if upload.complete { "complete" } else { "ok" };
             return self.upload_ack(phone_id, &id, next, status, None);
@@ -636,34 +687,67 @@ impl Actor {
             return reject(self, "tooMany");
         }
         let dir = self.store.dir().join("uploads").join(&id);
-        let path = dir.join(safe_file_name(&begin.name));
-        let file = match create_private_file(&dir, &path) {
-            Ok(file) => file,
-            Err(_) => return reject(self, "internal"),
+        let name = safe_file_name(&begin.name);
+        let mime: String = begin.mime.chars().take(100).collect();
+        let path = dir.join(&name);
+        let file = if let Some(owner) = self.uploads.consumed.get(&id) {
+            let owner_matches = owner.phone_id == phone_id
+                && owner.name == name
+                && owner.mime == mime
+                && owner.size == begin.size
+                && owner.chunks == begin.chunks
+                && owner.sha256.eq_ignore_ascii_case(&begin.sha256)
+                && owner.request_id == begin.scope.request_id
+                && owner.agent_key == begin.scope.agent_key
+                && owner.task_id == begin.scope.task_id
+                && owner.path == path;
+            if !owner_matches {
+                return reject(self, "invalid");
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                return reject(self, "invalid");
+            };
+            if bytes.len() as u64 != begin.size
+                || !crypto::sha256_hex(&bytes).eq_ignore_ascii_case(&begin.sha256)
+            {
+                return reject(self, "invalid");
+            }
+            None
+        } else {
+            match create_private_file(&dir, &path) {
+                Ok(file) => Some(file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return reject(self, "invalid");
+                }
+                Err(_) => return reject(self, "internal"),
+            }
         };
-        let now = self.now();
+        let complete = file.is_none();
+        let next = if complete { begin.chunks } else { 0 };
         self.uploads.by_id.insert(
             id.clone(),
             Upload {
                 phone_id: phone_id.to_string(),
-                name: safe_file_name(&begin.name),
-                mime: begin.mime.chars().take(100).collect(),
+                name,
+                mime,
                 size: begin.size,
                 chunks: begin.chunks,
                 sha256: begin.sha256.to_ascii_lowercase(),
                 request_id: begin.scope.request_id.clone(),
                 agent_key: begin.scope.agent_key.clone(),
                 task_id: begin.scope.task_id.clone(),
-                next: 0,
-                received: 0,
+                next,
+                received: if complete { begin.size } else { 0 },
                 hasher: Sha256::new(),
                 path,
-                file: Some(file),
-                complete: false,
+                file,
+                complete,
+                owns_file: !complete,
                 touched_ms: now,
             },
         );
-        self.upload_ack(phone_id, &id, 0, "ok", None);
+        let status = if complete { "complete" } else { "ok" };
+        self.upload_ack(phone_id, &id, next, status, None);
     }
 
     /// One chunk of an upload. `blob` holds its bytes when it came as a blob frame, otherwise they are `chunk.data` in
@@ -757,6 +841,9 @@ impl Actor {
 
     fn discard_upload(&mut self, id: &str) {
         if let Some(upload) = self.uploads.by_id.remove(id) {
+            if !upload.owns_file {
+                return;
+            }
             drop(upload.file);
             if let Some(dir) = upload.path.parent() {
                 let _ = std::fs::remove_dir_all(dir);
@@ -796,11 +883,7 @@ impl Actor {
     pub(super) fn finish_reply_uploads(&mut self, submit: &crate::ios::wire::AnswerSubmit) {
         for item in &submit.answers {
             for id in &item.images {
-                if let Some(upload) = self.uploads.by_id.remove(id) {
-                    if let Some(directory) = upload.path.parent() {
-                        let _ = std::fs::remove_dir_all(directory);
-                    }
-                }
+                self.discard_upload(id);
             }
             for id in &item.files {
                 self.uploads.by_id.remove(id);
@@ -856,10 +939,59 @@ impl Actor {
         Ok(self.consume_uploads(ids))
     }
 
+    pub(super) fn release_reused_uploads(&mut self, phone_id: &str, ids: &[String]) {
+        for id in ids {
+            if self
+                .uploads
+                .by_id
+                .get(id)
+                .is_some_and(|u| u.phone_id == phone_id && !u.owns_file)
+            {
+                self.uploads.by_id.remove(id);
+            }
+        }
+    }
+
+    pub(super) fn discard_agent_uploads(
+        &mut self,
+        phone_id: &str,
+        agent_key: &str,
+        ids: &[String],
+    ) {
+        for id in ids {
+            if self.uploads.by_id.get(id).is_some_and(|u| {
+                u.phone_id == phone_id
+                    && u.request_id.is_none()
+                    && u.agent_key.as_deref() == Some(agent_key)
+            }) {
+                self.discard_upload(id);
+            }
+        }
+    }
+
     fn consume_uploads(&mut self, ids: &[String]) -> Vec<UploadedFile> {
+        let now = self.now();
         let mut files = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(upload) = self.uploads.by_id.remove(id) {
+                if upload.agent_key.is_some() {
+                    self.uploads
+                        .consumed
+                        .entry(id.clone())
+                        .or_insert_with(|| ConsumedUpload {
+                            phone_id: upload.phone_id,
+                            name: upload.name.clone(),
+                            mime: upload.mime.clone(),
+                            size: upload.size,
+                            chunks: upload.chunks,
+                            sha256: upload.sha256,
+                            request_id: upload.request_id,
+                            agent_key: upload.agent_key,
+                            task_id: upload.task_id,
+                            path: upload.path.clone(),
+                            consumed_ms: now,
+                        });
+                }
                 files.push(UploadedFile {
                     name: upload.name,
                     mime: upload.mime,
@@ -881,6 +1013,7 @@ impl Actor {
         for id in ids {
             self.discard_upload(&id);
         }
+        self.uploads.consumed.retain(|_, c| c.phone_id != phone_id);
     }
 
     /// Uploads that were never used, and ones whose request already ended.
@@ -903,6 +1036,9 @@ impl Actor {
         for id in stale {
             self.discard_upload(&id);
         }
+        self.uploads
+            .consumed
+            .retain(|_, c| now - c.consumed_ms <= UPLOAD_FILE_MAX_AGE_MS && c.path.exists());
     }
 
     /// Removes staged files older than a day (also from earlier daemon runs).

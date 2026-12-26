@@ -2723,6 +2723,7 @@ impl AgentRegistry {
                 };
                 let mut rec = serde_json::json!({
                     "kind": info.kind, "sessionId": info.session_id, "state": info.state,
+                    "silent": r.silent,
                     "pid": r.pid, "terminal": r.terminal, "transcriptPath": r.transcript_path,
                 });
                 if r.terminal.as_deref() == Some("codex-app") {

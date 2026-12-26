@@ -281,7 +281,7 @@ impl Command {
                 session_id,
                 operation_id,
                 text,
-            } => check_message(session_id, operation_id, text),
+            } => check_message(session_id, operation_id, text, false),
             Command::Steer {
                 session_id,
                 operation_id,
@@ -289,7 +289,7 @@ impl Command {
                 files,
                 sender_agent,
             } => {
-                check_message(session_id, operation_id, text)?;
+                check_message(session_id, operation_id, text, !files.is_empty())?;
                 for file in files {
                     check_text("file path", &file.path)?;
                     check_text("file name", &file.name)?;
@@ -342,10 +342,19 @@ impl Command {
     }
 }
 
-fn check_message(session_id: &str, operation_id: &str, text: &str) -> Result<(), String> {
+fn check_message(
+    session_id: &str,
+    operation_id: &str,
+    text: &str,
+    has_files: bool,
+) -> Result<(), String> {
     check_id("session id", session_id)?;
     check_id("operation id", operation_id)?;
-    check_text("message", text)
+    if has_files {
+        check_optional_text("message", text)
+    } else {
+        check_text("message", text)
+    }
 }
 
 fn check_title(title: &str) -> Result<(), String> {
@@ -377,6 +386,10 @@ fn check_text(what: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err(format!("The {what} is empty"));
     }
+    check_optional_text(what, text)
+}
+
+fn check_optional_text(what: &str, text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(format!(
             "The {what} is {} bytes; at most {MAX_TEXT_BYTES} fit in one command",
@@ -812,10 +825,16 @@ mod tests {
         let command = parse(wire.clone());
         assert!(command.check().is_ok());
         assert_eq!(serde_json::to_value(command).unwrap(), wire);
+        let mut file_only = wire.clone();
+        file_only["text"] = " ".into();
+        assert!(parse(file_only).check().is_ok());
+        let mut blank = wire.clone();
+        blank["text"] = " ".into();
+        blank["files"] = serde_json::json!([]);
+        assert!(parse(blank).check().is_err());
         for (field, bad) in [
             ("/sessionId", "bad id"),
             ("/operationId", "-op"),
-            ("/text", " "),
             ("/text", "a\0b"),
             ("/files/0/path", "a\0b"),
             ("/files/0/name", ""),
@@ -928,6 +947,29 @@ mod tests {
             text: "hi".into(),
         };
         assert!(command.check().is_err());
+    }
+
+    #[test]
+    fn attachments_allow_blank_messages_but_not_invalid_text() {
+        let file = SteerFile {
+            path: "/tmp/a.png".into(),
+            name: "a.png".into(),
+            is_image: true,
+        };
+        let command = |text: &str, files| Command::Steer {
+            session_id: "session".into(),
+            operation_id: "op".into(),
+            text: text.into(),
+            files,
+            sender_agent: None,
+        };
+        for text in ["", "  "] {
+            assert!(command(text, vec![file.clone()]).check().is_ok());
+            assert!(command(text, vec![]).check().is_err());
+        }
+        for text in ["a\0b", &"x".repeat(MAX_TEXT_BYTES + 1)] {
+            assert!(command(text, vec![file.clone()]).check().is_err());
+        }
     }
 
     #[test]

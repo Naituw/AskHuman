@@ -335,6 +335,7 @@ async fn the_turn_a_woken_conversation_announces_answers_the_message_waiting_for
     call(&world.state, world.start(ROOT)).await;
     let id = super::super::agent_control::operation_id("phone", "m1");
     let begin = |status: &str| Operation {
+        wakes: true,
         transport: None,
         id: id.clone(),
         kind: AgentKind::Antigravity,
@@ -393,6 +394,7 @@ async fn a_sub_agents_first_invocation_does_not_answer_the_message_waiting_for_i
         .state
         .agent_controls
         .begin(Operation {
+            wakes: true,
             transport: None,
             id: id.clone(),
             kind: AgentKind::Antigravity,

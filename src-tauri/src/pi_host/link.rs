@@ -22,6 +22,8 @@ pub struct CheckIn {
     pub session_id: String,
     pub generation: String,
     pub idle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_steer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub enum Command {
         #[serde(default)]
         files: Vec<PiFile>,
         mode: PiSendMode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_wake: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         sender_agent: Option<PiAgentSender>,
     },
@@ -106,7 +110,10 @@ impl Command {
                 if !valid_id(operation_id) {
                     return Err("Invalid Pi operation id".into());
                 }
-                if text.trim().is_empty() || text.len() > 200_000 || text.contains('\0') {
+                if (text.trim().is_empty() && files.is_empty())
+                    || text.len() > 200_000
+                    || text.contains('\0')
+                {
                     return Err("The message is empty, too long or contains a NUL".into());
                 }
                 if files.iter().any(|file| {
@@ -360,6 +367,17 @@ impl Manager {
         {
             let mut links = self.links();
             let link = links.get_mut(session_id).ok_or(RunError::NotSent)?;
+            if matches!(
+                command,
+                Command::Send {
+                    mode: PiSendMode::Steer,
+                    no_wake: true,
+                    ..
+                }
+            ) && !link.info.strict_steer
+            {
+                return Err(RunError::NotSent);
+            }
             link.outbound
                 .send(Outbound {
                     frame: Down::Run {
@@ -393,6 +411,33 @@ mod tests {
     use super::*;
     use crate::pi_host::fixtures::{check_in, send};
     use serde_json::json;
+
+    #[test]
+    fn attachments_allow_blank_messages_but_not_invalid_text() {
+        let file = PiFile {
+            path: "/tmp/a.png".into(),
+            name: "a.png".into(),
+            is_image: true,
+        };
+        let command = |mode, text: &str, files| Command::Send {
+            session_id: "session".into(),
+            operation_id: "op".into(),
+            text: text.into(),
+            files,
+            mode,
+            no_wake: false,
+            sender_agent: None,
+        };
+        for mode in [PiSendMode::Idle, PiSendMode::Steer] {
+            for text in ["", "  "] {
+                assert!(command(mode, text, vec![file.clone()]).check().is_ok());
+                assert!(command(mode, text, vec![]).check().is_err());
+            }
+            for text in ["a\0b", &"x".repeat(200_001)] {
+                assert!(command(mode, text, vec![file.clone()]).check().is_err());
+            }
+        }
+    }
 
     #[test]
     fn checks_ids_message_bytes_and_titles() {
@@ -478,5 +523,51 @@ mod tests {
         manager.unregister("session-1", "current");
         assert!(receiver.recv().await.is_none());
         assert!(!manager.has_live("session-1"));
+    }
+
+    #[tokio::test]
+    async fn legacy_pi_bridge_without_strict_steer_refuses_no_wake_steers() {
+        let manager = Manager::new();
+        let mut legacy = check_in("legacy");
+        legacy.strict_steer = false;
+        let mut legacy_rx = manager.register(&legacy).unwrap();
+        let mut no_wake_steer = send("keep going");
+        if let Command::Send { no_wake, .. } = &mut no_wake_steer {
+            *no_wake = true;
+        }
+        assert_eq!(
+            manager
+                .send_command("session-1", no_wake_steer.clone(), COMMAND_TIMEOUT)
+                .await,
+            Err(RunError::NotSent)
+        );
+        assert!(legacy_rx.try_recv().is_err());
+
+        manager.unregister("session-1", "legacy");
+        let mut upgraded_rx = manager.register(&check_in("upgraded")).unwrap();
+        let (result, ()) = tokio::join!(
+            manager.send_command("session-1", no_wake_steer.clone(), COMMAND_TIMEOUT),
+            async {
+                let outbound = upgraded_rx.recv().await.unwrap();
+                let Down::Run {
+                    command_id,
+                    command,
+                } = outbound.frame
+                else {
+                    panic!()
+                };
+                assert_eq!(command, no_wake_steer);
+                outbound.written.send(true).unwrap();
+                assert!(manager.complete(
+                    "session-1",
+                    "upgraded",
+                    &command_id,
+                    Outcome::Ok {
+                        data: json!({"accepted":true}),
+                    },
+                ));
+            }
+        );
+        assert!(matches!(result, Ok(Outcome::Ok { .. })));
     }
 }

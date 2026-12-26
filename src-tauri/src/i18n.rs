@@ -778,12 +778,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "autoChannel.activityRead" => pick(lang, "Read", "读取文件"),
         "autoChannel.activityWrite" => pick(lang, "Edit", "写入文件"),
 
-        // —— /msg 插话（spec agent-interject D9）。编号复用 /status 的稳定 seq。 ——
-        // 用法提示（编号缺省 / 非数字时）。
+        // —— /msg messaging (stable seq from /status). ——
+        // Usage hint when the target number is omitted or invalid.
         "autoChannel.msgUsage" => pick(
             lang,
-            "Usage: {p}msg <n> <text> — queue a message for Agent n (delivered at its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
-            "用法：{p}msg <编号> <内容> — 给该 Agent 排队一条插话（其下一次工具调用时送达）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
+            "Usage: {p}msg <n> <text> — send a message to Agent n (delivered directly when supported, otherwise queued for its next tool call); {p}msg <n> — show pending; {p}msg-clear <n> — revoke.",
+            "用法：{p}msg <编号> <内容> — 给该 Agent 发消息（支持直连时直接送达或唤醒，否则排队到下次工具调用）；{p}msg <编号> — 查看待送达；{p}msg-clear <编号> — 撤回。",
         ),
         // 追加成功回执（{n} = 当前待送达条数）。
         "autoChannel.msgQueued" => pick(
@@ -803,8 +803,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "autoChannel.msgDeliveredNow" => pick(
             lang,
-            "Delivered — the Agent was waiting and received it immediately.",
-            "已送达 — 该 Agent 正在等待，消息已立即转交。",
+            "Delivered to the Agent.",
+            "已送达给 Agent。",
         ),
         // /msg <编号> 回显头（{n} = 条数；正文换行接在后面）。
         "autoChannel.msgEchoHeader" => pick(
@@ -856,7 +856,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "输入要发送给 Agent 的消息（最多 3000 字）",
         ),
         "msgCard.send" => pick(lang, "Send", "发送"),
-        "msgCard.queuedShort" => pick(lang, "Queued", "已排队"),
         "msgCard.inputRequired" => pick(lang, "Enter a message before sending.", "请输入消息后再发送。"),
         "msgCard.inputTooLong" => pick(
             lang,
@@ -872,18 +871,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             lang,
             "Could not open the message card. Use {p}msg {id} <text> instead.",
             "无法打开消息卡，请改用 {p}msg {id} <内容>。",
-        ),
-        // grok 不支持插话（无可靠传话通道，spec agent-interject D1）。
-        "autoChannel.msgGrokUnsupported" => pick(
-            lang,
-            "This Agent (Grok) does not support interjection.",
-            "该 Agent（Grok）不支持插话。",
-        ),
-        // 会话已结束：无处送达。
-        "autoChannel.msgEnded" => pick(
-            lang,
-            "This Agent session has ended; nothing to deliver to.",
-            "该 Agent 会话已结束，无法插话。",
         ),
 
         // —— Dynamic guidance / /help (spec im-help-rich-text). ——
@@ -930,8 +917,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "autoChannel.helpDescMsg" => pick(
             lang,
-            "Queue a message for the Agent's next tool call",
-            "排队插话，下次工具调用时送达",
+            "Send a message to an Agent (or queue for its next tool call)",
+            "给 Agent 发消息（支持直连或唤醒，否则排队插话）",
         ),
         "autoChannel.helpDescMsgClear" => pick(
             lang,

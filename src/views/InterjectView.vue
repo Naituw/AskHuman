@@ -7,8 +7,8 @@ import { windowLiveSettings } from "../SecondaryApp.vue";
 import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { applyLanguage } from "../i18n";
-import { interjectCancel, interjectInit, interjectSubmit } from "../lib/ipc";
-import { connectDesktopV7, type DesktopV7Client } from "../lib/desktopV7";
+import { codexDesktopAttachments, interjectAppend, interjectCancel, interjectInit, interjectSubmit } from "../lib/ipc";
+import { connectDesktopV7, REVIEW_REQUIRED_REMOTE_REASONS, UNRESOLVED_REMOTE_REASONS, type DesktopV7Client } from "../lib/desktopV7";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AgentKind } from "../lib/types";
 import ComposerAttachments from "../components/ComposerAttachments.vue";
@@ -31,17 +31,36 @@ const remoteAgentKey = kind ? `${kind}:${session}` : session;
 const submitError = ref("");
 let v7Client: DesktopV7Client | null = null;
 let v7Off: (() => void) | null = null;
-type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown> };
+type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unknown>; authoritative?: boolean };
 const remoteWaiters = new Map<string, (res: InterjectResult) => void>();
 let pendingRemoteRetry: { sig: string; opId: string; files: string[] } | null = null;
 
 const text = ref("");
 // 打开时已有待送达条数（>0 时提示「提交将整体覆盖」）。
 const pendingEntries = ref(0);
+const initialRevision = ref<number | null>(null);
+const needsReview = ref(false);
+const supportsLosslessReplace = ref(false);
+const queueChanged = ref(false);
+let localPending: {
+  sig: string;
+  opId: string;
+  files: string[];
+  text: string;
+  expectedRevision: number | null;
+} | null = null;
 const loaded = ref(false);
 const sending = ref(false);
 const textarea = ref<HTMLTextAreaElement | null>(null);
 const attachments = useInterjectAttachments();
+const locked = computed(() => !loaded.value || sending.value || needsReview.value);
+
+function clearReview() {
+  needsReview.value = false;
+  localPending = null;
+  pendingRemoteRetry = null;
+  submitError.value = "";
+}
 
 function kindLabel(k: string): string {
   const known: AgentKind[] = ["claude", "codex", "cursor", "grok", "pi", "antigravity", "dsh"];
@@ -51,93 +70,178 @@ function kindLabel(k: string): string {
 // 可提交：有内容，或「清空已有待送达」（预填被删空也算一次有效提交 = 撤回）。
 const canSend = computed(
   () =>
-    !sending.value &&
+    !locked.value &&
     !attachments.busy.value &&
     (text.value.trim().length > 0 || attachments.hasAttachments.value || pendingEntries.value > 0),
 );
+
+function remoteRequest(opId: string, operation: Record<string, unknown>, timeout: number) {
+  const client = v7Client;
+  if (!client) throw new Error("Remote host connection unavailable");
+  return new Promise<InterjectResult>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      remoteWaiters.delete(opId);
+      reject(new Error("Interject timed out"));
+    }, timeout);
+    remoteWaiters.set(opId, result => {
+      window.clearTimeout(timer);
+      resolve(result);
+    });
+    client.send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation })
+      .catch(err => {
+        window.clearTimeout(timer);
+        remoteWaiters.delete(opId);
+        reject(err);
+      });
+  });
+}
+
+async function readQueue(mode: "prefill" | "reconcile") {
+  const mergeText = (latest: string) => {
+    const cleanLatest = latest.trim();
+    const cleanDraft = text.value.trim();
+    if (!cleanLatest) return;
+    if (!cleanDraft) {
+      text.value = cleanLatest;
+    } else if (cleanLatest !== cleanDraft) {
+      text.value = `${cleanLatest}\n\n${cleanDraft}`;
+    }
+  };
+  if (!isRemote) {
+    const init = await interjectInit(session);
+    if (disposed) return;
+    pendingEntries.value = init.entries;
+    initialRevision.value = typeof init.revision === "number" ? init.revision : null;
+    if (mode === "prefill") {
+      if (!windowLiveSettings().themeApplied) applyTheme(init.theme);
+      if (!windowLiveSettings().languageApplied) applyLanguage(init.lang);
+      text.value = init.text;
+      attachments.reset(init.attachments);
+    } else if (init.entries > 0) {
+      mergeText(init.text);
+      const missingPaths = init.attachments
+        .map(item => item.path)
+        .filter(path => path && !attachments.filePaths.value.includes(path));
+      if (missingPaths.length) attachments.appendPaths(missingPaths);
+    }
+    return;
+  }
+  const queryId = crypto.randomUUID();
+  const { ok, body, error } = await remoteRequest(queryId, { kind: "query", editable: true }, 10_000);
+  if (disposed) return;
+  if (!ok || !body) throw new Error(error || "Remote query failed");
+  const items = Array.isArray(body.items) ? body.items as Array<{ text?: string }> : [];
+  supportsLosslessReplace.value =
+    typeof body.revision === "number" &&
+    typeof body.editable === "number" &&
+    body.clientMsgId === queryId;
+  const legacyProtected =
+    !supportsLosslessReplace.value &&
+    typeof body.editable === "number" &&
+    typeof body.pending === "number" &&
+    body.pending > body.editable;
+  initialRevision.value = supportsLosslessReplace.value ? (body.revision as number) : null;
+  pendingEntries.value = supportsLosslessReplace.value
+    ? (body.editable as number)
+    : legacyProtected
+      ? 0
+      : typeof body.pending === "number" ? body.pending
+      : typeof body.count === "number" ? body.count : items.length;
+  const latestText = typeof body.text === "string" ? body.text : items.map(item => item.text).filter(Boolean).join("\n");
+  if (legacyProtected) return;
+  if (mode === "prefill") {
+    text.value = latestText;
+  } else if (pendingEntries.value > 0) {
+    mergeText(latestText);
+  }
+}
+
+async function reloadQueue() {
+  sending.value = true;
+  try {
+    await readQueue("reconcile");
+    queueChanged.value = false;
+    clearReview();
+  } catch (err) {
+    submitError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    sending.value = false;
+  }
+}
+
+function remoteOperation(trimmed: string, files: string[]) {
+  if (supportsLosslessReplace.value) {
+    if (pendingEntries.value > 0) {
+      return { kind: "replace", text: trimmed, files, expectedRevision: initialRevision.value };
+    }
+  } else {
+    if (!trimmed && !files.length && pendingEntries.value > 0) return { kind: "clear" };
+    if (pendingEntries.value > 0 && !files.length) return { kind: "replace", text: trimmed };
+  }
+  return { kind: "send", text: trimmed, files };
+}
 
 async function send(): Promise<void> {
   if (!canSend.value) return;
   sending.value = true;
   submitError.value = "";
-  if (isRemote) {
-    try {
+  queueChanged.value = false;
+  const trimmed = text.value.trim();
+  const paths = attachments.filePaths.value;
+  const images = attachments.pastedImages.value;
+  const sig = JSON.stringify({ trimmed, paths, images });
+  try {
+    if (isRemote) {
       if (!v7Client) throw new Error("Remote host connection unavailable");
-      const trimmed = text.value.trim();
-      const hasContent = trimmed.length > 0 || attachments.hasAttachments.value;
-      const sig = JSON.stringify({
-        trimmed,
-        paths: attachments.filePaths.value,
-        images: attachments.pastedImages.value.map((img) => [img.filename, img.mediaType, img.data]),
-        clear: !hasContent,
-        replace: hasContent && pendingEntries.value > 0 && !attachments.hasAttachments.value,
-      });
-      const files =
-        pendingRemoteRetry && pendingRemoteRetry.sig === sig
-          ? pendingRemoteRetry.files
-          : hasContent && (attachments.filePaths.value.length || attachments.pastedImages.value.length)
-          ? await v7Client.uploadFiles(
-              targetHost,
-              { agentKey: remoteAgentKey },
-              attachments.filePaths.value,
-              attachments.pastedImages.value,
-            )
+      const wasCached = pendingRemoteRetry?.sig === sig;
+      if (!wasCached) {
+        const files = attachments.hasAttachments.value
+          ? await v7Client.uploadFiles(targetHost, { agentKey: remoteAgentKey }, paths, images)
           : [];
-      const opId =
-        pendingRemoteRetry && pendingRemoteRetry.sig === sig
-          ? pendingRemoteRetry.opId
-          : crypto.randomUUID();
-      pendingRemoteRetry = { sig, opId, files };
-      const operation = !hasContent
-        ? { kind: "clear" }
-        : pendingEntries.value > 0 && files.length === 0
-        ? { kind: "replace", text: trimmed }
-        : { kind: "send", text: trimmed, files };
-      const res = await new Promise<InterjectResult>((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          remoteWaiters.delete(opId);
-          reject(new Error("Interject timed out"));
-        }, 15_000);
-        remoteWaiters.set(opId, (r) => {
-          window.clearTimeout(timer);
-          resolve(r);
-        });
-        v7Client!
-          .send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation })
-          .catch((err) => {
-            window.clearTimeout(timer);
-            remoteWaiters.delete(opId);
-            reject(err);
-          });
-      });
-      const unresolved =
-        res.error === "timeout" ||
-        res.error === "controlUnknown" ||
-        res.error === "desktopUnknown";
-      if (res.ok || !unresolved) pendingRemoteRetry = null;
-      if (!res.ok) {
-        submitError.value = res.error || "Remote interject rejected";
-        sending.value = false;
+        pendingRemoteRetry = { sig, opId: crypto.randomUUID(), files };
+      }
+      const { opId, files } = pendingRemoteRetry!;
+      const res = await remoteRequest(opId, remoteOperation(trimmed, files), 15_000);
+      const reason = res.error ?? "";
+      const retain = !res.ok && (UNRESOLVED_REMOTE_REASONS.has(reason) || (!res.authoritative && wasCached));
+      if (res.ok || !retain) pendingRemoteRetry = null;
+      if (res.ok) {
+        await getCurrentWebviewWindow().close().catch(() => {});
         return;
       }
-      await getCurrentWebviewWindow().close().catch(() => {});
-    } catch (err) {
-      submitError.value = String(err);
-      sending.value = false;
+      needsReview.value = REVIEW_REQUIRED_REMOTE_REASONS.has(reason);
+      queueChanged.value = reason === "queueChanged";
+      submitError.value = reason || "Remote interject rejected";
+    } else {
+      if (localPending?.sig !== sig) {
+        const files = images.length ? await codexDesktopAttachments(paths, images) : [...paths];
+        localPending = { sig, opId: crypto.randomUUID(), files, text: trimmed, expectedRevision: initialRevision.value };
+      }
+      const sent = localPending;
+      const editing = pendingEntries.value > 0;
+      const receipt = editing
+        ? await interjectSubmit(session, sent.text, sent.files, [], {
+            operationId: sent.opId, expectedRevision: sent.expectedRevision,
+          })
+        : await interjectAppend(session, sent.text, sent.files, [], sent.opId);
+      if (!receipt || receipt.status === "accepted") {
+        localPending = null;
+        if (!editing) await getCurrentWebviewWindow().close().catch(() => {});
+        return;
+      }
+      if (receipt.status === "rejected") {
+        localPending = null;
+        queueChanged.value = receipt.reason === "queueChanged";
+        submitError.value = receipt.message || receipt.reason || "";
+      } else {
+        needsReview.value = true;
+        submitError.value = receipt.message || "";
+      }
     }
-    return;
-  }
-  try {
-    await interjectSubmit(
-      session,
-      text.value.trim(),
-      attachments.filePaths.value,
-      attachments.pastedImages.value,
-    );
   } catch (err) {
     submitError.value = err instanceof Error ? err.message : String(err);
-    sending.value = false;
   }
+  sending.value = false;
 }
 
 async function cancel(): Promise<void> {
@@ -185,55 +289,26 @@ onMounted(async () => {
             remoteWaiters.delete(ev.opId);
             const status = typeof ev.body.status === "string" ? ev.body.status : "ok";
             const ok = status === "queued" || status === "delivered" || status === "ok";
-            w({ ok, error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status, body: ev.body });
+            w({ ok, error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status, body: ev.body, authoritative: true });
           }
         } else if (ev.event === "operationError" && ev.hostId === targetHost) {
           const w = remoteWaiters.get(ev.opId);
           if (w) {
             remoteWaiters.delete(ev.opId);
-            w({ ok: false, error: ev.error });
+            w({ ok: false, error: ev.error, authoritative: false });
           }
         }
       });
-      const opId = crypto.randomUUID();
-      try {
-        const res = await new Promise<{ ok: boolean; body?: Record<string, unknown> }>((resolve, reject) => {
-          const timer = window.setTimeout(() => { remoteWaiters.delete(opId); reject(new Error("timeout")); }, 10_000);
-          remoteWaiters.set(opId, (r) => { window.clearTimeout(timer); resolve(r); });
-          client.send({ op: "consoleInterject", targetHost, agentKey: remoteAgentKey, opId, operation: { kind: "query" } })
-            .catch((e) => { window.clearTimeout(timer); remoteWaiters.delete(opId); reject(e); });
-        });
-        if (disposed) return;
-        if (res.body) {
-          const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string }>) : [];
-          pendingEntries.value =
-            typeof res.body.pending === "number"
-              ? res.body.pending
-              : typeof res.body.count === "number"
-              ? res.body.count
-              : items.length;
-          text.value = typeof res.body.text === "string" ? res.body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
-        }
-      } catch {
-        /* Remote query failed; leave composer empty */
-      }
     }
-  } else {
-    try {
-      const init = await interjectInit(session);
-      if (disposed) return;
-      if (!windowLiveSettings().themeApplied) applyTheme(init.theme);
-      if (!windowLiveSettings().languageApplied) applyLanguage(init.lang);
-      text.value = init.text;
-      pendingEntries.value = init.entries;
-      attachments.reset(init.attachments);
-    } catch {
-      /* daemon 不可达：保持空预填，提交时后端兜底重试 */
-    }
+  }
+  try {
+    await readQueue("prefill");
+  } catch {
+    // An unavailable initial snapshot leaves a fresh draft that can only append.
   }
   if (disposed) return;
   const offDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    if (event.payload.type === "drop") attachments.appendPaths(event.payload.paths);
+    if (!locked.value && event.payload.type === "drop") attachments.appendPaths(event.payload.paths);
   });
   if (disposed) {
     offDragDrop();
@@ -261,7 +336,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="interject" @keydown="onKeydown" @paste="attachments.onPaste">
+  <div class="interject" @keydown="onKeydown" @paste="!locked && attachments.onPaste($event)">
     <header class="ij-header" data-tauri-drag-region>
       <span class="ij-title" data-tauri-drag-region>{{ t("interject.title") }}</span>
       <span v-if="isRemote" class="kind-badge" data-testid="interject-target-host">{{ targetHost }}</span>
@@ -274,6 +349,12 @@ onBeforeUnmount(() => {
 
     <div class="ij-body">
       <p v-if="submitError" class="ij-error" role="alert">{{ submitError }}</p>
+      <button v-if="queueChanged && !sending && !needsReview" class="btn reload-queue" type="button" @click="reloadQueue">
+        {{ t("interject.reloadQueue") }}
+      </button>
+      <button v-if="needsReview && !sending" type="button" class="btn review" @click="clearReview">
+        {{ t("desktop.checked") }}
+      </button>
       <p class="ij-hint">{{ t("interject.hint") }}</p>
       <div class="answer-composer ij-composer">
         <div class="input-wrap">
@@ -282,7 +363,7 @@ onBeforeUnmount(() => {
             v-model="text"
             class="textarea"
             :placeholder="t('interject.placeholder')"
-            :disabled="!loaded || sending"
+            :disabled="locked"
             spellcheck="false"
           />
           <button
@@ -290,7 +371,7 @@ onBeforeUnmount(() => {
             type="button"
             :title="t('interject.addAttachment')"
             :aria-label="t('interject.addAttachment')"
-            :disabled="sending || attachments.busy.value"
+            :disabled="locked || attachments.busy.value"
             @mousedown.prevent
             @click="attachments.chooseFiles"
           >
@@ -312,8 +393,8 @@ onBeforeUnmount(() => {
         <ComposerAttachments
           :images="attachments.composerImages.value"
           :files="attachments.composerFiles.value"
-          @remove-image="attachments.removeComposerImage"
-          @remove-file="attachments.removeComposerFile"
+          @remove-image="!locked && attachments.removeComposerImage($event)"
+          @remove-file="!locked && attachments.removeComposerFile($event)"
           @image-error="attachments.onComposerImageError"
         />
         <p v-if="attachments.error.value" class="ij-error" role="alert">

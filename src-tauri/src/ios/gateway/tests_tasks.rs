@@ -32,6 +32,7 @@ async fn with_agent() -> (Fixture, TestPhone) {
 
 fn interject(id: &str, agent_key: &str, text: &str) -> wire::InterjectSend {
     wire::InterjectSend {
+        expected_revision: None,
         client_msg_id: id.into(),
         agent_key: agent_key.into(),
         text: text.into(),
@@ -167,6 +168,9 @@ async fn a_slow_desktop_send_does_not_block_requests_or_submit_duplicates() {
     // An unrelated query must be answered while the native app is still sending.
     phone
         .send(&wire::InterjectQuery {
+            client_msg_id: None,
+            editable: false,
+            take: false,
             agent_key: "codex:desktop".into(),
         })
         .await;
@@ -203,15 +207,116 @@ async fn an_uncertain_desktop_send_is_replayed_without_sending_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn editable_query_only_takes_when_requested() {
+    let (fx, mut phone) = with_agent().await;
+    *fx.host.interject_pending.lock().unwrap() = (1, "draft".into());
+    for (take, recalled, pending) in [(false, None, 1), (true, Some(1), 0), (true, Some(0), 0)] {
+        phone
+            .send(&wire::InterjectQuery {
+                client_msg_id: None,
+                agent_key: "claude:s1".into(),
+                editable: true,
+                take,
+            })
+            .await;
+        let result: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+        assert_eq!((result.recalled, result.pending), (recalled, pending));
+        assert_eq!(
+            result.text.as_deref(),
+            Some(if recalled == Some(0) { "" } else { "draft" })
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn journaled_recall_replays_the_original_text_and_rejects_conflicts() {
+    let (fx, mut phone) = with_agent().await;
+    *fx.host.interject_pending.lock().unwrap() = (2, "first\n\nsecond".into());
+    let mut query = wire::InterjectQuery {
+        client_msg_id: Some("recall".into()),
+        agent_key: "claude:s1".into(),
+        editable: true,
+        take: true,
+    };
+    phone.send(&query).await;
+    let first: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(first.client_msg_id, query.client_msg_id);
+    assert_eq!(first.text.as_deref(), Some("first\n\nsecond"));
+    assert_eq!((first.recalled, first.pending), (Some(2), 0));
+    assert_eq!(fx.host.interject_pending.lock().unwrap().0, 0);
+    phone.send(&query).await;
+    let replay: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(replay, first);
+
+    *fx.host.interject_pending.lock().unwrap() = (1, "later".into());
+    query.agent_key = "claude:s2".into();
+    phone.send(&query).await;
+    let conflict: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(conflict.client_msg_id, query.client_msg_id);
+    assert_eq!(
+        (conflict.pending, conflict.recalled, conflict.text),
+        (1, None, None)
+    );
+    assert_eq!(
+        *fx.host.interject_pending.lock().unwrap(),
+        (1, "later".into())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn oversized_recall_refuses_without_removing_queued_entries() {
+    let (fx, mut phone) = with_agent().await;
+    // 700 KB ASCII fits raw JSON but exceeds the 900 KB limit once sealed into a JSON envelope.
+    let huge = "x".repeat(700_000);
+    *fx.host.interject_pending.lock().unwrap() = (1, huge.clone());
+    phone
+        .send(&wire::InterjectQuery {
+            client_msg_id: Some("oversized".into()),
+            agent_key: "claude:s1".into(),
+            editable: true,
+            take: true,
+        })
+        .await;
+    let result: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(result.client_msg_id.as_deref(), Some("oversized"));
+    assert_eq!(result.recalled, None);
+    assert_eq!(result.text, None);
+    assert_eq!(result.pending, 1);
+    assert_eq!(
+        *fx.host.interject_pending.lock().unwrap(),
+        (1, huge.clone())
+    );
+
+    // Untracked take without clientMsgId enforces the same downlink wire-size bound.
+    phone
+        .send(&wire::InterjectQuery {
+            client_msg_id: None,
+            agent_key: "claude:s1".into(),
+            editable: true,
+            take: true,
+        })
+        .await;
+    let untagged: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(untagged.recalled, None);
+    assert_eq!(untagged.text, None);
+    assert_eq!(untagged.pending, 1);
+    assert_eq!(*fx.host.interject_pending.lock().unwrap(), (1, huge));
+}
+
+#[tokio::test(start_paused = true)]
 async fn queued_interjections_can_be_read_and_withdrawn() {
     let (fx, mut phone) = with_agent().await;
     *fx.host.interject_pending.lock().unwrap() = (2, "first\n\nsecond".into());
     phone
         .send(&wire::InterjectQuery {
+            client_msg_id: Some("preview".into()),
+            editable: false,
+            take: false,
             agent_key: "claude:s1".into(),
         })
         .await;
     let state: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
+    assert_eq!(state.client_msg_id.as_deref(), Some("preview"));
     assert_eq!(state.pending, 2);
     assert_eq!(state.text.as_deref(), Some("first\n\nsecond"));
 
@@ -223,6 +328,7 @@ async fn queued_interjections_can_be_read_and_withdrawn() {
         .await;
     let state: wire::InterjectState = phone.recv_body(t::INTERJECT_STATE).await;
     assert_eq!(state.pending, 0);
+    assert_eq!(state.client_msg_id.as_deref(), Some("c1"));
     assert!(state.text.is_none());
     assert_eq!(*fx.host.cleared.lock().unwrap(), ["claude:s1"]);
 }
@@ -256,27 +362,34 @@ async fn upload_for_agent(
     data: &[u8],
     key: &str,
 ) -> String {
-    let id = crypto::new_id();
-    phone
-        .send(&wire::UploadBegin {
-            upload_id: id.clone(),
-            name: name.into(),
-            mime: mime.into(),
-            size: data.len() as u64,
-            chunks: 1,
-            sha256: sha_hex(data),
-            scope: wire::UploadScope {
-                task_id: None,
-                request_id: None,
-                agent_key: Some(key.into()),
-            },
-        })
-        .await;
+    let begin = agent_upload(name, mime, data, key);
+    upload_one_chunk(phone, &begin, data).await;
+    begin.upload_id
+}
+
+fn agent_upload(name: &str, mime: &str, data: &[u8], key: &str) -> wire::UploadBegin {
+    wire::UploadBegin {
+        upload_id: crypto::new_id(),
+        name: name.into(),
+        mime: mime.into(),
+        size: data.len() as u64,
+        chunks: 1,
+        sha256: sha_hex(data),
+        scope: wire::UploadScope {
+            task_id: None,
+            request_id: None,
+            agent_key: Some(key.into()),
+        },
+    }
+}
+
+async fn upload_one_chunk(phone: &mut TestPhone, begin: &wire::UploadBegin, data: &[u8]) {
+    phone.send(begin).await;
     let begun: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
     assert_eq!(begun.status, "ok", "{:?}", begun.reason);
     phone
         .send(&wire::UploadChunk {
-            upload_id: id.clone(),
+            upload_id: begin.upload_id.clone(),
             index: 0,
             data: crypto::b64u(data),
         })
@@ -285,9 +398,268 @@ async fn upload_for_agent(
         let reply: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
         if reply.status != "ok" {
             assert_eq!(reply.status, "complete", "{:?}", reply.reason);
-            return id;
+            return;
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retrying_a_consumed_upload_replays_the_ack_and_preserves_the_file() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    let mut other_phone = fx.live_phone().await;
+    settle_hello(&mut other_phone).await;
+    let data = b"note";
+    let begin = agent_upload("note.txt", "text/plain", data, "claude:s1");
+    upload_one_chunk(&mut phone, &begin, data).await;
+    let mut send = interject("m1", "claude:s1", "see attached");
+    send.files.push(begin.upload_id.clone());
+    phone.send(&send).await;
+    let first = ack(&mut phone).await;
+    assert_eq!(first.status, "queued");
+    let path = fx.host.staged.lock().unwrap()[0].path.clone();
+
+    // Another phone, different filename, or different scope/agent cannot hijack the consumed upload.
+    other_phone.send(&begin).await;
+    let cross_phone: wire::UploadAck = other_phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(cross_phone.status, "error");
+    assert_eq!(cross_phone.reason.as_deref(), Some("invalid"));
+
+    let mut wrong_name = begin.clone();
+    wrong_name.name = "sibling.txt".into();
+    phone.send(&wrong_name).await;
+    let sibling_ack: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(sibling_ack.status, "error");
+    assert_eq!(sibling_ack.reason.as_deref(), Some("invalid"));
+    assert!(!path.parent().unwrap().join("sibling.txt").exists());
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+
+    let mut wrong_agent = begin.clone();
+    wrong_agent.scope.agent_key = Some("claude:s2".into());
+    phone.send(&wrong_agent).await;
+    let cross_agent: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(cross_agent.status, "error");
+    assert_eq!(cross_agent.reason.as_deref(), Some("invalid"));
+
+    let mut wrong_scope = begin.clone();
+    wrong_scope.scope.agent_key = None;
+    wrong_scope.scope.task_id = Some("other-task".into());
+    phone.send(&wrong_scope).await;
+    let cross_scope: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(cross_scope.status, "error");
+    assert_eq!(cross_scope.reason.as_deref(), Some("invalid"));
+
+    // A restarted phone no longer knows the Mac has the file.
+    phone.send(&begin).await;
+    let reply: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(reply.status, "complete");
+    assert_eq!(reply.next_index, begin.chunks);
+    phone.send(&send).await;
+    assert_eq!(ack(&mut phone).await, first);
+    assert_eq!(fx.host.interjects.lock().unwrap().len(), 1);
+
+    // Revalidating an active staged upload refreshes touched_ms so it outlives the original deadline,
+    // while an untouched idle upload expires on the same tick.
+    let kept = agent_upload("kept.txt", "text/plain", data, "claude:s1");
+    upload_one_chunk(&mut phone, &kept, data).await;
+    let idle = upload_for_agent(&mut phone, "idle.txt", "text/plain", data, "claude:s1").await;
+    let kept_path = fx
+        .dir
+        .path()
+        .join("uploads")
+        .join(&kept.upload_id)
+        .join("kept.txt");
+    let idle_path = fx.dir.path().join("uploads").join(idle).join("idle.txt");
+    assert!(kept_path.exists() && idle_path.exists());
+    tokio::time::advance(Duration::from_millis((assets::UPLOAD_IDLE_MS / 2) as u64)).await;
+    phone.send(&kept).await;
+    let refreshed: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(refreshed.status, "complete");
+    tokio::time::advance(Duration::from_millis(
+        (assets::UPLOAD_IDLE_MS / 2 + 60_000) as u64,
+    ))
+    .await;
+    tokio::time::sleep(SECOND).await;
+    assert!(!idle_path.exists());
+    assert!(kept_path.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+
+    let mut wrong = begin;
+    wrong.sha256 = sha_hex(b"oops");
+    phone.send(&wrong).await;
+    let reply: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(reply.status, "error");
+    assert_eq!(reply.reason.as_deref(), Some("invalid"));
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejection_before_taking_uploads_frees_staging_quota_for_rotated_retry() {
+    let (fx, mut phone) = with_agent().await;
+    let mut ids = Vec::new();
+    for i in 0..wire::MAX_REPLY_ATTACHMENTS {
+        ids.push(
+            upload_for_agent(
+                &mut phone,
+                &format!("p{i}.txt"),
+                "text/plain",
+                b"x",
+                "claude:s1",
+            )
+            .await,
+        );
+    }
+    // Agent stops being interjectable before send arrives -> prepare_interject rejects before take.
+    fx.host.agents.lock().unwrap()[0].can_interject = wire::CanInterject {
+        ok: false,
+        reason: Some("notWorking".into()),
+    };
+    let mut failed = interject("m-fail", "claude:s1", "hello");
+    failed.files = ids;
+    phone.send(&failed).await;
+    assert_eq!(ack(&mut phone).await.reason.as_deref(), Some("notWorking"));
+
+    // Agent becomes interjectable again; rotated fresh uploads must not hit "tooMany".
+    fx.host.agents.lock().unwrap()[0].can_interject = wire::CanInterject {
+        ok: true,
+        reason: None,
+    };
+    let fresh = upload_for_agent(&mut phone, "retry.txt", "text/plain", b"x", "claude:s1").await;
+    let mut ok_send = interject("m-ok", "claude:s1", "hello");
+    ok_send.files = vec![fresh];
+    phone.send(&ok_send).await;
+    assert_eq!(ack(&mut phone).await.status, "queued");
+}
+
+#[tokio::test(start_paused = true)]
+async fn replaying_five_attachments_releases_borrowed_quota_and_corrupt_borrowed_file_does_not_break_restore(
+) {
+    let (fx, mut phone) = with_agent().await;
+    let mut begins = Vec::new();
+    for i in 0..wire::MAX_REPLY_ATTACHMENTS {
+        let data = format!("file-{i}");
+        let begin = agent_upload(
+            &format!("f{i}.txt"),
+            "text/plain",
+            data.as_bytes(),
+            "claude:s1",
+        );
+        upload_one_chunk(&mut phone, &begin, data.as_bytes()).await;
+        begins.push(begin);
+    }
+    let mut send = interject("m-five", "claude:s1", "five files");
+    send.files = begins.iter().map(|b| b.upload_id.clone()).collect();
+    phone.send(&send).await;
+    let first = ack(&mut phone).await;
+    assert_eq!(first.status, "queued");
+
+    // Replaying all 5 uploads + InterjectSend must release the borrowed staging quota immediately.
+    for begin in &begins {
+        phone.send(begin).await;
+        let reply: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+        assert_eq!(reply.status, "complete");
+    }
+    phone.send(&send).await;
+    assert_eq!(ack(&mut phone).await, first);
+
+    // A fresh upload to the same Agent must NOT fail with "tooMany".
+    let extra = agent_upload("extra.txt", "text/plain", b"more", "claude:s1");
+    upload_one_chunk(&mut phone, &extra, b"more").await;
+
+    // Borrow one consumed upload again, corrupt the consumed file on disk, and verify Uploads::restore
+    // discards the borrowed reference instead of rejecting the whole checkpoint.
+    phone.send(&begins[0]).await;
+    let borrowed: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(borrowed.status, "complete");
+    let borrowed_path = fx
+        .dir
+        .path()
+        .join("uploads")
+        .join(&begins[0].upload_id)
+        .join(&begins[0].name);
+    let owned_path = fx
+        .dir
+        .path()
+        .join("uploads")
+        .join(&extra.upload_id)
+        .join(&extra.name);
+    assert!(owned_path.exists());
+    // Force a snapshot check via Uploads::restore on an explicit borrowed+owned snapshot.
+    let snapshot = serde_json::json!({
+        "by_id": {
+            &begins[0].upload_id: {
+                "phone_id": phone.phone_id,
+                "name": begins[0].name,
+                "mime": begins[0].mime,
+                "size": begins[0].size,
+                "chunks": begins[0].chunks,
+                "sha256": begins[0].sha256,
+                "request_id": null,
+                "agent_key": "claude:s1",
+                "task_id": null,
+                "next": begins[0].chunks,
+                "received": begins[0].size,
+                "path": borrowed_path,
+                "complete": true,
+                "touched_ms": 0,
+                "owns_file": false
+            },
+            &extra.upload_id: {
+                "phone_id": phone.phone_id,
+                "name": extra.name,
+                "mime": extra.mime,
+                "size": extra.size,
+                "chunks": extra.chunks,
+                "sha256": extra.sha256,
+                "request_id": null,
+                "agent_key": "claude:s1",
+                "task_id": null,
+                "next": extra.chunks,
+                "received": extra.size,
+                "path": owned_path,
+                "complete": true,
+                "touched_ms": 0,
+                "owns_file": true
+            }
+        }
+    });
+    std::fs::write(&borrowed_path, b"modified-by-recipient").unwrap();
+    let restored = assets::Uploads::restore(snapshot, fx.dir.path()).unwrap();
+    assert_eq!(
+        restored.snapshot().unwrap()["by_id"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_interjection_can_reuse_a_file_consumed_before_rejection() {
+    let (fx, mut phone) = with_agent().await;
+    let data = b"note";
+    let begin = agent_upload("note.txt", "text/plain", data, "claude:s1");
+    upload_one_chunk(&mut phone, &begin, data).await;
+    let mut send = interject("m1", "claude:s1", "see attached");
+    send.files.push(begin.upload_id.clone());
+    *fx.host.interject_result.lock().unwrap() =
+        Some(InterjectResult::rejected("desktopSendFailed"));
+    phone.send(&send).await;
+    assert_eq!(
+        ack(&mut phone).await.reason.as_deref(),
+        Some("desktopSendFailed")
+    );
+    let path = fx.host.staged.lock().unwrap()[0].path.clone();
+
+    *fx.host.interject_result.lock().unwrap() = None;
+    phone.send(&begin).await;
+    let reply: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(reply.status, "complete");
+    send.client_msg_id = "m2".into();
+    phone.send(&send).await;
+    assert_eq!(ack(&mut phone).await.status, "queued");
+    assert_eq!(fx.host.staged.lock().unwrap()[0].path, path);
+    assert_eq!(std::fs::read(path).unwrap(), data);
 }
 
 #[tokio::test(start_paused = true)]

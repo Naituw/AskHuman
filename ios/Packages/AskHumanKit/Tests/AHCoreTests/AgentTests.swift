@@ -480,18 +480,20 @@ final class AgentTests: XCTestCase {
         }
     }
 
-    func testAnInterjectionTheMacNeverAnswersTimesOutAndCanBeRepeatedWithTheSameId() async throws {
+    func testInterjectionRetryAfterAckTimeoutReusesTheUpload() async throws {
         let h = Harness()
         h.mac.agents = ["claude:s1": sampleAgent("claude:s1")]
         h.mac.interjectReply = nil
         await h.pair()
         await eventually("the Agent list") { await h.state().agents.count == 1 }
 
+        let uploadId = Bytes.newId()
+        let source = UploadSource(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, draftAttachmentId: uploadId)
         let finished = DoneFlag()
         let outcome = Task {
             defer { finished.set() }
             return try await h.engine.sendInterject(
-                macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [], clientMsgId: "fixed-id", progress: { _ in }
+                macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "fixed-id", progress: { _ in }
             )
         }
         await eventually("interject.send") { h.mac.count(InterjectSend.type) == 1 }
@@ -502,12 +504,113 @@ final class AgentTests: XCTestCase {
         } catch BackendError.timedOut {}
 
         h.mac.interjectReply = ("queued", nil, 1)
+        let progress = ProgressLog()
         let retried = try await h.engine.sendInterject(
-            macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [], clientMsgId: "fixed-id", progress: { _ in }
+            macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "fixed-id",
+            progress: { progress.add($0) }
+        )
+        XCTAssertEqual(progress.values, [1])
+        XCTAssertEqual(retried.status, "queued")
+        let sends = try h.mac.received(InterjectSend.type).map { try $0.body(as: InterjectSend.self) }
+        XCTAssertEqual(sends.map(\.clientMsgId), ["fixed-id", "fixed-id"])
+        XCTAssertEqual(sends.map(\.files), [[uploadId], [uploadId]])
+        XCTAssertEqual(h.mac.count(UploadBegin.type), 1)
+        XCTAssertEqual(h.mac.count(UploadChunk.type), 1)
+    }
+
+    func testStaleInterjectionUploadCacheRevalidatesBeforeRetry() async throws {
+        let h = Harness()
+        h.mac.agents = ["claude:s1": sampleAgent("claude:s1")]
+        h.mac.interjectReply = nil
+        await h.pair()
+        await eventually("the Agent list") { await h.state().agents.count == 1 }
+
+        let uploadId = Bytes.newId()
+        let source = UploadSource(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, draftAttachmentId: uploadId)
+        let finished = DoneFlag()
+        let first = Task {
+            defer { finished.set() }
+            return try await h.engine.sendInterject(
+                macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "stale-id", progress: { _ in }
+            )
+        }
+        await eventually("interject.send") { h.mac.count(InterjectSend.type) == 1 }
+        await h.advance(until: { finished.value }, "the ack timeout")
+        do {
+            _ = try await first.value
+            XCTFail("expected timeout")
+        } catch BackendError.timedOut {}
+
+        // Advance past the 25-minute local upload cache TTL so retry revalidates with the Mac.
+        await h.clock.advance(by: PhoneEngine.interjectUploadCacheTTL + 1)
+        h.mac.interjectReply = ("queued", nil, 1)
+        let retried = try await h.engine.sendInterject(
+            macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "stale-id", progress: { _ in }
         )
         XCTAssertEqual(retried.status, "queued")
-        let ids = try h.mac.received(InterjectSend.type).map { try $0.body(as: InterjectSend.self).clientMsgId }
-        XCTAssertEqual(ids, ["fixed-id", "fixed-id"], "the retry is idempotent on the Mac")
+        XCTAssertEqual(h.mac.count(UploadBegin.type), 2)
+    }
+
+    func testStaleInterjectionUploadFallsThroughLegacyInternalErrorToReplay() async throws {
+        for reason in ["internal", "invalid"] {
+            let h = Harness()
+            h.mac.agents = ["claude:s1": sampleAgent("claude:s1")]
+            h.mac.interjectReply = nil
+            await h.pair()
+            await eventually("the Agent list") { await h.state().agents.count == 1 }
+
+            let uploadId = Bytes.newId()
+            let source = UploadSource(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, draftAttachmentId: uploadId)
+            let finished = DoneFlag()
+            let first = Task {
+                defer { finished.set() }
+                return try await h.engine.sendInterject(
+                    macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "legacy-id", progress: { _ in }
+                )
+            }
+            await eventually("interject.send") { h.mac.count(InterjectSend.type) == 1 }
+            await h.advance(until: { finished.value }, "the ack timeout")
+            do {
+                _ = try await first.value
+                XCTFail("expected timeout")
+            } catch BackendError.timedOut {}
+
+            // Older Macs reject consumed paths with "internal"; newer Macs reject modified consumed files with "invalid".
+            await h.clock.advance(by: PhoneEngine.interjectUploadCacheTTL + 1)
+            h.mac.uploadError = reason
+            h.mac.interjectReply = ("queued", nil, 1)
+            let retried = try await h.engine.sendInterject(
+                macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "legacy-id", progress: { _ in }
+            )
+            XCTAssertEqual(retried.status, "queued")
+            XCTAssertEqual(h.mac.count(UploadBegin.type), 2)
+            XCTAssertEqual(h.mac.count(InterjectSend.type), 2)
+        }
+    }
+
+    func testAttachmentRejectionClearsTheInterjectionUpload() async throws {
+        let h = Harness()
+        h.mac.agents = ["claude:s1": sampleAgent("claude:s1")]
+        h.mac.interjectReply = ("rejected", "attachment", 0)
+        await h.pair()
+        await eventually("the Agent list") { await h.state().agents.count == 1 }
+
+        let uploadId = Bytes.newId()
+        let source = UploadSource(name: "note.txt", mime: "text/plain", data: Data([1]), isImage: false, draftAttachmentId: uploadId)
+        do {
+            _ = try await h.engine.sendInterject(
+                macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "first-id", progress: { _ in }
+            )
+            XCTFail("the Mac refused the attachment")
+        } catch BackendError.rejected("attachment") {}
+        await eventually("upload.cancel sent") { h.mac.count(UploadCancel.type) == 1 }
+
+        h.mac.interjectReply = ("queued", nil, 1)
+        let retry = try await h.engine.sendInterject(
+            macId: h.mac.macId, agentKey: "claude:s1", text: "Hello", files: [source], clientMsgId: "second-id", progress: { _ in }
+        )
+        XCTAssertEqual(retry.status, "queued")
+        XCTAssertEqual(h.mac.count(UploadBegin.type), 2)
     }
 
     func testFilesForAnAgentTravelInTheAgentScope() async throws {
@@ -530,6 +633,88 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(sent.files, [begin.uploadId])
         XCTAssertEqual(h.mac.uploaded(begin.uploadId)?.data, data)
         XCTAssertEqual(progress.values.last, 1)
+    }
+
+    @MainActor
+    private func recallFixture(atomic: Bool, dropReplies: Int = 0) async throws -> (Harness, AppStore, AgentItem) {
+        let h = Harness()
+        h.mac.supportsAtomicRecall = atomic
+        h.mac.dropInterjectReplies = dropReplies
+        h.mac.interjectQueue = ["First"]
+        h.mac.agents = ["claude:s1": sampleAgent("claude:s1", pending: 1)]
+        await h.pair()
+        await eventually("the Agent list") { await h.state().agents.count == 1 }
+        let agents = await h.state().agents
+        let defaults = UserDefaults(suiteName: "ah-test-" + UUID().uuidString)!
+        let store = AppStore(backend: h.engine, drafts: MemoryDraftStore(), defaults: defaults)
+        return (h, store, try XCTUnwrap(agents.first))
+    }
+
+    @MainActor
+    func testStoreRecallRejectsLegacyMacWithoutClearing() async throws {
+        let (h, store, item) = try await recallFixture(atomic: false)
+        do {
+            _ = try await store.recallInterject(item)
+            XCTFail("Legacy recall cannot safely withdraw text")
+        } catch BackendError.rejected(let reason) {
+            XCTAssertEqual(reason, "unsupported")
+        }
+        XCTAssertNil(store.interjectComposer(for: item).pendingRecallId)
+        XCTAssertEqual(h.mac.count(InterjectClear.type), 0)
+        XCTAssertEqual(h.mac.lock.withLock { h.mac.interjectQueue }, ["First"])
+    }
+
+    @MainActor
+    func testLostRecallReplyReplaysTheOriginalDraftAfterTimeout() async throws {
+        let (h, store, item) = try await recallFixture(atomic: true, dropReplies: 1)
+        let composer = store.interjectComposer(for: item)
+        let finished = DoneFlag()
+        let first = Task {
+            defer { finished.set() }
+            return try await store.recallInterject(item)
+        }
+        await eventually("the Mac took the text") { h.mac.lock.withLock { h.mac.interjectQueue.isEmpty } }
+        await h.advance(until: { finished.value }, "recall timeout")
+        do {
+            _ = try await first.value
+            XCTFail("Expected the lost reply to time out")
+        } catch BackendError.timedOut {}
+        let id = try XCTUnwrap(composer.pendingRecallId)
+        XCTAssertFalse(composer.isRecalling)
+        let text = try await store.recallInterject(item)
+        XCTAssertEqual(text, "First")
+        XCTAssertNil(composer.pendingRecallId)
+        XCTAssertFalse(composer.isRecalling)
+        let queries = try h.mac.received(InterjectQuery.type).map { try $0.body(as: InterjectQuery.self) }
+        let query = InterjectQuery(agentKey: item.agentKey, editable: true, take: true, clientMsgId: id)
+        XCTAssertEqual(queries, [query, query])
+        let empty = try await store.recallInterject(item)
+        XCTAssertEqual(empty, "")
+        XCTAssertEqual(h.mac.count(InterjectClear.type), 0)
+    }
+
+    func testOverlappingQueriesRouteReversedRepliesById() async throws {
+        let h = Harness()
+        h.mac.supportsAtomicRecall = true
+        h.mac.dropInterjectReplies = 2
+        let key = "claude:s1"
+        h.mac.agents = [key: sampleAgent(key)]
+        await h.pair()
+        await eventually("the Agent list") { await h.state().agents.count == 1 }
+        let first = Task { try await h.engine.queryInterject(macId: h.mac.macId, agentKey: key, editable: true, take: false, clientMsgId: "a") }
+        await eventually("first query") { h.mac.count(InterjectQuery.type) == 1 }
+        let second = Task { try await h.engine.queryInterject(macId: h.mac.macId, agentKey: key, editable: true, take: false, clientMsgId: "b") }
+        await eventually("second query") { h.mac.count(InterjectQuery.type) == 2 }
+        for id in ["stale", "b", "a"] {
+            await h.engine.onInterjectState(h.mac.macId, InterjectState(agentKey: key, pending: 1, text: id, clientMsgId: id))
+        }
+        let a = try await first.value
+        let b = try await second.value
+        XCTAssertEqual(a.text, "a")
+        XCTAssertEqual(b.text, "b")
+        let byId = await h.engine.interjectStateByIdBoxes.isEmpty
+        let byAgent = await h.engine.interjectStateBoxes.isEmpty
+        XCTAssertTrue(byId && byAgent)
     }
 
     func testRecallingTakesTheWaitingTextBackAndClearsIt() async throws {

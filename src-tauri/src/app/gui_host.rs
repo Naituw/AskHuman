@@ -2022,14 +2022,19 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         } else {
             // Ask Me Now appends to the queue without opening a composer.
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = crate::client::interject_append(
+                match crate::client::interject_append(
                     a.session_id,
                     QUICK_ASK_INTERJECT.to_string(),
                     vec![],
+                    None,
                 )
                 .await
                 {
-                    eprintln!("askhuman: cannot send Ask Me Now: {error}");
+                    Ok(receipt) if receipt["status"] == "accepted" => {}
+                    Ok(receipt) => {
+                        eprintln!("askhuman: cannot send Ask Me Now: {}", receipt["message"])
+                    }
+                    Err(error) => eprintln!("askhuman: cannot send Ask Me Now: {error}"),
                 }
             });
         }

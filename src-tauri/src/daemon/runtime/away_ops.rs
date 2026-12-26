@@ -572,7 +572,8 @@ mod tests {
             state.interject.poll_for_stop("abc"),
             crate::agents::interject::PollOutcome::None
         ));
-        assert_eq!(state.interject.pending_sessions(), vec!["abc".to_string()]);
+        assert!(state.interject.pending_sessions().is_empty());
+        assert_eq!(state.interject.queued_sessions(), vec!["abc".to_string()]);
     }
 
     #[test]

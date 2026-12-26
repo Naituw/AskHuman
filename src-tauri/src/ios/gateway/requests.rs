@@ -1465,6 +1465,23 @@ impl Actor {
         );
     }
 
+    pub(super) fn finish_journal_checked<M: wire::Msg>(
+        &mut self,
+        client_msg_id: &str,
+        msg_type: &str,
+        ack: &M,
+    ) -> Result<(), String> {
+        let now = self.now();
+        self.store.journal_finish_checked(
+            client_msg_id,
+            JournalResult {
+                msg_type: msg_type.to_string(),
+                body: ack.to_value(),
+            },
+            now,
+        )
+    }
+
     /// A repeated `clientMsgId`: replay the first result, never re-run the side effect.
     fn send_journal_reply(
         &mut self,

@@ -43,6 +43,13 @@ extension Error {
         case "attachment": String(localized: "An attachment could not be used. Remove it and try again.")
         case "desktopDisconnected": String(localized: "Codex Desktop is disconnected. Open the chat on your Mac and try again.")
         case "desktopSendFailed": String(localized: "Codex Desktop could not accept the message. Your draft is kept; try again.")
+        case "terminalUnavailable": String(localized: "The terminal of this session could not be used, so nothing was sent.")
+        case "terminalNotReady": String(localized: "The Agent’s terminal input box is not ready right now, so nothing was sent.")
+        case "terminalDraft": String(localized: "The terminal’s input box has an unsent draft, so nothing was sent to avoid overwriting it.")
+        case "terminalRefusedText": String(localized: "This message cannot be typed into the terminal as it is, so nothing was sent.")
+        case "terminalLeftover": String(localized: "The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the terminal before sending another message.")
+        case "queueChanged": String(localized: "The queued message changed or was already read by the Agent while you were editing, so nothing was sent.")
+        case "silent": String(localized: "This session is silent and cannot receive queued messages.")
         case "desktopUnknown", "controlUnknown", "conflict", "interrupted": String(localized: "The message may have been sent. Check the original chat before sending another message.")
         default: String(localized: "The Mac refused it (\(reason)).")
         }

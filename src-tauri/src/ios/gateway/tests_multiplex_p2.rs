@@ -739,6 +739,7 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
         "peer",
         "origin",
         &wire::InterjectSend {
+            expected_revision: None,
             client_msg_id: "i".into(),
             agent_key: agent.into(),
             text: "run tests".into(),
@@ -868,6 +869,7 @@ async fn paired_mac_retries_a_send_to_a_messageable_idle_agent_with_one_upload()
     .await;
 
     let send = wire::InterjectSend {
+        expected_revision: None,
         client_msg_id: "continue".into(),
         agent_key: key.into(),
         text: "check logs".into(),
@@ -900,6 +902,7 @@ async fn paired_mac_append_is_refused_for_an_idle_agent_without_a_message_channe
             &origin.mac_id,
             QueueEdit::Append,
             wire::InterjectSend {
+                expected_revision: None,
                 client_msg_id: "append".into(),
                 agent_key: key.into(),
                 text: "check logs".into(),

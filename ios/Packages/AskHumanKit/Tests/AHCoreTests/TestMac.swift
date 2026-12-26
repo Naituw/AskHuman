@@ -100,6 +100,9 @@ final class TestMac: @unchecked Sendable {
     var refusesSessionEdits: String?
     /// What the Mac answers to `interject.send` (nil = no answer at all).
     var interjectReply: (status: String, reason: String?, pending: UInt64)? = ("queued", nil, 1)
+    var supportsAtomicRecall = false
+    var dropInterjectReplies = 0
+    var recallJournal: [String: InterjectState] = [:]
     var interjectQueue: [String] = []
     var taskOptions = TaskOptions(
         enabled: true, permissionMode: "ask",

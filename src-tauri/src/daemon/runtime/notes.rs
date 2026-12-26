@@ -296,7 +296,7 @@ async fn route_reply_with(
     let lang = Lang::resolve(&entry.show.lang);
     let existing = |id: &str| {
         state.agent_controls.existing(id).map_err(|error| {
-            log(&format!("cannot read note wake receipt: {error}"));
+            log(&format!("cannot read note delivery receipt: {error}"));
             Reject::Message(agent_control::message_unknown(lang))
         })
     };
@@ -305,7 +305,7 @@ async fn route_reply_with(
     let mut attempt = 1;
     // Each confirmed attempt has a stable native ID across surfaces and restarts. Only a
     // definitive refusal spends that ID without delivering anything.
-    let (id, prior_wake) = loop {
+    let (id, prior) = loop {
         let id = agent_control::operation_id(NOTE_REPLY_SENDER, &message_id);
         let prior = existing(&id)?;
         if !prior.as_ref().is_some_and(|op| {
@@ -316,18 +316,14 @@ async fn route_reply_with(
         attempt += 1;
         message_id = format!("{base}/{attempt}");
     };
-    let target = if let Some(operation) = &prior_wake {
-        Target {
-            kind: operation.kind,
-            session: &operation.session_id,
-            mode: ReplyMode::Wake,
-        }
+    let (kind, session) = if let Some(operation) = &prior {
+        (operation.kind, operation.session_id.as_str())
     } else {
         let target = target(state, entry, chats).ok_or(Reject::Unavailable)?;
         match target.mode {
             ReplyMode::Off => return Err(Reject::Unavailable),
             ReplyMode::Wake if !wake => return Err(Reject::NeedsWake),
-            _ => target,
+            _ => (target.kind, target.session),
         }
     };
 
@@ -341,7 +337,10 @@ async fn route_reply_with(
             result.annotations.clone(),
         ),
     };
-    let attachments = if let Some(operation) = &prior_wake {
+    let attachments = if let Some(operation) = &prior {
+        if !replay_attachments_match(&paths, &images, &operation.files, lang) {
+            return Err(native_rejection("conflict", lang));
+        }
         operation.files.clone()
     } else {
         if !images.is_empty() {
@@ -359,14 +358,14 @@ async fn route_reply_with(
         )));
     }
     let mut reply = NoteReply {
-        delivery: NoteDelivery::Wake,
+        delivery: NoteDelivery::Interject,
         text,
         attachments,
         annotations: context.annotations.clone(),
     };
     let mut request = MessageRequest::new(
-        target.kind,
-        target.session,
+        kind,
+        session,
         Sender::human(NOTE_REPLY_SENDER),
         &reply.text,
         reply.attachments.clone(),
@@ -375,12 +374,14 @@ async fn route_reply_with(
     request.operation_id = id;
     request.allow_wake = wake;
     match agent_control::deliver(state, &request, chats).await {
-        DeliveryOutcome::HookQueued { .. } => {
-            reply.delivery = NoteDelivery::Interject;
-            Ok(Route::Queued(reply))
-        }
-        DeliveryOutcome::Delivered { .. } | DeliveryOutcome::NativeQueued { .. } => {
-            Ok(Route::Woken(reply))
+        DeliveryOutcome::HookQueued { .. } => Ok(Route::Queued(reply)),
+        DeliveryOutcome::Delivered { woke, .. } | DeliveryOutcome::NativeQueued { woke, .. } => {
+            if woke {
+                reply.delivery = NoteDelivery::Wake;
+                Ok(Route::Woken(reply))
+            } else {
+                Ok(Route::Queued(reply))
+            }
         }
         DeliveryOutcome::Unknown { .. } => Err(native_rejection("controlUnknown", lang)),
         DeliveryOutcome::Rejected { reason } => {
@@ -395,6 +396,67 @@ async fn route_reply_with(
             Err(native_rejection(&reason, lang))
         }
     }
+}
+
+fn normalized_replay_path(raw: &str) -> String {
+    let expanded = crate::cli::file_attachment::expand_tilde(raw, &crate::paths::home());
+    let abs = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join(expanded)
+    };
+    if let Ok(canonical) = std::fs::canonicalize(&abs) {
+        return canonical.to_string_lossy().into_owned();
+    }
+    // Canonicalize the nearest existing ancestor so deleted files under symlinked roots (e.g.
+    // macOS /tmp or /var) still match the canonical path saved during the initial send.
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else { break };
+        if let Ok(mut canonical) = std::fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canonical.push(part);
+            }
+            return canonical.to_string_lossy().into_owned();
+        }
+        cur = parent;
+    }
+    abs.to_string_lossy().into_owned()
+}
+
+fn replay_attachments_match(
+    paths: &[String],
+    images: &[crate::models::ImageAttachment],
+    stored: &[crate::models::FileAttachment],
+    lang: Lang,
+) -> bool {
+    if paths.len() + images.len() != stored.len() {
+        return false;
+    }
+    let paths_match = paths
+        .iter()
+        .zip(&stored[..paths.len()])
+        .all(|(raw, file)| normalized_replay_path(raw) == file.path);
+    if !paths_match {
+        return false;
+    }
+    images
+        .iter()
+        .zip(&stored[paths.len()..])
+        .all(|(img, file)| {
+            crate::cli::image_writer::decode_image_data(&img.data, lang)
+                .ok()
+                .filter(|decoded| file.size == decoded.len() as u64)
+                .is_some_and(|decoded| {
+                    std::fs::read(&file.path)
+                        .ok()
+                        .is_some_and(|existing| existing == decoded)
+                })
+        })
 }
 
 fn native_rejection(reason: &str, lang: Lang) -> Reject {
@@ -511,6 +573,28 @@ mod tests {
     impl NativeChat for Chats {
         fn available(&self, kind: AgentKind, _: &str) -> bool {
             kind == AgentKind::Cursor && self.available
+        }
+
+        fn pi_host_available(&self, _: &str) -> bool {
+            self.available
+        }
+
+        async fn send_pi_host(&self, command: crate::pi_host::Command) -> crate::pi_host::Delivery {
+            let crate::pi_host::Command::Send {
+                session_id,
+                operation_id,
+                text,
+                mode: crate::pi_host::PiSendMode::Steer,
+                ..
+            } = command
+            else {
+                panic!("expected a Pi steer")
+            };
+            self.sent
+                .lock()
+                .unwrap()
+                .push((session_id, operation_id, text));
+            crate::pi_host::Delivery::Accepted
         }
 
         async fn send_cursor(
@@ -714,6 +798,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_steer_replays_as_an_interjection_after_the_session_goes_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.closing.store(true, Ordering::SeqCst);
+        let kind = AgentKind::Pi;
+        let note = card(&state, kind, "session");
+        event(&state, kind, LifecycleEvent::TurnStart, "session");
+        let chats = Chats::new(true, None);
+        let answer = answer(Some("follow up"));
+        let sent = route_reply_with(&state, &note, &answer, false, &chats)
+            .await
+            .unwrap();
+        let Route::Queued(reply) = &sent else {
+            panic!("expected a steer")
+        };
+        assert_eq!(reply.delivery, NoteDelivery::Interject);
+        event(&state, kind, LifecycleEvent::TurnEnd, "session");
+        assert_eq!(
+            route_reply_with(&state, &note, &answer, false, &chats)
+                .await
+                .unwrap(),
+            sent
+        );
+        assert_eq!(chats.sent.lock().unwrap().len(), 1);
+        assert_eq!(state.interject.pending_count("session"), 0);
+    }
+
+    #[tokio::test]
     async fn a_confirmed_wake_reuses_the_native_receipt_and_the_hook_blocks() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
@@ -731,6 +843,13 @@ mod tests {
         let file = dir.path().join("answer.txt");
         std::fs::write(&file, "proof").unwrap();
         answer.answers[0].files.push(file.to_string_lossy().into());
+        answer.answers[0]
+            .images
+            .push(crate::models::ImageAttachment {
+                data: "data:image/png;base64,AAECAw==".into(),
+                media_type: "image/png".into(),
+                filename: Some("shot.png".into()),
+            });
         let sent = route_reply_with(&state, &note, &answer, true, &chats)
             .await
             .unwrap();
@@ -738,13 +857,31 @@ mod tests {
             panic!("expected native delivery")
         };
         assert_eq!(reply.delivery, NoteDelivery::Wake);
-        assert_eq!(reply.attachments.len(), 1);
+        assert_eq!(reply.attachments.len(), 2);
+        std::fs::remove_file(&file).unwrap();
         event(&state, kind, LifecycleEvent::TurnStart, "session");
         assert_eq!(
             route_reply_with(&state, &note, &answer, false, &chats)
                 .await
                 .unwrap(),
             sent
+        );
+        let conflict = Err(Reject::Message(
+            "An earlier send for this message is already recorded. Check the original session before sending again."
+                .into(),
+        ));
+        let mut changed_image = answer.clone();
+        changed_image.answers[0].images[0].data = "data:image/png;base64,BAUGBw==".into();
+        assert_eq!(
+            route_reply_with(&state, &note, &changed_image, false, &chats).await,
+            conflict
+        );
+        let changed = dir.path().join("changed.txt");
+        std::fs::write(&changed, "proof").unwrap();
+        answer.answers[0].files[0] = changed.to_string_lossy().into();
+        assert_eq!(
+            route_reply_with(&state, &note, &answer, false, &chats).await,
+            conflict
         );
         assert!(state.interject.snapshot("session").is_empty());
         let calls = chats.sent.lock().unwrap();

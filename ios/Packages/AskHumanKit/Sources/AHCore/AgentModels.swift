@@ -213,8 +213,14 @@ public struct InterjectInfo: Sendable, Equatable {
     public var pending: Int
     /// Their full text, when asked for.
     public var text: String?
+    public var editable: Int? = nil
+    public var revision: UInt64? = nil
+    public var recalled: Int? = nil
 
-    public init(pending: Int, text: String?) {
+    public init(pending: Int, text: String?, editable: Int? = nil, revision: UInt64? = nil, recalled: Int? = nil) {
+        self.editable = editable
+        self.revision = revision
+        self.recalled = recalled
         self.pending = pending
         self.text = text
     }

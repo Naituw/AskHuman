@@ -563,19 +563,23 @@ export type AgentDeliveryOutcome =
   | { status: "nativeQueued"; tier: "nativeProtocol" | "rexTerminal"; transport: string }
   | { status: "hookQueued"; tier: "losslessHook" | "hookDeny"; pending: number };
 
-export type AgentMessageReceipt = { status: "accepted"; delivery?: AgentDeliveryOutcome };
+type AcceptedMessage = { status: "accepted"; delivery?: AgentDeliveryOutcome };
+export type AgentMessageReceipt =
+  | AcceptedMessage
+  | { status: "rejected" | "unknown"; reason?: string; message?: string };
 
-/** Append rejects unless the daemon accepts the message. */
+/** Retry a lost reply with the same operation ID and payload. */
 export const interjectAppend = (
   sessionId: string,
   text: string,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = [],
-) => invoke<AgentMessageReceipt | void>("interject_append", { sessionId, text, filePaths, pastedImages });
+  operationId?: string,
+) => invoke<AgentMessageReceipt>("interject_append", { sessionId, text, filePaths, pastedImages, operationId });
 
 /** The daemon's verdict on a message sent straight to a chat that is not working. */
 export type AgentsMessageResult =
-  | AgentMessageReceipt
+  | AcceptedMessage
   /** Nothing was sent, and `id` is spent: the next attempt needs a new one. */
   | {status: "rejected"; reason: string; message: string}
   /** It may have been sent; `message` says to check the chat first. */
@@ -846,7 +850,12 @@ export const interjectSubmit = (
   text: string,
   filePaths: string[] = [],
   pastedImages: ImageAttachment[] = [],
-) => invoke<void>("interject_submit", { sessionId, text, filePaths, pastedImages });
+  options?: { operationId?: string; expectedRevision?: number | null },
+) => invoke<AgentMessageReceipt>("interject_submit", {
+  sessionId, text, filePaths, pastedImages,
+  operationId: options?.operationId,
+  expectedRevision: options?.expectedRevision ?? undefined,
+});
 
 /** Close the window without changing the queue. */
 export const interjectCancel = (sessionId: string) =>

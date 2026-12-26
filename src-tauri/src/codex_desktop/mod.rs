@@ -560,17 +560,22 @@ impl Bridge {
     }
 
     pub async fn execute(self: &Arc<Self>, op: Operation) -> Result<Value, String> {
-        self.execute_with_idle_guard(op, false).await
+        self.execute_with_turn_guard(op, TurnGuard::Any).await
     }
 
     pub async fn execute_idle(self: &Arc<Self>, op: Operation) -> Result<Value, String> {
-        self.execute_with_idle_guard(op, true).await
+        self.execute_with_turn_guard(op, TurnGuard::IdleOnly).await
     }
 
-    async fn execute_with_idle_guard(
+    pub async fn execute_active(self: &Arc<Self>, op: Operation) -> Result<Value, String> {
+        self.execute_with_turn_guard(op, TurnGuard::ActiveOnly)
+            .await
+    }
+
+    async fn execute_with_turn_guard(
         self: &Arc<Self>,
         op: Operation,
-        idle_only: bool,
+        guard: TurnGuard,
     ) -> Result<Value, String> {
         if matches!(op, Operation::Status) {
             self.refresh(crate::config::AppConfig::load_without_secrets().codex_desktop)
@@ -679,6 +684,9 @@ impl Bridge {
                 Operation::Create { .. } => {
                     self.execute_queue_create(action, installation, op).await
                 }
+                Operation::Send { .. } if matches!(guard, TurnGuard::ActiveOnly) => {
+                    Err(action.fail_before_submit("prepare-submit", "The chat is no longer active"))
+                }
                 Operation::Send { .. } => self.execute_queue_send(action, installation, op).await,
                 Operation::Stop { .. } => {
                     Err("Stopping a running Codex Desktop turn is unavailable in queue mode".into())
@@ -741,11 +749,6 @@ impl Bridge {
             Some(session) => session,
             None => return Err(action.fail_before_submit("activate", "Session disappeared")),
         };
-        if idle_only && s.active() {
-            return Err(
-                action.fail_before_submit("prepare-submit", "The chat started another turn")
-            );
-        }
         let model_settings = if matches!(op, Operation::Create { .. }) {
             Some(
                 action
@@ -764,7 +767,7 @@ impl Bridge {
                 model_settings: model_settings.as_ref().unwrap(),
                 skills,
             },
-            _ => ControlIntent::Inherit,
+            _ => ControlIntent::Inherit(guard),
         };
         let (method, params) = control_request(&s, &session_id, id, text, files, intent)
             .map_err(|error| action.fail_before_submit("prepare-submit", &error))?;
@@ -801,8 +804,15 @@ async fn create_thread(
 }
 
 #[derive(Clone, Copy)]
+enum TurnGuard {
+    Any,
+    IdleOnly,
+    ActiveOnly,
+}
+
+#[derive(Clone, Copy)]
 enum ControlIntent<'a> {
-    Inherit,
+    Inherit(TurnGuard),
     Create {
         yolo: bool,
         model_settings: &'a runtime::ModelSettings,
@@ -852,6 +862,15 @@ fn control_request(
     files: &[String],
     intent: ControlIntent<'_>,
 ) -> Result<(&'static str, Value), String> {
+    match intent {
+        ControlIntent::Inherit(TurnGuard::IdleOnly) if session.active() => {
+            return Err("The chat started another turn".into());
+        }
+        ControlIntent::Inherit(TurnGuard::ActiveOnly) if !session.active() => {
+            return Err("The chat is no longer active".into());
+        }
+        _ => {}
+    }
     Ok(if matches!(intent, ControlIntent::Stop) {
         let turn = protocol::turns(&session.state)
             .into_iter()
@@ -1050,6 +1069,24 @@ mod tests {
         json!({"method":"thread-stream-state-changed","version":version,"sourceClientId":owner,"params":{"hostId":"local","conversationId":"s","change":{"type":"snapshot","revision":revision,"conversationState":{"id":"s","threadRuntimeStatus":{"type":"idle"}}}}})
     }
     #[test]
+    fn active_only_refuses_to_prepare_a_start_turn_for_an_idle_chat() {
+        let session = Session {
+            connected: true,
+            state: Arc::new(json!({"threadRuntimeStatus":{"type":"idle"}})),
+            ..Session::default()
+        };
+        let result = control_request(
+            &session,
+            "thread",
+            "operation",
+            "task",
+            &[],
+            ControlIntent::Inherit(TurnGuard::ActiveOnly),
+        );
+        assert_eq!(result.unwrap_err(), "The chat is no longer active");
+    }
+
+    #[test]
     fn control_requests_preserve_target_message_id_attachments_and_expected_turn() {
         let mut session = Session {
             connected: true,
@@ -1063,7 +1100,7 @@ mod tests {
             "operation",
             "task",
             &files,
-            ControlIntent::Inherit,
+            ControlIntent::Inherit(TurnGuard::Any),
         )
         .unwrap();
         assert_eq!(method, "thread-follower-start-turn");
@@ -1094,7 +1131,7 @@ mod tests {
             "operation",
             "task",
             &files,
-            ControlIntent::Inherit,
+            ControlIntent::Inherit(TurnGuard::Any),
         )
         .unwrap();
         assert_eq!(method, "thread-follower-steer-turn");
@@ -1179,7 +1216,7 @@ mod tests {
                 "send",
                 "next",
                 &[],
-                ControlIntent::Inherit,
+                ControlIntent::Inherit(TurnGuard::Any),
             )
             .unwrap();
             let inherited = &inherited["turnStart"]["request"];
@@ -1541,7 +1578,7 @@ mod speed_tests {
             "operation",
             "message",
             &[],
-            ControlIntent::Inherit,
+            ControlIntent::Inherit(TurnGuard::Any),
         )
         .unwrap();
         assert!(ordinary["turnStart"]["request"]

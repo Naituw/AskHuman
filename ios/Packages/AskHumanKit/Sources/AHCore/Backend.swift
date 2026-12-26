@@ -101,7 +101,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Withdraws the messages still waiting for an Agent; returns how many are left.
     func clearInterject(macId: String, agentKey: String) async throws -> Int
     /// The messages still waiting for an Agent, with their text (to take them back into the editor).
-    func queryInterject(macId: String, agentKey: String) async throws -> InterjectInfo
+    func queryInterject(macId: String, agentKey: String, editable: Bool, take: Bool, clientMsgId: String?) async throws -> InterjectInfo
 
     // tasks
     /// Asks a Mac for the workspaces and Agents a new task may use (answer lands in the state).
@@ -178,6 +178,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func queryInterject(macId: String, agentKey: String, editable: Bool = false, take: Bool = false, clientMsgId: String? = nil) async throws -> InterjectInfo {
+        try await queryInterject(macId: macId, agentKey: agentKey, editable: editable, take: take, clientMsgId: clientMsgId)
+    }
+
     func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
         await loadTaskOptions(macId: macId, forceReload: forceReload, agentKind: agentKind)
     }

@@ -84,7 +84,13 @@ impl Host for DaemonHost {
     }
     fn on_remote_hello(&self, peer: &crate::ios::multiplex::store::MacPeer, ack: &wire::HelloAck) {
         if let Some(s) = self.state.upgrade() {
-            s.remote.hello(peer, ack);
+            let dropped = s.remote.hello(peer, ack);
+            super::ios_multiplex::fail_interject_waiters(
+                &s,
+                &peer.host_id,
+                dropped,
+                "Origin reconnected",
+            );
             Bridge::publish_hosts(&s);
         }
     }
@@ -173,8 +179,14 @@ impl Host for DaemonHost {
     }
     fn on_remote_connection(&self, origin: &str, online: bool) {
         if let Some(state) = self.state.upgrade() {
-            state.remote.connection(origin, online);
+            let dropped = state.remote.connection(origin, online);
             if !online {
+                super::ios_multiplex::fail_interject_waiters(
+                    &state,
+                    origin,
+                    dropped,
+                    "Origin disconnected",
+                );
                 Bridge::disconnect_asset_links(&state, Some(origin));
             }
             Bridge::publish_hosts(&state);
@@ -417,11 +429,21 @@ impl Host for DaemonHost {
         key: &str,
         text: &str,
         files: Vec<StagedFile>,
+        expected_revision: Option<u64>,
     ) -> InterjectResult {
         let Some(state) = self.state.upgrade() else {
             return InterjectResult::rejected("unavailable");
         };
-        ios_agents::edit_queue(&state, mode, key, text, files, operation_id).await
+        ios_agents::edit_queue(
+            &state,
+            mode,
+            key,
+            text,
+            files,
+            operation_id,
+            expected_revision,
+        )
+        .await
     }
 
     fn interject_clear(&self, agent_key: &str) -> bool {
@@ -430,11 +452,24 @@ impl Host for DaemonHost {
             .is_some_and(|state| ios_agents::interject_clear(&state, agent_key))
     }
 
-    fn interject_state(&self, agent_key: &str) -> (u64, String) {
+    fn interject_query(&self, agent_key: &str, editable: bool, take: bool) -> wire::InterjectState {
         match self.state.upgrade() {
-            Some(state) => ios_agents::interject_state(&state, agent_key),
-            None => (0, String::new()),
+            Some(state) => ios_agents::interject_query(&state, agent_key, editable, take),
+            None => wire::InterjectState {
+                agent_key: agent_key.into(),
+                ..Default::default()
+            },
         }
+    }
+
+    fn interject_take_editable(
+        &self,
+        agent_key: &str,
+        max_bytes: usize,
+        commit: &mut dyn FnMut(&wire::InterjectState) -> Result<(), String>,
+    ) -> Option<wire::InterjectState> {
+        let state = self.state.upgrade()?;
+        ios_agents::interject_take_editable(&state, agent_key, max_bytes, commit)
     }
 
     async fn task_choices(&self, request: wire::TaskOptionsGet) -> TaskChoices {

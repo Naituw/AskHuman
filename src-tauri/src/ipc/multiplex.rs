@@ -72,13 +72,32 @@ pub enum TaskOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum InterjectOp {
-    Query,
+    Query {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        editable: bool,
+    },
     Clear,
-    Append { text: String, files: Vec<String> },
-    Replace { text: String },
-    Send { text: String, files: Vec<String> },
+    Append {
+        text: String,
+        files: Vec<String>,
+    },
+    Replace {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<u64>,
+    },
+    Send {
+        text: String,
+        files: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

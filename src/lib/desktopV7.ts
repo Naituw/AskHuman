@@ -10,6 +10,11 @@ import type {
   TranscriptEventJson,
 } from "./types";
 
+export const REVIEW_REQUIRED_REMOTE_REASONS = new Set([
+  "controlUnknown", "desktopUnknown", "interrupted", "conflict", "terminalLeftover",
+]);
+export const UNRESOLVED_REMOTE_REASONS = new Set(["timeout", ...REVIEW_REQUIRED_REMOTE_REASONS]);
+
 export interface RemoteProjectRef {
   key: string;
   name: string;

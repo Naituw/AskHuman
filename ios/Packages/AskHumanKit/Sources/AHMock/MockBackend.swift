@@ -158,7 +158,8 @@ public actor MockBackend: RemoteBackend {
 
     // Agents, watches, interjections and tasks (`MockBackend+Agents.swift`).
     var watchTasks: [String: Task<Void, Never>] = [:]
-    var interjectQueues: [String: [String]] = [:]
+    var interjectQueues: [String: [InterjectRecord]] = [:]
+    var recallJournal: [String: [String: InterjectInfo]] = [:]
     var taskTasks: [String: Task<Void, Never>] = [:]
     var taskDrafts: [String: TaskDraft] = [:]
     var taskOptionsRequests: [String: String] = [:]

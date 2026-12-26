@@ -51,6 +51,8 @@ enum FirstFrame {
         session_id: String,
         generation: String,
         idle: bool,
+        #[serde(default)]
+        strict_steer: bool,
     },
 }
 
@@ -67,6 +69,7 @@ async fn run_bridge_io(
         session_id,
         generation,
         idle,
+        strict_steer,
     }) = plugin.read().await?
     else {
         return Ok(());
@@ -80,6 +83,7 @@ async fn run_bridge_io(
         session_id,
         generation,
         idle,
+        strict_steer,
     });
     write_msg(&mut writer, &ClientMsg::PiHost { frame: check_in }).await?;
     let mut daemon = MessageReader::new(BufReader::new(reader));
@@ -166,6 +170,29 @@ mod tests {
         }
         drop(plugin);
         drop(output);
+        bridge.await.unwrap().unwrap();
+
+        let (plugin, child) = duplex(4096);
+        let (client, daemon) = duplex(4096);
+        let (input, output) = split(child);
+        let (reader, writer) = split(client);
+        let bridge = tokio::spawn(run_bridge_io(input, output, reader, writer));
+        let (read_out, mut plugin) = split(plugin);
+        let (read, _daemon) = split(daemon);
+        let mut input = MessageReader::new(BufReader::new(read));
+        write_msg(
+            &mut plugin,
+            &json!({
+                "type":"hello", "id":"host2", "pid":7, "sessionId":"session-1",
+                "generation":"g", "idle":true, "strictSteer":true
+            }),
+        )
+        .await
+        .unwrap();
+        let check_in = input.read::<Value>().await.unwrap().unwrap();
+        assert_eq!(check_in["frame"]["strictSteer"], true);
+        drop(plugin);
+        drop(read_out);
         bridge.await.unwrap().unwrap();
     }
 }

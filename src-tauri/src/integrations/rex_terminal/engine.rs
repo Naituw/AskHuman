@@ -38,6 +38,13 @@ pub(crate) enum DeliveryMode {
     Idle,
     Parked,
     WorkingSteer,
+    WorkingSteerNoWake,
+}
+
+impl DeliveryMode {
+    pub(crate) fn steering(self) -> bool {
+        matches!(self, Self::WorkingSteer | Self::WorkingSteerNoWake)
+    }
 }
 
 /// Why nothing was typed. The code goes to the sender; the person at the keyboard sees nothing.
@@ -47,6 +54,7 @@ pub(crate) enum Reason {
     Unavailable,
     /// The Agent is not waiting for a message right now.
     NotReady,
+    NotWorking,
     /// There is a draft in the box that must not be touched.
     Draft,
     /// The message itself cannot be typed safely.
@@ -58,6 +66,7 @@ impl Reason {
         match self {
             Reason::Unavailable => "terminalUnavailable",
             Reason::NotReady => "terminalNotReady",
+            Reason::NotWorking => "notWorking",
             Reason::Draft => "terminalDraft",
             Reason::RefusedText => "terminalRefusedText",
         }
@@ -221,40 +230,45 @@ async fn observe<B: Block>(
     }
 }
 
+type Refusal = (Reason, &'static str);
+
 /// A steer can use an active input box. A wake needs a quiet one, even when parked.
 async fn ready_box<B: Block>(
     block: &B,
     adapter: &dyn Adapter,
     mode: DeliveryMode,
     timing: &Timing,
-) -> Result<Result<(Prompt, Option<Busy>), String>, IoError> {
+) -> Result<Result<(Prompt, Option<Busy>), Refusal>, IoError> {
     Ok(match observe(block, adapter, timing).await? {
         Seen::Reading(Reading { prompt, busy }) => match busy {
-            Some(Busy::Modal(why)) => Err(why.to_string()),
-            Some(Busy::Working(why)) if mode != DeliveryMode::WorkingSteer => Err(why.to_string()),
+            Some(Busy::Modal(why)) => Err((Reason::NotReady, why)),
+            Some(Busy::Working(why)) if !mode.steering() => Err((Reason::NotReady, why)),
+            None if mode == DeliveryMode::WorkingSteerNoWake => {
+                Err((Reason::NotWorking, "the input box is idle"))
+            }
             _ => Ok((prompt, busy)),
         },
-        Seen::NotReady(NotReady(why)) => Err(why.to_string()),
+        Seen::NotReady(NotReady(why)) => Err((Reason::NotReady, why)),
     })
 }
 
-/// Waits until the box shows `ours`. `false` when it does not within the time.
+/// Stop immediately if a no-wake steer loses its active turn.
 async fn wait_for_text<B: Block>(
     block: &B,
     adapter: &dyn Adapter,
     mode: DeliveryMode,
     ours: &str,
     timing: &Timing,
-) -> bool {
+) -> Result<(), Refusal> {
     let deadline = Instant::now() + timing.show;
     loop {
-        if let Ok(Ok((prompt, _))) = ready_box(block, adapter, mode, timing).await {
-            if shows(ours, &prompt) {
-                return true;
-            }
+        match ready_box(block, adapter, mode, timing).await {
+            Ok(Ok((prompt, _))) if shows(ours, &prompt) => return Ok(()),
+            Ok(Err(error @ (Reason::NotWorking, _))) => return Err(error),
+            _ => {}
         }
         if Instant::now() >= deadline {
-            return false;
+            return Err((Reason::NotReady, "the message did not show up in the box"));
         }
         tokio::time::sleep(timing.step).await;
     }
@@ -344,7 +358,7 @@ async fn withdraw<B: Block>(
     text: &str,
     stashed: Option<&Stashed>,
     timing: &Timing,
-    why: &str,
+    (reason, why): Refusal,
 ) -> Outcome {
     if !take_back(block, adapter, text, timing).await {
         eprintln!("[rex-terminal] left: the box does not hold the message and nothing else");
@@ -355,7 +369,7 @@ async fn withdraw<B: Block>(
         let fate = bring_back(block, adapter, stashed, false, timing).await;
         eprintln!("[rex-terminal] the draft after a message that was taken back: {fate:?}");
     }
-    stop(Reason::NotReady, why)
+    stop(reason, why)
 }
 
 /// Types `text` into the Agent of `pid`. The caller records the submission boundary in
@@ -420,7 +434,7 @@ pub(crate) async fn deliver_with<B: Block>(
     // 3. The box.
     let before = match ready_box(block, adapter, mode, timing).await {
         Ok(Ok((prompt, _))) => prompt,
-        Ok(Err(why)) => return stop(Reason::NotReady, why),
+        Ok(Err((reason, why))) => return stop(reason, why),
         Err(error) => return io(error),
     };
 
@@ -448,7 +462,16 @@ pub(crate) async fn deliver_with<B: Block>(
                 });
             }
             Ok(Ok(_)) => return stop(Reason::Draft, "the draft was not stashed"),
-            Ok(Err(why)) => return stop(Reason::Draft, why),
+            Ok(Err((Reason::NotWorking, why))) => {
+                let draft = Stashed {
+                    key,
+                    restores_itself: restores,
+                    text: before.text,
+                };
+                bring_back(block, adapter, &draft, false, timing).await;
+                return stop(Reason::NotWorking, why);
+            }
+            Ok(Err((_, why))) => return stop(Reason::Draft, why),
             Err(error) => return stop(Reason::Draft, error),
         }
     }
@@ -459,36 +482,24 @@ pub(crate) async fn deliver_with<B: Block>(
     }
     let shown = wait_for_text(block, adapter, mode, &text, timing).await;
     // 6. Both the draft and the submit key can change while the paste settles.
-    let latest = if shown {
-        ready_box(block, adapter, mode, timing)
-            .await
-            .ok()
-            .and_then(Result::ok)
-    } else {
-        None
+    let latest = match shown {
+        Err(error) => Err(error),
+        Ok(()) => match ready_box(block, adapter, mode, timing).await {
+            Ok(Ok((prompt, busy))) if shows(&text, &prompt) => Ok(busy),
+            Ok(Err(error)) => Err(error),
+            _ => Err((Reason::NotReady, "the message changed before submission")),
+        },
     };
-    let Some((_, busy)) = latest.filter(|(prompt, _)| shows(&text, prompt)) else {
-        return withdraw(
-            block,
-            adapter,
-            &text,
-            stashed.as_ref(),
-            timing,
-            "the message did not show up in the box",
-        )
-        .await;
+    let busy = match latest {
+        Ok(busy) if before_enter() => busy,
+        result => {
+            let refusal = result.err().unwrap_or((
+                Reason::NotReady,
+                "the message was cancelled before submission",
+            ));
+            return withdraw(block, adapter, &text, stashed.as_ref(), timing, refusal).await;
+        }
     };
-    if !before_enter() {
-        return withdraw(
-            block,
-            adapter,
-            &text,
-            stashed.as_ref(),
-            timing,
-            "the message was cancelled before submission",
-        )
-        .await;
-    }
     if let Err(error) = block.key(adapter.submit_key(mode, busy)).await {
         eprintln!("[rex-terminal] submit key failed: {error}");
         return Outcome::Unknown;
@@ -597,7 +608,7 @@ mod tests {
             state: state.into(),
             owner_pid: pid,
         };
-        for mode in [Idle, Parked, WorkingSteer] {
+        for mode in [Idle, Parked, WorkingSteer, WorkingSteerNoWake] {
             for state in ["idle", "error", "done"] {
                 assert!(veto(&[status(state, Some(1))], 1, mode).is_none());
             }
@@ -875,6 +886,27 @@ mod tests {
             };
             assert_eq!(log(&block), ["paste", key]);
             assert_eq!(block.sim(|sim| sim.submitted.clone()), ["hi"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_wake_steers_require_a_working_screen_before_paste_and_before_enter() {
+        for look in ALL {
+            for initially_busy in [false, true] {
+                let block = block(look);
+                block.sim(|sim| {
+                    sim.statuses[0].state = "working".into();
+                    sim.busy = initially_busy;
+                    sim.busy_before_submit = Some(false);
+                });
+                assert_eq!(
+                    send_in_mode(&block, look, "hi", WorkingSteerNoWake).await,
+                    Outcome::NotSent(Reason::NotWorking),
+                    "{look:?}"
+                );
+                assert_eq!(log(&block).contains(&"paste".into()), initially_busy);
+                assert!(block.sim(|sim| sim.submitted.is_empty() && sim.draft.is_empty()));
+            }
         }
     }
 

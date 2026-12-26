@@ -326,7 +326,7 @@ impl Adapter for Agy {
     }
 
     fn submit_key(&self, mode: DeliveryMode, busy: Option<Busy>) -> &'static str {
-        if mode == DeliveryMode::WorkingSteer && matches!(busy, Some(Busy::Working(_))) {
+        if mode.steering() && matches!(busy, Some(Busy::Working(_))) {
             agy_submit_key_from_settings(
                 &crate::paths::home().join(".gemini/antigravity-cli/settings.json"),
             )

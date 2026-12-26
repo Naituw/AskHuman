@@ -6942,6 +6942,7 @@ pub async fn agent_force_idle(session_id: String) -> Result<(), String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterjectInit {
+    revision: Option<u64>,
     theme: String,
     lang: String,
     /// 待送达全文（预填编辑；空 = 无待送达）。
@@ -7025,8 +7026,9 @@ pub async fn interject_init(app: AppHandle, session_id: String) -> Result<Interj
     let lang = crate::i18n::Lang::resolve(&config.general.language)
         .code()
         .to_string();
-    let (text, entries, attachments) = crate::client::interject_init(session_id).await?;
+    let (text, entries, attachments, revision) = crate::client::interject_init(session_id).await?;
     Ok(InterjectInit {
+        revision,
         theme,
         lang,
         text,
@@ -7046,15 +7048,26 @@ pub async fn interject_submit(
     text: String,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
-) -> Result<(), String> {
+    operation_id: Option<String>,
+    expected_revision: Option<u64>,
+) -> Result<serde_json::Value, String> {
     let attachments = prepare_interject_attachments(
         file_paths.unwrap_or_default(),
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::interject_submit(session_id.clone(), text, attachments).await?;
-    close_interject_window(&app, &session_id);
-    Ok(())
+    let receipt = crate::client::interject_submit(
+        session_id.clone(),
+        text,
+        attachments,
+        operation_id,
+        expected_revision,
+    )
+    .await?;
+    if receipt["status"] == "accepted" {
+        close_interject_window(&app, &session_id);
+    }
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -7095,13 +7108,14 @@ pub async fn interject_append(
     text: String,
     file_paths: Option<Vec<String>>,
     pasted_images: Option<Vec<crate::models::ImageAttachment>>,
+    operation_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let attachments = prepare_interject_attachments(
         file_paths.unwrap_or_default(),
         pasted_images.unwrap_or_default(),
     )
     .await?;
-    crate::client::interject_append(session_id, text, attachments).await
+    crate::client::interject_append(session_id, text, attachments, operation_id).await
 }
 
 /// Retries reuse the same operation ID and materialized attachment paths.
@@ -8460,6 +8474,7 @@ mod agent_event_tests {
                 "read this".into(),
                 Some(vec![path.clone()]),
                 None,
+                Some("append-1".into()),
             )
             .await
             .unwrap();
@@ -8471,6 +8486,7 @@ mod agent_event_tests {
         let daemon = async {
             for expected in [
                 ClientMsg::InterjectAppend {
+                    operation_id: Some("append-1".into()),
                     session_id: "s".into(),
                     text: "read this".into(),
                     attachments: vec![crate::models::FileAttachment {
@@ -8549,7 +8565,7 @@ mod agent_event_tests {
         })
         .await
         .unwrap_err();
-        let append = interject_append("s".into(), "text".into(), None, None).await;
+        let append = interject_append("s".into(), "text".into(), None, None, None).await;
         assert_eq!(append, Err(error.to_string()));
     }
 
@@ -8566,7 +8582,7 @@ mod agent_event_tests {
         let files = Some(vec![missing.to_string_lossy().into_owned()]);
         tokio::select! {
             _ = listener.accept() => panic!("attachment validation must precede IPC"),
-            result = interject_append("s".into(), "text".into(), files, None) => {
+            result = interject_append("s".into(), "text".into(), files, None, None) => {
                 assert!(result.unwrap_err().contains("missing.txt"));
             }
         }

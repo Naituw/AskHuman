@@ -18,6 +18,7 @@ pub async fn deliver(manager: &Manager, cmd: Command, timeout: Duration) -> Deli
     match manager.send_command(&session_id, cmd, timeout).await {
         Ok(Outcome::Ok { data }) if data["delivered"] == true => Delivery::Delivered,
         Ok(Outcome::Ok { data }) if data["accepted"] == true => Delivery::Accepted,
+        Ok(Outcome::Err { code, .. }) if code == "notWorking" => Delivery::NotSent("notWorking"),
         Ok(Outcome::Err { code, .. }) if code == "unknown" => Delivery::Unknown,
         Ok(Outcome::Ok { .. }) | Err(RunError::Unknown) => Delivery::Unknown,
         Ok(Outcome::Err { .. }) | Err(RunError::NotSent | RunError::Invalid(_)) => {
@@ -108,8 +109,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_throw_during_the_native_call_does_not_allow_fallback() {
+    async fn native_errors_preserve_idle_refusals_and_uncertain_submissions() {
         for (code, expected) in [
+            ("notWorking", Delivery::NotSent("notWorking")),
             ("unknown", Delivery::Unknown),
             ("sessionNotFound", Delivery::NotSent("nativeUnavailable")),
         ] {

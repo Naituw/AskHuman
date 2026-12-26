@@ -162,10 +162,32 @@ extension AppStore {
         )
     }
 
+    private static let pendingRecallsKey = "ah.agent.pendingRecalls"
+
+    private func storedPendingRecallId(for agentKey: String) -> String? {
+        (defaults.dictionary(forKey: Self.pendingRecallsKey) as? [String: String])?[agentKey]
+    }
+
+    private func setPendingRecallId(_ id: String?, for item: AgentItem, on composer: InterjectComposer) {
+        composer.pendingRecallId = id
+        var map = (defaults.dictionary(forKey: Self.pendingRecallsKey) as? [String: String]) ?? [:]
+        if let id {
+            map[item.id] = id
+        } else {
+            map.removeValue(forKey: item.id)
+        }
+        if map.isEmpty {
+            defaults.removeObject(forKey: Self.pendingRecallsKey)
+        } else {
+            defaults.set(map, forKey: Self.pendingRecallsKey)
+        }
+    }
+
     /// The message form of an Agent's page (kept while the page may still be open).
     public func interjectComposer(for item: AgentItem) -> InterjectComposer {
         if let existing = interjectComposers[item.id] { return existing }
         let composer = InterjectComposer(key: item.id)
+        composer.pendingRecallId = storedPendingRecallId(for: item.id)
         interjectComposers[item.id] = composer
         return composer
     }
@@ -174,7 +196,7 @@ extension AppStore {
     @discardableResult
     public func send(_ composer: InterjectComposer, to item: AgentItem) async throws -> InterjectOutcome {
         if composer.needsDeliveryReview { throw BackendError.rejected("controlUnknown") }
-        if composer.isSending { throw BackendError.rejected("controlStarting") }
+        if composer.isSending || composer.isRecalling { throw BackendError.rejected("controlStarting") }
         composer.isSending = true
         composer.uploadProgress = nil
         defer {
@@ -195,10 +217,11 @@ extension AppStore {
         } catch {
             // Unknown delivery must keep its identity: a new one could submit the message twice.
             if case BackendError.rejected(let reason) = error {
-                if ["desktopUnknown", "controlUnknown", "interrupted", "conflict"].contains(reason) {
+                if ["desktopUnknown", "controlUnknown", "interrupted", "conflict", "terminalLeftover"].contains(reason) {
                     composer.needsDeliveryReview = true
                 } else {
                     composer.pendingMessageId = nil
+                    composer.rotateUploadIds()
                 }
             }
             throw error
@@ -222,14 +245,40 @@ extension AppStore {
 
     /// Withdraws the messages still waiting for an Agent.
     public func clearInterject(_ item: AgentItem) async throws {
+        let composer = interjectComposer(for: item)
+        guard !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil else {
+            throw BackendError.rejected("controlStarting")
+        }
         _ = try await backend.clearInterject(macId: item.macId, agentKey: item.agentKey)
     }
 
-    /// Takes the waiting messages back: returns their text (to edit again) and withdraws them.
+    /// Takes editable text back without withdrawing other queued entries on Macs that support atomic recall.
     public func recallInterject(_ item: AgentItem) async throws -> String {
-        let info = try await backend.queryInterject(macId: item.macId, agentKey: item.agentKey)
-        _ = try await backend.clearInterject(macId: item.macId, agentKey: item.agentKey)
-        return info.text ?? ""
+        let composer = interjectComposer(for: item)
+        guard !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil else {
+            throw BackendError.rejected("controlStarting")
+        }
+        composer.isRecalling = true
+        defer { composer.isRecalling = false }
+
+        let recallId = composer.pendingRecallId ?? Bytes.newMsgId()
+        setPendingRecallId(recallId, for: item, on: composer)
+        do {
+            let info = try await backend.queryInterject(
+                macId: item.macId, agentKey: item.agentKey, editable: true, take: true, clientMsgId: recallId
+            )
+            guard info.recalled != nil else { throw BackendError.rejected("unsupported") }
+            setPendingRecallId(nil, for: item, on: composer)
+            return info.text ?? ""
+        } catch BackendError.rejected(let reason) {
+            setPendingRecallId(nil, for: item, on: composer)
+            throw BackendError.rejected(reason)
+        }
+    }
+
+    public func dismissPendingRecall(_ item: AgentItem) {
+        let composer = interjectComposer(for: item)
+        setPendingRecallId(nil, for: item, on: composer)
     }
 
     // MARK: new tasks
