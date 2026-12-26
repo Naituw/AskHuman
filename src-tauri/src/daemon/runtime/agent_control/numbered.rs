@@ -165,14 +165,14 @@ pub(crate) async fn working<R>(
     row: &Value,
     running: Option<(&Path, &str)>,
     mode: WorkMode,
-    current: impl Fn() -> bool,
+    current: impl Fn(Transport) -> bool,
     append: impl FnOnce() -> Result<(usize, R), String>,
 ) -> Result<Working<R>, SubmitOutcome> {
     use SubmitOutcome::{Rejected, Unknown};
     let sid = &request.session_id;
     let store = &state.agent_controls;
     let gate = store.send_gate.lock().await;
-    if !current() || row["sessionId"] != *sid {
+    if row["sessionId"] != *sid {
         return Err(Rejected);
     }
     let queued = || state.interject.has_pending_delivery(sid);
@@ -189,6 +189,9 @@ pub(crate) async fn working<R>(
     let target = messenger_for_cli(state, row, effective, running.is_some()).ok_or(Rejected)?;
     let mut plan = target.plan(&request.sender);
     let first = plan.next().ok_or(Rejected)?;
+    if !current(first) {
+        return Err(Rejected);
+    }
     let hook = Transport::Lossless;
     let is_hook = first == hook;
     let operation = delivery_operation(
@@ -212,17 +215,23 @@ pub(crate) async fn working<R>(
     drop(gate);
     let id = &request.operation_id;
     if !is_hook {
-        if !current() || waiting() || queued() {
-            submission.reject();
-            return Err(Rejected);
-        }
         let outcome = match (first, running) {
+            // The reservation may have waited on disk while a question
+            // arrived. Fall back only before the first transport write.
+            _ if waiting() || queued() => {
+                store.reject(id, "hookOnly").map_err(|_| Unknown)?;
+                DeliveryOutcome::rejected("hookOnly")
+            }
+            _ if !current(first) => {
+                submission.reject();
+                return Err(Rejected);
+            }
             (Transport::CodexCli, Some((home, turn))) => {
                 let before_write = || {
-                    if !current() {
-                        Err("stateChanged")
-                    } else if waiting() || queued() {
+                    if waiting() || queued() {
                         Err("hookOnly")
+                    } else if !current(first) {
+                        Err("stateChanged")
                     } else {
                         Ok(())
                     }
@@ -264,7 +273,7 @@ pub(crate) async fn working<R>(
                             pid,
                             &request.text,
                             mode,
-                            || current() && !waiting() && !queued(),
+                            || current(first) && !waiting() && !queued(),
                         )
                         .await
                         .map_err(|_| Unknown)?;
@@ -286,7 +295,7 @@ pub(crate) async fn working<R>(
             DeliveryOutcome::Rejected { reason }
                 if can_queue_after_refusal(first, &reason)
                     && plan.next() == Some(hook)
-                    && current() =>
+                    && current(hook) =>
             {
                 store
                     .fallback(id, hook, "hookPending")
@@ -297,7 +306,7 @@ pub(crate) async fn working<R>(
             other => return Ok(Working::Immediate(other)),
         }
     }
-    if !current() {
+    if !current(hook) {
         submission.reject();
         return Err(Rejected);
     }
@@ -375,7 +384,7 @@ mod tests {
                     &row,
                     None,
                     WorkMode::CancelledWake,
-                    || true,
+                    |_| true,
                     || Ok((1, ())),
                 )
             };

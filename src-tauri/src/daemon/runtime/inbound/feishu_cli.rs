@@ -2,7 +2,7 @@
 use super::super::agent_control::numbered::{self, Working};
 use super::*;
 use crate::agents::codex_cli::{self, SubmitOutcome, ThreadState};
-use crate::agents::messenger::{MessageRequest, Sender};
+use crate::agents::messenger::{MessageRequest, Sender, Transport};
 use crate::development::session;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -437,15 +437,18 @@ async fn dispatch_in(
             .as_ref()
             .map(|(home, _)| home.as_path())
             .zip(check.map(|(_, turn)| turn));
-        let valid = || {
+        let valid = |transport| {
             service
                 .as_ref()
                 .is_none_or(|(_, expected)| roots(sid).as_ref() == Ok(expected))
                 && still_authorized()
-                && state
+                && (state
                     .agents
                     .with_codex_native_work(sid, check, || ())
                     .is_ok()
+                    || (transport == Transport::Lossless
+                        && state.registry.waiting_on_known_agent(sid, AgentKind::Codex)
+                        && state.agents.with_waiting_codex(sid, check, || ()).is_ok()))
                 && target(state, seq).is_some_and(|r| {
                     r["sessionId"] == sid
                         && cli_target(&r, crate::codex_desktop::queue_send_available)
@@ -476,7 +479,10 @@ async fn dispatch_in(
     };
     let was_working = record["state"] == "working";
     if !eligible(&record) || waiting(state, sid) {
-        return if was_working {
+        return if was_working
+            || (record["state"] == "idle"
+                && state.registry.waiting_on_known_agent(sid, AgentKind::Codex))
+        {
             working(None, None, numbered::WorkMode::Hook).await
         } else {
             Handled::Idle(SubmitOutcome::Rejected)
@@ -495,16 +501,17 @@ async fn dispatch_in(
         selected_home = home.map(Path::to_path_buf);
         state.agents.begin_codex_check(sid)
     };
-    let validate_target = |reserved: bool| {
+    let validate_target = |reserved: bool, waking: bool| {
         let current_homes = profiles(sid);
         let current = target(state, seq).ok_or(SubmitOutcome::Rejected)?;
         if current["sessionId"] != sid
-            || !eligible(&current)
+            || (waking && !eligible(&current))
             || !cli_target(&current, crate::codex_desktop::queue_send_available)
             || current_homes? != homes
-            || state
-                .registry
-                .waiting_for_agent(sid, Some(AgentKind::Codex))
+            || (waking
+                && state
+                    .registry
+                    .waiting_for_agent(sid, Some(AgentKind::Codex)))
             || (!reserved && state.agent_controls.pending(AgentKind::Codex, sid))
             || !still_authorized()
         {
@@ -542,7 +549,7 @@ async fn dispatch_in(
             })?;
         // Even an empty queue can wait behind another session's checkpoint.
         let revalidate = |reserved| {
-            let current = validate_target(reserved)?;
+            let current = validate_target(reserved, true)?;
             let observed = check.and_then(|id| state.agents.codex_check_state(sid, id));
             check_transition(observed, current["state"] == "working")?;
             Ok(current)
@@ -664,7 +671,9 @@ async fn dispatch_in(
         Err(outcome) => outcome,
     };
     if let (SubmitOutcome::Working, Some(turn)) = (result, running_turn) {
-        if let Err(reason) = validate_target(false) {
+        // A human gate that appeared during the history read changes the
+        // working plan to hook-only. It only vetoes the wake path.
+        if let Err(reason) = validate_target(false, false) {
             return Handled::Idle(reason);
         }
         return working(
@@ -1527,8 +1536,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_overlapping_active_status_does_not_cancel_a_live_steer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let config = configured(&state);
+        let operation = operation_id("example", "sender", "status-overlap");
+        let (home, server, sid, body) =
+            codex_cli::steer_target_fixture(&operation, Some(json!({"turnId":"new"})), None);
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        // A status card finishes after the first history read, while the
+        // command rechecks profile eligibility and before it reserves a write.
+        let calls = std::cell::Cell::new(0);
+        let profiles = |_: &str| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                let check = state.agents.begin_codex_check(sid);
+                record_status(
+                    &state,
+                    &mut Observations::new(),
+                    sid,
+                    check,
+                    ThreadState::Working,
+                    None,
+                );
+            }
+            Ok(vec![home.path().to_owned()])
+        };
+        let result = dispatch_in(
+            &state,
+            &config,
+            &event("status-overlap"),
+            1,
+            body,
+            Lang::En,
+            (dir.path(), profiles),
+        )
+        .await;
+        assert!(calls.get() >= 2);
+        assert!(matches!(
+            result, Handled::Reply(text, None)
+                if text == crate::i18n::tr(Lang::En, "autoChannel.msgDeliveredNow")
+        ));
+        server.await.unwrap();
+        assert_eq!(state.interject.pending_count(sid), 0);
+    }
+
+    #[tokio::test]
+    async fn a_question_during_the_first_history_read_preserves_the_hook_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let config = configured(&state);
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (home, server, sid) = codex_cli::running_target_fixture(Some(barrier.clone()));
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let message = event("first-history");
+        let send = dispatch_in(
+            &state,
+            &config,
+            &message,
+            1,
+            "note",
+            Lang::En,
+            (dir.path(), |_: &str| Ok(vec![home.path().to_owned()])),
+        );
+        let ask = async {
+            barrier.wait().await;
+            let task: TaskRequest = serde_json::from_value(json!({
+                "message": {"text":"Test question","files":[]},
+                "questions":[{"message":"Continue?","predefinedOptions":[]}],
+                "isMarkdown":true,"source":"Codex","lang":"en","project":"/tmp/project",
+                "agentKind":"codex","agentSessionId":sid
+            }))
+            .unwrap();
+            let pending = state.registry.create(task, None);
+            barrier.wait().await;
+            pending
+        };
+        let (result, _pending) = tokio::join!(send, ask);
+        server.await.unwrap();
+        assert!(matches!(result, Handled::Reply(_, Some(_))));
+        assert!(state.registry.waiting_on_known_agent(sid, AgentKind::Codex));
+        assert_eq!(state.interject.queued_text(sid), "note");
+    }
+
+    #[tokio::test]
     async fn a_rebind_or_pending_question_during_the_second_history_read_blocks_steering() {
-        for rebind in [true, false] {
+        for (rebind, refresh) in [(true, false), (false, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let state = test_state(dir.path());
             let config = configured(&state);
@@ -1564,7 +1661,13 @@ mod tests {
                     "agentKind":"codex","agentSessionId":sid
                 }))
                 .unwrap();
-                Some(state.registry.create(task, None))
+                let pending = state.registry.create(task, None);
+                if refresh {
+                    state
+                        .agents
+                        .upsert_working(AgentKind::Codex, sid, None, None);
+                }
+                Some(pending)
             };
             barrier.wait().await;
             let result = send.await;
@@ -2833,7 +2936,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_question_prevents_a_start_even_if_the_record_looks_idle() {
+    async fn a_pending_question_allows_only_a_hook_even_if_the_record_looks_idle() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
         let config = configured(&state);
@@ -2865,9 +2968,27 @@ mod tests {
             dir.path(),
         )
         .await;
-        assert!(matches!(result, Handled::Idle(SubmitOutcome::Rejected)));
+        assert!(matches!(result, Handled::Reply(_, Some(_))));
         assert!(state.registry.waiting_for_session(sid));
-        assert_eq!(state.interject.pending_count(sid), 0);
+        assert_eq!(state.interject.queued_text(sid), "hello");
+
+        let check = state.agents.begin_codex_check(sid).unwrap();
+        assert!(state
+            .agents
+            .record_codex_check(sid, check, ThreadState::Unloaded, None));
+        let again = dispatch(
+            &state,
+            &config,
+            &event("lost"),
+            1,
+            "later",
+            Lang::En,
+            dir.path(),
+        )
+        .await;
+        assert!(!matches!(again, Handled::Reply(_, Some(_))));
+        assert!(state.registry.waiting_for_session(sid));
+        assert_eq!(state.interject.queued_text(sid), "hello");
     }
 
     #[test]

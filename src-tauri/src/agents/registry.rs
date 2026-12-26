@@ -263,6 +263,9 @@ impl RetiredCodexCli {
 #[cfg(target_os = "macos")]
 struct CodexChecks {
     first: u64,
+    // A live turn can survive overlapping active status reads, never an
+    // intervening refusal or a new lifecycle report.
+    work_floor: u64,
     latest: Option<(u64, ThreadState)>,
     // Only a matching idle observation awaiting history, never a generic veto.
     idle_check: Option<u64>,
@@ -856,6 +859,7 @@ impl AgentRegistry {
                     sid.clone(),
                     CodexChecks {
                         first: 0,
+                        work_floor: 0,
                         latest: Some((0, state)),
                         idle_check: None,
                     },
@@ -3351,6 +3355,7 @@ impl AgentRegistry {
             .entry(sid.to_owned())
             .or_insert(CodexChecks {
                 first: check,
+                work_floor: check,
                 latest: None,
                 idle_check: None,
             });
@@ -3387,7 +3392,27 @@ impl AgentRegistry {
         }
         if let Some((last, current)) = checks.latest {
             if check < last {
-                return current == state;
+                if current != state {
+                    return false;
+                }
+                // A status card can report active without reading the turn ID.
+                // Fill a missing ID from the command's history, but never replace
+                // newer evidence or give a retired row a borrowed identity.
+                if state == ThreadState::Working && check >= checks.work_floor {
+                    if let Some(id) = turn_id {
+                        if inner
+                            .record(AgentKind::Codex, sid)
+                            .is_some_and(|r| r.state == AgentState::Working)
+                            && inner.active_turn(AgentKind::Codex, sid).is_none()
+                        {
+                            inner.observe_running_codex_turn(sid, id);
+                        }
+                    }
+                }
+                return true;
+            }
+            if current != ThreadState::Working {
+                checks.work_floor = check;
             }
         }
         let after_idle = checks.idle_check.is_some_and(|idle| idle < check);
@@ -3455,7 +3480,7 @@ impl AgentRegistry {
         observed: Option<(u64, &str)>,
         run: impl FnOnce() -> T,
     ) -> Result<T, ThreadState> {
-        self.with_current_codex_work(sid, observed, false, run)
+        self.with_current_codex_work(sid, observed, false, false, run)
     }
 
     /// Reserve a hook append against the same working record as the final
@@ -3467,7 +3492,19 @@ impl AgentRegistry {
         observed: Option<(u64, &str)>,
         append: impl FnOnce() -> T,
     ) -> Result<T, ThreadState> {
-        self.with_current_codex_work(sid, observed, true, append)
+        self.with_current_codex_work(sid, observed, true, false, append)
+    }
+
+    /// An unanswered request owned by this CLI can precede its TurnStart
+    /// hook. It permits a hook append only, never a wake or a native steer.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_waiting_codex<T>(
+        &self,
+        sid: &str,
+        observed: Option<(u64, &str)>,
+        append: impl FnOnce() -> T,
+    ) -> Result<T, ThreadState> {
+        self.with_current_codex_work(sid, observed, true, true, append)
     }
 
     #[cfg(target_os = "macos")]
@@ -3476,6 +3513,7 @@ impl AgentRegistry {
         sid: &str,
         observed: Option<(u64, &str)>,
         hook: bool,
+        waiting: bool,
         run: impl FnOnce() -> T,
     ) -> Result<T, ThreadState> {
         let inner = self.inner.lock().unwrap();
@@ -3502,14 +3540,28 @@ impl AgentRegistry {
         // A retired registration needs an identified running turn from the
         // current command's preflight, even before its working hook arrives.
         if let Some((check, id)) = observed {
-            if latest != Some((check, ThreadState::Working))
+            let current = latest == Some((check, ThreadState::Working))
+                || (record.is_some_and(|r| r.state == AgentState::Working)
+                    && inner.codex_checks.get(sid).is_some_and(|checks| {
+                        checks.work_floor <= check
+                            && matches!(checks.latest, Some((last, ThreadState::Working)) if check < last)
+                    }));
+            // A new AskHuman request may refresh the registration while
+            // the native read is in flight. Only its hook can use that
+            // refresh and it must still match the original running turn.
+            let refreshed = waiting
+                && latest.is_none()
+                && record.is_some_and(|r| r.state == AgentState::Working);
+            if (!current && !refreshed)
                 || inner.active_turn(AgentKind::Codex, sid) != Some(id)
                 || inner.codex_turn_closed(sid, id)
                 || record.is_some_and(|r| r.closed_turn_ids.iter().any(|closed| closed == id))
             {
                 return Err(ThreadState::Idle);
             }
-        } else if record.is_none_or(|r| r.state != AgentState::Working) {
+        } else if record.is_none_or(|r| {
+            r.state != AgentState::Working && !(waiting && r.state == AgentState::Idle)
+        }) {
             return Err(ThreadState::Idle);
         }
         Ok(run())
@@ -7152,6 +7204,64 @@ mod tests {
         assert!(!r.record_codex_check(sid, newer, ThreadState::Unloaded, None));
         assert!(r.record_codex_check(sid, fresh, ThreadState::Idle, None));
         assert_eq!(r.codex_check_state(sid, earlier), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concurrent_active_status_preserves_only_the_same_live_codex_turn() {
+        let kind = AgentKind::Codex;
+        let sid = "overlap";
+        for known in [true, false] {
+            for status_first in [true, false] {
+                let r = reg();
+                if known {
+                    let start = observed("t", None);
+                    r.apply_observed(
+                        kind,
+                        LifecycleEvent::TurnStart,
+                        sid,
+                        None,
+                        None,
+                        0,
+                        Some(&start),
+                    );
+                } else {
+                    r.upsert_working(kind, sid, None, None);
+                }
+                let send = r.begin_codex_check(sid).unwrap();
+                let status = r.begin_codex_check(sid).unwrap();
+                let active =
+                    || assert!(r.record_codex_check(sid, status, ThreadState::Working, None));
+                if status_first {
+                    active();
+                }
+                assert!(r.record_codex_check(sid, send, ThreadState::Working, Some("t")));
+                if !status_first {
+                    active();
+                }
+                let verified = Some((send, "t"));
+                assert!(r.with_codex_native_work(sid, verified, || ()).is_ok());
+                assert!(r.with_codex_interjection(sid, verified, || ()).is_ok());
+                assert!(r
+                    .with_codex_native_work(sid, Some((send, "other")), || ())
+                    .is_err());
+
+                let refused = r.begin_codex_check(sid).unwrap();
+                assert!(r.record_codex_check(sid, refused, ThreadState::Ambiguous, None));
+                assert!(r.with_codex_native_work(sid, verified, || ()).is_err());
+                let later = r.begin_codex_check(sid).unwrap();
+                assert!(r.record_codex_check(sid, later, ThreadState::Working, Some("t")));
+                assert!(r.with_codex_interjection(sid, verified, || ()).is_err());
+                assert!(r
+                    .with_codex_native_work(sid, Some((later, "t")), || ())
+                    .is_ok());
+                let next = r.begin_codex_check(sid).unwrap();
+                assert!(r.record_codex_check(sid, next, ThreadState::Working, Some("next")));
+                assert!(r
+                    .with_codex_native_work(sid, Some((later, "t")), || ())
+                    .is_err());
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]

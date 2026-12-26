@@ -804,18 +804,31 @@ impl QueuedReceipt {
         observed: Option<(u64, &str)>,
         authorized: impl FnOnce() -> bool,
     ) -> Result<(usize, Self), String> {
-        let (mut sessions, enqueue) = state
-            .agents
-            .with_codex_interjection(session_id, observed, || {
-                (
-                    state.feishu_queued.lock().unwrap(),
-                    state.interject.reserve_feishu_append(),
-                )
-            })
-            .map_err(|status| feishu_cli::work_refusal(status, lang))?;
-        // Acquiring the queue can wait for an unrelated snapshot. Use only
-        // the listener binding here, without reacquiring the agent registry.
-        if !authorized() {
+        let reserve = || {
+            (
+                state.feishu_queued.lock().unwrap(),
+                state.interject.reserve_feishu_append(),
+            )
+        };
+        let waiting = || {
+            state
+                .registry
+                .waiting_on_known_agent(session_id, AgentKind::Codex)
+        };
+        let pending = waiting();
+        let (mut sessions, enqueue) = if pending {
+            state
+                .agents
+                .with_waiting_codex(session_id, observed, reserve)
+        } else {
+            state
+                .agents
+                .with_codex_interjection(session_id, observed, reserve)
+        }
+        .map_err(|status| feishu_cli::work_refusal(status, lang))?;
+        // Acquiring the queue can wait for an unrelated snapshot. Recheck
+        // the listener and any pending request without locking the agent registry.
+        if !authorized() || (pending && !waiting()) {
             return Err(agent_control::message_refusal("stateChanged", lang));
         }
         let count = enqueue(session_id, text, owner, operation_id).map_err(|_| match lang {
@@ -1056,16 +1069,27 @@ fn read_receipts(
         let read = async {
             if let Some(Ok(_request)) = feishu {
                 wait_for_queued(&mut pending).await;
-                // A batch may span a rebind. Send one generic read only for the current
-                // sender's own numbered input, or keep the legacy unnumbered behavior.
+                // A batch may span a rebind. Check the current sender after the wait.
                 let current = state.config_snapshot();
-                if unscoped_feishu
-                    || feishu_owners.is_empty()
-                    || (seq != 0
-                        && current.channels.feishu.enabled
-                        && feishu_owners.contains(&feishu_queue_owner(&current)))
-                {
-                    let _ = send("feishu", &current, &text).await;
+                let numbered = !feishu_owners.is_empty()
+                    && current.channels.feishu.enabled
+                    && feishu_owners.contains(&feishu_queue_owner(&current))
+                    && crate::development::session::native_binding_allowed(
+                        AgentKind::Codex,
+                        &session_id,
+                    );
+                if unscoped_feishu || feishu_owners.is_empty() || numbered {
+                    // An answer can consume restored input before a hook registers
+                    // the evicted CLI. No other agent's number identifies that thread.
+                    let receipt = if numbered && seq == 0 {
+                        match lang {
+                            Lang::Zh => "✅ Agent 已阅读你的插话。",
+                            Lang::En => "✅ The Agent has read your message.",
+                        }
+                    } else {
+                        text.as_str()
+                    };
+                    let _ = send("feishu", &current, receipt).await;
                 }
             }
         };
@@ -1241,16 +1265,70 @@ async fn an_empty_hook_returns_immediately_and_a_stale_poll_cannot_consume_later
 
 #[cfg(all(test, target_os = "macos"))]
 #[tokio::test]
-async fn restored_codex_read_reserves_the_current_number_before_tool_registration() {
-    use crate::agents::{interject::PollOutcome, result::Observation, LifecycleEvent};
-
-    let dir = tempfile::tempdir().unwrap();
+async fn restored_codex_answer_sends_an_unnumbered_read_before_the_first_poll() {
     let sid = "test/restored";
-    let state = test_state(dir.path());
+    for (other_agent, rebind) in [(false, false), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = restored_codex_queue(dir.path(), sid);
+        if other_agent {
+            state
+                .agents
+                .upsert_working(AgentKind::Claude, sid, None, None);
+        }
+        assert_eq!(state.agents.codex_read_seq(sid), None);
+        let guard = Arc::new(());
+        let batch =
+            state
+                .interject
+                .reserve_answer(sid, QueueScope::Codex, Arc::downgrade(&guard), None);
+        assert_eq!(batch.numbered_ids.len(), 1);
+        let receipts = state
+            .interject
+            .remove_delivered(sid, QueueScope::Codex, &batch.numbered_ids)
+            .unwrap();
+        let sent = Mutex::new(Vec::new());
+        let (queued, pending) = tokio::sync::watch::channel(());
+        let mut read = Box::pin(read_receipts(
+            &state,
+            sid,
+            receipts,
+            vec![pending],
+            async |channel: &str, to: &AppConfig, text: &str| {
+                assert_eq!(channel, "feishu");
+                assert_eq!(to.channels.feishu.app_id, "example");
+                assert_eq!(to.channels.feishu.open_id, "sender");
+                sent.lock().unwrap().push(text.to_owned());
+                Ok(())
+            },
+        ));
+        assert!(!receipt_ready(read.as_mut()));
+        if rebind {
+            state.config.lock().unwrap().channels.feishu.open_id = "other".into();
+        }
+        drop(queued);
+        read.await;
+        if rebind {
+            assert!(sent.lock().unwrap().is_empty());
+        } else {
+            let expected = match Lang::current() {
+                Lang::Zh => "✅ Agent 已阅读你的插话。",
+                Lang::En => "✅ The Agent has read your message.",
+            };
+            assert_eq!(*sent.lock().unwrap(), [expected]);
+        }
+        assert_eq!(state.agents.codex_read_seq(sid), None);
+        assert!(!state.agents.knows_session(AgentKind::Codex, sid));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+fn restored_codex_queue(dir: &std::path::Path, sid: &str) -> Arc<ServerState> {
+    let state = test_state(dir);
     let mut config = state.config_snapshot();
     let bot = &mut config.channels.feishu;
     bot.enabled = true;
     bot.app_id = "example".into();
+    bot.app_secret = "secret".into();
     bot.open_id = "sender".into();
     state.interject.reserve_feishu_append()(
         sid,
@@ -1261,8 +1339,19 @@ async fn restored_codex_read_reserves_the_current_number_before_tool_registratio
     .unwrap();
     drop(state);
 
-    let state = test_state(dir.path());
+    let state = test_state(dir);
     *state.config.lock().unwrap() = config;
+    state
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn restored_codex_read_reserves_the_current_number_before_tool_registration() {
+    use crate::agents::{interject::PollOutcome, result::Observation, LifecycleEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sid = "test/restored";
+    let state = restored_codex_queue(dir.path(), sid);
     // Another agent already has number 1 and even shares the opaque session ID.
     let agents = &state.agents;
     agents.upsert_working(AgentKind::Claude, sid, None, None);

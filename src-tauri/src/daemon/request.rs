@@ -1464,19 +1464,34 @@ impl RequestRegistry {
     /// A different family can reuse a session ID. An unidentified question
     /// still blocks continuation until it is answered or its owner is known.
     pub(crate) fn waiting_for_agent(&self, session: &str, kind: Option<AgentKind>) -> bool {
+        self.has_waiting_gate(session, kind, true)
+    }
+
+    /// An unidentified caller can block a wake, but cannot establish that this
+    /// particular Agent is still working and can receive an interjection.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn waiting_on_known_agent(&self, session: &str, kind: AgentKind) -> bool {
+        self.has_waiting_gate(session, Some(kind), false)
+    }
+
+    fn has_waiting_gate(
+        &self,
+        session: &str,
+        kind: Option<AgentKind>,
+        include_unknown: bool,
+    ) -> bool {
+        let matches =
+            |owner: Option<AgentKind>| owner.map_or(include_unknown, |known| Some(known) == kind);
         let inner = self.inner.lock().unwrap();
         inner.by_id.values().any(|entry| {
             !entry.held
                 && entry.agent_session_id.as_deref() == Some(session)
                 && !entry.coordinator.is_finalizing()
-                && kind
-                    .is_none_or(|wanted| entry.agent_family().is_none_or(|owner| owner == wanted))
+                && (kind.is_none() || matches(entry.agent_family()))
         }) || inner.confirm_by_id.values().any(|entry| {
             entry.agent_session_id == session
                 && !entry.coordinator.is_terminal()
-                && kind.is_none_or(|wanted| {
-                    AgentKind::parse(&entry.agent_kind).is_none_or(|owner| owner == wanted)
-                })
+                && (kind.is_none() || matches(AgentKind::parse(&entry.agent_kind)))
         })
     }
 
@@ -2314,6 +2329,57 @@ mod tests {
         task.agent_kind = Some("codex".into());
         let (_ask, _message) = registry.create(task, None);
         assert!(waiting());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn only_a_live_question_with_a_known_owner_establishes_work() {
+        let registry = RequestRegistry::new();
+        let sid = "session-1";
+        let known = |kind| registry.waiting_on_known_agent(sid, kind);
+        let mut note = ask_task(Some(sid), "");
+        note.agent_kind = Some("codex".into());
+        note.r#async = true;
+        note.native_request_id = Some("note/original".into());
+        let (held, _note) = registry.create(note, None);
+        assert!(held.held);
+        assert!(!known(AgentKind::Codex));
+
+        let mut question = ask_task(Some(sid), "Continue?");
+        question.agent_kind = None;
+        let (entry, _answer) = registry.create(question, None);
+        assert!(registry.waiting_for_agent(sid, Some(AgentKind::Codex)));
+        assert!(!known(AgentKind::Codex));
+        *entry.resolved_agent.lock().unwrap() = Some(ResolvedAgent {
+            kind: Some("codex".into()),
+            ..ResolvedAgent::default()
+        });
+        assert!(known(AgentKind::Codex));
+        assert!(!known(AgentKind::Cursor));
+        assert!(!registry.waiting_on_known_agent("other", AgentKind::Codex));
+        entry
+            .coordinator
+            .submit(crate::models::ChannelResult::cancel("popup"));
+        assert!(!known(AgentKind::Codex));
+        assert!(!registry.waiting_for_session(sid));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_approval_establishes_work_only_for_its_owner_until_expiry() {
+        let registry = RequestRegistry::new();
+        let mut approval = confirm_task();
+        approval.agent_kind = "codex".into();
+        let (entry, _answer) = registry.create_confirm(approval, None).unwrap();
+        let sid = &entry.agent_session_id;
+        assert!(registry.waiting_on_known_agent(sid, AgentKind::Codex));
+        assert!(!registry.waiting_on_known_agent(sid, AgentKind::Claude));
+        assert!(!registry.waiting_on_known_agent("other", AgentKind::Codex));
+        assert!(entry
+            .coordinator
+            .fallback(crate::models::ConfirmFallbackReason::Expired));
+        assert!(!registry.waiting_on_known_agent(sid, AgentKind::Codex));
+        assert!(!registry.waiting_for_session(sid));
     }
 
     #[test]
