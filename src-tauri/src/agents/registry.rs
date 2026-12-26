@@ -1590,10 +1590,12 @@ impl AgentRegistry {
                         inner.end_codex_polls(session_id);
                     }
                 }
-                // A guarded PostToolUse already replaced the display ticket at
-                // admission. Keep that ticket valid for the subsequent clear.
+                // A guarded PostToolUse already replaced the display ticket.
+                // PreToolUse does not poll. Invalidate a previous tool's late
+                // clear without revoking the current turn's delivery rights.
                 LifecycleEvent::Activity
-                    if display.is_none() && observation.is_some_and(|o| o.tool_finished) =>
+                    if display.is_none()
+                        && observation.is_some_and(|o| o.tool_started || o.tool_finished) =>
                 {
                     if let Some(polls) = inner.codex_polls.get_mut(session_id) {
                         polls.display = Arc::new(());
@@ -5376,10 +5378,14 @@ mod tests {
         let r = reg();
         let sid = "post-poll";
         let kind = AgentKind::Codex;
-        let pre = observed("current", None);
+        let turn = observed("current", None);
+        let pre = Observation {
+            tool_started: true,
+            ..turn.clone()
+        };
         let post = Observation {
             tool_finished: true,
-            ..pre.clone()
+            ..turn.clone()
         };
         r.apply_observed(
             kind,
@@ -5388,14 +5394,27 @@ mod tests {
             None,
             None,
             1,
-            Some(&pre),
+            Some(&turn),
         );
         let begin = |name: &str| {
-            let display = r.with_codex_poll(sid, &pre, |_, display| display).unwrap();
-            r.set_current_tool_after_poll(kind, sid, None, name.to_owned(), None, Some(&display));
+            assert!(
+                r.apply_observed(
+                    kind,
+                    LifecycleEvent::Activity,
+                    sid,
+                    None,
+                    None,
+                    0,
+                    Some(&pre)
+                )
+                .accepted
+            );
+            r.set_current_tool_after_poll(kind, sid, None, name.to_owned(), None, None);
         };
         let finish = || {
-            let display = r.with_codex_poll(sid, &post, |_, display| display).unwrap();
+            let (turn, display) = r
+                .with_codex_poll(sid, &post, |turn, display| (turn, display))
+                .unwrap();
             assert!(
                 r.apply_observed_after_poll(
                     kind,
@@ -5409,7 +5428,7 @@ mod tests {
                 )
                 .accepted
             );
-            display
+            (turn, display)
         };
         let displayed = || {
             r.inner.lock().unwrap().active[0]
@@ -5418,11 +5437,14 @@ mod tests {
                 .map(|tool| tool.name.clone())
         };
         begin("Read");
-        let late = finish();
+        let (turn, late) = finish();
         begin("Write");
+        assert_eq!(late.strong_count(), 0);
+        assert!(turn.strong_count() > 0);
         r.clear_current_tool_after_poll(kind, sid, Some(&late));
         assert_eq!(displayed().as_deref(), Some("Write"));
-        let current = finish();
+        let (next, current) = finish();
+        assert!(turn.ptr_eq(&next));
         r.clear_current_tool_after_poll(kind, sid, Some(&current));
         assert!(displayed().is_none());
     }

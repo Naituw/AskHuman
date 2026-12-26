@@ -659,6 +659,7 @@ fn resolve_messenger(
         chats,
         has_chat,
         effective_state(state, rec),
+        None,
         |kind, sid| state.agent_controls.pending(kind, sid),
     )
 }
@@ -684,6 +685,7 @@ pub(super) fn can_continue_failure_with(
         chats,
         &|kind, sid| chats.available(kind, sid),
         effective,
+        None,
         |_, _| false,
     )
     .is_some_and(|messenger| {
@@ -699,6 +701,9 @@ fn messenger_for_state(
     chats: &impl NativeChat,
     has_chat: &dyn Fn(AgentKind, &str) -> bool,
     effective: EffectiveState,
+    // A numbered command has already ruled out Desktop. Its profile check
+    // alone determines whether direct CLI delivery is available.
+    numbered_cli_verified: Option<bool>,
     pending: impl FnOnce(AgentKind, &str) -> bool,
 ) -> Option<AgentMessenger> {
     let kind = AgentKind::parse(rec["kind"].as_str()?)?;
@@ -714,8 +719,10 @@ fn messenger_for_state(
         && match kind {
             AgentKind::Cursor | AgentKind::Antigravity => has_chat(kind, sid),
             AgentKind::Codex => {
-                legacy_desktop
-                    || (system_chats_allowed() && crate::codex_desktop::queue_send_available(sid))
+                numbered_cli_verified.is_none()
+                    && (legacy_desktop
+                        || (system_chats_allowed()
+                            && crate::codex_desktop::queue_send_available(sid)))
             }
             _ => false,
         };
@@ -744,9 +751,8 @@ fn messenger_for_state(
                     && chats.antigravity_ls_available(surface, sid, owner)
             }),
         codex_cli: kind == AgentKind::Codex
-            && live
             && !legacy_desktop
-            && chats.codex_cli_available(sid),
+            && numbered_cli_verified.unwrap_or_else(|| live && chats.codex_cli_available(sid)),
         grok_rpc: kind == AgentKind::Grok && live && chats.grok_rpc_available(sid),
         rex,
         pending: pending(kind, sid),
@@ -2271,6 +2277,29 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn numbered_cli_capability_is_independent_of_the_default_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let row = json!({"kind": "codex", "sessionId": "session", "state": "idle"});
+        let chat = Chat::native(NativeDelivery::Delivered);
+        for verified in [false, true] {
+            let plan = messenger_for_state(
+                &state,
+                &row,
+                &chat,
+                &|_, _| panic!("unexpected chat discovery"),
+                EffectiveState::Idle,
+                Some(verified),
+                |_, _| false,
+            )
+            .unwrap();
+            assert!(!plan.native);
+            assert_eq!(plan.codex_cli, verified);
+        }
     }
 
     async fn codex_dry_run(chat: &Chat) -> Result<Transport, &'static str> {

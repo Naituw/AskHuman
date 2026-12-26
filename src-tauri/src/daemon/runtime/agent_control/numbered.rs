@@ -17,15 +17,12 @@ fn messenger_for_cli(
         &LiveChats,
         &cached_chat,
         effective,
+        Some(verified),
         |kind, sid| state.agent_controls.pending(kind, sid),
     )?;
     if target.kind != AgentKind::Codex || target.legacy_desktop {
         return None;
     }
-    // Discovery covers all applicable profiles. The cached default socket
-    // cannot establish ownership for a numbered operation.
-    target.codex_cli = verified;
-    target.native = false;
     target.rex &= !effective.wakes() && !verified;
     Some(target)
 }
