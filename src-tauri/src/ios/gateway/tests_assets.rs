@@ -1311,7 +1311,8 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
     };
     let fx = Fixture::new().await;
     let mut phone = fx.live_phone().await;
-    let root = fx.dir.path().join("project");
+    // On Windows the drive path must keep the separator before the dot.
+    let root = fx.dir.path().join(".project");
     let docs = root.join("docs/release-notes");
     std::fs::create_dir_all(&docs).unwrap();
     let mut md = (0..100)
@@ -1328,7 +1329,7 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
     for path in &absolute_links {
         md.push_str(&format!("\n\n[absolute](<{path}>)"));
     }
-    let outside = fx.dir.path().join("away").display().to_string();
+    let outside = root.join("..").join("away").display().to_string();
     md.push_str(&format!(
         "\n\n[away](<{outside}>) [url](https://example.invalid/file) [relative](C:foo)"
     ));

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag};
 use sha2::{Digest, Sha256};
 
 use crate::ios::wire::InlineAssetStatus;
@@ -338,25 +338,63 @@ fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
+fn markdown_destination(source: &str, parsed: CowStr<'_>) -> String {
+    // CommonMark consumes the separator before a dotfile, even in <C:\repo\.env>.
+    // Protect it only in the affected link, keeping the parser's handling of titles and escapes.
+    if !matches!(parsed.as_bytes(), [drive, b':', b'\\' | b'.', ..] if drive.is_ascii_alphabetic())
+        || !source.contains(r"\.")
+    {
+        return parsed.into_string();
+    }
+    let escaped = source.replace(r"\.", r"\\.");
+    let parser = Parser::new_ext(&escaped, Options::all());
+    if let Some((_, def)) = parser.reference_definitions().iter().next() {
+        return def.dest.to_string();
+    }
+    for (event, span) in parser.into_offset_iter() {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+            if span == (0..escaped.len()) && is_windows_drive_path(&dest_url) {
+                return dest_url.into_string();
+            }
+        }
+    }
+    parsed.into_string()
+}
+
 /// Reading one link in a document can stop at the matching destination.
 pub fn extract_markdown_links(markdown: &str) -> impl Iterator<Item = ExtractedLink> + '_ {
     let pictures = crate::markdown_html::Pictures::default();
-    Parser::new_ext(markdown, Options::all())
-        .flat_map(move |event| match event {
-            Event::Start(Tag::Link { dest_url, .. }) => vec![(dest_url.into_string(), false)],
-            Event::Start(Tag::Image { dest_url, .. }) => vec![(dest_url.into_string(), true)],
+    let mut events = Parser::new_ext(markdown, Options::all()).into_offset_iter();
+    std::iter::from_fn(move || {
+        let (event, span) = events.next()?;
+        let destination = |id: &str, url| {
+            let source = events
+                .reference_definitions()
+                .get(id)
+                .map_or(&markdown[span], |def| &markdown[def.span.clone()]);
+            markdown_destination(source, url)
+        };
+        Some(match event {
+            Event::Start(Tag::Link { dest_url, id, .. }) => {
+                vec![(destination(&id, dest_url), false)]
+            }
+            Event::Start(Tag::Image { dest_url, id, .. }) => {
+                vec![(destination(&id, dest_url), true)]
+            }
             Event::Html(s) | Event::InlineHtml(s) => pictures.links(&s),
             _ => Vec::new(),
         })
-        .filter_map(|(raw_dest, is_image)| {
-            let norm = normalize_inline_href(&raw_dest)?;
-            Some(ExtractedLink {
-                raw_dest,
-                canonical: norm.canonical,
-                ref_key: norm.ref_key,
-                is_image,
-            })
+    })
+    .flatten()
+    .filter_map(|(raw_dest, is_image)| {
+        let norm = normalize_inline_href(&raw_dest)?;
+        Some(ExtractedLink {
+            raw_dest,
+            canonical: norm.canonical,
+            ref_key: norm.ref_key,
+            is_image,
         })
+    })
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -510,6 +548,50 @@ mod tests {
                 "line_range mismatch for {}",
                 case.raw
             );
+        }
+    }
+
+    #[test]
+    fn drive_links_keep_dotfile_separators_in_paths_and_reference_keys() {
+        for (markdown, path, image) in [
+            (
+                r"[absolute](<C:\Temp\.tmp123\project\cliff.toml>)",
+                r"C:\Temp\.tmp123\project\cliff.toml",
+                false,
+            ),
+            (
+                r"[workflow](d:\repo\.github\ci.yml#L5)",
+                r"d:\repo\.github\ci.yml",
+                false,
+            ),
+            (
+                r#"![icon](<C:\My Project\.vscode\icon.png> "Icon")"#,
+                r"C:\My Project\.vscode\icon.png",
+                true,
+            ),
+            (
+                "[settings][env]\n\n[env]: <C:\\My Project\\.env> \"Config\"",
+                r"C:\My Project\.env",
+                false,
+            ),
+            (r"[settings](C:\.agents\.env)", r"C:\.agents\.env", false),
+            (r"[escaped](C:\\repo\\.env)", r"C:\repo\.env", false),
+            (
+                r"[title](<C:\repo\.github\a&amp;b\(1\).md>)",
+                r"C:\repo\.github\a&b(1).md",
+                false,
+            ),
+            (r"[relative](notes\.md)", "notes.md", false),
+            (
+                r"[web](https://example.invalid/v\.1)",
+                "https://example.invalid/v.1",
+                false,
+            ),
+        ] {
+            let link = extract_markdown_links(markdown).next().unwrap();
+            assert_eq!(link.canonical, path, "{markdown}");
+            assert_eq!(link.ref_key, compute_ref_key(path), "{markdown}");
+            assert_eq!(link.is_image, image, "{markdown}");
         }
     }
 
