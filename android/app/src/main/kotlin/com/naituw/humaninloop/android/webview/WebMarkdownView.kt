@@ -1,21 +1,32 @@
 package com.naituw.humaninloop.android.webview
 
 import android.view.View
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -47,6 +58,7 @@ import com.naituw.humaninloop.protocol.MAX_ANNOTATIONS
 import com.naituw.humaninloop.protocol.MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET
 import com.naituw.humaninloop.protocol.MAX_QUOTE_CHARS
 import com.naituw.humaninloop.protocol.MAX_TOTAL_ANNOTATIONS
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -222,6 +234,7 @@ internal data class MarkdownInput(
     val width: Int,
     val dark: Boolean,
     val chinese: Boolean,
+    val fontScale: Float = 1f,
 ) {
     fun renderScript(render: RenderId, viewport: ImageViewport, annotations: MarkdownAnnotations): String {
         val args = buildJsonObject {
@@ -243,7 +256,9 @@ internal data class MarkdownInput(
             put("allowsHtmlAnnotations", annotations.allowsHtmlAnnotations)
             put("htmlAnnotationCounts", annotations.htmlCounts.json())
         }
-        return "AHHost.bind(${render.lease}, ${render.rev}); AH.render(${JsonPrimitive(source)}, $args)"
+        // Set the scale before AH.render measures content. The comma expression yields its options.
+        return "AHHost.bind(${render.lease}, ${render.rev}); " +
+            "AH.render(${JsonPrimitive(source)}, (AHHost.setFontScale($fontScale), $args))"
     }
 
     private fun inlineMap(counts: Map<String, Int>) = buildJsonObject {
@@ -284,6 +299,28 @@ private fun labels(chinese: Boolean) = if (!chinese) {
     )
 }
 
+private enum class WebPhase { Loading, Shown, Failed }
+
+internal object WebHeights {
+    const val PLACEHOLDER_DP = 24
+    private const val CAPACITY = 200
+    private data class Key(val sourceHash: Int, val widthDp: Int, val fontScalePercent: Int)
+    private val heights = LinkedHashMap<Key, Int>(CAPACITY, 0.75f, true)
+
+    private fun key(source: String, widthDp: Int, fontScale: Float) =
+        Key(source.hashCode(), widthDp, (fontScale * 100).roundToInt())
+
+    fun get(source: String, widthDp: Int, fontScale: Float): Int? {
+        val key = key(source, widthDp, fontScale)
+        return heights[key] ?: heights.keys.lastOrNull { it.sourceHash == key.sourceHash }?.let(heights::get)
+    }
+
+    fun put(height: Int, source: String, widthDp: Int, fontScale: Float) {
+        heights[key(source, widthDp, fontScale)] = height
+        if (heights.size > CAPACITY) heights.remove(heights.keys.first())
+    }
+}
+
 @Composable
 fun WebMarkdownView(
     source: String,
@@ -294,39 +331,85 @@ fun WebMarkdownView(
     findController: PageFindController? = null,
     dark: Boolean = isSystemInDarkTheme(),
 ) {
-    var fallback by remember { mutableStateOf(!supportsWebBridge()) }
-    if (fallback) {
+    var phase by remember(source) { mutableStateOf(if (supportsWebBridge()) WebPhase.Loading else WebPhase.Failed) }
+    if (phase == WebPhase.Failed) {
         NativeMarkdownView(source, modifier, options, callbacks)
         return
     }
-    val chinese = LocalConfiguration.current.locales[0].language == "zh"
-    val density = LocalDensity.current.density
-    var height by remember { mutableIntStateOf(24) }
-    var width by remember { mutableIntStateOf(0) }
-    var viewport by remember { mutableStateOf(ImageViewport()) }
-    AndroidView<View>(
-        modifier = modifier.fillMaxWidth().height(height.dp).onGloballyPositioned { layout ->
-            width = (layout.size.width / density).roundToInt()
-            if (options.projectFileLinks) {
-                val bounds = layout.boundsInWindow()
-                val origin = layout.positionInWindow().y
-                viewport = ImageViewport(
-                    ((bounds.top - origin) / density).roundToInt(),
-                    ((bounds.bottom - origin) / density).roundToInt(),
+    key(source) {
+        val chinese = LocalConfiguration.current.locales[0].language == "zh"
+        val fontScale = LocalConfiguration.current.fontScale
+        val density = LocalDensity.current.density
+        var viewport by remember { mutableStateOf(ImageViewport()) }
+        var impatient by remember { mutableStateOf(false) }
+        var animateHeight by remember { mutableStateOf(false) }
+        LaunchedEffect(phase) {
+            if (phase == WebPhase.Loading) {
+                delay(600)
+                impatient = true
+            } else {
+                // Commit the settled height before animating subsequent changes.
+                withFrameNanos { animateHeight = true }
+            }
+        }
+        val opacity by animateFloatAsState(
+            targetValue = if (phase == WebPhase.Loading) 0f else 1f,
+            animationSpec = tween(120, easing = FastOutSlowInEasing),
+            label = "Markdown reveal",
+        )
+        BoxWithConstraints(modifier.fillMaxWidth()) {
+            val widthDp = maxWidth.value.roundToInt()
+            var height by remember(widthDp, fontScale) {
+                mutableIntStateOf(WebHeights.get(source, widthDp, fontScale) ?: WebHeights.PLACEHOLDER_DP)
+            }
+            val frameHeight = if (animateHeight) {
+                animateDpAsState(
+                    targetValue = height.dp,
+                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                    label = "Markdown height",
+                ).value
+            } else {
+                height.dp
+            }
+            AndroidView<View>(
+                modifier = Modifier.fillMaxWidth().height(frameHeight).graphicsLayer { alpha = opacity }
+                    .onGloballyPositioned { layout ->
+                        if (options.projectFileLinks) {
+                            val bounds = layout.boundsInWindow()
+                            val origin = layout.positionInWindow().y
+                            viewport = ImageViewport(
+                                ((bounds.top - origin) / density).roundToInt(),
+                                ((bounds.bottom - origin) / density).roundToInt(),
+                            )
+                        }
+                    },
+                factory = { context -> WebViewPool.acquire(context) ?: View(context).also { phase = WebPhase.Failed } },
+                onRelease = { if (it is MarkdownPage) WebViewPool.release(it) },
+                update = { view ->
+                    if (view is MarkdownPage) {
+                        view.update(
+                            MarkdownInput(source, options, widthDp, dark, chinese, fontScale),
+                            annotations, viewport, findController, callbacks,
+                            height = { measured, settled ->
+                                if (phase == WebPhase.Loading && settled) phase = WebPhase.Shown
+                                if (phase == WebPhase.Shown) {
+                                    height = measured
+                                    WebHeights.put(measured, source, widthDp, fontScale)
+                                }
+                            },
+                            fallback = { phase = WebPhase.Failed },
+                        )
+                    }
+                },
+            )
+            if (phase == WebPhase.Loading && impatient) {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.TopStart).size(16.dp),
+                    strokeWidth = 2.dp,
                 )
             }
-        },
-        factory = { context -> WebViewPool.acquire(context) ?: View(context).also { fallback = true } },
-        onRelease = { if (it is MarkdownPage) WebViewPool.release(it) },
-        update = { view ->
-            if (view is MarkdownPage) {
-                view.update(
-                    MarkdownInput(source, options, width, dark, chinese), annotations, viewport, findController,
-                    callbacks, height = { height = it }, fallback = { fallback = true },
-                )
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable

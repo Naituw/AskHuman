@@ -1,7 +1,11 @@
 package com.naituw.humaninloop.android.ui.request
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -9,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.R
@@ -62,45 +68,61 @@ internal class EarlierExchanges(
 @Composable
 internal fun SessionHistorySection(
     earlier: EarlierExchanges, pages: List<SessionHistory>, browser: AttachmentBrowser, mac: MacRuntimeState,
+    modifier: Modifier = Modifier,
 ) {
-    if (!earlier.expanded) {
-        FilledTonalButton(onClick = { if (pages.isEmpty()) earlier.load(pages, mac.online) else earlier.expanded = true },
-            modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
-            Icon(Icons.Rounded.History, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.request_earlier_exchanges))
+    if (!earlier.expanded) return
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    AnimatedVisibility(
+        visibleState = visible,
+        modifier = modifier,
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.request_session_history), Modifier.weight(1f).padding(start = 4.dp),
+                    style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { earlier.expanded = false }) { Text(stringResource(R.string.action_collapse)) }
+            }
+            val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+            when {
+                !mac.online || earlier.error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(earlier.error ?: stringResource(R.string.mac_offline_banner), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = secondary)
+                    TextButton({ earlier.retry(pages, mac.online) }, enabled = mac.online) {
+                        Text(stringResource(R.string.action_retry))
+                    }
+                }
+                earlier.loading(pages) -> Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(stringResource(R.string.request_loading_history), style = MaterialTheme.typography.bodySmall, color = secondary)
+                }
+                pages.lastOrNull()?.more == true -> TextButton({ earlier.load(pages, mac.online) }) {
+                    Text(stringResource(R.string.request_load_older))
+                }
+                else -> Text(stringResource(R.string.request_no_earlier_records),
+                    style = MaterialTheme.typography.bodySmall, color = secondary)
+            }
+            val exchanges = remember(pages) { pages.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.at } }
+            exchanges.forEach { item ->
+                key(item.id) { ExchangeCard(item, browser, mac) }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp).semantics { heading() },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SoftDivider(Modifier.weight(1f))
+                Text(stringResource(R.string.request_current_divider), style = MaterialTheme.typography.labelMedium, color = secondary)
+                SoftDivider(Modifier.weight(1f))
+            }
         }
-        return
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.request_session_history), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = { earlier.expanded = false }) { Text(stringResource(R.string.action_collapse)) }
-    }
-    if (!mac.online || earlier.error != null || earlier.loading(pages)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (!mac.online) stringResource(R.string.mac_offline_banner)
-                else earlier.error ?: stringResource(R.string.request_waiting_mac), Modifier.weight(1f))
-            TextButton({ earlier.retry(pages, mac.online) }) { Text(stringResource(R.string.action_retry)) }
-        }
-    } else if (pages.lastOrNull()?.more == true) {
-        FilledTonalButton(onClick = { earlier.load(pages, mac.online) }, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.request_load_older))
-        }
-    } else if (pages.firstOrNull()?.items?.isEmpty() == true) {
-        Text(stringResource(R.string.history_empty), style = MaterialTheme.typography.bodySmall)
-    }
-    val exchanges = remember(pages) { pages.flatMap { it.items }.distinctBy { it.id }.sortedBy { it.at } }
-    exchanges.forEach { item ->
-        key(item.id) { ExchangeCard(item, browser, mac) }
-    }
-    SoftDivider()
 }
 
 @Composable
 private fun ExchangeCard(item: SessionExchange, browser: AttachmentBrowser, mac: MacRuntimeState) {
     var expanded by remember { mutableStateOf(false) }
     TonalCard(onClick = { expanded = !expanded }) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().animateContentSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(when {
                     item.awayReport -> stringResource(R.string.inbox_kind_away_report)

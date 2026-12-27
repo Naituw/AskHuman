@@ -415,4 +415,35 @@
     <string name="todos_selection_count">%1$d selected</string>
     <string name="todos_unavailable">Todos unavailable</string>
     <string name="todos_undo_completion">Undo</string>
+
+    <!-- Calm chrome, onboarding steps, receipts, and iOS-aligned controls -->
+    <string name="sync_updating">Updating…</string>
+    <string name="sync_connecting">Connecting…</string>
+    <string name="filter_menu">Filter</string>
+    <string name="filter_active_label">Filtered: %1$s</string>
+    <string name="filter_clear">Clear</string>
+    <string name="onboarding_step_1">On your Mac, open AskHuman Settings → Remote control → Multi-Device.</string>
+    <string name="onboarding_step_2">Choose “Pair a new phone” to show a QR code and a pairing code.</string>
+    <string name="onboarding_step_3">Scan the QR code here, or paste the pairing code.</string>
+    <string name="request_current_divider">Current request</string>
+    <string name="request_return_to_current">Back to current request</string>
+    <string name="request_no_earlier_records">No earlier records</string>
+    <string name="request_loading_history">Loading history…</string>
+    <string name="request_answered_progress">Answered %1$d/%2$d</string>
+    <string name="request_sent_receipt">Sent</string>
+    <string name="request_cancelled_receipt">Cancelled</string>
+    <string name="request_dismissed_receipt">Dismissed</string>
+    <string name="todos_empty_projects_section">Empty projects</string>
+    <string name="todos_reorder">Reorder</string>
+    <string name="todos_done_reordering">Done</string>
+    <string name="todos_add_placeholder">Add a todo…</string>
+    <string name="todos_note_placeholder">Add a note…</string>
+    <string name="macs_section_paired">Paired Macs</string>
+    <string name="macs_section_delivery">Notifications &amp; Delivery</string>
+    <string name="macs_section_general">General</string>
+    <string name="macs_section_about">About</string>
+    <string name="macs_delivery_subtitle_healthy">Healthy · %1$s</string>
+    <string name="macs_delivery_subtitle_attention">Needs attention · %1$s</string>
+    <string name="macs_traffic_summary">%1$s in · %2$s out</string>
+    <string name="macs_version_label">Version</string>
 </resources>

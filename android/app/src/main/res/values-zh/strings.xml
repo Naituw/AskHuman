@@ -415,4 +415,35 @@
     <string name="todos_selection_count">已选 %1$d 项</string>
     <string name="todos_unavailable">待办不可用</string>
     <string name="todos_undo_completion">撤销</string>
+
+    <!-- Calm chrome, onboarding steps, receipts, and iOS-aligned controls -->
+    <string name="sync_updating">更新中…</string>
+    <string name="sync_connecting">连接中…</string>
+    <string name="filter_menu">筛选</string>
+    <string name="filter_active_label">已筛选：%1$s</string>
+    <string name="filter_clear">清除</string>
+    <string name="onboarding_step_1">在 Mac 上打开 AskHuman 设置 → 远程控制 → 多设备互联。</string>
+    <string name="onboarding_step_2">选择「配对新手机」，显示二维码与配对码。</string>
+    <string name="onboarding_step_3">在此扫描二维码，或粘贴配对码。</string>
+    <string name="request_current_divider">当前请求</string>
+    <string name="request_return_to_current">返回当前请求</string>
+    <string name="request_no_earlier_records">没有更早记录</string>
+    <string name="request_loading_history">正在加载历史…</string>
+    <string name="request_answered_progress">已答 %1$d/%2$d</string>
+    <string name="request_sent_receipt">已发送</string>
+    <string name="request_cancelled_receipt">已取消</string>
+    <string name="request_dismissed_receipt">已忽略</string>
+    <string name="todos_empty_projects_section">空项目</string>
+    <string name="todos_reorder">排序</string>
+    <string name="todos_done_reordering">完成</string>
+    <string name="todos_add_placeholder">添加待办…</string>
+    <string name="todos_note_placeholder">添加备注…</string>
+    <string name="macs_section_paired">已配对的 Mac</string>
+    <string name="macs_section_delivery">通知与送达</string>
+    <string name="macs_section_general">通用</string>
+    <string name="macs_section_about">关于</string>
+    <string name="macs_delivery_subtitle_healthy">正常 · %1$s</string>
+    <string name="macs_delivery_subtitle_attention">需检查 · %1$s</string>
+    <string name="macs_traffic_summary">接收 %1$s · 发送 %2$s</string>
+    <string name="macs_version_label">版本</string>
 </resources>

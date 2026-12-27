@@ -63,6 +63,24 @@ internal val bridgeScript = """
       if (window !== window.top) return;
       const native = window.__ahNative, pending = new Map();
       let lease = 0, rev = 0, nextId = 0;
+      document.addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style');
+        style.id = 'ah-android-typography';
+        style.textContent = `
+          @supports not (font: -apple-system-body) {
+            html, body, #content { width: 100%; max-width: 100%; box-sizing: border-box; }
+            body {
+              font-family: system-ui, -apple-system, Roboto, "Noto Sans CJK SC", sans-serif;
+              font-size: calc(16px * var(--ah-font-scale, 1));
+              line-height: 1.48;
+            }
+            .has-bar > .blk-bar {
+              font-family: system-ui, -apple-system, Roboto, sans-serif;
+              font-size: calc(12px * var(--ah-font-scale, 1));
+            }
+          }`;
+        document.head.appendChild(style);
+      }, { once: true });
       window.AHConfig = { inlineImageBase: "$INLINE_IMAGE_BASE", htmlSandboxBase: "$HTML_SANDBOX_BASE" };
       function send(name, payload, id) {
         native.postMessage(JSON.stringify({name, payload, id, lease, rev}));
@@ -76,6 +94,11 @@ internal val bridgeScript = """
         else request.resolve(value);
       };
       window.AHHost = {
+        setFontScale(scale) {
+          const style = document.documentElement.style;
+          const value = String(scale);
+          if (style.getPropertyValue('--ah-font-scale') !== value) style.setProperty('--ah-font-scale', value);
+        },
         post(name, payload) { send(name, payload); },
         invoke(name, payload) {
           return new Promise((resolve, reject) => {

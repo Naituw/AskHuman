@@ -39,6 +39,10 @@ internal fun WebView.configureOffline(client: WebViewClient) {
         blockNetworkLoads = true
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         cacheMode = WebSettings.LOAD_NO_CACHE
+        useWideViewPort = true
+        loadWithOverviewMode = false
+        layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
+        textZoom = 100
         javaScriptCanOpenWindowsAutomatically = false
         javaScriptEnabled = true
     }

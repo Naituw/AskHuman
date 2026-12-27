@@ -1,18 +1,17 @@
 package com.naituw.humaninloop.android.ui.agents
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -21,26 +20,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
-import com.naituw.humaninloop.android.ui.common.SectionHeaderRow
-import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
-import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
-import com.naituw.humaninloop.android.ui.common.TonalCard
-import com.naituw.humaninloop.android.ui.common.TonalPillChip
-import com.naituw.humaninloop.android.ui.common.deviceIconVector
+import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.ConnectionState
@@ -64,7 +55,7 @@ fun AgentsScreen(
     modifier: Modifier = Modifier,
 ) {
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val activeFilter = filter?.takeIf { it in state.macs }
+    val activeFilter = filter?.takeIf { state.macs.size > 1 && it in state.macs }
     var showAway by rememberSaveable { mutableStateOf(false) }
     var showTask by rememberSaveable { mutableStateOf(false) }
     var resumeId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -88,70 +79,41 @@ fun AgentsScreen(
             .groupBy { it.second.state }
     }
 
+    val openTask = { resumeId = null; showTask = true }
     Column(modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 380.dp * LocalDensity.current.fontScale
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    stringResource(R.string.tab_agents), Modifier.weight(1f),
-                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+        CalmTopBar(
+            title = {
+                SyncTitle(
+                    title = stringResource(R.string.tab_agents),
+                    syncing = syncing,
+                    reconnecting = state.connection == ConnectionState.Connecting,
                 )
-                FilledTonalIconButton(
-                    onClick = {
-                        if (awayMacs.isEmpty()) showAway = true
+            },
+            actions = {
+                if (state.macs.size > 1) {
+                    MacFilterMenu(state, activeFilter) { filter = it }
+                }
+                if (state.macs.isNotEmpty()) {
+                    val away = awayMacs.isNotEmpty()
+                    IconButton(onClick = {
+                        if (!away) showAway = true
                         else scope.launch {
                             error = null
                             agentAction({ error = it }) { controller.backend.setAway(awayMacs, false) }
                         }
-                    },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (awayMacs.isEmpty()) MaterialTheme.colorScheme.surfaceContainerHigh
-                        else MaterialTheme.colorScheme.tertiary,
-                        contentColor = if (awayMacs.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.onTertiary,
-                    ),
-                ) {
-                    Icon(Icons.Rounded.DarkMode, stringResource(
-                        if (awayMacs.isEmpty()) R.string.agents_start_away else R.string.agents_end_all_away,
-                    ))
-                }
-                val newTask = stringResource(R.string.action_new_task)
-                val openTask = { resumeId = null; showTask = true }
-                if (compact) {
-                    FilledIconButton(onClick = openTask) { Icon(Icons.Rounded.Add, newTask) }
-                } else {
-                    Button(onClick = openTask, shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp)) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(newTask, fontWeight = FontWeight.Bold)
+                    }) {
+                        Icon(
+                            if (away) Icons.Rounded.DarkMode else Icons.Outlined.DarkMode,
+                            stringResource(if (away) R.string.agents_end_all_away else R.string.agents_start_away),
+                            tint = if (away) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-            }
-        }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TonalPillChip(
-                selected = activeFilter == null,
-                onClick = { filter = null },
-                label = stringResource(R.string.inbox_filter_all),
-                modifier = Modifier.semantics { selected = activeFilter == null },
-            )
-            state.macs.values.forEach { mac ->
-                TonalPillChip(
-                    selected = activeFilter == mac.macId,
-                    onClick = { filter = mac.macId },
-                    label = if (mac.online) mac.displayName else "${mac.displayName} · ${stringResource(R.string.status_offline)}",
-                    leadingIcon = deviceIconVector(mac.icon),
-                    modifier = Modifier.semantics { selected = activeFilter == mac.macId },
-                )
-            }
-        }
+                IconButton(onClick = openTask) {
+                    Icon(Icons.Rounded.Add, stringResource(R.string.action_new_task), tint = MaterialTheme.colorScheme.primary)
+                }
+            },
+        )
         error?.let { Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
         PullToRefreshBox(
             modifier = Modifier.fillMaxSize(),
@@ -174,14 +136,17 @@ fun AgentsScreen(
         ) {
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (activeFilter != null) item(key = "filter") {
+                    FilterActiveRow(state.macs.getValue(activeFilter).displayName, { filter = null }, Modifier.animateItem())
+                }
                 if (unresolved.isNotEmpty()) {
                     item {
-                        SectionHeaderRow(
+                        CalmSectionTitle(
                             title = stringResource(R.string.new_task_title), leadingIcon = Icons.Rounded.RocketLaunch,
-                            badge = unresolved.size.toString(), tint = MaterialTheme.colorScheme.primary,
+                            trailing = unresolved.size.toString(),
                         )
                     }
                     items(unresolved, key = { "task|${it.clientMsgId}" }) { status ->
@@ -193,50 +158,38 @@ fun AgentsScreen(
                         )
                     }
                 }
-                if (groups.isEmpty() && unresolved.isEmpty()) item {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (syncing && !refreshing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(
-                            stringResource(when {
-                                state.macs.isEmpty() -> R.string.agents_empty_unpaired
-                                syncing -> R.string.agents_loading
-                                else -> R.string.agents_empty_paired
-                            }),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                if (groups.isEmpty() && unresolved.isEmpty()) item(key = "empty") {
+                    val paired = state.macs.isNotEmpty()
+                    if (syncing) SkeletonListPlaceholder()
+                    else CalmEmptyState(
+                        icon = Icons.Rounded.SmartToy,
+                        title = stringResource(if (paired) R.string.agents_empty_paired else R.string.agents_empty_unpaired),
+                        actionLabel = if (paired) stringResource(R.string.action_new_task) else null,
+                        onAction = openTask,
+                    )
                 }
                 for (phase in listOf("waiting", "working", "idle", "ended")) {
                     val rows = groups[phase] ?: continue
                     item(key = phase) {
-                        PhasePill(phase, rows.size, Modifier.padding(top = 8.dp))
-                    }
-                    items(rows, key = { (mac, agent) -> "${mac.macId}|${agent.key}" }) { (mac, agent) ->
-                        val key = AgentKey(mac.macId, agent.key)
-                        val edit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf { it.isNotBlank() }) }
-                        val isSelected = selectedAgent == key
-                        TonalCard(selected = isSelected) {
-                            Column(
-                                Modifier.fillMaxWidth().combinedClickable(
-                                    onClick = { onSelectAgent(key) },
-                                    onLongClickLabel = stringResource(R.string.inbox_edit_mark),
-                                    onLongClick = edit,
-                                ).padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                AgentIdentity(mac, agent, state.isFollowing(key, agent), selected = isSelected)
-                                agent.currentTool?.takeIf { phase == "working" }?.let {
-                                    AgentPill(
-                                        Icons.Rounded.Terminal, it,
-                                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
-                                        maxLines = 2,
-                                    )
+                        Column(Modifier.animateItem()) {
+                            CalmSectionTitle(
+                                title = phaseLabel(phase),
+                                statusDotColor = phaseColor(phase),
+                                trailing = rows.size.toString(),
+                            )
+                            GroupedListCard(Modifier.animateContentSize()) {
+                                rows.forEachIndexed { index, (mac, agent) ->
+                                    val id = AgentKey(mac.macId, agent.key)
+                                    if (index > 0) GroupedListDivider(leadingInset = 64.dp)
+                                    key(id) {
+                                        AgentRow(
+                                            mac, agent, state.isFollowing(id, agent), selectedAgent == id,
+                                            onSelect = { onSelectAgent(id) },
+                                            onEdit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf(String::isNotBlank)) },
+                                            onOpenRequest = onOpenRequest,
+                                        )
+                                    }
                                 }
-                                AgentBadges(agent)
-                                RequestChip(mac.macId, agent, onOpenRequest)
                             }
                         }
                     }
@@ -256,6 +209,68 @@ fun AgentsScreen(
     }
 }
 
+@Composable
+private fun MacFilterMenu(state: EngineState, filter: String?, choose: (String?) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                Icons.Rounded.FilterList, stringResource(R.string.filter_menu),
+                tint = if (filter != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.inbox_filter_all)) },
+                modifier = Modifier.semantics { selected = filter == null },
+                trailingIcon = { if (filter == null) Icon(Icons.Rounded.Check, null) },
+                onClick = { expanded = false; choose(null) },
+            )
+            state.macs.values.forEach { mac ->
+                DropdownMenuItem(
+                    text = { Text(if (mac.online) mac.displayName else "${mac.displayName} · ${stringResource(R.string.status_offline)}") },
+                    modifier = Modifier.semantics { selected = filter == mac.macId },
+                    leadingIcon = { Icon(deviceIconVector(mac.icon), null) },
+                    trailingIcon = { if (filter == mac.macId) Icon(Icons.Rounded.Check, null) },
+                    onClick = { expanded = false; choose(mac.macId) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentRow(
+    mac: MacRuntimeState, agent: AgentView, followed: Boolean, isSelected: Boolean,
+    onSelect: () -> Unit, onEdit: () -> Unit, onOpenRequest: (RequestKey) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (isSelected) colors.primaryContainer else Color.Transparent)
+            .semantics { selected = isSelected }
+            .combinedClickable(
+                onClick = onSelect, onLongClickLabel = stringResource(R.string.inbox_edit_mark), onLongClick = onEdit,
+            )
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        AgentIdentity(mac, agent, followed, selected = isSelected, compact = true)
+        if (agent.state == "waiting") RequestChip(mac.macId, agent, onOpenRequest, Modifier.padding(start = 50.dp))
+        if (agent.state == "working") agent.currentTool?.let {
+            Row(
+                Modifier.padding(start = 50.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Rounded.Terminal, null, Modifier.size(15.dp), colors.onSurfaceVariant)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        AgentBadges(agent)
+    }
+}
+
 internal suspend fun agentAction(onError: (Int) -> Unit, action: suspend () -> Unit) {
     try {
         action()
@@ -270,7 +285,7 @@ internal fun EngineState.isFollowing(key: AgentKey, agent: AgentView) =
     follows[key.macId]?.contains(key.agentKey) ?: agent.followed
 
 @Composable
-private fun phaseLabel(phase: String) = stringResource(when (phase) {
+internal fun phaseLabel(phase: String) = stringResource(when (phase) {
     "waiting" -> R.string.agents_phase_waiting
     "working" -> R.string.agents_phase_working
     "ended" -> R.string.agents_phase_ended
@@ -278,30 +293,12 @@ private fun phaseLabel(phase: String) = stringResource(when (phase) {
 })
 
 @Composable
-private fun phaseColor(phase: String): Color {
+internal fun phaseColor(phase: String): Color {
     val dark = isSystemInDarkTheme()
     return when (phase) {
         "waiting" -> AskHumanColors.attentionForeground(dark)
         "working" -> AskHumanColors.successForeground(dark)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-}
-
-@Composable
-internal fun PhasePill(phase: String, count: Int? = null, modifier: Modifier = Modifier) {
-    val tint = phaseColor(phase)
-    val fill = tint.copy(alpha = if (isSystemInDarkTheme()) 0.12f else 0.04f)
-        .compositeOver(MaterialTheme.colorScheme.surfaceContainerLowest)
-    Surface(modifier, shape = CircleShape, color = fill, contentColor = tint) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 5.dp).semantics(mergeDescendants = true) {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(Modifier.size(7.dp).background(tint, CircleShape))
-            Text(phaseLabel(phase), style = MaterialTheme.typography.labelLarge)
-            if (count != null) Text(count.toString(), style = MaterialTheme.typography.labelMedium)
-        }
     }
 }
 
@@ -312,14 +309,15 @@ internal fun AgentIdentity(
     followed: Boolean,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    compact: Boolean = false,
 ) {
     val mark = mac.marks[agent.key]
     val cardColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SessionAvatarWithMark(
             agentKind = agent.kind,
             mark = mark,
-            size = 44.dp,
+            size = if (compact) 38.dp else 42.dp,
             showLabel = false,
             cutoutColor = cardColor,
         )
@@ -327,7 +325,7 @@ internal fun AgentIdentity(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }, Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 )
                 SessionMarkLabel(mark)
             }
@@ -335,6 +333,7 @@ internal fun AgentIdentity(
                 listOfNotNull(agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel,
                     if (!mac.online) stringResource(R.string.status_offline) else null).filter { it.isNotBlank() }.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
+                maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -343,30 +342,25 @@ internal fun AgentIdentity(
 }
 
 @Composable
-internal fun RequestChip(macId: String, agent: AgentView, onOpenRequest: (RequestKey) -> Unit) {
+internal fun RequestChip(
+    macId: String, agent: AgentView, onOpenRequest: (RequestKey) -> Unit, modifier: Modifier = Modifier,
+) {
     val id = agent.waitingRequestId ?: return
-    Surface(
-        onClick = { onOpenRequest(RequestKey(macId, id)) },
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = phaseColor("waiting").copy(alpha = 0.12f),
-        contentColor = LocalContentColor.current,
+    val tint = phaseColor("waiting")
+    Row(
+        modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.agents_open_request)) {
+            onOpenRequest(RequestKey(macId, id))
+        }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, Modifier.size(20.dp), phaseColor("waiting"))
-            Text(
-                agent.waitingPreview?.takeIf { it.isNotBlank() } ?: stringResource(R.string.agents_open_request),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp))
-        }
+        Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, Modifier.size(16.dp), tint)
+        Text(
+            agent.waitingPreview?.takeIf { it.isNotBlank() } ?: stringResource(R.string.agents_open_request),
+            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint)
     }
 }
 

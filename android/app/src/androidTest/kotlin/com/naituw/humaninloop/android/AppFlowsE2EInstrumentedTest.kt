@@ -97,6 +97,10 @@ class AppFlowsE2EInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Canary").fetchSemanticsNodes().isNotEmpty()
         }
+        assertTrue(
+            "Collapsed session history must not render an inline Earlier exchanges button",
+            composeRule.onAllNodesWithText("Earlier exchanges").fetchSemanticsNodes().isEmpty(),
+        )
         composeRule.onNodeWithText("Canary").performScrollTo().performClick()
         composeRule.onNodeWithText("Phone").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -199,6 +203,10 @@ class AppFlowsE2EInstrumentedTest {
         composeRule.onNodeWithText("Macs").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Push and background delivery").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Push and background delivery").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Delivery method").fetchSemanticsNodes().isNotEmpty()
         }
 
         if (BuildConfig.SUPPORTS_PERSISTENT_MQTT) {

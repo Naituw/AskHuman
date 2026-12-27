@@ -202,7 +202,7 @@ class PersistentMqttService : Service() {
         val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
         return Notification.Builder(this, NotificationChannels.CONNECTION)
-            .setSmallIcon(R.drawable.ic_mark_chat)
+            .setSmallIcon(R.drawable.ic_notification_askhuman)
             .setContentTitle(getString(title, state))
             .setContentText(warnings.joinToString(" · ").ifEmpty { getString(R.string.fgs_text_default) })
             .setContentIntent(PendingIntent.getActivity(this, ID, mainActivityIntent(this), PENDING_FLAGS))

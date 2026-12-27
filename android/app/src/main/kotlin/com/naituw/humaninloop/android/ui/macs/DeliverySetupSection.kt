@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -19,6 +20,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
@@ -46,6 +48,7 @@ import com.naituw.humaninloop.android.push.NotificationChannels
 import com.naituw.humaninloop.android.push.ProbeResult
 import com.naituw.humaninloop.android.push.PushHealth
 import com.naituw.humaninloop.android.push.UnifiedPushTransport
+import com.naituw.humaninloop.android.ui.common.GroupedListCard
 import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalChoiceMenu
 import com.naituw.humaninloop.android.ui.common.TonalSectionCard
@@ -62,7 +65,9 @@ import kotlinx.coroutines.withContext
 private val DeliveryMode.persistent get() = this == DeliveryMode.BG_MQTT || this == DeliveryMode.HYBRID
 private val DeliveryMode.fcm get() = this == DeliveryMode.FCM || this == DeliveryMode.HYBRID
 
-private data class DeliveryHealth(val permission: Boolean, val urgent: Boolean, val quiet: Boolean, val exempt: Boolean)
+private data class DeliveryHealth(val permission: Boolean, val urgent: Boolean, val quiet: Boolean, val exempt: Boolean) {
+    val ready get() = permission && urgent && quiet && exempt
+}
 
 private fun readHealth(context: Context, controller: AppController) = DeliveryHealth(
     Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
@@ -95,6 +100,60 @@ internal fun transportRevision(name: String): Int {
 }
 
 @Composable
+internal fun DeliverySummaryRow(
+    controller: AppController, state: EngineState, mode: DeliveryMode, persistent: Boolean,
+    unified: UnifiedPushTransport, unifiedSelected: Boolean, onOpen: () -> Unit,
+) {
+    val context = LocalContext.current
+    var health by remember { mutableStateOf(readHealth(context, controller)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { health = readHealth(context, controller) }
+    val revision = transportRevision("unified-push")
+    val distributor by produceState<PushHealth?>(null, unifiedSelected, revision) {
+        value = if (unifiedSelected) withContext(Dispatchers.IO) { unified.health() } else null
+    }
+    val devices = state.macs.values
+    val mqttReady = persistent && devices.all { it.bgMqttSupported } && state.connection is ConnectionState.Connected
+    val fcmReady = devices.isNotEmpty() && devices.all { it.fcmVerified }
+    val transportReady = when {
+        unifiedSelected -> distributor?.available == true && distributor?.registered == true
+        mode == DeliveryMode.FOREGROUND_ONLY -> false
+        else -> (!mode.persistent || mqttReady) && (!mode.fcm || fcmReady)
+    }
+    val healthy = health.ready && transportReady && devices.isNotEmpty()
+    val transport = when {
+        unifiedSelected -> R.string.delivery_transport_unifiedpush
+        mode.fcm && !fcmReady -> R.string.delivery_transport_fcm_unverified
+        mode == DeliveryMode.HYBRID -> R.string.delivery_hybrid
+        mode == DeliveryMode.FCM -> R.string.delivery_transport_fcm_verified
+        mode == DeliveryMode.BG_MQTT -> R.string.delivery_transport_bg_mqtt
+        else -> R.string.delivery_transport_foreground
+    }
+    GroupedListCard {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (healthy) Icons.Rounded.CheckCircle else Icons.Rounded.Warning, null,
+                tint = if (healthy) AskHumanColors.successForeground(isSystemInDarkTheme())
+                    else AskHumanColors.attentionForeground(isSystemInDarkTheme()),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(stringResource(R.string.delivery_title), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(
+                        if (healthy) R.string.macs_delivery_subtitle_healthy else R.string.macs_delivery_subtitle_attention,
+                        stringResource(transport),
+                    ),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 internal fun DeliverySetupSection(
     controller: AppController,
     state: EngineState,
@@ -121,7 +180,7 @@ internal fun DeliverySetupSection(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { health = readHealth(context, controller) }
     val mode = prefs.deliveryMode
     val persistent = direct && mode.persistent && !unifiedSelected
-    val systemReady = health.permission && health.urgent && health.quiet && health.exempt
+    val systemReady = health.ready
     val mqttAvailable = direct && !blocked && guide?.supported != false
     var unifiedHealth by remember { mutableStateOf<PushHealth?>(null) }
     var distributors by remember { mutableStateOf<List<String>>(emptyList()) }

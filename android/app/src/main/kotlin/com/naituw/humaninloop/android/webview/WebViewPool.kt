@@ -32,15 +32,18 @@ object WebViewPool : ComponentCallbacks2 {
 
     fun prewarm(context: Context) {
         if (idle != null || resetting != null || !supportsWebBridge()) return
-        idle = create(context.applicationContext)
+        // Use the foreground display for construction without retaining the Activity in the pool.
+        val wrapper = MutableContextWrapper(context)
+        idle = create(wrapper)
+        wrapper.baseContext = context.applicationContext
     }
 
-    private fun create(context: Context): MarkdownPage {
+    private fun create(context: MutableContextWrapper): MarkdownPage {
         if (application == null) {
             lastNightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
             application = context.applicationContext.also { it.registerComponentCallbacks(this) }
         }
-        return MarkdownPage(MutableContextWrapper(context)) { page ->
+        return MarkdownPage(context) { page ->
             if (page !in active) {
                 if (idle === page) idle = null
                 if (resetting === page) resetting = null
@@ -50,8 +53,8 @@ object WebViewPool : ComponentCallbacks2 {
     }
 
     internal fun acquire(context: Context): MarkdownPage? {
-        if (active.size >= 4) return null
-        val page = idle ?: create(context)
+        if (active.size >= 8) return null
+        val page = idle ?: create(MutableContextWrapper(context))
         idle = null
         active.add(page)
         page.attach(context, ++nextLease)
@@ -186,8 +189,9 @@ internal class MarkdownPage(
     private var drawn: MarkdownInput? = null
     private var finder: PageFindController? = null
     private var viewport = ImageViewport()
+    private var awaitingLayout = false
     private var settled = false
-    private var onHeight: ((Int) -> Unit)? = null
+    private var onHeight: ((Int, Boolean) -> Unit)? = null
     private var onFailure: (() -> Unit)? = null
     private val slop = ViewConfiguration.get(wrapper).scaledTouchSlop
     private var downX = 0f
@@ -199,23 +203,37 @@ internal class MarkdownPage(
         private set
 
     init {
+        layoutParams = matchParentParams()
         configureOffline(client)
         setBackgroundColor(Color.TRANSPARENT)
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
-        loadUrl(APP_BASE_URL)
+        addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            // A pooled page can still have the preceding lease's width until this layout.
+            if (awaitingLayout && right > left) {
+                awaitingLayout = false
+                if (ready) drawIfNeeded() else loadUrl(APP_BASE_URL)
+            }
+        }
     }
+
+    private fun matchParentParams() = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+    )
 
     fun attach(context: Context, leaseId: Long) {
         wrapper.baseContext = context
+        layoutParams = matchParentParams()
         lease = leaseId
+        awaitingLayout = true
         settled = false
         handlerForTimeout.postDelayed(watchdog, 6_000)
     }
 
     fun unbind() {
         handlerForTimeout.removeCallbacks(watchdog)
+        (parent as? ViewGroup)?.removeView(this)
         finder?.detach(this)
         finder = null
         input = null
@@ -242,8 +260,9 @@ internal class MarkdownPage(
     }
 
     private fun reportHeight(height: Int, rendered: Boolean) {
-        handlerForTimeout.removeCallbacks(watchdog)
-        onHeight?.invoke(height.coerceIn(1, 20_000))
+        // Keep the watchdog armed until initial settlement so a stalled diagram cannot stay transparent.
+        if (rendered) handlerForTimeout.removeCallbacks(watchdog)
+        onHeight?.invoke(height.coerceIn(1, 20_000), rendered)
         if (rendered && !settled) {
             settled = true
             bridge.callbacks.onSettled()
@@ -256,7 +275,7 @@ internal class MarkdownPage(
         visible: ImageViewport,
         controller: PageFindController?,
         callbacks: WebMarkdownCallbacks,
-        height: (Int) -> Unit,
+        height: (height: Int, settled: Boolean) -> Unit,
         fallback: () -> Unit,
     ) {
         onHeight = height
@@ -286,7 +305,7 @@ internal class MarkdownPage(
 
     private fun drawIfNeeded() {
         val next = input ?: return
-        if (!ready || next.width <= 0 || failed) return
+        if (!ready || awaitingLayout || next.width <= 0 || failed) return
         drawn = next
         val render = RenderId(lease, ++revision)
         bridge.bind(render)

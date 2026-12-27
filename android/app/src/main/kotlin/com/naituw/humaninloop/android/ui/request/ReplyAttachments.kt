@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -61,11 +60,13 @@ internal fun ReplyAttachments(
         if (allowed) takePhoto() else browser.notice(R.string.attachment_camera_permission)
     }
     Box {
-        FilledTonalButton(onClick = { menu = true }, enabled = enabled && editor.hasRoom && editor.preparing == 0,
-            shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+        TextButton(onClick = { menu = true }, enabled = enabled && editor.hasRoom && editor.preparing == 0,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            val count = editor.attachments.size
             Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.request_attach_count, editor.attachments.size, MAX_REPLY_ATTACHMENTS))
+            Spacer(Modifier.width(4.dp))
+            Text(if (count > 0) stringResource(R.string.request_attach_count, count, MAX_REPLY_ATTACHMENTS)
+                else stringResource(R.string.history_attachments), style = MaterialTheme.typography.labelMedium)
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.attachment_camera)) }, leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null) }, onClick = {

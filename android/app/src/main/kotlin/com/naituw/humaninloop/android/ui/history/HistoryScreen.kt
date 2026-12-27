@@ -2,47 +2,42 @@ package com.naituw.humaninloop.android.ui.history
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.DeepLinkTarget
 import com.naituw.humaninloop.android.R
-import com.naituw.humaninloop.android.ui.common.RelativeTimeText
-import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
-import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
-import com.naituw.humaninloop.android.ui.common.TonalCard
-import com.naituw.humaninloop.android.ui.common.TonalSearchField
-import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.request.AttachmentBrowser
 import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
 import com.naituw.humaninloop.android.ui.request.LocalPageSearch
@@ -50,8 +45,8 @@ import com.naituw.humaninloop.android.ui.request.PageFindBar
 import com.naituw.humaninloop.android.ui.request.PageSearch
 import com.naituw.humaninloop.android.ui.request.RequestEditor
 import com.naituw.humaninloop.android.ui.request.RequestMarkdown
-import com.naituw.humaninloop.android.ui.request.highlightMatches
-import com.naituw.humaninloop.android.ui.request.nativeMatches
+import com.naituw.humaninloop.android.ui.request.RequestMessageSurface
+import com.naituw.humaninloop.android.ui.request.FindText
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
@@ -59,9 +54,14 @@ import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.RequestKey
 import com.naituw.humaninloop.markdown.PreviewLine
+import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
+import com.naituw.humaninloop.protocol.ImageMark
+import com.naituw.humaninloop.protocol.ImageMarkGeometry
+import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.decodeBase64Url
 import com.naituw.humaninloop.protocol.TaskSpeed
@@ -153,64 +153,41 @@ fun HistoryScreen(
     val listState = rememberLazyListState()
     BackHandler(row != null) { selected = null }
 
+    val reduceMotion = AskHumanMotion.reduceMotion()
+    val list: @Composable () -> Unit = {
+        HistoryList(
+            state, rows, listState, query, selected,
+            search = { query = it; selected = null },
+            open = { selected = it }, clear = { clearAll = true }, delete = { deleteId = it },
+        )
+    }
+    val detail: @Composable (HistoryRow) -> Unit = { item ->
+        HistoryDetail(controller, state, item, onOpenAgent, onEditSessionMark,
+            back = { selected = null }, delete = { deleteId = item.entry.id })
+    }
     Column(modifier.fillMaxSize()) {
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-        Row(Modifier.fillMaxSize()) {
-            if (isExpanded || row == null) {
-                Column(Modifier.weight(0.42f).fillMaxHeight().padding(horizontal = 16.dp)) {
-                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.tab_history), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                        TextButton(
-                            onClick = { clearAll = true },
-                            enabled = state.history.isNotEmpty() || state.titleTimelines.isNotEmpty(),
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        ) {
-                            Text(stringResource(R.string.action_clear_all))
-                        }
-                    }
-                    TonalSearchField(query, { query = it; selected = null }, placeholder = stringResource(R.string.history_search_placeholder))
-                    Text(stringResource(R.string.history_retention_notice), Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (rows.isEmpty()) item { Text(if (filter.isBlank()) stringResource(R.string.history_empty) else stringResource(R.string.history_no_matches)) }
-                        items(rows, key = { it.entry.id }) { item ->
-                            TonalCard(selected = item.entry.id == selected, onClick = { selected = item.entry.id }) {
-                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    HistoryIdentity(item, state)
-                                    item.former?.let {
-                                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
-                                            Text(stringResource(R.string.history_former_title, it),
-                                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
-                                    if (preview.isNotBlank()) {
-                                        Text(PreviewLine.make(preview), style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    HistoryOutcomeRow(item.entry, relative = true)
-                                }
-                            }
-                        }
-                    }
+        if (isExpanded) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(0.42f)) { list() }
+                VerticalDivider()
+                Box(Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (row != null) key(row.entry.id) { detail(row) }
+                    else Text(
+                        stringResource(R.string.history_select_placeholder), Modifier.padding(24.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            if (isExpanded) VerticalDivider()
-            if (row != null) key(row.entry.id) {
-                Column(Modifier.weight(0.58f).fillMaxHeight().padding(horizontal = 16.dp)) {
-                    HistoryDetail(controller, state, row, onOpenAgent, onEditSessionMark,
-                        back = { selected = null }, delete = { deleteId = row.entry.id })
-                }
-            } else if (isExpanded) {
-                Box(Modifier.weight(0.58f).fillMaxHeight().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.history_select_placeholder), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        } else {
+            AnimatedContent(
+                targetState = row, contentKey = { it?.entry?.id },
+                transitionSpec = {
+                    AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
+                },
+                label = "history",
+            ) { current ->
+                if (current == null) list() else detail(current)
             }
         }
     }
@@ -231,7 +208,7 @@ fun HistoryScreen(
                     scope.launch {
                         try {
                             if (target == null) backend.clearLocalHistory() else backend.deleteLocalHistory(target)
-                            selected = null
+                            if (target == null || target == selected) selected = null
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -249,46 +226,140 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun HistoryIdentity(item: HistoryRow, state: EngineState) {
-    val mark = item.key?.let { state.macs[it.macId]?.marks?.get(it.agentKey) }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        SessionAvatarWithMark(item.entry.request.agent.kind, mark, size = 42.dp, showLabel = false)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(item.heading, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            SessionMarkLabel(mark)
-            Text(
-                listOfNotNull(item.entry.request.project.name, item.entry.macName, item.entry.by).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+private fun HistoryList(
+    state: EngineState, rows: List<HistoryRow>, scroll: LazyListState, query: String, selection: String?,
+    search: (String) -> Unit, open: (String) -> Unit, clear: () -> Unit, delete: (String) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        CalmTopBar(
+            title = { Text(stringResource(R.string.tab_history), style = MaterialTheme.typography.titleLarge) },
+            actions = {
+                if (state.history.isNotEmpty() || state.titleTimelines.isNotEmpty()) Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.action_more)) }
+                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_clear_all), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = { menu = false; clear() },
+                        )
+                    }
+                }
+            },
+        )
+        if (state.history.isNotEmpty()) TonalSearchField(
+            query, search, placeholder = stringResource(R.string.history_search_placeholder),
+            modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+        )
+        if (rows.isEmpty()) {
+            val empty = state.history.isEmpty()
+            CalmEmptyState(
+                Icons.Rounded.History, stringResource(if (empty) R.string.history_empty else R.string.history_no_matches),
+                body = if (empty) stringResource(R.string.history_retention_notice) else null,
             )
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                itemsIndexed(rows, key = { _, item -> item.entry.id }) { index, item ->
+                    val id = item.entry.id
+                    Column(Modifier.animateItem().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+                        HistoryListRow(item, state, selection == id, { open(id) }, { delete(id) })
+                        if (index < rows.lastIndex) GroupedListDivider(leadingInset = 60.dp)
+                    }
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistoryOutcomeRow(entry: HistoryEntry, relative: Boolean) {
+private fun HistoryListRow(item: HistoryRow, state: EngineState, picked: Boolean, open: () -> Unit, delete: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val surface = if (picked) colors.primaryContainer else colors.surfaceContainerLowest
+    val mark = item.key?.let { state.macs[it.macId]?.marks?.get(it.agentKey) }
+    val onDelete by rememberUpdatedState(delete)
+    val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
+        if (value == SwipeToDismissBoxValue.EndToStart) onDelete()
+        false
+    })
+    SwipeToDismissBox(
+        state = swipe, enableDismissFromStartToEnd = false,
+        backgroundContent = {
+            Box(Modifier.fillMaxSize().background(colors.error).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
+                Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete), tint = colors.onError)
+            }
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().background(surface).semantics { selected = picked }
+                .clickable(onClick = open).padding(horizontal = 14.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SessionAvatarWithMark(item.entry.request.agent.kind, mark, size = 36.dp, showLabel = false, cutoutColor = surface)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(item.heading, Modifier.weight(1f).alignByBaseline(), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SessionMarkLabel(mark, Modifier.widthIn(max = 80.dp).alignByBaseline())
+                    RelativeTimeText(item.entry.finishedAtMs, Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall)
+                }
+                item.former?.let {
+                    Text(stringResource(R.string.history_former_title, it), style = MaterialTheme.typography.labelMedium,
+                        color = colors.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
+                if (preview.isNotBlank()) {
+                    Text(PreviewLine.make(preview), style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutcomeLabel(item.entry)
+                    Text(metadata(item.entry), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+private fun metadata(entry: HistoryEntry) = listOfNotNull(entry.request.project.name, entry.macName, entry.by)
+    .filter(String::isNotBlank).joinToString(" · ")
+
+@Composable
+private fun OutcomeLabel(entry: HistoryEntry) {
     val tint = when (entry.outcome) {
         HistoryOutcome.ANSWERED -> AskHumanColors.successForeground(isSystemInDarkTheme())
-        HistoryOutcome.ANSWERED_ELSEWHERE -> colors.primary
-        else -> colors.onSurfaceVariant
+        HistoryOutcome.ANSWERED_ELSEWHERE -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Text(stringResource(entry.outcomeLabel), style = MaterialTheme.typography.labelMedium, color = tint)
+}
+
+@Composable
+private fun HistoryIdentity(item: HistoryRow, state: EngineState, showInfo: () -> Unit) {
+    val mark = item.key?.let { state.macs[it.macId]?.marks?.get(it.agentKey) }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.request_session_info), onClick = showInfo)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f), contentColor = tint) {
-            Text(
-                stringResource(entry.outcomeLabel),
-                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
-            )
+        SessionAvatarWithMark(item.entry.request.agent.kind, mark, size = 42.dp, showLabel = false,
+            cutoutColor = MaterialTheme.colorScheme.background)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(item.heading, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                SessionMarkLabel(mark)
+            }
+            Text(metadata(item.entry), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutcomeLabel(item.entry)
+                Text(date(item.entry.finishedAtMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        if (relative) RelativeTimeText(entry.finishedAtMs, Modifier.padding(vertical = 4.dp))
-        else Text(date(entry.finishedAtMs), Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant)
+        Icon(Icons.Outlined.Info, null, Modifier.size(19.dp), MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -299,80 +370,164 @@ private fun AttachmentAnnotationTarget.caption(context: Context): String = when 
     is AttachmentAnnotationTarget.InlineHtml -> label ?: context.getString(R.string.history_html_block, blockIndex + 1)
 }
 
-private fun HistoryEntry.responses(context: Context) = buildAnnotatedString {
-    fun heading(value: String) {
-        if (length > 0) append("\n")
-        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendLine(value) }
-    }
-    request.confirm?.let { confirm ->
-        heading(confirm.title)
-        appendLine(confirm.detail.summary)
-        confirm.context.forEach { appendLine("${it.label} · ${it.value}") }
-        confirm.choices.forEach { appendLine("• ${it.label}  ${it.description}") }
-        confirmChoice?.let {
-            heading(context.getString(R.string.history_decision))
-            appendLine(it)
-        }
-        confirmInput?.let { appendLine(it) }
-    }
-    val note = request.ask?.isNote == true
-    if (!note) request.ask?.questions?.forEachIndexed { index, question ->
-        heading(question.text)
-        val selections = answers.find { it.q == index }?.sel.orEmpty()
-        question.options.forEachIndexed { i, option ->
-            appendLine((if (i in selections) "✓ " else "• ") + option.text)
+@Composable
+private fun ResponseCard(content: @Composable ColumnScope.() -> Unit) {
+    GroupedListCard {
+        SelectionContainer {
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp), content = content,
+            )
         }
     }
-    if (note && hasNoteReply) heading(context.getString(R.string.note_reply))
-    answers.forEach { answer ->
-        if (!note) {
-            heading(if (answers.size == 1) context.getString(R.string.history_answer_heading)
-                else context.getString(R.string.history_answer_number, answer.q + 1))
-            val options = request.ask?.questions?.getOrNull(answer.q)?.options
-            answer.sel.forEach { appendLine(options?.getOrNull(it)?.text ?: context.getString(R.string.history_option, it + 1)) }
-        }
-        answer.text?.let { appendLine(it) }
-        if (answer.images.isNotEmpty()) appendLine(context.getString(R.string.content_image_count, answer.images.size))
-        if (answer.files.isNotEmpty()) appendLine(context.getString(R.string.content_file_count, answer.files.size))
+}
+
+@Composable
+private fun OptionRow(label: String, checked: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().semantics { selected = checked }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(
+            if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+            Modifier.size(20.dp), if (checked) colors.primary else colors.outlineVariant,
+        )
+        FindText(
+            label, style = if (checked) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+            color = if (checked) colors.onSurface else colors.onSurfaceVariant,
+        )
     }
-    if (annotations.isNotEmpty()) heading(context.getString(R.string.annotations_title_count, annotations.size))
-    annotations.forEach { appendLine("“${it.quote}”\n${it.note}") }
-    attachmentAnnotations.forEach { group ->
-        heading(group.target.caption(context))
-        when (group) {
-            is AttachmentAnnotationGroup.Text -> group.entries.forEach { appendLine("“${it.quote}”\n${it.note}") }
-            is AttachmentAnnotationGroup.Image -> group.marks.forEach { appendLine("#${it.number}  ${it.note.orEmpty()}") }
-            is AttachmentAnnotationGroup.Html -> group.entries.forEach {
-                val caption = when (it) {
-                    is HtmlAnnotationEntry.Text -> it.quote
-                    is HtmlAnnotationEntry.Element -> it.label
-                    is HtmlAnnotationEntry.Area -> it.container ?: context.getString(R.string.history_area)
-                }
-                appendLine("#${it.number}  $caption  ${it.note.orEmpty()}")
+}
+
+@Composable
+private fun AnswerBody(answer: AnswerItem, pictures: List<AssetRef>, backend: RemoteBackend, macId: String) {
+    answer.text?.takeIf(String::isNotBlank)?.let {
+        SoftDivider()
+        FindText(it, style = MaterialTheme.typography.bodyLarge)
+    }
+    // Only the Mac's exchange contains downloadable asset references for replies.
+    pictures.forEach { Picture(backend, macId, it) }
+    val missing = answer.images.size - pictures.size
+    if (missing > 0) FindText(stringResource(R.string.content_image_count, missing))
+    if (answer.files.isNotEmpty()) FindText(stringResource(R.string.content_file_count, answer.files.size))
+}
+
+@Composable
+private fun Responses(entry: HistoryEntry, exchange: SessionExchange?, backend: RemoteBackend) {
+    val ask = entry.request.ask
+    entry.request.confirm?.let { confirm ->
+        ResponseCard {
+            FindText(confirm.title, style = MaterialTheme.typography.titleMedium)
+            if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
+            confirm.context.forEach { FindText("${it.label} · ${it.value}") }
+            confirm.choices.forEach { choice ->
+                OptionRow(listOf(choice.label, choice.description).filter(String::isNotBlank).joinToString(" · "),
+                    choice.label == entry.confirmChoice)
+            }
+            if (entry.confirmChoice != null || entry.confirmInput != null) {
+                SoftDivider()
+                FindText(stringResource(R.string.history_decision), style = MaterialTheme.typography.labelLarge)
+                entry.confirmChoice?.let { FindText(it) }
+                entry.confirmInput?.let { FindText(it) }
             }
         }
     }
-    val files = request.ask?.message?.files.orEmpty()
-    if (files.isNotEmpty()) heading(context.getString(R.string.history_attachments))
-    files.forEach { appendLine(it.name) }
+    val questions = ask?.takeUnless { it.isNote }?.questions.orEmpty()
+    questions.forEachIndexed { index, question ->
+        val answer = entry.answers.find { it.q == index }
+        ResponseCard {
+            if (questions.size > 1) Text(
+                "${stringResource(R.string.inbox_kind_question)} ${index + 1}",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FindText(question.text, style = MaterialTheme.typography.titleMedium)
+            question.options.forEachIndexed { optionIndex, option ->
+                OptionRow(option.text, optionIndex in answer?.sel.orEmpty())
+            }
+            if (answer != null) {
+                answer.sel.filter { it !in question.options.indices }.forEach {
+                    OptionRow(stringResource(R.string.history_option, it + 1), true)
+                }
+                AnswerBody(answer, exchange?.qs?.getOrNull(index)?.pictures.orEmpty(), backend, entry.macId)
+            }
+        }
+    }
+    val note = ask?.isNote == true
+    entry.answers.filter { it.q !in questions.indices }.forEach { answer ->
+        // A receipt alone contains a synthetic selection.
+        if (note && answer.text.isNullOrBlank() && answer.images.isEmpty() && answer.files.isEmpty()) return@forEach
+        ResponseCard {
+            Text(
+                if (note) stringResource(R.string.note_reply)
+                else stringResource(R.string.history_answer_number, answer.q + 1),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            if (!note) answer.sel.forEach { OptionRow(stringResource(R.string.history_option, it + 1), true) }
+            AnswerBody(answer, exchange?.qs?.getOrNull(answer.q)?.pictures.orEmpty(), backend, entry.macId)
+        }
+    }
+    if (entry.annotations.isNotEmpty()) ResponseCard {
+        Text(stringResource(R.string.annotations_title_count, entry.annotations.size), style = MaterialTheme.typography.titleSmall)
+        entry.annotations.forEachIndexed { index, item -> AnnotationRow(index + 1, "“${item.quote}”", item.note) }
+    }
+    val context = LocalContext.current
+    entry.attachmentAnnotations.forEach { group ->
+        ResponseCard {
+            FindText(group.target.caption(context), style = MaterialTheme.typography.titleSmall)
+            when (group) {
+                is AttachmentAnnotationGroup.Text -> group.entries.forEachIndexed { index, item ->
+                    AnnotationRow(index + 1, "“${item.quote}”", item.note)
+                }
+                is AttachmentAnnotationGroup.Image -> group.marks.forEach { ImageAnnotation(it) }
+                is AttachmentAnnotationGroup.Html -> group.entries.forEach { HtmlAnnotation(it) }
+            }
+        }
+    }
+    if (entry.attachmentAnnotations.isEmpty()) exchange?.attachmentAnnotations?.forEach { group ->
+        ResponseCard {
+            FindText(group.name, style = MaterialTheme.typography.titleSmall)
+            group.entries.forEachIndexed { index, item -> AnnotationRow(index + 1, "“${item.quote}”", item.note) }
+            group.marks.forEach { ImageAnnotation(it) }
+            group.htmlEntries.forEach { HtmlAnnotation(it) }
+        }
+    }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SelectableHistoryText(text: AnnotatedString) {
-    val (part, hits, active) = nativeMatches(text.text)
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(active, hits, layout) {
-        val offset = hits.getOrNull(active)?.first ?: return@LaunchedEffect
-        val result = layout?.takeIf { it.layoutInput.text.text == text.text } ?: return@LaunchedEffect
-        part.bring.bringIntoView(result.getBoundingBox(offset))
+private fun ImageAnnotation(mark: ImageMark) {
+    val label = when (mark.geometry) {
+        is ImageMarkGeometry.Arrow -> R.string.annotation_arrow
+        is ImageMarkGeometry.Box -> R.string.annotation_box
+        is ImageMarkGeometry.Pin -> R.string.annotation_pin
     }
-    SelectionContainer {
-        Text(highlightMatches(text, hits, active), Modifier.bringIntoViewRequester(part.bring), onTextLayout = { layout = it })
+    AnnotationRow(mark.number, stringResource(label), mark.note)
+}
+
+@Composable
+private fun HtmlAnnotation(item: HtmlAnnotationEntry) {
+    val caption = when (item) {
+        is HtmlAnnotationEntry.Text -> "“${item.quote}”"
+        is HtmlAnnotationEntry.Element -> item.label
+        is HtmlAnnotationEntry.Area -> item.container ?: stringResource(R.string.history_area)
+    }
+    AnnotationRow(item.number, caption, item.note)
+}
+
+@Composable
+private fun AnnotationRow(number: Int, caption: String, note: String?) {
+    val purple = if (isSystemInDarkTheme()) Color(0xFFC4AEFF) else Color(0xFF7142B7)
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            Modifier.background(purple, CircleShape).sizeIn(minWidth = 22.dp, minHeight = 22.dp).padding(horizontal = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(number.toString(), style = MaterialTheme.typography.labelSmall, color = if (isSystemInDarkTheme()) Color.Black else Color.White)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FindText(caption, style = MaterialTheme.typography.bodySmall, color = purple)
+            if (!note.isNullOrBlank()) FindText(note, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistoryDetail(
     controller: AppController, state: EngineState, row: HistoryRow, onOpenAgent: (AgentKey) -> Unit,
@@ -383,156 +538,190 @@ private fun HistoryDetail(
     val pages = state.sessionHistory[row.key].orEmpty()
     val exchange = pages.firstNotNullOfOrNull { page -> page.items.find { it.id == request.id } }
     val inlineRefs = exchange?.inlineAssets?.ifEmpty { null } ?: request.inlineAssets
+    val refs = exchange?.refs?.ifEmpty { null } ?: request.refs
     val backend = controller.backend
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val search = remember { PageSearch() }
     val owner = state.macs[entry.macId]
     var info by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val responses = remember(entry, LocalConfiguration.current) { entry.responses(context) }
     BackHandler(search.visible, onBack = search::close)
-    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
-        Text(stringResource(R.string.tab_history), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-        IconButton(onClick = { search.visible = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.action_find)) }
-        IconButton(onClick = delete) { Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete)) }
-    }
-    PageFindBar(search)
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        TonalSectionCard(contentPadding = 14.dp) {
-            HistoryIdentity(row, state)
-            HistoryOutcomeRow(entry, relative = false)
-            row.key?.let { key ->
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { info = true }) { Text(stringResource(R.string.request_session_info)) }
-                    FilledTonalButton(onClick = { onOpenAgent(key) }) { Text(stringResource(R.string.history_open_agent)) }
-                }
-            }
+
+    val key = row.key
+    // A cached page may predate a newly completed request in this same session.
+    val firstAtOpen = remember(key, request.id) { pages.firstOrNull()?.reqId }
+    val last = pages.lastOrNull()?.takeUnless { pages.firstOrNull()?.reqId == firstAtOpen }
+    val cursor = last?.items?.lastOrNull()?.id
+    val canFetch = owner?.online == true && owner.caps.sessionHistory && !owner.syncDeferred
+    // Android receives exchanges in pages. Advance only when a new response supplies a cursor.
+    LaunchedEffect(backend, key, request.id, canFetch, cursor, exchange != null) {
+        if (!canFetch || key == null || exchange != null) return@LaunchedEffect
+        if (last != null && (!last.more || cursor == null)) return@LaunchedEffect
+        try {
+            backend.fetchSessionHistory(key.macId, key.agentKey, beforeId = cursor)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The local entry remains readable if the Mac disconnects.
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (request.truncated) Text(stringResource(R.string.request_truncated_notice), style = MaterialTheme.typography.bodySmall)
-        val message = row.message.ifBlank { exchange?.message.orEmpty() }
-        CompositionLocalProvider(LocalPageSearch provides search) {
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        CalmTopBar(
+            title = {
+                Text(row.heading, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            navigationIcon = {
+                IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
+            },
+            actions = {
+                IconButton(onClick = { search.visible = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.action_find)) }
+                IconButton(onClick = delete) { Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete)) }
+            },
+        )
+        PageFindBar(search)
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            HistoryIdentity(row, state) { info = true }
+            if (request.truncated) Text(stringResource(R.string.request_truncated_notice),
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+            val message = row.message.ifBlank { exchange?.message.orEmpty() }
             val ask = request.ask
-            if (message.isNotBlank() || ask?.isNote == true) TonalSectionCard(contentPadding = 14.dp) {
-                if (ask?.isNote == true) {
-                    Text(stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
-                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                }
-                if (message.isBlank()) return@TonalSectionCard
-                if (ask?.isMarkdown == false) {
-                    SelectableHistoryText(AnnotatedString(message))
-                } else {
-                    val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
-                    val browser = remember(backend, request) {
-                        val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
-                        AttachmentBrowser(editor, request, scope,
-                            onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
-                            editable = { false })
-                    }
-                    RequestMarkdown(message, browser, mac, inlineRefs, request.refs, readOnly = true)
-                    AttachmentDialogs(browser, mac)
-                }
-            }
-            if (responses.isNotEmpty()) TonalSectionCard(contentPadding = 14.dp) {
-                SelectableHistoryText(responses)
-            }
-        }
-        val local = request.ask?.message?.files.orEmpty().filter { it.isImage }
-        val messagePictures = exchange?.pictures?.ifEmpty { null } ?: local
-        // Answer images are upload IDs. Only a Mac history exchange supplies downloadable asset references.
-        val replyPictures = entry.answers.flatMap { exchange?.qs?.getOrNull(it.q)?.pictures.orEmpty() }
-        val pictures = messagePictures + inlineRefs.mapNotNull { it.asset } + replyPictures
-        pictures.filter { it.isImage }.distinctBy { it.assetId }.forEach {
-            Picture(backend, entry.macId, it.assetId, it.name, it.thumb, it.preview, !it.gone && !it.tooLarge)
-        }
-        val key = row.key
-        val lastPage = pages.lastOrNull()
-        val cursor = lastPage?.items?.lastOrNull()?.id
-        val hasPictures = local.isNotEmpty() || entry.answers.any { it.images.isNotEmpty() }
-        if (exchange == null && hasPictures && key != null && owner?.online == true &&
-            owner.caps.sessionHistory && owner.caps.historyPictures &&
-            (lastPage == null || (lastPage.more && cursor != null))) {
-            FilledTonalButton(onClick = {
-                scope.launch {
-                    try {
-                        error = null
-                        backend.fetchSessionHistory(key.macId, key.agentKey, beforeId = cursor)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: context.getString(R.string.error_action_failed)
+            val files = ask?.message?.files.orEmpty()
+            val pictures = exchange?.pictures?.ifEmpty { null } ?: files.filter { it.isImage }
+            val assets = (pictures + inlineRefs.mapNotNull { it.asset }).filter { it.isImage }.distinctBy { it.assetId }
+            CompositionLocalProvider(LocalPageSearch provides search) {
+                if (message.isNotBlank() || ask?.isNote == true || files.isNotEmpty() || assets.isNotEmpty()) {
+                    RequestMessageSurface {
+                        if (ask?.isNote == true) Text(
+                            stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
+                            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (message.isNotBlank()) {
+                            if (ask?.isMarkdown == false) {
+                                SelectionContainer { FindText(message, style = MaterialTheme.typography.bodyLarge) }
+                            } else {
+                                val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
+                                val browser = remember(backend, request, refs) {
+                                    val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
+                                    AttachmentBrowser(editor, request.copy(refs = refs), scope,
+                                        onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
+                                        editable = { false })
+                                }
+                                RequestMarkdown(message, browser, mac, inlineRefs, refs, readOnly = true)
+                                AttachmentDialogs(browser, mac)
+                            }
+                        }
+                        assets.forEach { Picture(backend, entry.macId, it) }
+                        files.filter { file -> assets.none { it.assetId == file.assetId } }.forEach { FindText(it.name) }
                     }
                 }
-            }) { Text(if (cursor == null) stringResource(R.string.history_load_pictures) else stringResource(R.string.request_earlier_exchanges)) }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Responses(entry, exchange, backend)
+                }
+            }
         }
     }
-    if (info) row.key?.let { key ->
-        val mac = state.macs[key.macId]
-        LaunchedEffect(key, mac?.online) {
-            if (mac?.online == true && mac.caps.sessionHistory) {
-                try {
-                    backend.fetchSessionTitleHistory(key.macId, key.agentKey)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = e.message
-                }
+    if (info) HistoryInfoSheet(backend, row, owner, onOpenAgent, onEdit) { info = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistoryInfoSheet(
+    backend: RemoteBackend, row: HistoryRow, mac: MacRuntimeState?, openAgent: (AgentKey) -> Unit,
+    edit: (String, String, String?) -> Unit, dismiss: () -> Unit,
+) {
+    val request = row.entry.request
+    val key = row.key
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, mac?.online, mac?.caps?.sessionHistory) {
+        if (key != null && mac?.online == true && mac.caps.sessionHistory) {
+            try {
+                backend.fetchSessionTitleHistory(key.macId, key.agentKey)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                error = e.message
             }
         }
-        AlertDialog(
-            onDismissRequest = { info = false }, title = { Text(stringResource(R.string.request_session_info)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(row.heading, style = MaterialTheme.typography.titleMedium)
-                    Text("${mac?.displayName ?: entry.macName} · ${request.agent.label} · ${request.project.name}")
+    }
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(row.heading, style = MaterialTheme.typography.titleLarge)
+            GroupedListCard {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${mac?.displayName ?: row.entry.macName} · ${request.agent.label} · ${request.project.name}")
                     request.sessionInfo?.let {
                         val speed = when (it.speed) {
                             TaskSpeed.FAST -> stringResource(R.string.history_speed_fast)
                             TaskSpeed.STANDARD -> stringResource(R.string.history_speed_standard)
                             null -> null
                         }
-                        Text(listOfNotNull(it.model, it.reasoning, speed, it.workspace).joinToString(" · "))
+                        val details = listOfNotNull(it.model, it.reasoning, speed, it.workspace).joinToString(" · ")
+                        if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodyMedium)
                         it.context?.let { usage -> Text(stringResource(R.string.history_context_remaining, usage.remainingPercent)) }
                     }
-                    Text(stringResource(R.string.session_info_title_history), style = MaterialTheme.typography.titleSmall)
-                    if (mac?.online != true) Text(stringResource(R.string.history_offline_titles))
-                    else if (!mac.caps.sessionHistory) Text(stringResource(R.string.history_update_titles))
-                    if (row.changes.isEmpty()) Text(stringResource(R.string.history_no_titles))
-                    row.changes.asReversed().forEachIndexed { i, change ->
-                        Text(change.title)
-                        val current = if (i == 0 && change.title == row.title) stringResource(R.string.history_current) else null
-                        val source = when (change.src) {
-                            "agent" -> stringResource(R.string.session_info_agent)
-                            "manual" -> stringResource(R.string.history_manual)
-                            "auto" -> stringResource(R.string.history_auto)
-                            "backfill" -> stringResource(R.string.history_backfill)
-                            else -> change.src
-                        }
-                        Text(listOfNotNull(date(change.t), source, current).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (key != null) {
+                GroupedListCard {
+                    TextButton(onClick = { dismiss(); openAgent(key) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.history_open_agent))
+                    }
+                    GroupedListDivider()
+                    TextButton(onClick = { dismiss(); edit(key.macId, key.agentKey, row.title) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.inbox_edit_mark))
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { info = false; onEdit(key.macId, key.agentKey, row.title) }) { Text(stringResource(R.string.inbox_edit_mark)) }
-            },
-            dismissButton = { TextButton(onClick = { info = false }) { Text(stringResource(R.string.action_close)) } },
-        )
+                CalmSectionTitle(stringResource(R.string.session_info_title_history))
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (mac?.online != true) Text(stringResource(R.string.history_offline_titles))
+                else if (!mac.caps.sessionHistory) Text(stringResource(R.string.history_update_titles))
+                if (row.changes.isEmpty()) Text(stringResource(R.string.history_no_titles))
+                else GroupedListCard {
+                    row.changes.asReversed().forEachIndexed { i, change ->
+                        if (i > 0) GroupedListDivider()
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(change.title)
+                            val current = if (i == 0 && change.title == row.title) stringResource(R.string.history_current) else null
+                            val source = when (change.src) {
+                                "agent" -> stringResource(R.string.session_info_agent)
+                                "manual", "user" -> stringResource(R.string.history_manual)
+                                "auto" -> stringResource(R.string.history_auto)
+                                "backfill" -> stringResource(R.string.history_backfill)
+                                else -> change.src
+                            }
+                            Text(listOfNotNull(date(change.t), source, current).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun Picture(
-    backend: RemoteBackend, macId: String, id: String, name: String, thumb: String?, preview: Boolean, available: Boolean,
-) = key(id) {
+private fun Picture(backend: RemoteBackend, macId: String, asset: AssetRef) = key(asset.assetId) {
+    val id = asset.assetId
+    val name = asset.name
+    val thumb = asset.thumb
+    val preview = asset.preview
+    val available = !asset.gone && !asset.tooLarge
     var open by remember { mutableStateOf(false) }
     val bytes = remember(thumb) { thumb?.let { runCatching { decodeBase64Url(it) }.getOrNull() } }
     TonalCard(onClick = if (available || bytes != null) ({ open = true }) else null) {
         Column {
             if (bytes != null) AsyncImage(bytes, name, Modifier.fillMaxWidth().heightIn(max = 200.dp))
-            Text(if (available) stringResource(R.string.history_view, name) else stringResource(R.string.history_unavailable, name), Modifier.padding(14.dp),
+            FindText(if (available) stringResource(R.string.history_view, name) else stringResource(R.string.history_unavailable, name), Modifier.padding(14.dp),
                 color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
