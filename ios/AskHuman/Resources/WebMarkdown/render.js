@@ -13,8 +13,19 @@
 (function () {
   'use strict';
 
+  // Android injects the bridge and local origins at document start. WebKit reply handlers return a Promise.
+  var config = window.AHConfig || {};
+  var inlineImageBase = config.inlineImageBase || 'ah-inline://img/';
+  var htmlSandboxBase = config.htmlSandboxBase || 'ah-html://sandbox/';
+  function webkitMessage(name, payload) {
+    return window.webkit.messageHandlers[name].postMessage(payload);
+  }
+  var host = window.AHHost || { post: webkitMessage, invoke: webkitMessage };
+  function hasHandler(name) {
+    return !!window.AHHost || !!window.webkit?.messageHandlers?.[name];
+  }
   function post(name, payload) {
-    try { window.webkit.messageHandlers[name].postMessage(payload); } catch (e) { /* not in the app */ }
+    try { host.post(name, payload); } catch (e) { /* not in the app */ }
   }
 
   if (typeof window.markdownit !== 'function') {
@@ -636,7 +647,7 @@
   };
 
   // Pictures are rendered inline when they are data: URLs or matched against the Mac-provided inline asset map
-  // (served locally through `ah-inline://img/<assetId>`). Untrusted remote image URLs never hit the network.
+  // (served locally by the host). Untrusted remote image URLs never hit the network.
   var defaultImage = md.renderer.rules.image.bind(md.renderer);
   md.renderer.rules.image = function (tokens, idx, options, env, self) {
     var src = tokens[idx].attrGet('src') || '';
@@ -659,7 +670,7 @@
       var count = entry.annotationCount || 0;
       var badgeText = count > 0 ? String(count) : '';
       var thumb = entry.thumbnail ? 'data:image/jpeg;base64,' + md.utils.escapeHtml(entry.thumbnail)
-        : entry.hasThumb ? 'ah-inline://img/' + assetId : '';
+        : entry.hasThumb ? inlineImageBase + assetId : '';
       var inner = thumb
         ? '<img class="md-inline-img" src="' + thumb + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
         : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
@@ -1230,8 +1241,7 @@
   function renderDiagrams(root, token, showFailedSource) {
     var blocks = Array.prototype.slice.call(root.querySelectorAll('.mermaid-block[data-mermaid-pending]'));
     if (!blocks.length) return;
-    var renderer = window.webkit && window.webkit.messageHandlers.drawDiagram;
-    if (!renderer) {
+    if (!hasHandler('drawDiagram')) {
       blocks.forEach(function (block) { showFailedSource(block, word('unavailable')); });
       return;
     }
@@ -1247,7 +1257,7 @@
         diagramQueue = diagramQueue.then(async function () {
           if (token !== generation) return;
           try {
-            var svg = await renderer.postMessage({
+            var svg = await host.invoke('drawDiagram', {
               lease: activeLease, rev: activeRev, id: ++diagramSeq, source: source, dark: dark
             });
             if (token !== generation) return;
@@ -1659,7 +1669,7 @@
       canvas.appendChild(iframe);
       if (window.AHFind) window.AHFind.cardCreated(iframe, nonce);
       window.addEventListener('message', onMessage);
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.registerHtml) {
+      if (hasHandler('registerHtml')) {
         var token = 'h' + Math.random().toString(36).slice(2) + Date.now().toString(36);
         pendingHtmlFrames[token] = iframe;
         post('registerHtml', { token: token, html: doc });
@@ -1778,7 +1788,7 @@
 
   function thumbnail(href) {
     if (!thumbnails.has(href)) {
-      var request = window.webkit.messageHandlers.documentThumbnail.postMessage({
+      var request = host.invoke('documentThumbnail', {
         lease: activeLease, rev: activeRev, href: href
       });
       thumbnails.set(href, Promise.resolve(request).catch(function () { return null; }));
@@ -1945,7 +1955,7 @@
       for (var i = 0; i < figures.length; i++) {
         var fig = figures[i];
         if (fig.getAttribute('data-inline-asset') !== assetId) continue;
-        var nextSrc = 'ah-inline://img/' + encodeURIComponent(assetId) + '?v=' + String(version || 1);
+        var nextSrc = inlineImageBase + encodeURIComponent(assetId) + '?v=' + String(version || 1);
         var img = fig.querySelector('img.md-inline-img');
         if (img) {
           img.src = nextSrc;
@@ -1999,7 +2009,7 @@
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
       delete pendingHtmlFrames[token];
-      frame.src = 'ah-html://sandbox/' + token;
+      frame.src = htmlSandboxBase + token;
       return 1;
     },
     captureHtmlSelection: function () {

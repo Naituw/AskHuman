@@ -524,8 +524,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "cli.notAFile" => pick(lang, "not a file: {path}", "不是文件: {path}"),
         "cli.oversizedIosAttachment" => pick(
             lang,
-            "Warning: {name} ({size} MiB) exceeds the iOS limit of {limit} MiB and can only be viewed on desktop.",
-            "警告：{name}（{size} MiB）超过 iOS 的 {limit} MiB 限制，仅可在桌面端查看。",
+            "Warning: {name} ({size} MiB) exceeds the mobile app limit of {limit} MiB and can only be viewed on desktop.",
+            "警告：{name}（{size} MiB）超过手机 App 的 {limit} MiB 限制，仅可在桌面端查看。",
         ),
 
         // —— 图片落盘错误 ——
@@ -609,7 +609,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "channel.sourceDingTalk" => pick(lang, "DingTalk", "钉钉"),
         "channel.sourceFeishu" => pick(lang, "Feishu", "飞书"),
         "channel.sourceSlack" => pick(lang, "Slack", "Slack"),
-        "channel.sourceIos" => pick(lang, "iOS", "iOS"),
+        "channel.sourceIos" => pick(lang, "Mobile App (iOS / Android)", "手机 App（iOS / Android）"),
         // Cancel source: the caller (CLI/terminal cancelled the request).
         "channel.sourceCaller" => pick(lang, "Caller", "调用方"),
         // Every delivery surface went away before anyone answered (popup helper died, IM
@@ -1537,13 +1537,13 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "cmd.iosRelayNone" => pick(
             lang,
-            "No relay address is set, so the phone gets no push notifications while the app is closed.",
-            "未填写中继地址，App 不在前台时手机收不到推送通知。",
+            "No relay is configured for APNs or FCM. Android background MQTT works without a relay.",
+            "未配置 APNs 或 FCM 推送中继。Android 后台直连 MQTT 无需中继。",
         ),
         "cmd.iosRelayNoApns" => pick(
             lang,
-            "The broker works and the relay answered in {ms} ms, but the relay has no APNs key configured, so it cannot send pushes.",
-            "Broker 正常，中继也在 {ms} ms 内响应，但中继未配置 APNs 密钥，无法发送推送。",
+            "The broker works. The relay answered in {ms} ms. APNs is not configured.",
+            "Broker 正常。中继在 {ms} ms 内响应，未配置 APNs。",
         ),
         "cmd.iosRelayFailed" => pick(
             lang,

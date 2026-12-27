@@ -7,6 +7,8 @@ import Foundation
 // MARK: shared shapes
 
 public struct Caps: Codable, Equatable, Sendable {
+    @OmitFalse public var bgMqttPush: Bool
+    @OmitFalse public var pushProbe: Bool
     @OmitFalse public var trafficUsage: Bool
     @OmitFalse public var trafficSync: Bool
     @OmitFalse public var liveUpdate: Bool
@@ -81,8 +83,11 @@ public struct Caps: Codable, Equatable, Sendable {
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
         batchNoteAck: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
+        bgMqttPush: Bool = false, pushProbe: Bool = false
     ) {
+        self.bgMqttPush = bgMqttPush
+        self.pushProbe = pushProbe
         self.sessionMarks = sessionMarks
         self.assetPreview = assetPreview
         self.htmlBlocks = htmlBlocks
@@ -113,6 +118,8 @@ public struct Caps: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        bgMqttPush = try c.decodeIfPresent(Bool.self, forKey: .bgMqttPush) ?? false
+        pushProbe = try c.decodeIfPresent(Bool.self, forKey: .pushProbe) ?? false
         newTask = try c.decode(Bool.self, forKey: .newTask)
         taskSkills = try c.decodeIfPresent(Bool.self, forKey: .taskSkills) ?? false
         interject = try c.decode(Bool.self, forKey: .interject)
@@ -188,7 +195,10 @@ public struct PairRequest: WireMessage {
     public var appVer: String
     public var proto: Int
 
-    public init(phoneId: String, name: String, ek: String, appVer: String, proto: Int = Wire.proto) {
+    public var platform: String?
+
+    public init(phoneId: String, name: String, ek: String, appVer: String, proto: Int = Wire.proto, platform: String? = nil) {
+        self.platform = platform
         self.phoneId = phoneId
         self.name = name
         self.ek = ek
@@ -234,6 +244,11 @@ public struct PairDone: WireMessage {
 
 public struct Hello: WireMessage {
     public static let type = "hello"
+    public var platform: String?
+    @OmitFalse public var bgMqttPush: Bool
+    @OmitFalse public var deferSync: Bool
+    @OmitEmpty public var displayedRequestIds: [String]
+    @OmitFalse public var displayedOverflow: Bool
     public var nonce: String
     public var proto: Int
     public var appVer: String
@@ -271,8 +286,15 @@ public struct Hello: WireMessage {
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
         lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
-        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
+        platform: String? = nil, bgMqttPush: Bool = false, deferSync: Bool = false,
+        displayedRequestIds: [String] = [], displayedOverflow: Bool = false
     ) {
+        self.platform = platform
+        self.bgMqttPush = bgMqttPush
+        self.deferSync = deferSync
+        self.displayedRequestIds = displayedRequestIds
+        self.displayedOverflow = displayedOverflow
         self.sessionMarks = sessionMarks
         self.binary = binary
         self.inlineSnapshot = inlineSnapshot
@@ -294,6 +316,7 @@ public struct Hello: WireMessage {
 
 public struct HelloAck: WireMessage {
     public static let type = "hello.ack"
+    @OmitFalse public var syncDeferred: Bool = false
     public var nonce: String
     /// Gateway epoch; changes on every Mac gateway start.
     public var epoch: String
@@ -354,7 +377,12 @@ public struct PushRegister: WireMessage {
     public var env: String
     public var expiresAt: Int64
 
-    public init(handle: String, env: String, expiresAt: Int64) {
+    public var provider: String?
+    public var verified: Bool?
+
+    public init(handle: String, env: String, expiresAt: Int64, provider: String? = nil, verified: Bool? = nil) {
+        self.provider = provider
+        self.verified = verified
         self.handle = handle
         self.env = env
         self.expiresAt = expiresAt
@@ -363,8 +391,69 @@ public struct PushRegister: WireMessage {
 
 public struct PushState: WireMessage {
     public static let type = "push.state"
+    public var provider: String?
+    public var verified: Bool?
+    public var regGeneration: UInt64?
+    public var probeStatus: String?
     /// `ok`, `missing`, `gone` or `error`.
     public var status: String
+}
+
+public struct PushDeliver: WireMessage {
+    public static let type = "push.deliver"
+    public var eventId: String
+    public var kind: String
+    public var collapseId: String
+    public var payload: PushPlain
+
+    public init(eventId: String, kind: String, collapseId: String, payload: PushPlain) {
+        self.eventId = eventId
+        self.kind = kind
+        self.collapseId = collapseId
+        self.payload = payload
+    }
+}
+
+public struct PushAck: WireMessage {
+    public static let type = "push.ack"
+    public var eventId: String
+
+    public init(eventId: String) {
+        self.eventId = eventId
+    }
+}
+
+public struct PushUnregister: WireMessage {
+    public static let type = "push.unregister"
+    public var regGeneration: UInt64?
+
+    public init(regGeneration: UInt64? = nil) {
+        self.regGeneration = regGeneration
+    }
+}
+
+public struct PushProbe: WireMessage {
+    public static let type = "push.probe"
+    public var probeNonce: String
+    public var regGeneration: UInt64
+    public var delaySecs: UInt32?
+
+    public init(probeNonce: String, regGeneration: UInt64, delaySecs: UInt32? = nil) {
+        self.probeNonce = probeNonce
+        self.regGeneration = regGeneration
+        self.delaySecs = delaySecs
+    }
+}
+
+public struct PushProbeAck: WireMessage {
+    public static let type = "push.probe.ack"
+    public var probeNonce: String
+    public var regGeneration: UInt64
+
+    public init(probeNonce: String, regGeneration: UInt64) {
+        self.probeNonce = probeNonce
+        self.regGeneration = regGeneration
+    }
 }
 
 // MARK: requests
@@ -3188,7 +3277,9 @@ public enum MessageRegistry {
     public static let all: [any WireMessage.Type] = [
         PairRequest.self, PairPending.self, PairReject.self, PairAccept.self, PairDone.self,
         Hello.self, HelloAck.self, ErrorBody.self, Resync.self, Ping.self, Pong.self, MacInfo.self,
-        Unpair.self, Unpaired.self, PushRegister.self, PushState.self, InboxSnapshot.self,
+        Unpair.self, Unpaired.self, PushRegister.self, PushState.self,
+        PushDeliver.self, PushAck.self, PushUnregister.self, PushProbe.self, PushProbeAck.self,
+        InboxSnapshot.self,
         RequestNew.self, RequestGet.self, RequestFull.self, RequestAck.self, RequestSeen.self,
         RequestResolved.self, AnswerSubmit.self, AnswerAck.self, NoteAckBatch.self, NoteAckBatchAck.self,
         ConfirmDecide.self, ConfirmAck.self,

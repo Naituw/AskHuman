@@ -155,6 +155,7 @@ impl Actor {
         let receiver = self.receiver_mut(key).unwrap();
         receiver.advertised_delay = delay;
         let ack = wire::HelloAck {
+            sync_deferred: false,
             nonce: receiver.nonce.clone(),
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),

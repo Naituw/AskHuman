@@ -35,7 +35,7 @@ import SPill from "../shell/SPill.vue";
 import SRow from "../shell/SRow.vue";
 import SSwitch from "../shell/SSwitch.vue";
 import { useIosChannel } from "../useIosChannel";
-import { deriveIosSetup, stepStatus, type IosStepNumber } from "../useIosSetup";
+import { deriveIosSetup, MOBILE_SETUP_STEPS as STEPS, stepStatus, type IosStepNumber } from "../useIosSetup";
 
 const { t, locale } = useI18n();
 const ctx = useSettingsContext();
@@ -61,12 +61,6 @@ const {
   confirmMacRevoke,
   setLocalMacIcon,
 } = channel;
-
-const STEPS = [
-  { n: 1, key: "broker" },
-  { n: 2, key: "app" },
-  { n: 3, key: "pair" },
-] as const;
 
 // ——— what the Mac knows ———
 

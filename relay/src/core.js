@@ -4,19 +4,24 @@
 //
 // Only Node built-ins (`crypto`, `net` for address parsing) are used; there is no HTTP server, no
 // environment access and no network I/O here. `adapters/scf.js` wires this core to Tencent SCF
-// (HTTP server, env vars, APNs over HTTP/2). Porting to another cloud only needs a new adapter.
+// (HTTP server, env vars, APNs and FCM). Porting to another cloud only needs a new adapter.
 //
 // Trust model: the relay sees the device token and the opaque end-to-end encrypted envelope `ah`
-// (it can never decrypt it). A Mac only holds an opaque, revocable "handle"; the APNs signing key
-// never leaves the relay.
+// (it can never decrypt it). A Mac only holds an opaque, revocable "handle". Provider signing
+// keys never leave the relay.
 
 const crypto = require('node:crypto');
 const net = require('node:net');
 
-const HANDLE_PREFIX = 'v1.';
-const HANDLE_AAD = Buffer.from('ah-relay-handle-v1');
+const HANDLE_PREFIX_V1 = 'v1.';
+const HANDLE_PREFIX_V2 = 'v2.';
+const HANDLE_AAD = new Map([
+  [HANDLE_PREFIX_V1, Buffer.from('ah-relay-handle-v1')],
+  [HANDLE_PREFIX_V2, Buffer.from('ah-relay-handle-v2')],
+]);
+const MAX_HANDLE_LENGTH = 2048;
 const HANDLE_LIFETIME_SECS = 180 * 24 * 3600;
-const MAX_PUSH_BYTES = 4096; // APNs payload limit for alert pushes.
+const MAX_PUSH_BYTES = 4096;
 const JWT_WINDOW_SECS = 1800;
 // Proxies that append themselves to X-Forwarded-For in front of the function on Tencent SCF
 // (gateway + function host). See `clientIpFromForwardedFor` in adapters/scf.js.
@@ -32,6 +37,7 @@ const LOC_KEYS = new Set([
   'PUSH_FOLLOW_FAILED',
   'PUSH_FOLLOW_INCOMPLETE',
   'PUSH_RESOLVED',
+  'PUSH_PROBE',
 ]);
 
 class RelayError extends Error {
@@ -47,11 +53,11 @@ function b64u(buf) {
   return Buffer.from(buf).toString('base64url');
 }
 
-function isB64u(s) {
-  return typeof s === 'string' && /^[A-Za-z0-9_-]*$/.test(s);
-}
-
 // ---------------------------------------------------------------- config
+
+function csvSet(value) {
+  return new Set(String(value || '').split(',').map((s) => s.trim()).filter(Boolean));
+}
 
 function parseConfig(env) {
   let handleKey = null;
@@ -63,22 +69,24 @@ function parseConfig(env) {
   }
   const p8 = env.APNS_KEY_P8 ? String(env.APNS_KEY_P8).replace(/\\n/g, '\n') : '';
   const apnsConfigured = Boolean(p8 && env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_TOPIC);
-  const revoked = new Set(
-    String(env.REVOKED_RIDS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+  const projectId = env.FCM_PROJECT_ID;
+  const clientEmail = env.FCM_CLIENT_EMAIL;
+  const privateKey = String(env.FCM_PRIVATE_KEY || '').replace(/\\n/g, '\n');
+  const packages = csvSet(env.FCM_ANDROID_PACKAGES);
   // An unset or malformed value keeps the measured default: a wrong hop count only makes the
   // registration limiter coarser (everyone shares one bucket), it never takes the relay down.
   const hopsRaw = String(env.TRUSTED_PROXY_HOPS ?? '').trim();
   return {
     handleKey,
+    issueV2: env.HANDLE_ISSUE_V2 === '1' || env.HANDLE_ISSUE_V2 === 'true',
     topic: env.APNS_TOPIC || '',
     apns: apnsConfigured
       ? { p8, keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, topic: env.APNS_TOPIC }
       : null,
-    revoked,
+    fcm: projectId && clientEmail && privateKey && packages.size
+      ? { projectId, clientEmail, privateKey, packages }
+      : null,
+    revoked: csvSet(env.REVOKED_RIDS),
     trustedHops: /^[0-8]$/.test(hopsRaw) ? Number(hopsRaw) : DEFAULT_TRUSTED_HOPS,
   };
 }
@@ -86,32 +94,43 @@ function parseConfig(env) {
 // ---------------------------------------------------------------- handle
 
 function encodeHandle(key, payload) {
+  const prefix = payload.p === undefined ? HANDLE_PREFIX_V1 : HANDLE_PREFIX_V2;
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(HANDLE_AAD);
+  cipher.setAAD(HANDLE_AAD.get(prefix));
   const ct = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
-  return HANDLE_PREFIX + b64u(Buffer.concat([iv, ct, cipher.getAuthTag()]));
+  const handle = prefix + b64u(Buffer.concat([iv, ct, cipher.getAuthTag()]));
+  if (handle.length > MAX_HANDLE_LENGTH) throw new RelayError(413, 'too_large');
+  return handle;
 }
 
 function decodeHandle(key, handle) {
   const bad = () => new RelayError(401, 'bad_handle');
-  if (typeof handle !== 'string' || !handle.startsWith(HANDLE_PREFIX) || handle.length > 1024) {
-    throw bad();
-  }
-  const body = handle.slice(HANDLE_PREFIX.length);
-  if (!isB64u(body)) throw bad();
+  if (typeof handle !== 'string' || handle.length > MAX_HANDLE_LENGTH) throw bad();
+  const prefix = handle.slice(0, HANDLE_PREFIX_V1.length);
+  const body = handle.slice(prefix.length);
+  if (!HANDLE_AAD.has(prefix)) throw bad();
+  // Node accepts non-canonical base64url, including ignored trailing characters.
   const raw = Buffer.from(body, 'base64url');
-  if (raw.length < 12 + 16 + 2) throw bad();
+  if (raw.length < 12 + 16 + 2 || b64u(raw) !== body) throw bad();
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
-    decipher.setAAD(HANDLE_AAD);
+    decipher.setAAD(HANDLE_AAD.get(prefix));
     decipher.setAuthTag(raw.subarray(raw.length - 16));
     const pt = Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]);
     const payload = JSON.parse(pt.toString('utf8'));
+    if (prefix === HANDLE_PREFIX_V1) {
+      if (payload.p !== undefined) throw bad();
+    } else if (payload.p === 'fcm') {
+      if (payload.tk !== undefined && !isFcmTokenKind(payload.tk)) throw bad();
+    } else if (payload.p !== 'apns' || (payload.tk !== undefined && payload.tk !== 'apns_hex')) {
+      throw bad();
+    }
     if (
       typeof payload.dt !== 'string' ||
       (payload.e !== 'dev' && payload.e !== 'prod') ||
       typeof payload.b !== 'string' ||
+      typeof payload.i !== 'number' ||
       typeof payload.x !== 'number' ||
       typeof payload.r !== 'string'
     ) {
@@ -133,19 +152,36 @@ function normalizeDeviceToken(raw) {
   return t;
 }
 
+function isFcmTokenKind(kind) {
+  return kind === 'fid' || kind === 'fcm_token';
+}
+
 function register(body, cfg, nowSecs) {
-  if (!cfg.handleKey || !cfg.topic) throw new RelayError(503, 'not_configured');
   if (!body || typeof body !== 'object') throw new RelayError(400, 'bad_request', 'body');
-  const dt = normalizeDeviceToken(body.deviceToken);
-  if (!dt) throw new RelayError(400, 'bad_request', 'deviceToken');
-  if (body.env !== 'dev' && body.env !== 'prod') throw new RelayError(400, 'bad_request', 'env');
-  // Refuse other apps of the same team so the relay cannot be used as a generic APNs proxy.
-  if (body.bundleId !== cfg.topic) throw new RelayError(400, 'bad_request', 'bundleId');
+  const { provider = 'apns' } = body;
+  if (provider !== 'apns' && provider !== 'fcm') throw new RelayError(400, 'bad_request', 'provider');
+  if (!cfg.handleKey || !cfg[provider]) throw new RelayError(503, 'not_configured');
+  let target;
+  if (provider === 'fcm') {
+    const { token = body.deviceToken, tokenKind = 'fcm_token', packageId = body.bundleId, env = 'prod' } = body;
+    if (typeof token !== 'string' || !/^[\x21-\x7e]{20,512}$/.test(token)) {
+      throw new RelayError(400, 'bad_request', 'token');
+    }
+    if (!isFcmTokenKind(tokenKind)) throw new RelayError(400, 'bad_request', 'tokenKind');
+    if (!cfg.fcm.packages.has(packageId)) throw new RelayError(400, 'bad_request', 'packageId');
+    target = { p: provider, tk: tokenKind, dt: token, e: env, b: packageId };
+  } else {
+    const dt = normalizeDeviceToken(body.deviceToken);
+    if (!dt) throw new RelayError(400, 'bad_request', 'deviceToken');
+    if (body.bundleId !== cfg.topic) throw new RelayError(400, 'bad_request', 'bundleId');
+    // Keep issuing the original payload until every serving version can decode v2.
+    target = { dt, e: body.env, b: body.bundleId };
+    if (cfg.issueV2) Object.assign(target, { p: provider, tk: 'apns_hex' });
+  }
+  if (target.e !== 'dev' && target.e !== 'prod') throw new RelayError(400, 'bad_request', 'env');
   const expiresAt = nowSecs + HANDLE_LIFETIME_SECS;
   const handle = encodeHandle(cfg.handleKey, {
-    dt,
-    e: body.env,
-    b: body.bundleId,
+    ...target,
     i: nowSecs,
     x: expiresAt,
     r: b64u(crypto.randomBytes(12)),
@@ -161,15 +197,16 @@ function resolveHandle(handle, cfg, nowSecs) {
   if (!cfg.handleKey) throw new RelayError(503, 'not_configured');
   const payload = decodeHandle(cfg.handleKey, handle);
   if (payload.x <= nowSecs) throw new RelayError(401, 'bad_handle', 'expired');
-  if (payload.b !== cfg.topic) throw new RelayError(401, 'bad_handle', 'topic');
   if (cfg.revoked.has(payload.r)) throw new RelayError(401, 'bad_handle', 'revoked');
+  payload.p ??= 'apns';
+  if (!cfg[payload.p]) throw new RelayError(503, 'not_configured');
+  const allowed = payload.p === 'fcm' ? cfg.fcm.packages.has(payload.b) : payload.b === cfg.topic;
+  if (!allowed) throw new RelayError(401, 'bad_handle', 'topic');
   return payload;
 }
 
-// Validates a Mac push request and builds the APNs request (without the `authorization` header,
-// which the adapter adds from its cached JWT). The relay composes the alert itself.
+// Only the authenticated handle selects a provider. The adapter adds authorization.
 function buildPush(body, cfg, nowSecs) {
-  if (!cfg.apns) throw new RelayError(503, 'not_configured');
   if (!body || typeof body !== 'object') throw new RelayError(400, 'bad_request', 'body');
   const h = resolveHandle(body.handle, cfg, nowSecs);
   if (body.kind !== 'alert' && body.kind !== 'replace') throw new RelayError(400, 'bad_request', 'kind');
@@ -200,6 +237,30 @@ function buildPush(body, cfg, nowSecs) {
     throw new RelayError(400, 'bad_request', 'ah');
   }
 
+  const tokenHash = crypto.createHash('sha256').update(h.dt).digest('base64url');
+  const target = { provider: h.p, rid: h.r, tokenHash, env: h.e };
+  if (target.provider === 'fcm') {
+    const data = {
+      v: '1',
+      kind: body.kind,
+      locKey: body.locKey,
+      threadId: body.threadId,
+      collapseId,
+      ah_f: ah.f,
+      ah_k: String(ah.k),
+      ah_n: ah.n,
+      ah_c: ah.c,
+    };
+    if (Buffer.byteLength(JSON.stringify(data)) > MAX_PUSH_BYTES) throw new RelayError(413, 'too_large');
+    // A withdrawal must not expire before its alert. Android collapses requests locally.
+    const android = {
+      priority: body.kind === 'alert' ? 'HIGH' : 'NORMAL',
+      ttl: '3600s',
+      restricted_package_name: h.b,
+    };
+    return { ...target, body: JSON.stringify({ message: { token: h.dt, data, android } }) };
+  }
+
   const aps = {
     alert: { 'loc-key': body.locKey },
     'mutable-content': 1,
@@ -221,8 +282,14 @@ function buildPush(body, cfg, nowSecs) {
     'apns-expiration': String(nowSecs + (body.kind === 'alert' ? 3600 : 600)),
     'content-type': 'application/json',
   };
-  const tokenHash = crypto.createHash('sha256').update(h.dt).digest('base64url');
-  return { rid: h.r, tokenHash, env: h.e, path: `/3/device/${h.dt}`, headers, body: payload };
+  return { ...target, path: `/3/device/${h.dt}`, headers, body: payload };
+}
+
+// A provider authentication failure must never invalidate the Mac's handle.
+function mapFcmResult({ status, errorCode }) {
+  if (status === 200) return { status: 200, body: { ok: true } };
+  if (errorCode === 'UNREGISTERED') return { status: 410, body: { error: 'gone' } };
+  return { status: 502, body: { error: 'fcm_error', status } };
 }
 
 // Maps an APNs response to the relay's HTTP answer.
@@ -328,8 +395,11 @@ class TokenBuckets {
 
 module.exports = {
   DEFAULT_TRUSTED_HOPS,
+  HANDLE_PREFIX_V1,
+  HANDLE_PREFIX_V2,
   HANDLE_LIFETIME_SECS,
   LOC_KEYS,
+  MAX_HANDLE_LENGTH,
   MAX_PUSH_BYTES,
   RelayError,
   TokenBuckets,
@@ -339,6 +409,7 @@ module.exports = {
   ipBucketKey,
   makeJwtSigner,
   mapApnsResult,
+  mapFcmResult,
   parseConfig,
   register,
 };

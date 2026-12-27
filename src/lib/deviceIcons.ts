@@ -1,4 +1,4 @@
-/** Canonical hardware device icon identifiers synced across Desktop, iOS, and the daemon. */
+/** Canonical hardware device icon identifiers synced across desktop, mobile and the daemon. */
 export const DEVICE_ICONS = [
   "macbook",
   "mac-mini",
@@ -10,6 +10,8 @@ export const DEVICE_ICONS = [
   "cloud",
   "iphone",
   "ipad",
+  "android-phone",
+  "android-tablet",
 ] as const;
 
 export type DeviceIconId = (typeof DEVICE_ICONS)[number];

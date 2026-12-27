@@ -9,11 +9,11 @@ use std::sync::Arc;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Actor, TodoPick};
+use super::{notifications::Route, Actor, TodoPick};
 use crate::daemon::away::{Directive, DirectiveKind, Scope};
-use crate::history::NoteReply;
+use crate::history::{NoteReply, WinnerDevice};
+use crate::ios::crypto;
 use crate::ios::envelope;
-use crate::ios::push::PushOutcome;
 use crate::ios::store::{JournalEntry, JournalLookup, JournalResult};
 use crate::ios::views;
 use crate::ios::views::AssetSource;
@@ -176,7 +176,14 @@ impl Resolution {
 pub(crate) struct PhoneDelivery {
     pub mqtt_sent_ms: Option<i64>,
     pub acked: bool,
+    /// A relay attempt is final. An MQTT attempt can still need a fallback after restart.
     pub pushed: bool,
+    #[serde(default)]
+    pub alert_attempted: bool,
+    #[serde(default)]
+    pub alert_acked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_alert_eid: Option<String>,
     pub seen: bool,
 }
 
@@ -753,6 +760,7 @@ impl Actor {
     pub(super) fn is_live(&self, phone_id: &str) -> bool {
         self.rt.get(phone_id).is_some_and(|rt| {
             rt.online
+                && !rt.sync_deferred
                 && rt.hello_at.is_some()
                 && (rt.foreground || rt.mac_receiver.as_ref().is_some_and(|m| m.synced))
         })
@@ -868,7 +876,7 @@ impl Actor {
                     delivery.mqtt_sent_ms = Some(now);
                     reached = true;
                 }
-            } else if self.can_push(phone_id, now) {
+            } else if self.can_notify(phone_id, now) {
                 // Not looking at the app: the question waits in the phone's inbox, and the push
                 // follows once the Mac has been idle long enough (`flush_due_notifications`).
                 reached = true;
@@ -898,8 +906,8 @@ impl Actor {
 
     /// Pushes every question a phone has not looked at, once the Mac has been idle for the
     /// configured time (`docs/specs/ios-alert-timing.md`): the phone is not looking, has not
-    /// opened the request and was not pushed for it yet. At most one push per request and phone;
-    /// nothing is repeated. An unknown idle time counts as long enough, so a Mac that cannot tell
+    /// opened the request and has no completed or outstanding notification. A recovered
+    /// MQTT attempt reuses its event id. An unknown idle time counts as long enough, so a Mac that cannot tell
     /// still notifies. Cheap while nothing waits: the system clock is read only for a waiting
     /// request.
     pub(super) fn flush_due_notifications(&mut self, now: i64) {
@@ -911,8 +919,10 @@ impl Actor {
             for (phone_id, delivery) in &pending.phones {
                 if !delivery.seen
                     && !delivery.pushed
+                    && !delivery.alert_acked
+                    && !self.push_pending(phone_id, delivery.last_alert_eid.as_deref())
                     && (pending.approval_phone_only || !self.is_looking(phone_id))
-                    && self.can_push(phone_id, now)
+                    && self.can_notify(phone_id, now)
                 {
                     // A development relay without a local Dev popup and a setup check (the iOS
                     // card's test question, whose point is to prove the push) notify at once; a
@@ -958,20 +968,19 @@ impl Actor {
                 continue;
             };
             self.push_request(&phone_id, &view, now);
-            if let Some(delivery) = self
-                .requests
-                .find_mut(&request_id)
-                .and_then(|p| p.phones.get_mut(&phone_id))
-            {
-                delivery.pushed = true;
-            }
         }
     }
 
-    /// Sends the push for a request. `false` when the phone has no usable push registration.
-    fn push_request(&mut self, phone_id: &str, view: &RequestView, now: i64) -> bool {
+    fn push_request(&mut self, phone_id: &str, view: &RequestView, now: i64) {
+        let eid = self
+            .requests
+            .find(&view.id)
+            .and_then(|p| p.phones.get(phone_id))
+            .and_then(|d| d.last_alert_eid.clone())
+            .unwrap_or_else(crypto::new_msg_id);
         let quiet = view.ask.as_ref().is_some_and(|a| a.r#async) && !view.note_alert;
         let plain = PushPlain {
+            eid: Some(eid.clone()),
             k: if quiet {
                 "note".into()
             } else {
@@ -990,7 +999,7 @@ impl Actor {
         } else {
             "PUSH_ASK"
         };
-        self.spawn_push(
+        let Some(route) = self.notify(
             phone_id,
             // The deployed relay's replace envelope is passive, without a sound.
             if quiet { "replace" } else { "alert" },
@@ -998,71 +1007,69 @@ impl Actor {
             &format!("rq-{}", view.id),
             &plain,
             now,
-        )
+        ) else {
+            return;
+        };
+        if let Some(delivery) = self
+            .requests
+            .find_mut(&view.id)
+            .and_then(|p| p.phones.get_mut(phone_id))
+        {
+            delivery.alert_attempted = true;
+            delivery.last_alert_eid = Some(eid);
+            delivery.pushed = route == Route::Relay;
+        }
     }
 
-    fn push_resolved(&mut self, phone_id: &str, view: &RequestView, how: &str, now: i64) {
+    pub(super) fn push_resolved(
+        &mut self,
+        phone_id: &str,
+        request_id: &str,
+        view: Option<&RequestView>,
+        how: &str,
+        now: i64,
+    ) {
         let plain = PushPlain {
+            eid: Some(crypto::new_msg_id()),
             k: "resolved".into(),
-            rid: Some(view.id.clone()),
+            rid: Some(request_id.into()),
             mac: self.mac_name(),
-            agent: view.agent.label.clone(),
-            project: view.project.name.clone(),
+            agent: view.map(|v| v.agent.label.clone()).unwrap_or_default(),
+            project: view.map(|v| v.project.name.clone()).unwrap_or_default(),
             // The notification it replaces carried the title: keep the same lines above the text.
-            session: push_session(view),
+            session: view.and_then(push_session),
             text: how.to_string(),
             ts: now,
         };
-        self.spawn_push(
+        self.notify(
             phone_id,
             "replace",
             "PUSH_RESOLVED",
-            &format!("rq-{}", view.id),
+            &format!("rq-{request_id}"),
             &plain,
             now,
         );
     }
 
-    /// Whether a push to this phone could go out at all: it registered a push handle that is
-    /// neither gone nor expired, the relay is configured and the push keys exist.
-    pub(super) fn can_push(&self, phone_id: &str, now: i64) -> bool {
-        let Some(reg) = self
-            .store
-            .state
-            .phone(phone_id)
-            .and_then(|phone| phone.push.as_ref())
-        else {
-            return false;
-        };
-        reg.status != "gone"
-            && reg.expires_at * 1000 > now
-            && !self.cfg.effective_relay_url().is_empty()
-            && self.store.keys(phone_id).is_some()
-    }
-
-    /// Seals `plain` for the push domain and posts it to the relay in the background.
-    pub(crate) fn spawn_push(
-        &mut self,
+    /// Only a probe may reach this path with an unverified registration.
+    pub(super) fn spawn_push(
+        &self,
         phone_id: &str,
         kind: &str,
         loc_key: &str,
         collapse_id: &str,
         plain: &PushPlain,
-        now: i64,
-    ) -> bool {
-        if !self.can_push(phone_id, now) {
-            return false;
-        }
+    ) {
         let Some(reg) = self
             .store
             .state
             .phone(phone_id)
             .and_then(|phone| phone.push.clone())
         else {
-            return false;
+            return;
         };
         let Some(keys) = self.store.keys(phone_id).cloned() else {
-            return false;
+            return;
         };
         let plaintext = serde_json::to_vec(plain).expect("push plaintext serializes");
         let env = envelope::seal(
@@ -1072,6 +1079,8 @@ impl Actor {
             keys.kid,
             &plaintext,
         );
+        let reg_generation = reg.reg_generation;
+        let probe_nonce = (plain.k == "probe").then(|| plain.text.clone());
         let push = RelayPush {
             handle: reg.handle,
             kind: kind.to_string(),
@@ -1088,7 +1097,9 @@ impl Actor {
         let collapse_id = collapse_id.to_string();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let outcome = pusher.send(&relay_url, &push).await;
+            let outcome = pusher
+                .send(&relay_url, &push, reg.provider.as_deref())
+                .await;
             // Same shape as the daemon's own lines, so a push can be matched with its request.
             eprintln!(
                 "[askhuman-daemon {}] {}",
@@ -1101,40 +1112,13 @@ impl Actor {
                     started.elapsed()
                 )
             );
-            let _ = tx.send(super::Cmd::PushResult { phone_id, outcome });
+            let _ = tx.send(super::Cmd::PushResult {
+                phone_id,
+                reg_generation,
+                probe_nonce,
+                outcome,
+            });
         });
-        true
-    }
-
-    pub(super) fn on_push_result(&mut self, phone_id: &str, outcome: PushOutcome) {
-        let status = match outcome {
-            PushOutcome::Accepted => "ok",
-            PushOutcome::Gone => "gone",
-            PushOutcome::Failed(_) => "error",
-        };
-        let mut changed = false;
-        if let Some(reg) = self
-            .store
-            .state
-            .phone_mut(phone_id)
-            .and_then(|p| p.push.as_mut())
-        {
-            if reg.status != status {
-                reg.status = status.to_string();
-                changed = true;
-            }
-        }
-        if changed {
-            self.store.save_state();
-            if status == "gone" {
-                self.send(
-                    phone_id,
-                    &wire::PushState {
-                        status: "gone".into(),
-                    },
-                );
-            }
-        }
     }
 
     pub(super) fn on_request_get(&mut self, phone_id: &str, request_id: &str) {
@@ -1230,13 +1214,7 @@ impl Actor {
         hash: String,
     ) -> crate::daemon::recovery::Receipt {
         crate::daemon::recovery::Receipt {
-            winner_device: phone_id
-                .strip_prefix("mac:")
-                .and_then(|id| self.store.mesh.peers.get(id))
-                .map(|p| crate::history::WinnerDevice {
-                    kind: "mac".into(),
-                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
-                }),
+            winner_device: self.winner_device(phone_id),
             phone_id: phone_id.to_string(),
             client_msg_id: submit.client_msg_id.clone(),
             hash,
@@ -1576,13 +1554,7 @@ impl Actor {
             return;
         }
         let receipt = crate::daemon::recovery::Receipt {
-            winner_device: phone_id
-                .strip_prefix("mac:")
-                .and_then(|id| self.store.mesh.peers.get(id))
-                .map(|p| crate::history::WinnerDevice {
-                    kind: "mac".into(),
-                    name: p.alias.clone().unwrap_or_else(|| p.name.clone()),
-                }),
+            winner_device: self.winner_device(phone_id),
             phone_id: phone_id.to_string(),
             client_msg_id: decide.client_msg_id.clone(),
             hash,
@@ -2097,6 +2069,15 @@ impl Actor {
             .iter()
             .position(|p| p.view.id == request_id)
         else {
+            // Resolution can race the daemon rebuilding a request after handoff.
+            if let Some(phones) = self.recovered_deliveries.remove(request_id) {
+                let now = self.now();
+                for (phone_id, delivery) in phones {
+                    if delivery.alert_attempted && !delivery.seen {
+                        self.push_resolved(&phone_id, request_id, None, "", now);
+                    }
+                }
+            }
             // Even when the pending entry was dropped earlier (e.g. gateway retire, broker
             // unreachable surface loss, or recovery race), persist the Mac outcome so paired
             // Macs reconciling later do not see an unresolvable ghost request.
@@ -2131,7 +2112,9 @@ impl Actor {
             .collect();
         for phone_id in phones {
             let (how, by) = self.resolution_for(&phone_id, how, &by, winner.as_deref());
-            let online = self.rt.get(&phone_id).is_some_and(|rt| rt.online);
+            let online = self.rt.get(&phone_id).is_some_and(|rt| {
+                rt.online && !rt.sync_deferred && (rt.foreground || !rt.bg_mqtt_push)
+            });
             if online && skip_resolved_phone != Some(phone_id.as_str()) {
                 let msg = wire::RequestResolved {
                     cancel_reason: None,
@@ -2148,28 +2131,37 @@ impl Actor {
             }
             // A phone that was pushed and never opened the request still shows the alert.
             let delivery = pending.phones.get(&phone_id);
-            if delivery.is_some_and(|d| d.pushed && !d.seen) {
+            if delivery.is_some_and(|d| (d.alert_attempted || d.pushed) && !d.seen) {
                 let text = match &by {
                     Some(by) => format!("{how}: {by}"),
                     None => how.clone(),
                 };
-                self.push_resolved(&phone_id, &pending.view, &text, now);
+                self.push_resolved(&phone_id, request_id, Some(&pending.view), &text, now);
             }
         }
         true
     }
 
+    fn winner_device(&self, winner: &str) -> Option<WinnerDevice> {
+        if let Some(id) = winner.strip_prefix("mac:") {
+            let peer = self.store.mesh.peers.get(id)?;
+            return Some(WinnerDevice {
+                kind: "mac".into(),
+                name: peer.alias.as_ref().unwrap_or(&peer.name).clone(),
+                platform: None,
+            });
+        }
+        let phone = self.store.state.phone(winner)?;
+        Some(WinnerDevice {
+            kind: "phone".into(),
+            name: phone.display_name().into(),
+            platform: Some(phone.platform.as_deref().unwrap_or("ios").into()),
+        })
+    }
+
     pub(super) fn winner_name(&self, winner: &str) -> String {
-        winner
-            .strip_prefix("mac:")
-            .and_then(|id| self.store.mesh.peers.get(id))
-            .map(|p| p.alias.as_ref().unwrap_or(&p.name).clone())
-            .or_else(|| {
-                self.store
-                    .state
-                    .phone(winner)
-                    .map(|p| p.display_name().to_string())
-            })
+        self.winner_device(winner)
+            .map(|device| device.name)
             .unwrap_or_else(|| "iOS".to_string())
     }
 
@@ -2238,7 +2230,11 @@ impl Actor {
             for (phone_id, delivery) in &pending.phones {
                 if let Some(sent) = delivery.mqtt_sent_ms {
                     if !delivery.acked
-                        && !delivery.pushed
+                        && !delivery.alert_attempted
+                        && !self
+                            .rt
+                            .get(phone_id)
+                            .is_some_and(|rt| rt.bg_mqtt_push && !rt.foreground)
                         && now - sent >= PUSH_FALLBACK_SECS as i64 * 1000
                     {
                         due.push((phone_id.clone(), pending.view.id.clone()));
@@ -2253,16 +2249,7 @@ impl Actor {
             let Some(view) = self.requests.find(&request_id).map(|p| p.view.clone()) else {
                 continue;
             };
-            if !self.push_request(&phone_id, &view, now) {
-                continue;
-            }
-            if let Some(delivery) = self
-                .requests
-                .find_mut(&request_id)
-                .and_then(|p| p.phones.get_mut(&phone_id))
-            {
-                delivery.pushed = true;
-            }
+            self.push_request(&phone_id, &view, now);
         }
 
         // Questions a phone is not looking at: pushed once the Mac has been idle long enough.

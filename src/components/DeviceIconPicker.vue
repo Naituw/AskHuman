@@ -215,7 +215,9 @@ onBeforeUnmount(() => {
   top: calc(100% + 5px);
   left: 0;
   z-index: 120;
-  min-width: 204px;
+  min-width: 222px;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 10px;
   border: 1px solid var(--control-border, rgba(128, 128, 128, 0.28));

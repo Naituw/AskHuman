@@ -723,8 +723,15 @@ fn messages_fixture_round_trips_through_the_typed_models() {
             .unwrap_or_else(|| panic!("fixture uses a type missing from the registry: {ty}"))
             .unwrap_or_else(|e| panic!("{ty} {name}: body does not decode: {e}"));
         assert_eq!(&normalized, body, "{ty} {name}: re-encoded body differs");
+        if ty == wire::t::PUSH_DELIVER {
+            assert_eq!(body["eventId"], body["payload"]["eid"]);
+        }
         seen.insert(ty.to_string());
     }
+    let probe: wire::PushPlain = serde_json::from_value(root["probePlain"].clone()).unwrap();
+    assert_eq!(probe.k, "probe");
+    assert_eq!(probe.text, "probe-1");
+    assert_eq!(serde_json::to_value(probe).unwrap(), root["probePlain"]);
     let expected: BTreeSet<String> = wire::ALL_TYPES.iter().map(|s| s.to_string()).collect();
     let missing: Vec<_> = expected.difference(&seen).collect();
     assert!(missing.is_empty(), "no fixture sample for: {missing:?}");

@@ -112,7 +112,11 @@ const kindPillLabel = computed(() => {
 const channelLabel = computed(() => {
   switch (channel.value) {
     case "popup": return t("history.channel.popup");
-    case "ios": return t("history.channel.ios");
+    case "ios": {
+      const entry = localEntry.value ?? remoteExchange.value;
+      return entry?.deviceName?.trim() || localEntry.value?.remote?.by?.trim()
+        || (entry?.platform === "android" ? "Android" : entry?.platform === "ios" ? "iOS" : t("history.channel.ios"));
+    }
     case "feishu": return t("history.channel.feishu");
     case "dingding": return t("history.channel.dingding");
     case "telegram": return t("history.channel.telegram");

@@ -7,6 +7,7 @@
   },
   "samples": [
     {"type": "pair.request", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo iPhone", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0 (1)", "proto": 1}},
+    {"type": "pair.request", "name": "android", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo Android", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0", "proto": 1, "platform": "android"}},
     {"type": "pair.pending", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e"}},
     {"type": "pair.reject", "body": {"reason": "rejected"}},
     {"type": "pair.accept", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true}}},
@@ -16,10 +17,13 @@
     {"type": "pair.done", "name": "full", "body": {"name": "Demo iPhone", "handle": "v1.AAAA", "env": "sandbox", "expiresAt": 1808000000}},
 
     {"type": "hello", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone"}},
+    {"type": "hello", "name": "background", "body": {"nonce": "abc", "proto": 1, "appVer": "1.0", "deviceName": "Demo Android", "platform": "android", "deviceIcon": "android-phone", "bgMqttPush": true, "deferSync": true, "displayedRequestIds": ["req1", "req2"]}},
+    {"type": "hello", "name": "background-overflow", "body": {"nonce": "def", "proto": 1, "appVer": "1.0", "deviceName": "Demo Tablet", "platform": "android", "deviceIcon": "android-tablet", "bgMqttPush": true, "deferSync": true, "displayedOverflow": true}},
     {"type": "hello", "name": "lean-watch", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true}},
     {"type": "hello", "name": "lean-agents-and-compression", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true, "leanAgents": true, "compression": true}},
     {"type": "hello", "name": "device-icon", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "deviceIcon": "iphone"}},
     {"type": "hello.ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "hello.ack", "name": "deferred", "body": {"nonce": "abc", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "bgMqttPush": true, "pushProbe": true}, "slot": {"active": true, "autoActivation": true}, "syncDeferred": true}},
     {"type": "hello.ack", "name": "mac-icon", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "macIcon": "mac-mini", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "hello.ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "liveUpdate": true}, "slot": {"active": true, "autoActivation": true}}, "name": "live-update"},
     {"type": "hello.ack", "name": "lean-agents", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "leanAgents": true}, "slot": {"active": true, "autoActivation": true}}},
@@ -35,6 +39,19 @@
     {"type": "unpaired", "body": {}},
     {"type": "push.register", "body": {"handle": "v1.AAAA", "env": "production", "expiresAt": 1808000000}},
     {"type": "push.state", "body": {"status": "ok"}},
+    {"type": "push.register", "name": "fcm", "body": {"handle": "v2.BBBB", "env": "production", "expiresAt": 1808000000, "provider": "fcm", "verified": false}},
+    {"type": "push.state", "name": "unverified", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7}},
+    {"type": "push.state", "name": "probe-sent", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "sent"}},
+    {"type": "push.state", "name": "probe-accepted", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "accepted"}},
+    {"type": "push.state", "name": "probe-failed", "body": {"status": "error", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "failed"}},
+    {"type": "push.deliver", "name": "alert", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw", "kind": "alert", "collapseId": "rq-req1", "payload": {"eid": "AAECAwQFBgcICQoLDA0ODw", "k": "ask", "rid": "req1", "mac": "Home Mac", "agent": "Codex", "project": "SampleApp", "session": "Review changes", "text": "Choose an option", "ts": 1792900000000}}},
+    {"type": "push.deliver", "name": "withdrawal", "body": {"eventId": "EBESExQVFhcYGRobHB0eHw", "kind": "replace", "collapseId": "rq-req1", "payload": {"eid": "EBESExQVFhcYGRobHB0eHw", "k": "resolved", "rid": "req1", "mac": "Home Mac", "agent": "", "project": "", "text": "", "ts": 1792900001000}}},
+    {"type": "push.ack", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw"}},
+    {"type": "push.unregister", "body": {}},
+    {"type": "push.unregister", "name": "generation", "body": {"regGeneration": 7}},
+    {"type": "push.probe", "body": {"probeNonce": "probe-1", "regGeneration": 7, "delaySecs": 12}},
+    {"type": "push.probe", "name": "immediate", "body": {"probeNonce": "probe-2", "regGeneration": 7}},
+    {"type": "push.probe.ack", "body": {"probeNonce": "probe-1", "regGeneration": 7}},
 
     {"type": "inbox.snapshot", "body": {"epoch": "0123456789abcdef", "rev": 7, "items": [
       {"id": "req1", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "sessionTitle": "Refactor the gateway \u91cd\u6784\u7f51\u5173", "createdAt": 1792900000000, "preview": "Which approach do you prefer?", "contentHash": "sha256-abc", "size": 2048}
@@ -509,6 +526,7 @@
     ], "rev": 30}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
+  "probePlain": {"eid": "ICEiIyQlJicoKSorLC0uLw", "k": "probe", "mac": "Home Mac", "agent": "", "project": "", "text": "probe-1", "ts": 1792900012000},
   "trafficUsageSamples": [
     {"type": "traffic.usage", "name": "update", "body": {"records": [
       {"deviceKind": "mac", "broker": "broker.example.com", "macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "updatedAt": 1792900000000, "macName": "Home Mac", "month": "2026-11", "bytesIn": 1200, "bytesOut": 3400, "msgsIn": 5, "msgsOut": 9},

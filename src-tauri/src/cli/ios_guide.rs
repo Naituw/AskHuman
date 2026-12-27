@@ -1,4 +1,4 @@
-//! `AskHuman channel ios --agent-guide`: what an Agent reads to set the iOS App channel up with
+//! `AskHuman channel ios --agent-guide`: what an Agent reads to set the mobile app channel up with
 //! the user (`docs/specs/ios-setup-experience.md` §7).
 //!
 //! The text is compiled in, so it follows the version. The state it reports is built from what
@@ -12,6 +12,7 @@ use crate::ios::gateway::GatewayState;
 /// The page that gets a phone into the TestFlight beta; the settings card shows it as a QR code
 /// (`src/views/settings/iosLinks.ts`), and the terminal setup flow prints it before pairing.
 pub(crate) const JOIN_URL: &str = "https://naituw.github.io/AskHuman/";
+const ANDROID_APK_URL: &str = "https://github.com/Naituw/AskHuman/releases";
 
 /// The wiki page that carries the facts about the brokers, and the sections the self-hosted
 /// notes point at (`src/views/settings/iosBrokers.ts` links the same ones).
@@ -22,7 +23,7 @@ const WIKI_VERIFY: (&str, &str) = ("怎样自己验证", "verify-a-broker-yourse
 const CLOUDFLARE_DEPLOY_URL: &str =
     "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker";
 
-/// The setup guide of the iOS App channel in the reader's language (`docs/wiki/ios-setup*.md`);
+/// The setup guide of the mobile app channel in the reader's language (`docs/wiki/ios-setup*.md`);
 /// the same address as `iosSetupGuideUrl` in `src/views/settings/iosLinks.ts`.
 pub(crate) fn setup_guide_url(lang: Lang) -> String {
     match lang {
@@ -37,10 +38,10 @@ pub(crate) fn setup_guide_url(lang: Lang) -> String {
 pub(crate) fn agent_prompt(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => {
-            "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
+            "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
         }
         Lang::En => {
-            "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
+            "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
         }
     }
 }
@@ -218,7 +219,7 @@ struct Words {
     pair_fallback: &'static str,
     /// Said to the user at the end, while keep-alive is off.
     keep_alive_hint: &'static str,
-    /// Mac-to-Mac pairing section (works with or without a paired iPhone).
+    /// Mac-to-Mac pairing section (works with or without a paired phone).
     mac_section: &'static str,
     providers: &'static str,
     troubleshooting: &'static str,
@@ -228,9 +229,9 @@ struct Words {
 
 const ZH: Words = Words {
     title: "\
-# AskHuman 多设备互联（iPhone 与 Mac）：配置指南
+# AskHuman 多设备互联（iOS / Android / Mac）：配置指南
 
-你在帮用户配置 AskHuman 的多设备互联：支持只连 iPhone、只连多台 Mac（无需手机），或同时连 iPhone 和多台 Mac。消息端到端加密，Broker 只能看到密文。",
+你在帮用户配置 AskHuman 的多设备互联：支持只连手机、只连多台 Mac（无需手机），或同时连手机和多台 Mac。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。消息端到端加密，Broker 只能看到密文。",
     rules: "\
 ## 规则
 
@@ -244,7 +245,7 @@ const ZH: Words = Words {
 8. 不要修改 `general.daemonLifecycle`（全局设置，会让后台服务开机自启），除非用户要求。",
     state_title: "## 当前状态",
     steps_title: "## 步骤",
-    step_titles: ["连接 Broker", "安装 iPhone App", "配对手机"],
+    step_titles: ["连接 Broker", "安装手机 App", "配对手机"],
     step_bodies: [
         "\
 Broker 在 Mac 和手机之间转发消息，账号由用户自备。
@@ -265,11 +266,14 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
         "\
 手机已经配对过另一台 Mac 时，App 已经装好，直接做第 3 步。
 
-需要 iOS 17 或更高版本。用 AskHuman 把链接 {join} 发给用户，请他在 iPhone 上：安装 TestFlight → 用手机浏览器打开链接 → 在 TestFlight 里接受邀请并安装 AskHuman → 打开 AskHuman，允许通知。装好后在 AskHuman 里答复你。
+用 AskHuman 把对应平台的安装链接发给用户。
+- iOS 17 及以上：安装 TestFlight，用手机打开 {join}，接受邀请并安装 AskHuman。
+- Android 10 及以上：从 GitHub Releases {apk} 下载并安装 direct 版 APK。可开启后台直连 MQTT，无需 Google Play 服务和推送中继。
+请用户打开 AskHuman，允许通知，装好后在 AskHuman 里答复你。
 
 这一步无法在 Mac 上检测，只能问用户。",
         "\
-用户装好 App 之后再开始（配对码 5 分钟内有效）。
+用户装好 App 之后再开始（配对码 5 分钟内有效）。Android 请直接用下方的扫码方式，跳过剪贴板步骤。
 
 1. 运行 `AskHuman channel ios pair --no-wait | pbcopy`：配对码进入 Mac 剪贴板，不会出现在输出里。Mac 和 iPhone 登录同一个 Apple ID 时，手机上可以直接粘贴。
 2. 用 AskHuman 请用户在手机上：打开 AskHuman →「Mac」页 →「添加 Mac」→「粘贴」→「配对」，再把手机上出现的 6 位确认码输入到回答里。同一条里告诉他：回复后手机上会弹出一条测试问题，点「收到」就行。
@@ -277,12 +281,12 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 4. 运行 `AskHuman channel ios devices` 核对：出现一台状态为 `active` 的设备。然后清掉剪贴板：`printf '' | pbcopy`。",
     ],
     test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。若用户此次只需要关联另一台 Mac，跳过此步，直接看「关联另一台 Mac」。",
-    pair_fallback: "没有通用剪贴板（不是 macOS，或手机和 Mac 不是同一个 Apple ID）时：请用户在设置 →「远程控制」→「多设备互联」里点「配对新手机」（`AskHuman --settings remote/ios` 直达），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
+    pair_fallback: "使用 Android 或没有通用剪贴板时：请用户在设置 →「远程控制」→「多设备互联」里点「配对新手机」（`AskHuman --settings remote/ios` 直达），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
     keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在设置 →「远程控制」→「多设备互联」里开启「保持此 Mac 随时可连接」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
     mac_section: "\
 ## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
 
-两台 Mac 无需安装 iPhone App，也不要求同时在线（支持 24 小时内交替上线异步完成配对）。前提：两台 Mac 连接到**同一个 Broker 账号**（两端运行 `AskHuman channel ios status --json` 核对 `brokerHost` 和 `brokerUsername` 一致即可）。
+两台 Mac 无需安装手机 App，也不要求同时在线（支持 24 小时内交替上线异步完成配对）。前提：两台 Mac 连接到**同一个 Broker 账号**（两端运行 `AskHuman channel ios status --json` 核对 `brokerHost` 和 `brokerUsername` 一致即可）。
 
 开始前先确认两件事：你能否通过 SSH 访问另一台 Mac，以及本机是邀请方还是加入方。
 
@@ -362,9 +366,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - 警告「Broker 允许该账号在其自有话题…之外发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
 - 配对码过期（5 分钟有效）：重新运行第 3 步的第 1 行。
 - 手机上提示「这个配对码所属的 Broker 账号与你已配对的 Mac 不同」：这部手机已经配对过另一台 Mac，用的是另一个 Broker 账号，一部手机一次只能用一个。按第 1 步里「这部手机已经配对过另一台 Mac」的做法，导入那台 Mac 的连接串（会替换这台 Mac 上的 Broker 设置），再重新配对。不要让用户在手机上「忘记所有配对」：那会断开所有已配对的 Mac，要不要这样只由用户决定。
-- 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用设置里的二维码扫码。
+- 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；Android 或不同 Apple ID 的设备请改用设置里的二维码扫码。
 - 确认码不一致，或用户输错了：运行 `deny`，再重新配对。
-- 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；`AskHuman channel ios devices --json` 里 `push` 不是 `ok`（`gone`：在手机上重新打开 App）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，设置里的「推送时机」可以改成「立即」。
+- 手机收不到通知：确认手机上已允许通知并打开过 AskHuman。查看 `AskHuman channel ios devices --json` 中的 `pushTransport`。Android 直连需开启后台 MQTT，FCM 需在手机上验证，APNs 登记失效（`push` 为 `gone`）时请重新打开 App。通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，设置里的「推送时机」可以改成「立即」。
 - 手机上显示这台 Mac 离线：开启「保持此 Mac 随时可连接」。
 - 关联 Mac 提示 Broker 或账号不一致：两台 Mac 必须连在同一个 Broker 主机和用户名下；先用 `export` / `import -` 同步连接串再重新邀请。
 - 关联 Mac 状态变为 `contested`（离线竞争）：同一条 24h 邀请码被超过一台 Mac 同时加入；取消该邀请（`channel ios mac invite-cancel <票据>`）后重新生成一条新邀请码。
@@ -375,9 +379,9 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 
 const EN: Words = Words {
     title: "\
-# AskHuman Multi-Device Interconnect (iPhone & Mac): setup guide
+# AskHuman Multi-Device Interconnect (iOS / Android / Mac): setup guide
 
-You are helping the user set up AskHuman's Multi-Device Interconnect: iPhone only, Mac-to-Mac only (no phone required), or both together. Messages are end-to-end encrypted; the broker only sees ciphertext.",
+You are helping the user set up AskHuman's Multi-Device Interconnect: a phone, linked Macs (no phone required), or both. `AskHuman channel mobile` is an alias for `AskHuman channel ios`. Messages are end-to-end encrypted; the broker only sees ciphertext.",
     rules: "\
 ## Rules
 
@@ -391,7 +395,7 @@ You are helping the user set up AskHuman's Multi-Device Interconnect: iPhone onl
 8. Do not change `general.daemonLifecycle` (a global setting that starts the background service at login) unless the user asks.",
     state_title: "## Current state",
     steps_title: "## Steps",
-    step_titles: ["Connect a broker", "Install the iPhone app", "Pair a phone"],
+    step_titles: ["Connect a broker", "Install the mobile app", "Pair a phone"],
     step_bodies: [
         "\
 The broker relays messages between the Mac and the phone; the user brings their own account.
@@ -412,11 +416,14 @@ If they chose \"This phone is already paired with another Mac\", skip lines 2 an
         "\
 When the phone is already paired with another Mac, the app is installed: go straight to step 3.
 
-Requires iOS 17 or later. Send the user the link {join} with AskHuman and ask them, on the iPhone, to: install TestFlight → open the link in the phone's browser → accept the invitation in TestFlight and install AskHuman → open AskHuman and allow notifications. They answer you in AskHuman once it is installed.
+Send the user the installation link for their platform with AskHuman.
+- iOS 17 or later: install TestFlight, open {join} on the phone, accept the invitation and install AskHuman.
+- Android 10 or later: download and install the direct APK from GitHub Releases {apk}. Background MQTT works without Google Play services or a push relay.
+Ask the user to open AskHuman, allow notifications and reply in AskHuman when ready.
 
 This cannot be detected from the Mac; only the user can tell.",
         "\
-Start once the user has installed the app (the pairing code is valid for 5 minutes).
+Start once the user has installed the app (the pairing code is valid for 5 minutes). On Android, skip the clipboard steps and use the QR code instructions below.
 
 1. Run `AskHuman channel ios pair --no-wait | pbcopy`: the pairing code goes to the Mac's clipboard and never appears in the output. When the Mac and the iPhone use the same Apple ID, the phone can paste it directly.
 2. Ask the user with AskHuman to do this on the phone: open AskHuman → Macs → Add a Mac → Paste → Pair, then type the 6-digit check code that appears on the phone into their answer. In the same message, tell them that after they reply a test question will pop up on the phone, and to tap \"Received\".
@@ -424,12 +431,12 @@ Start once the user has installed the app (the pairing code is valid for 5 minut
 4. Check with `AskHuman channel ios devices`: a device with state `active` appears. Then clear the clipboard: `printf '' | pbcopy`.",
     ],
     test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it. If the user only wants to link another Mac, skip this step and go straight to \"Link another Mac\".",
-    pair_fallback: "Without a shared clipboard (not macOS, or the phone and the Mac use different Apple IDs): ask the user to click \"Pair a new phone\" under Settings → Remote control → Multi-Device (`AskHuman --settings remote/ios` opens it), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
+    pair_fallback: "On Android or without a shared clipboard: ask the user to click \"Pair a new phone\" under Settings → Remote control → Multi-Device (`AskHuman --settings remote/ios` opens it), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
     keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" under Settings → Remote control → Multi-Device keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
     mac_section: "\
-## Link another Mac (Mac-only or alongside an iPhone)
+## Link another Mac (Mac-only or alongside a phone)
 
-No iPhone app is required to link Macs, and the two Macs do not need to be online at the same time (async pairing finishes within 24 hours). Requirement: both Macs must connect to the **same broker account** (check `brokerHost` and `brokerUsername` in `AskHuman channel ios status --json` on both Macs).
+No mobile app is required to link Macs, and the two Macs do not need to be online at the same time (async pairing finishes within 24 hours). Requirement: both Macs must connect to the **same broker account** (check `brokerHost` and `brokerUsername` in `AskHuman channel ios status --json` on both Macs).
 
 Before starting, confirm whether you have SSH access to the other Mac and whether this Mac is inviting or joining.
 
@@ -509,9 +516,9 @@ The result of `AskHuman channel test ios`, or what happens on the phone → like
 - Warning \"The broker let this account publish to and read from a topic outside its own\": it does not block saving or pairing and works for one person; on a broker shared by several people it must be fixed: limit each account to `ah/<username>/#` as in \"Providers\".
 - The pairing code expired (valid for 5 minutes): run line 1 of step 3 again.
 - The phone says \"This code belongs to a different broker account than the Macs you already paired\": the phone has already paired another Mac, on another broker account, and it can only use one at a time. Do what step 1 says for \"This phone is already paired with another Mac\": import that Mac's connection string (it replaces the broker settings on this Mac), then pair again. Do not have the user \"Forget all pairings\" on the phone: that disconnects every Mac already paired, and only the user decides whether to do that.
-- The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; if the phone and the Mac do not use the same Apple ID, scan the QR code in Settings instead.
+- The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; on Android or with different Apple IDs, scan the QR code in Settings.
 - The check codes differ, or the user mistyped: run `deny`, then pair again.
-- The phone gets no notification: check that notifications are allowed on the phone and AskHuman has been opened; in `AskHuman channel ios devices --json`, `push` is not `ok` (`gone`: open the app on the phone again); notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in Settings → Remote control → Multi-Device can be set to \"Immediately\".
+- The phone gets no notification: check notification permissions and `pushTransport` in `AskHuman channel ios devices --json`. On Android, enable background MQTT or verify FCM on the phone. If APNs registration expired (`push` is `gone`), reopen the app. Notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in Settings → Remote control → Multi-Device can be set to \"Immediately\".
 - The phone shows this Mac as offline: turn on \"Keep this Mac reachable\".
 - Linking Macs reports a broker or account mismatch: both Macs must use the same broker host and username; sync the connection string via `export` / `import -`, then create a new invite.
 - A Mac invite enters `contested`: more than one Mac tried to join the same 24h invite while the inviter was offline; cancel it (`channel ios mac invite-cancel <ticketId>`) and create a new invite.
@@ -882,6 +889,7 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
     // is not filled.
     let fill = |text: &str| {
         text.replace("{join}", JOIN_URL)
+            .replace("{apk}", ANDROID_APK_URL)
             .replace("{cf_deploy}", CLOUDFLARE_DEPLOY_URL)
             .replace("{cloudflare}", &wiki_link(lang, WIKI_CLOUDFLARE))
             .replace("{mosquitto}", &wiki_link(lang, WIKI_MOSQUITTO))
@@ -1057,9 +1065,9 @@ mod tests {
         assert!(text.contains("下一步：第 1 步（连接 Broker）。"));
         assert!(text.contains("### 第 1 步：连接 Broker（当前）"));
         // Every step that is not done is shown in full, only the first one as the current one.
-        assert!(text.contains("### 第 2 步：安装 iPhone App\n"));
+        assert!(text.contains("### 第 2 步：安装手机 App\n"));
         assert!(text.contains("### 第 3 步：配对手机\n"));
-        assert!(!text.contains("### 第 2 步：安装 iPhone App（当前）"));
+        assert!(!text.contains("### 第 2 步：安装手机 App（当前）"));
         assert!(text.contains("channel ios pair --no-wait | pbcopy"));
 
         let text = find(&zh, "enabled, incomplete");
@@ -1073,8 +1081,8 @@ mod tests {
         assert!(text.contains("- 连接：已连接（tls）"));
         assert!(text.contains("- 手机：还没有配对的手机"));
         assert!(text.contains("✓ 第 1 步：连接 Broker"));
-        assert!(text.contains("下一步：第 2 步（安装 iPhone App）。"));
-        assert!(text.contains("### 第 2 步：安装 iPhone App（当前）"));
+        assert!(text.contains("下一步：第 2 步（安装手机 App）。"));
+        assert!(text.contains("### 第 2 步：安装手机 App（当前）"));
         assert!(
             text.contains("### 第 3 步：配对手机\n"),
             "the pairing is shown"
@@ -1103,8 +1111,8 @@ mod tests {
         let text = find(&en, "connected, no phone");
         assert!(text.contains("- Connection: connected (tls)"));
         assert!(text.contains("- Phones: none paired yet"));
-        assert!(text.contains("Next: step 2 (Install the iPhone app)."));
-        assert!(text.contains("### Step 2: Install the iPhone app (current)"));
+        assert!(text.contains("Next: step 2 (Install the mobile app)."));
+        assert!(text.contains("### Step 2: Install the mobile app (current)"));
         let text = find(&en, "phone paired");
         assert!(text.contains("- Phones: 1 paired, 1 online"));
         assert!(text.contains("All three steps are done."));
@@ -1531,6 +1539,8 @@ mod tests {
             mac_icon: None,
             detected_mac_icon: None,
             phones: vec![PhoneView {
+                platform: None,
+                push_transport: None,
                 phone_id: "aaaa1111".into(),
                 name: "iPhone".into(),
                 alias_name: None,
@@ -1644,6 +1654,7 @@ mod tests {
         // What the guide sends the phone to is what the card shows.
         let links = include_str!("../../../src/views/settings/iosLinks.ts");
         assert!(links.contains(JOIN_URL));
+        assert!(links.contains(ANDROID_APK_URL));
         let brokers = include_str!("../../../src/views/settings/iosBrokers.ts");
         assert!(brokers.contains(CLOUDFLARE_DEPLOY_URL));
         for anchor in [WIKI_CLOUDFLARE, WIKI_MOSQUITTO, WIKI_VERIFY] {
@@ -1658,7 +1669,9 @@ mod tests {
             DaemonView::Running(Some(gateway(true, 0, 0))),
         );
         for lang in [Lang::Zh, Lang::En] {
-            assert!(render(&installing, lang).contains(JOIN_URL), "{lang:?}");
+            let guide = render(&installing, lang);
+            assert!(guide.contains(JOIN_URL), "{lang:?}");
+            assert!(guide.contains(ANDROID_APK_URL), "{lang:?}");
         }
         // The links to the wiki resolve to sections that exist.
         for (lang, text) in wiki {
@@ -1743,6 +1756,7 @@ mod tests {
             for (name, text) in all(lang) {
                 for placeholder in [
                     "{join}",
+                    "{apk}",
                     "{cf_deploy}",
                     "{cloudflare}",
                     "{mosquitto}",
@@ -1845,15 +1859,15 @@ mod tests {
         assert!(section(&en, "## Current state")
             .contains("2 linked (1 online), 1 active invites, 0 pending joins"));
         assert!(
-            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+            section(&en, "## Link another Mac (Mac-only or alongside a phone)")
                 .contains("mac join -")
         );
         assert!(
-            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+            section(&en, "## Link another Mac (Mac-only or alongside a phone)")
                 .contains("mac approve")
         );
         assert!(
-            section(&en, "## Link another Mac (Mac-only or alongside an iPhone)")
+            section(&en, "## Link another Mac (Mac-only or alongside a phone)")
                 .contains("brokerHost")
         );
         assert!(section(&en, "## Troubleshooting").contains("contested"));

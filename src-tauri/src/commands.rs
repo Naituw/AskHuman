@@ -7540,6 +7540,10 @@ pub fn ios_default_relay_url() -> String {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosTestResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fcm: Option<bool>,
     pub message: String,
     pub warnings: Vec<String>,
 }
@@ -7556,7 +7560,12 @@ fn with_warning_lines(lang: crate::i18n::Lang, message: &str, warnings: &[String
 
 impl IosTestResult {
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
-        with_warning_lines(lang, &self.message, &self.warnings)
+        let mut message = self.message.clone();
+        if let (Some(apns), Some(fcm)) = (self.apns, self.fcm) {
+            let status = |enabled| if enabled { "✓" } else { "–" };
+            message.push_str(&format!(" (APNs {} · FCM {})", status(apns), status(fcm)));
+        }
+        with_warning_lines(lang, &message, &self.warnings)
     }
 }
 
@@ -7675,25 +7684,27 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
     let relay_url = crate::config::effective_relay_url(&args.relay_url);
     if relay_url.is_empty() {
         return Ok(IosTestResult {
+            apns: None,
+            fcm: None,
             message: format!("{broker} {}", crate::i18n::tr(lang, "cmd.iosRelayNone")),
             warnings,
         });
     }
     match crate::ios::push::check_health(&relay_url).await {
-        Ok(health) if health.apns => Ok(IosTestResult {
-            message: format!(
-                "{broker} {}",
+        Ok(health) => {
+            let relay = if health.apns || health.fcm {
                 crate::i18n::tr(lang, "cmd.iosRelayOk")
                     .replace("{ms}", &health.elapsed_ms.to_string())
-            ),
-            warnings,
-        }),
-        Ok(health) => Err(IosTestError::new(
-            "relay",
-            crate::i18n::tr(lang, "cmd.iosRelayNoApns")
-                .replace("{ms}", &health.elapsed_ms.to_string()),
-        )
-        .with_warnings(warnings)),
+            } else {
+                format!("MQTT ✓ · HTTP {} ms", health.elapsed_ms)
+            };
+            Ok(IosTestResult {
+                apns: Some(health.apns),
+                fcm: Some(health.fcm),
+                message: format!("{broker} {relay}"),
+                warnings,
+            })
+        }
         Err(error) => Err(IosTestError::new(
             "relay",
             crate::i18n::tr(lang, "cmd.iosRelayFailed").replace("{error}", &error),

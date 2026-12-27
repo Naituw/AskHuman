@@ -14,6 +14,8 @@ export default {
     cloud: "Cloud VM",
     iphone: "iPhone",
     ipad: "iPad",
+    "android-phone": "Android phone",
+    "android-tablet": "Android tablet",
   },
   settings: {
     preferenceSync: "Preference sync",
@@ -205,10 +207,10 @@ export default {
         failed: "Operation failed: {e}",
       },
       noteAlert: "Alert me to notes like questions",
-      noteAlertTip: "Applies to notes and away reports from this Mac. When off, desktop keeps the bounce and unread indicator without sound or raising existing windows. iOS skips the bounce and haptics and delivers notifications quietly. When on, notes follow question settings.",
+      noteAlertTip: "Applies to notes and away reports from this Mac. When off, desktop keeps the bounce and unread indicator without sound or raising existing windows. The mobile app delivers notifications quietly. When on, notes follow question settings.",
       agentNotesTitle: "Agent notes",
       agentNotesDesc:
-        "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the iPhone app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. On by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",
+        "Let Agents send you notes that need no answer (AskHuman --no-reply, or no_reply: true over MCP) and keep working. A note appears as a \"no reply needed\" card in the reply window, the mobile app and IM channels, and you can reply to it. Agents learn about the option when a session starts, so it applies to sessions started after you turn it on. On by default; while off, Cursor away reports keep their previous card and queued messages wait for the Agent's next tool call.",
       verticalQuestionsTitle: "Show multiple questions vertically",
       verticalQuestionsDesc:
         "When several questions are asked, list them all vertically at once (active question highlighted, switch by scroll/hover, keyboard navigation). When off, falls back to the classic one-question-at-a-time view with previous/next.",
@@ -547,7 +549,7 @@ export default {
     },
     agentTasks: {
       title: "Allow creating Agent tasks from phone or IM",
-      description: "Tap \"New task\" in the iPhone app, or use /new (!new in Slack) in IM, to choose a workspace and Agent, and this computer opens a new Agent session: in a system terminal window, or in the Codex / Cursor desktop app. Allowing this keeps the background service running and installs its login item.",
+      description: "Tap \"New task\" in the mobile app, or use /new (!new in Slack) in IM, to choose a workspace and Agent, and this computer opens a new Agent session: in a system terminal window, or in the Codex / Cursor desktop app. Allowing this keeps the background service running and installs its login item.",
       channelStuck: "No Agent can be started from the phone yet. Open to see what is missing.",
       permission: "Permission selection",
       permissionAsk: "Ask every time",
@@ -661,14 +663,14 @@ export default {
     },
     channels: {
       ios: {
-        title: "Multi-Device Interconnect (iOS & Mac)",
+        title: "Multi-Device Interconnect (iOS / Android / Mac)",
         // Shown instead of `desc` when this build has a public relay built in.
         start: "Start setup",
         agentButton: "Set up with an Agent",
         agentCaption: "Send the following to your Agent:",
         agentCopy: "Copy",
         agentCopied: "Copied",
-        agentPrompt: "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.",
+        agentPrompt: "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.",
         stepsTitle: "Setup steps",
         stepsDone: "Done",
         stepsShow: "Show setup steps",
@@ -676,7 +678,7 @@ export default {
         stepsNext: "Next",
         step: {
           broker: "Connect a broker",
-          app: "Install the iPhone app",
+          app: "Install the mobile app",
           pair: "Pair a phone",
         },
         stepSummary: {
@@ -694,7 +696,7 @@ export default {
           idle: "Send a test question to check that your phone receives it and can answer.",
           send: "Send test question",
           sent: "Sent. Answer it on your phone…",
-          answered: "Answer received. Everything works.",
+          answered: "Your phone received the question and sent back an answer.",
           again: "Send another",
           timeout: "No answer within 120 seconds. Make sure the phone is online and notifications are allowed.",
           cancelled: "Test cancelled.",
@@ -785,6 +787,10 @@ export default {
           join: "Scan the QR code, accept the invitation in TestFlight and install AskHuman.",
           open: "Open AskHuman and allow notifications.",
           requires: "Requires iOS 17 or later.",
+          androidDownload: "Scan the QR code to open GitHub Releases and download the direct APK.",
+          androidInstall: "Open the APK on Android 10 or later and install AskHuman.",
+          direct: "Enable background MQTT in the direct build to receive notifications without Google Play services or a push relay.",
+          openReleases: "Open GitHub Releases",
           copyLink: "Copy link",
           linkCopied: "Copied",
           openLink: "Open in browser ↗",
@@ -805,7 +811,7 @@ export default {
         relayOwnPlaceholder: "Address of the relay you deployed (HTTPS)",
         relayOwnEmpty: "No address yet: the public relay is used until you enter one.",
         relayPublicNote:
-          "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. An app you build yourself with a different Bundle ID cannot use it; choose \"Use a self-hosted relay\".",
+          "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. Use a self-hosted relay for APNs or FCM with a different app ID. Android background MQTT works without a relay.",
         macName: "Name on other devices",
         macNamePlaceholder: "Leave empty to use the computer name",
         macIcon: "This device's icon",
@@ -847,6 +853,16 @@ export default {
         offline: "Offline",
         lastSeen: "Last seen {time}",
         never: "Never seen online",
+        transport: {
+          apns: "APNs",
+          fcm_verified: "FCM (Verified)",
+          fcm_unverified: "FCM (Unverified)",
+          bg_mqtt: "Background MQTT",
+          hybrid: "Hybrid",
+          none: "Foreground only",
+        },
+        providerReady: "{name} available",
+        providerMissing: "{name} not configured",
         pushGone: "Push is no longer valid: open the app on the phone again",
         pushError: "Push registration problem",
         rename: "Rename",
@@ -1193,7 +1209,7 @@ export default {
     remote: {
       title: "Remote answers",
       optional: "Optional",
-      lead: "When you are away, you can answer an Agent's question on your phone through an IM app or the iOS app. Set up the one you use most, or skip for now.",
+      lead: "When you are away, you can answer an Agent's question on your phone through an IM app or AskHuman for iOS or Android. Set up the one you use most, or skip for now.",
       needs: "Needs {items}",
       skipNote: "You can skip this and add a channel at any time under Settings → Remote control.",
       prepare: "Prepare on the platform first",
@@ -1201,14 +1217,14 @@ export default {
       configure: "Set up",
       edit: "Edit",
       back: "Back to channels",
-      ios: "iOS App",
-      // The iOS App tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
+      ios: "Mobile App (iOS / Android)",
+      // The mobile app tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
       // so the words below only add the one-line hints and the labels the card does not have.
       iosTile: {
-        needsItems: "an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
+        needsItems: "an MQTT broker account · iOS 17+ or Android 10+",
         cap: {
           broker: "Create an account",
-          app: "Install via TestFlight",
+          app: "Install via TestFlight or APK",
           pair: "Scan, compare codes",
         },
         await: "Waiting for a phone",
@@ -1513,7 +1529,7 @@ export default {
     },
     channel: {
       popup: "Popup",
-      ios: "iPhone",
+      ios: "Mobile",
       dingding: "DingTalk",
       feishu: "Feishu",
       telegram: "Telegram",

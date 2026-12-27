@@ -3,7 +3,7 @@ import XCTest
 
 final class DeviceIconTests: XCTestCase {
     func testCanonicalCasesAndSFSymbols() {
-        XCTAssertEqual(DeviceIcon.allCases.count, 10)
+        XCTAssertEqual(DeviceIcon.allCases.count, 12)
         XCTAssertEqual(DeviceIcon.macbook.sfSymbol, "laptopcomputer")
         XCTAssertEqual(DeviceIcon.macMini.sfSymbol, "macmini")
         XCTAssertEqual(DeviceIcon.macStudio.sfSymbol, "macstudio")
@@ -14,6 +14,8 @@ final class DeviceIconTests: XCTestCase {
         XCTAssertEqual(DeviceIcon.cloud.sfSymbol, "cloud")
         XCTAssertEqual(DeviceIcon.iphone.sfSymbol, "iphone")
         XCTAssertEqual(DeviceIcon.ipad.sfSymbol, "ipad")
+        XCTAssertEqual(DeviceIcon(wireValue: "android-phone"), .androidPhone)
+        XCTAssertEqual(DeviceIcon(wireValue: "android-tablet"), .androidTablet)
     }
 
     func testWireValueNormalizationAndFallback() {

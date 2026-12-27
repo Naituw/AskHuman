@@ -31,6 +31,26 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertEqual(seen, Set(MessageRegistry.all.map { $0.type }))
     }
 
+    func testBackgroundDeliveryAndRelayProbe() throws {
+        let fx = try Fixtures.json("messages.json")
+        let samples = try XCTUnwrap(fx["samples"] as? [[String: Any]])
+        let states = try samples.filter { $0["type"] as? String == PushState.type }.map {
+            try AHJSON.decoder.decode(PushState.self, from: JSONSerialization.data(withJSONObject: $0["body"] as Any))
+        }
+        XCTAssertNil(states.first?.probeStatus)
+        XCTAssertEqual(Set(states.compactMap(\.probeStatus)), ["sent", "accepted", "failed"])
+        for sample in samples where sample["type"] as? String == PushDeliver.type {
+            let data = try JSONSerialization.data(withJSONObject: sample["body"] as Any)
+            let delivery = try AHJSON.decoder.decode(PushDeliver.self, from: data)
+            XCTAssertEqual(delivery.eventId, delivery.payload.eid)
+        }
+        let data = try JSONSerialization.data(withJSONObject: fx["probePlain"] as Any)
+        let probe = try AHJSON.decoder.decode(PushPlain.self, from: data)
+        XCTAssertEqual(probe.k, "probe")
+        XCTAssertEqual(probe.text, "probe-1")
+        XCTAssertEqual(try AHJSON.tree(probe), try AHJSON.decoder.decode(JSONValue.self, from: data))
+    }
+
     /// `traffic.usage` is not in the registry the test above walks, so its samples are their own list: each decodes into the
     /// typed model and encodes back to the same JSON value, with `want` omitted when false.
     func testTrafficUsageSamplesRoundTrip() throws {

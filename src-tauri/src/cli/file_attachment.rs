@@ -121,11 +121,14 @@ mod tests {
                 ..file
             },
         ];
-        for (lang, desktop) in [(Lang::En, "desktop"), (Lang::Zh, "桌面端")] {
+        for (lang, mobile, desktop) in [
+            (Lang::En, "mobile app", "desktop"),
+            (Lang::Zh, "手机 App", "桌面端"),
+        ] {
             assert!(oversized_ios_warnings(&files[..1], lang).is_empty());
             let warnings = oversized_ios_warnings(&files, lang);
             assert_eq!(warnings.len(), 1);
-            for word in ["large.bin", "10.000001 MiB", "iOS", "10 MiB", desktop] {
+            for word in ["large.bin", "10.000001 MiB", mobile, "10 MiB", desktop] {
                 assert!(warnings[0].contains(word), "{}", warnings[0]);
             }
         }

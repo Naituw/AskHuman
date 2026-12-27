@@ -15,6 +15,8 @@ extension DeviceIcon {
         case .cloud: return String(localized: "Cloud VM")
         case .iphone: return "iPhone"
         case .ipad: return "iPad"
+        case .androidPhone: return "Android"
+        case .androidTablet: return String(localized: "Android Tablet")
         }
     }
 }

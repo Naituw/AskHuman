@@ -581,7 +581,7 @@ export default {
     },
     setupHint: {
       remote: {
-        text: "配置 IM 渠道或 iOS App 后，离开电脑也能在手机上收到并回复提问。",
+        text: "配置 IM 渠道或手机 App（iOS / Android）后，离开电脑也能在手机上收到并回复提问。",
         action: "去配置",
         dismiss: "不再提示",
       },

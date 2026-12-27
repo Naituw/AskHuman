@@ -16,7 +16,9 @@ function makeI18n() {
 
 describe("deviceIcons", () => {
   it("normalizes canonical icons and falls back cleanly on unknown values", () => {
-    expect(DEVICE_ICONS).toHaveLength(10);
+    expect(DEVICE_ICONS).toHaveLength(12);
+    expect(normalizeDeviceIcon("Android-Phone")).toBe("android-phone");
+    expect(normalizeDeviceIcon("Android-Tablet")).toBe("android-tablet");
     expect(normalizeDeviceIcon("Mac-Studio")).toBe("mac-studio");
     expect(normalizeDeviceIcon("  ipad ")).toBe("ipad");
     expect(normalizeDeviceIcon("unknown-future-device")).toBeNull();
@@ -50,7 +52,9 @@ describe("deviceIcons", () => {
     expect(w.get('[data-testid="test-picker"] svg').attributes("data-device-icon")).toBe("server");
     await w.get('[data-testid="test-picker"]').trigger("click");
     expect(w.find('[data-testid="test-picker-menu"]').exists()).toBe(true);
-    expect(w.findAll('[data-device-icon-option]')).toHaveLength(10);
+    expect(w.findAll('[data-device-icon-option]')).toHaveLength(12);
+    expect(w.get('[data-device-icon-option="android-phone"]').text()).toContain("Android phone");
+    expect(w.get('[data-device-icon-option="android-tablet"]').text()).toContain("Android tablet");
     expect(w.get('[data-device-icon-option="mac-mini"]').text()).toContain("detected");
 
     await w.get('[data-device-icon-option="mac-studio"]').trigger("click");

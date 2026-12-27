@@ -6,6 +6,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkVocabKotlin } from "./gen-session-mark-vocab-kotlin.mjs";
+import { syncMobileWeb } from "./sync-mobile-web.mjs";
 import { checkVocabSwift } from "./gen-session-mark-vocab-swift.mjs";
 import { checkPublicHygiene } from "./lint-public-hygiene.mjs";
 
@@ -369,10 +371,8 @@ export function checkRetiredEnvNames(root = REPO_ROOT, files = undefined) {
   return errors;
 }
 
-// The mark icons of the iOS asset catalog are generated from the shapes the desktop windows draw.
-export function checkIosMarkIcons(root = REPO_ROOT) {
-  const script = path.join(root, "ios/Tools/mark-icons/make-mark-icons.mjs");
-  if (!existsSync(script)) return [];
+// Both mobile catalogs are generated from the same TypeScript paths.
+function checkMarkIcons(root, script) {
   try {
     execFileSync(process.execPath, [script, "--check"], { cwd: root, encoding: "utf8", stdio: "pipe" });
     return [];
@@ -380,6 +380,11 @@ export function checkIosMarkIcons(root = REPO_ROOT) {
     const report = String(error.stderr || error.message).trim();
     return report.split(/\r?\n/).filter(Boolean);
   }
+}
+
+export function checkIosMarkIcons(root = REPO_ROOT) {
+  const script = path.join(root, "ios/Tools/mark-icons/make-mark-icons.mjs");
+  return existsSync(script) ? checkMarkIcons(root, script) : [];
 }
 
 export function checkRustfmt(root = REPO_ROOT) {
@@ -410,6 +415,13 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["ios-mark-icons", () => checkIosMarkIcons(root)],
     ["public-hygiene", () => checkPublicHygiene(root)],
   ];
+  if (existsSync(path.join(root, "android"))) {
+    checks.push(
+      ["android-web-markdown-sync", () => syncMobileWeb(root).map(error => `${error}. Run node scripts/sync-mobile-web.mjs`)],
+      ["android-session-mark-vocab", () => checkVocabKotlin(root)],
+      ["android-mark-icons", () => checkMarkIcons(root, path.join(root, "scripts/gen-mark-icons-android.mjs"))],
+    );
+  }
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);
     checks.push(["rustfmt", () => checkRustfmt(root)]);

@@ -526,6 +526,8 @@ impl Host for TestHost {
 
     fn caps(&self) -> Caps {
         Caps {
+            bg_mqtt_push: true,
+            push_probe: true,
             traffic_usage: true,
             traffic_sync: false,
             live_update: false,
@@ -954,7 +956,12 @@ impl FakePusher {
 
 #[async_trait]
 impl PushClient for FakePusher {
-    async fn send(&self, _relay_url: &str, push: &RelayPush) -> PushOutcome {
+    async fn send(
+        &self,
+        _relay_url: &str,
+        push: &RelayPush,
+        _provider: Option<&str>,
+    ) -> PushOutcome {
         self.sent.lock().unwrap().push(push.clone());
         self.outcome
             .lock()
@@ -1387,7 +1394,7 @@ impl Fixture {
     /// Like [`Self::pair_phone`], but the phone never registered for push.
     pub async fn pair_phone_without_push(&self) -> TestPhone {
         let mut phone = TestPhone::connect(self).await;
-        phone.with_push = false;
+        phone.push_handle = None;
         phone.pair(self).await;
         phone
     }
@@ -1423,14 +1430,15 @@ pub struct Received {
 }
 
 pub struct TestPhone {
+    pub name: String,
+    pub platform: Option<String>,
     pub phone_id: String,
     transport: Arc<LoopbackTransport>,
     events: UnboundedReceiver<TransportEvent>,
     mac_id: String,
     pub keys: Option<PhoneKeys>,
     pub sas: String,
-    /// Whether `pair.done` carries a push handle.
-    pub with_push: bool,
+    pub push_handle: Option<String>,
     /// Whether its `hello` says that it merges lean watch frames.
     pub lean_watch: bool,
     /// Whether its `hello` says that it shows a working Agent nobody watches without live activity.
@@ -1506,7 +1514,9 @@ impl TestPhone {
             mac_id: fx.mac_id.clone(),
             keys: None,
             sas: String::new(),
-            with_push: true,
+            push_handle: Some("handle-1".into()),
+            name: "Test iPhone".into(),
+            platform: None,
             lean_watch: false,
             lean_agents: false,
             compression: false,
@@ -1582,8 +1592,9 @@ impl TestPhone {
             &k_t,
             &topic,
             &wire::PairRequest {
+                platform: self.platform.clone(),
                 phone_id: self.phone_id.clone(),
-                name: "Test iPhone".into(),
+                name: self.name.clone(),
                 ek: crypto::b64u(&key_pair.public),
                 app_ver: "1.0".into(),
                 proto: wire::PROTO,
@@ -1632,10 +1643,10 @@ impl TestPhone {
     /// After the Mac allowed: wait for `pair.accept` and confirm with `pair.done`.
     pub async fn finish_pairing(&mut self) {
         let _ = self.recv(t::PAIR_ACCEPT).await;
-        let with_push = self.with_push;
+        let with_push = self.push_handle.is_some();
         self.send(&wire::PairDone {
-            name: "Test iPhone".into(),
-            handle: with_push.then(|| "handle-1".to_string()),
+            name: self.name.clone(),
+            handle: self.push_handle.clone(),
             env: with_push.then(|| "dev".to_string()),
             expires_at: with_push.then_some(BASE_MS / 1000 + 86_400 * 100),
         })
@@ -1817,10 +1828,28 @@ impl TestPhone {
 
     /// Hello handshake; the four snapshots stay in the queue for the test to inspect.
     pub async fn hello(&mut self) -> wire::HelloAck {
+        self.hello_with(|_| {}).await
+    }
+
+    pub async fn android_hello(&mut self, deferred: bool) -> wire::HelloAck {
+        self.hello_with(|h| {
+            h.platform = Some("android".into());
+            h.bg_mqtt_push = true;
+            h.defer_sync = deferred;
+        })
+        .await
+    }
+
+    pub async fn hello_with(&mut self, configure: impl FnOnce(&mut wire::Hello)) -> wire::HelloAck {
         let nonce = crypto::new_msg_id();
         // A handshake starts from "the Mac does not take binary", whatever the last one said.
         self.mac_binary = false;
-        self.send(&wire::Hello {
+        let mut hello = wire::Hello {
+            platform: self.platform.clone(),
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -1831,7 +1860,7 @@ impl TestPhone {
             nonce: nonce.clone(),
             proto: wire::PROTO,
             app_ver: "1.0".into(),
-            device_name: "Test iPhone".into(),
+            device_name: self.name.clone(),
             device_icon: None,
             lifecycle_results: true,
             lean_watch: self.lean_watch,
@@ -1842,8 +1871,9 @@ impl TestPhone {
             inline_assets: true,
             message_refs: self.message_refs,
             session_marks: self.session_marks,
-        })
-        .await;
+        };
+        configure(&mut hello);
+        self.send(&hello).await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;
         assert_eq!(ack.nonce, nonce);
         self.mac_binary = ack.caps.binary;

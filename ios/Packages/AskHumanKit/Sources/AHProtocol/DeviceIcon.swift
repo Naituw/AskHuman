@@ -12,6 +12,8 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
     case cloud = "cloud"
     case iphone = "iphone"
     case ipad = "ipad"
+    case androidPhone = "android-phone"
+    case androidTablet = "android-tablet"
 
     public var id: String { rawValue }
 
@@ -42,6 +44,8 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         case .cloud: return "cloud"
         case .iphone: return "iphone"
         case .ipad: return "ipad"
+        case .androidPhone: return "rectangle.portrait"
+        case .androidTablet: return "rectangle"
         }
     }
 
@@ -58,6 +62,8 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         case .cloud: return "Cloud VM"
         case .iphone: return "iPhone"
         case .ipad: return "iPad"
+        case .androidPhone: return "Android phone"
+        case .androidTablet: return "Android tablet"
         }
     }
 }

@@ -685,6 +685,8 @@ mod tests {
     fn entry() -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
+            device_name: None,
+            platform: None,
             id: "req-1".into(),
             timestamp_ms: 1_700_000_000_123,
             asked_at_ms: None,

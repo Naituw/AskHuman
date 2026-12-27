@@ -17,6 +17,8 @@ pub const DEVICE_ICONS: &[&str] = &[
     "cloud",
     "iphone",
     "ipad",
+    "android-phone",
+    "android-tablet",
 ];
 
 /// Normalize a wire/config icon string to its canonical value, or `None` if empty/unknown.

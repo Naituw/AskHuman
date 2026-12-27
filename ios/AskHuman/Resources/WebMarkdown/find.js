@@ -34,7 +34,11 @@
   var redrawQueued = false;
 
   function post(payload) {
-    try { window.webkit.messageHandlers.find.postMessage(payload); } catch (e) { /* not in the app */ }
+    // Attachment views also load find.js without the Markdown renderer.
+    try {
+      if (window.AHHost) window.AHHost.post('find', payload);
+      else window.webkit.messageHandlers.find.postMessage(payload);
+    } catch (e) { /* not in the app */ }
   }
 
   function theme() {

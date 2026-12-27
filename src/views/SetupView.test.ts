@@ -39,6 +39,7 @@ const ipc = vi.hoisted(() => ({
   openInbox: vi.fn(),
   openPath: vi.fn(),
   iosOp: vi.fn(),
+  iosPairQr: vi.fn(),
   telegramTest: vi.fn(),
   agentTaskWorkspaces: vi.fn(),
   agentTaskReadiness: vi.fn(),
@@ -907,7 +908,7 @@ describe("setup wizard", () => {
       it("lays the road out for a fresh setup: what to prepare, the guide, the three steps", async () => {
         const w = await mountWizard("remote");
         expect(text(w, "ios-tile-needs")).toContain(
-          "Needs an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
+          "Needs an MQTT broker account · iOS 17+ or Android 10+",
         );
         expect(text(w, "ios-tile-guide")).toContain("Setup guide");
         expect(stepClasses(w, 1)).toContain("current");
@@ -916,9 +917,21 @@ describe("setup wizard", () => {
         expect(stepText(w, 1)).toContain(message("settings.channels.ios.step.broker"));
         expect(stepText(w, 1)).toContain("Create an account");
         expect(stepText(w, 2)).toContain(message("settings.channels.ios.step.app"));
-        expect(stepText(w, 2)).toContain("Install via TestFlight");
+        expect(stepText(w, 2)).toContain("Install via TestFlight or APK");
         expect(stepText(w, 3)).toContain(message("settings.channels.ios.step.pair"));
         expect(stepText(w, 3)).toContain("Scan, compare codes");
+      });
+
+      it("offers the same mobile installs without changing setup progress", async () => {
+        ipc.iosPairQr.mockResolvedValue('<svg id="qr"></svg>');
+        const w = await mountWizard("remote");
+        await click(w, "ios-tile-install");
+        expect(text(w, "ios-join")).toContain("TestFlight");
+        await click(w, "ios-join-android");
+        expect(text(w, "ios-join")).toContain("direct APK");
+        expect(ipc.iosPairQr).toHaveBeenLastCalledWith("https://github.com/Naituw/AskHuman/releases");
+        expect(find(w, "ios-join-done").exists()).toBe(false);
+        expect(stepClasses(w, 1)).toContain("current");
       });
 
       it("names what is still missing while the setup is incomplete", async () => {
@@ -935,7 +948,7 @@ describe("setup wizard", () => {
         expect(stepClasses(w, 1)).toContain("done");
         expect(stepText(w, 1)).toContain("EMQX Cloud · Connected");
         expect(stepClasses(w, 2)).toContain("current");
-        expect(stepText(w, 2)).toContain("Install via TestFlight");
+        expect(stepText(w, 2)).toContain("Install via TestFlight or APK");
         expect(stepClasses(w, 3)).toContain("upcoming");
         // Once it is set up there is nothing left to prepare.
         expect(find(w, "ios-tile-needs").exists()).toBe(false);

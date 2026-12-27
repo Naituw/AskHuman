@@ -27,7 +27,10 @@
   if (!engine || !page || typeof page.render !== 'function') return;
 
   function post(name, payload) {
-    try { window.webkit.messageHandlers[name].postMessage(payload); } catch (e) { /* not in the app */ }
+    try {
+      if (window.AHHost) window.AHHost.post(name, payload);
+      else window.webkit.messageHandlers[name].postMessage(payload);
+    } catch (e) { /* not in the app */ }
   }
 
   function root() { return document.getElementById('content'); }

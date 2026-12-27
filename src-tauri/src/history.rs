@@ -93,6 +93,8 @@ impl HistoryDraft {
 pub struct WinnerDevice {
     pub kind: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 /// How a request that another Mac asked ended, as that Mac told this one.
@@ -140,6 +142,11 @@ pub struct RemoteRecord {
 pub struct HistoryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner_device: Option<WinnerDevice>,
+    /// The answering phone's display name and platform at the time of the reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub id: String,
     pub timestamp_ms: i64,
     /// Unix milliseconds the Agent originally asked the request; absent on legacy entries.
@@ -1189,6 +1196,8 @@ mod tests {
     fn entry(id: &str, project: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
+            device_name: None,
+            platform: None,
             id: id.to_string(),
             timestamp_ms: ts,
             asked_at_ms: None,
@@ -1213,6 +1222,35 @@ mod tests {
             note_reply: None,
             remote: None,
         }
+    }
+
+    #[test]
+    fn phone_attribution_round_trips_alongside_legacy_history_lines() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        std::fs::write(&path, concat!(
+            r#"{"id":"legacy","timestampMs":1,"channel":"ios","action":"send"}"#, "\n",
+            r#"{"id":"peer","timestampMs":2,"action":"send","winnerDevice":{"kind":"mac","name":"Peer"}}"#, "\n"
+        )).unwrap();
+        let mut phone = entry("phone", "/p", 3);
+        phone.channel = "ios".into();
+        phone.device_name = Some("Sample phone".into());
+        phone.platform = Some("android".into());
+        record_at(&path, phone, 10);
+
+        let entries = read_all_at(&path);
+        assert_eq!(entries.len(), 3);
+        for old in &entries[..2] {
+            let json = serde_json::to_value(old).unwrap();
+            assert!(json.get("deviceName").is_none());
+            assert!(json.get("platform").is_none());
+        }
+        let peer = entries[1].winner_device.as_ref().unwrap();
+        assert_eq!(peer.name, "Peer");
+        assert_eq!(peer.platform, None);
+        let json = serde_json::to_value(&entries[2]).unwrap();
+        assert_eq!(json["deviceName"], "Sample phone");
+        assert_eq!(json["platform"], "android");
     }
 
     #[test]

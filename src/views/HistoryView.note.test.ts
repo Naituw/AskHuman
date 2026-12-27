@@ -123,9 +123,9 @@ describe("HistoryView notes", () => {
   });
 
   it.each([
-    ["en", "iPhone", "Handled via iPhone"],
+    ["en", "Mobile", "Handled via Mobile"],
     ["zh", "手机", "由 手机 处理"],
-  ] as const)("names the iOS channel in the %s list, status and copied entry", async (locale, label, status) => {
+  ] as const)("names the mobile channel in the %s list, status and copied entry", async (locale, label, status) => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
     mocks.entries = [entryOf("note", "Pairing report", { async: true, channel: "ios" })];

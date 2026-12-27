@@ -3,7 +3,7 @@ import { reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import IosPage from "./IosPage.vue";
-import { IOS_JOIN_URL } from "../iosLinks";
+import { ANDROID_APK_URL, IOS_JOIN_URL } from "../iosLinks";
 import { SETTINGS_ACTION_EVENT } from "../targetAction";
 
 const iosOp = vi.hoisted(() => vi.fn());
@@ -214,7 +214,7 @@ describe("IosPage", () => {
       expect(wrapper.find('[data-testid="ios-ready"]').exists()).toBe(false);
       expect(byId(wrapper, "ios-start").text()).toBe("Start setup");
       expect(byId(wrapper, "ios-agent").text()).toBe("Set up with an Agent");
-      expect(wrapper.get(".sx-head h1").text()).toBe("Multi-Device Interconnect (iOS & Mac)");
+      expect(wrapper.get(".sx-head h1").text()).toBe("Multi-Device Interconnect (iOS / Android / Mac)");
       wrapper.unmount();
     });
 
@@ -270,7 +270,7 @@ describe("IosPage", () => {
       expect(wrapper.find('[data-testid="ios-agent-box"]').exists()).toBe(false);
       await byId(wrapper, "ios-agent").trigger("click");
       const prompt =
-        "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
+        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(prompt);
       expect(writeText).not.toHaveBeenCalled();
 
@@ -291,7 +291,7 @@ describe("IosPage", () => {
       expect(byId(wrapper, "ios-start").text()).toBe("开始设置");
       await byId(wrapper, "ios-agent").trigger("click");
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(
-        "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
       );
       wrapper.unmount();
     });
@@ -410,6 +410,17 @@ describe("IosPage", () => {
       await byId(wrapper, "ios-join-open").trigger("click");
       expect(openPath).toHaveBeenCalledWith(IOS_JOIN_URL);
 
+      await byId(wrapper, "ios-join-android").trigger("click");
+      await flushPromises();
+      expect(iosPairQr).toHaveBeenCalledWith(ANDROID_APK_URL);
+      expect(byId(wrapper, "ios-join-qr").find("#qr").exists()).toBe(true);
+      expect(wrapper.get(".ios-side").text()).toContain("direct APK");
+      expect(wrapper.get(".ios-side").text()).toContain("background MQTT");
+      await byId(wrapper, "ios-join-copy").trigger("click");
+      await byId(wrapper, "ios-join-open").trigger("click");
+      expect(writeText).toHaveBeenLastCalledWith(ANDROID_APK_URL);
+      expect(openPath).toHaveBeenLastCalledWith(ANDROID_APK_URL);
+
       await byId(wrapper, "ios-join-done").trigger("click");
       expect(byId(wrapper, "ios-progress").text()).toBe("3 / 3");
       expect(byId(wrapper, "ios-step-2").text()).toContain("Installed");
@@ -473,7 +484,7 @@ describe("IosPage", () => {
       expect(wrapper.findAll(".sx-group-title h2").map((h) => h.text())).toContain("设置步骤");
       expect(byId(wrapper, "ios-step-1").text()).toContain("连接 Broker");
       expect(byId(wrapper, "ios-step-1").text()).toContain("broker.example.com · 已连接");
-      expect(byId(wrapper, "ios-step-2").text()).toContain("安装 iPhone App");
+      expect(byId(wrapper, "ios-step-2").text()).toContain("安装手机 App");
       expect(byId(wrapper, "ios-step-3").text()).toContain("配对手机");
       wrapper.unmount();
     });
@@ -482,6 +493,26 @@ describe("IosPage", () => {
   describe("ready", () => {
     beforeEach(() => {
       iosOp.mockResolvedValue({ kind: "state", state: gateway() });
+    });
+
+    it("shows reported delivery independently from the default platform icon and local overrides", async () => {
+      const phones = [
+        { ...phone, push: "ok" },
+        ...["fcm_verified", "fcm_unverified", "bg_mqtt", "hybrid", "none"].map((pushTransport, i) => ({
+          ...phone, phoneId: `android-${i}`, name: "Android", platform: "android", pushTransport,
+          icon: i === 1 ? "android-tablet" : null, iconOverride: i === 2 ? "server" : null,
+        })),
+      ];
+      iosOp.mockResolvedValue({ kind: "state", state: gateway({ phones }) });
+      const wrapper = mountPage();
+      await flushPromises();
+      expect(wrapper.findAll(".ios-device .push-transport").map(badge => badge.text())).toEqual([
+        "APNs", "FCM (Verified)", "FCM (Unverified)", "Background MQTT", "Hybrid", "Foreground only",
+      ]);
+      expect(wrapper.findAll(".ios-device .device-icon").map(icon => icon.attributes("data-device-icon"))).toEqual([
+        "iphone", "android-phone", "android-tablet", "server", "android-phone", "android-phone",
+      ]);
+      wrapper.unmount();
     });
 
     it("folds the steps into one box and shows the usual sections", async () => {
@@ -656,7 +687,7 @@ describe("IosPage", () => {
 
       answer("ok");
       await flushPromises();
-      expect(byId(wrapper, "ios-try-text").text()).toBe("Answer received. Everything works.");
+      expect(byId(wrapper, "ios-try-text").text()).toBe("Your phone received the question and sent back an answer.");
       expect(byId(wrapper, "ios-try").text()).toBe("Send another");
       expect(byId(wrapper, "ios-try").attributes("disabled")).toBeUndefined();
       wrapper.unmount();
@@ -1087,6 +1118,25 @@ describe("IosPage", () => {
       await flushPromises();
       expect(wrapper.get(".result").classes()).toContain("err");
       expect(wrapper.get(".result").text()).toContain("the relay check failed");
+      wrapper.unmount();
+    });
+
+    it("reports FCM and MQTT-only relay configurations without blocking on APNs", async () => {
+      iosOp.mockResolvedValue({ kind: "state", state: gateway({
+        phones: [{ ...phone, platform: "android", pushTransport: "bg_mqtt" }],
+      }) });
+      iosTest.mockResolvedValue({ ...testOk(), apns: false, fcm: true });
+      const wrapper = mountPage();
+      await flushPromises();
+      await testButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(byId(wrapper, "ios-test-providers").text()).toBe("APNs not configured · FCM available");
+      expect(byId(wrapper, "ios-test-result").classes()).toContain("ok");
+      iosTest.mockRejectedValue(testFailed("relay", "No APNs key"));
+      await testButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(byId(wrapper, "ios-test-result").classes()).toContain("warn");
+      expect(wrapper.find('[data-testid="ios-test-providers"]').exists()).toBe(false);
       wrapper.unmount();
     });
 

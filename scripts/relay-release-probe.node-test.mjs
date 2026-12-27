@@ -18,6 +18,8 @@ test('arguments: defaults, repeated --url, and the cap on --n', () => {
   assert.throws(() => parseArgs(['--n', ' 8 ']), /--n must be/);
   assert.throws(() => parseArgs(['--n', '']), /--n must be/);
   assert.throws(() => parseArgs(['--url', 'http://a.example']), /https URL/);
+  assert.equal(parseArgs(['--provider', 'fcm']).provider, 'fcm');
+  assert.throws(() => parseArgs(['--provider', 'unknown']), /--provider/);
   assert.throws(() => parseArgs(['--what']), /unknown argument/);
 });
 
@@ -36,12 +38,28 @@ test('entrances: a missing, empty or identical old URL fails instead of being sk
   assert.throws(() => entrancesFromSources({ configRs: '', configJson: '{}' }), /IOS_DEFAULT_RELAY_URL/);
 });
 
-test('health: needs 200 and both ok and apns true', () => {
-  assert.equal(parseHealth({ status: 200, body: '1d\r\n{"ok":true,"v":1,"apns":true}\r\n0\r\n\r\n' }).ok, true);
-  assert.equal(parseHealth({ status: 200, body: '{"ok":true,"v":1,"apns":false}' }).ok, false);
+test('health: requires v1 and both providers by default, reports each flag', () => {
+  const healthy = { ok: true, v: 1, apns: true, fcm: true, providers: ['apns', 'fcm'] };
+  const json = JSON.stringify(healthy);
+  const result = parseHealth({ status: 200, body: `${json.length.toString(16)}\r\n${json}\r\n0\r\n\r\n` });
+  assert.equal(result.ok, true);
+  assert.match(result.body, /apns=true fcm=true/);
+  for (const change of [{ ok: false }, { v: 2 }, { apns: false }, { fcm: false }, { fcm: 'true' }]) {
+    assert.equal(parseHealth({ status: 200, body: JSON.stringify({ ...healthy, ...change }) }).ok, false);
+  }
   assert.equal(parseHealth({ status: 200, body: 'not json' }).ok, false);
   assert.match(parseHealth({ status: 432, body: '' }).why, /432/);
   assert.match(parseHealth({ status: 0, error: 'timeout', body: '' }).why, /timeout/);
+});
+
+test('health: explicitly checks single-provider releases and legacy APNs rollback', () => {
+  const legacy = { status: 200, body: '{"ok":true,"v":1,"apns":true}' };
+  assert.match(parseHealth(legacy).why, /apns=true fcm=unknown/);
+  assert.equal(parseHealth(legacy, 'apns').ok, true);
+  assert.equal(parseHealth(legacy, 'fcm').ok, false);
+  const fcm = { status: 200, body: '{"ok":true,"v":1,"apns":false,"fcm":true}' };
+  assert.match(parseHealth(fcm, 'fcm').body, /apns=false fcm=true/);
+  assert.equal(parseHealth(fcm, 'apns').ok, false);
 });
 
 test('burst: all 200 passes', () => {

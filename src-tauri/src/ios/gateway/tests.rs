@@ -24,6 +24,23 @@ async fn pairing_activates_the_phone_after_the_user_allows() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn android_pairing_keeps_its_identity_without_a_name_or_a_registration() {
+    let fx = Fixture::new().await;
+    let mut phone = TestPhone::connect(&fx).await;
+    phone.name = "  ".into();
+    phone.platform = Some("android".into());
+    phone.pair(&fx).await;
+    let fx = fx.restart().await;
+    let state = fx.gateway.state().await.unwrap();
+    let phone = &state.phones[0];
+    assert_eq!(phone.platform.as_deref(), Some("android"));
+    assert_eq!(phone.name, "Android");
+    assert!(phone.push.is_none());
+    assert_eq!(phone.push_transport.as_deref(), Some("none"));
+    assert_eq!(sanitize_name(" ", None), "iPhone");
+}
+
+#[tokio::test(start_paused = true)]
 async fn pairing_rejection_forgets_everything() {
     let fx = Fixture::new().await;
     let mut phone = TestPhone::connect(&fx).await;
@@ -476,6 +493,8 @@ async fn push_registration_is_stored_and_acknowledged() {
     phone.clear_queue();
     phone
         .send(&wire::PushRegister {
+            provider: None,
+            verified: None,
             handle: "new-handle".into(),
             env: "prod".into(),
             expires_at: BASE_MS / 1000 + 1000,
@@ -483,6 +502,39 @@ async fn push_registration_is_stored_and_acknowledged() {
         .await;
     let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
     assert_eq!(state.status, "ok");
+    assert_eq!(state.provider.as_deref(), Some("apns"));
+    assert_eq!(state.verified, Some(true));
+    assert!(state.reg_generation.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn apns_accepts_both_handle_versions_at_pairing_and_rotation() {
+    for (first, next) in [("v1.first", "v2.next"), ("v2.first", "v1.next")] {
+        let fx = Fixture::new().await;
+        let mut phone = TestPhone::connect(&fx).await;
+        phone.push_handle = Some(first.into());
+        phone.pair(&fx).await;
+        assert_eq!(
+            fx.gateway.state().await.unwrap().phones[0]
+                .push_transport
+                .as_deref(),
+            Some("apns")
+        );
+        phone
+            .send(&wire::PushRegister {
+                provider: Some("apns".into()),
+                verified: None,
+                handle: next.into(),
+                env: "prod".into(),
+                expires_at: BASE_MS / 1000 + 1000,
+            })
+            .await;
+        let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+        assert_eq!(state.reg_generation, Some(2));
+        assert_eq!(state.provider.as_deref(), Some("apns"));
+        assert_eq!(state.verified, Some(true));
+        assert_eq!(state.probe_status, None);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -492,6 +544,11 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
     phone.set_presence(true, true).await;
     phone
         .send(&wire::Hello {
+            platform: None,
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,

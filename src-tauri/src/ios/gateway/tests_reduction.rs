@@ -686,3 +686,94 @@ async fn entering_the_foreground_and_a_busy_minute_stay_inside_the_budget() {
         "entering {old_entering} -> {new_entering} bytes; a busy minute {old_minute} -> {new_minute} bytes"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn deferred_hello_excludes_all_streams_until_a_full_handshake() {
+    let fx = Fixture::new().await;
+    fx.host.set_agents(working(3));
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    let ack = phone
+        .hello_with(|h| {
+            h.platform = Some("android".into());
+            h.bg_mqtt_push = true;
+            h.defer_sync = true;
+            h.traffic_usage = true;
+            h.session_marks = true;
+            h.displayed_request_ids = vec!["stale".into()];
+            h.displayed_overflow = true;
+        })
+        .await;
+    assert!(ack.sync_deferred && ack.caps.bg_mqtt_push && ack.caps.push_probe);
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].platform.as_deref(), Some("android"));
+    assert_eq!(state.phones[0].push_transport.as_deref(), Some("bg_mqtt"));
+    // Even an early foreground presence and the Mac's reconnect timer cannot start streams.
+    phone.set_presence(true, true).await;
+    phone
+        .send(&wire::Resync {
+            stream: "inbox".into(),
+        })
+        .await;
+    fx.host.set_agents(working(4));
+    tokio::time::sleep(2 * SECOND).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, SECOND).await);
+    assert!(
+        phone.queued_types().is_empty(),
+        "{:?}",
+        phone.queued_types()
+    );
+    phone.set_presence(true, false).await;
+    assert!(!phone.android_hello(false).await.sync_deferred);
+    phone.recv(t::INBOX_SNAPSHOT).await;
+    phone.recv(t::AGENTS_SNAPSHOT).await;
+    phone.recv(t::SLOT_STATE).await;
+    phone.set_presence(true, true).await;
+    phone.clear_queue();
+    phone.set_presence(true, false).await;
+    fx.host.set_agents(working(5));
+    tokio::time::sleep(2 * SECOND).await;
+    assert!(!phone.gets(t::AGENTS_DELTA, SECOND).await);
+    phone.set_presence(true, true).await;
+    phone.recv(t::AGENTS_DELTA).await;
+    assert!(!phone.gets(t::AGENTS_SNAPSHOT, SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn displayed_notifications_wait_for_the_authoritative_inbox() {
+    let fx = Fixture::new().await;
+    fx.host.pending_ios.lock().unwrap().push("live".into());
+    fx.host.set_alert_after(900);
+    fx.host.touch_input();
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    let ack = phone
+        .hello_with(|h| {
+            h.bg_mqtt_push = true;
+            h.defer_sync = true;
+            h.displayed_request_ids = vec!["live".into(), "closed".into()];
+        })
+        .await;
+    assert!(ack.sync_deferred);
+    assert!(!phone.gets(t::PUSH_DELIVER, 2 * SECOND).await);
+    deliver_ask(&fx, "live", None);
+    let withdrawal: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(withdrawal.kind, "replace");
+    assert_eq!(withdrawal.payload.k, "resolved");
+    assert_eq!(withdrawal.collapse_id, "rq-closed");
+    assert!(!phone.gets(t::PUSH_DELIVER, 5 * SECOND).await);
+    assert!(!phone.gets(t::INBOX_SNAPSHOT, SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn deferral_without_the_mqtt_capability_keeps_the_legacy_sync() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    let ack = phone.hello_with(|h| h.defer_sync = true).await;
+    assert!(!ack.sync_deferred);
+    phone.recv(t::INBOX_SNAPSHOT).await;
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].platform.as_deref(), Some("ios"));
+    assert_eq!(state.phones[0].push_transport.as_deref(), Some("apns"));
+}

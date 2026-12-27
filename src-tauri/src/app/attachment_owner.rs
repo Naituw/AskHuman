@@ -476,6 +476,8 @@ mod tests {
             away_report: false,
             note_reply: None,
             winner_device: None,
+            device_name: None,
+            platform: None,
             remote: None,
         };
         assert!(validate_popup_history_entry(&sent).is_ok());

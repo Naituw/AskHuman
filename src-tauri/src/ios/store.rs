@@ -63,6 +63,12 @@ pub enum PhoneState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushReg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default = "legacy_verified")]
+    pub verified: bool,
+    #[serde(default)]
+    pub reg_generation: u64,
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
@@ -73,6 +79,13 @@ pub struct PushReg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bg_mqtt_push: bool,
+    /// Keep the generation across unregister and restart, even without a current handle.
+    #[serde(default)]
+    pub last_reg_generation: u64,
     pub phone_id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,6 +108,10 @@ pub struct PhoneRecord {
     pub activated_controls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushReg>,
+}
+
+fn legacy_verified() -> bool {
+    true
 }
 
 impl PhoneRecord {
@@ -728,6 +745,9 @@ mod tests {
 
     fn record(id: &str, state: PhoneState) -> PhoneRecord {
         PhoneRecord {
+            platform: None,
+            bg_mqtt_push: false,
+            last_reg_generation: 0,
             phone_id: id.into(),
             name: "iPhone".into(),
             alias_name: None,
@@ -750,6 +770,21 @@ mod tests {
             m2p: [1; 32],
             p2m: [2; 32],
         }
+    }
+
+    #[test]
+    fn legacy_phone_registrations_are_verified_apns() {
+        let phone: PhoneRecord = serde_json::from_value(serde_json::json!({
+            "phoneId": "phone1", "name": "Test phone", "createdAt": 1, "state": "active",
+            "push": {"handle": "v1.test", "env": "sandbox", "expiresAt": 1000, "status": "ok"}
+        }))
+        .unwrap();
+        assert_eq!(phone.platform, None);
+        assert!(!phone.bg_mqtt_push);
+        let reg = phone.push.unwrap();
+        assert_eq!(reg.provider, None);
+        assert!(reg.verified);
+        assert_eq!(reg.reg_generation, 0);
     }
 
     #[test]

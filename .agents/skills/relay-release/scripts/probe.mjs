@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Keyless end-to-end check of the production relay entrances, the last gate of a relay release.
 //
-//   node probe.mjs [--url <base>]... [--n 12]
+//   node probe.mjs [--url <base>]... [--n 12] [--provider apns|fcm]
 //
-// For every entrance it checks that /v1/health answers 200 with {"ok":true,"apns":true}, then fires
+// Each entrance must report v1 health with both providers enabled (use --provider for a
+// single-provider deployment, including an APNs-only rollback). The probe then fires
 // N simultaneous health requests on N separate connections. Every one of them must answer 200:
 // with the intended 16 slots (256 MB quota / 128 MB x concurrency 8) a burst of 12 always fits,
 // while a version running at concurrency 1 (2 slots) answers most of them with HTTP 432.
@@ -34,7 +35,10 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--url') out.urls.push(argv[++i]);
-    else if (a === '--n') {
+    else if (a === '--provider') {
+      out.provider = argv[++i];
+      if (!['apns', 'fcm'].includes(out.provider)) throw new Error('--provider must be apns or fcm');
+    } else if (a === '--n') {
       const raw = argv[++i];
       if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
         throw new Error(`--n must be an integer from 1 to ${MAX_N}`);
@@ -85,7 +89,7 @@ function discover() {
 // Numeric account / function ids in a host name are not worth printing.
 const show = (u) => u.replace(/\d{6,}/g, '#');
 
-export function parseHealth(res) {
+export function parseHealth(res, provider) {
   if (res.status !== 200) return { ok: false, why: `status ${res.status}${res.error ? ` (${res.error})` : ''}` };
   const m = /\{[^{}]*\}/.exec(res.body || '');
   let j = null;
@@ -94,8 +98,13 @@ export function parseHealth(res) {
   } catch {
     j = null;
   }
-  if (!j || j.ok !== true || j.apns !== true) return { ok: false, why: `unexpected body ${(res.body || '').slice(0, 80).replace(/\s+/g, ' ')}` };
-  return { ok: true, body: m[0] };
+  const flag = (v) => typeof v === 'boolean' ? String(v) : 'unknown';
+  const body = `ok=${flag(j?.ok)} v=${j?.v === 1 ? 1 : 'unexpected'} apns=${flag(j?.apns)} fcm=${flag(j?.fcm)}`;
+  const required = provider ? [provider] : ['apns', 'fcm'];
+  if (j?.ok !== true || j.v !== 1 || !required.every((p) => j[p] === true)) {
+    return { ok: false, why: `${body} (required ${required.join(', ')})` };
+  }
+  return { ok: true, body };
 }
 
 // Judge a burst: every one of the n requests must have answered 200.
@@ -161,7 +170,7 @@ function exchange(sock, host, route) {
   });
 }
 
-async function probeEntrance(e, n) {
+async function probeEntrance(e, n, provider) {
   const u = new URL(e.url);
   const host = u.hostname;
   const port = Number(u.port || 443);
@@ -173,7 +182,7 @@ async function probeEntrance(e, n) {
   try {
     const sock = await connect(host, port);
     const res = await exchange(sock, host, route);
-    const h = parseHealth(res);
+    const h = parseHealth(res, provider);
     console.log(`   health: ${h.ok ? `200 ${h.body}` : `FAIL ${h.why}`}  (${res.ms} ms)`);
     pass = pass && h.ok;
   } catch (err) {
@@ -205,7 +214,7 @@ async function main() {
   let all = true;
   for (let i = 0; i < entrances.length; i++) {
     if (i > 0) await new Promise((r) => setTimeout(r, 3000)); // let the first burst drain
-    all = (await probeEntrance(entrances[i], args.n)) && all;
+    all = (await probeEntrance(entrances[i], args.n, args.provider)) && all;
   }
   console.log(all ? 'RESULT: PASS' : 'RESULT: FAIL');
   process.exit(all ? 0 : 1);

@@ -845,6 +845,33 @@ fn deliver_confirm(fx: &Fixture, id: &str, ttl_ms: i64) -> Arc<FakeConfirm> {
 // ---------------------------------------------------------------- delivery
 
 #[tokio::test(start_paused = true)]
+async fn phone_answer_receipts_capture_the_display_name_and_platform() {
+    for platform in [None, Some("android")] {
+        let fx = Fixture::new().await;
+        let mut phone = fx
+            .live_phone_with(|p| p.platform = platform.map(str::to_owned))
+            .await;
+        fx.gateway.rename(&phone.phone_id, "Sample phone");
+        let sink = deliver_ask(&fx, "attribution");
+        phone.recv(t::REQUEST_NEW).await;
+        phone
+            .send(&answer(
+                "answer",
+                "attribution",
+                vec![item(0, &[1], None), item(1, &[0], None)],
+            ))
+            .await;
+        let ack: wire::AnswerAck = phone.recv_body(t::ANSWER_ACK).await;
+        assert_eq!(ack.status, "accepted");
+        let receipts = sink.receipts.lock().unwrap();
+        let device = receipts[0].winner_device.as_ref().unwrap();
+        assert_eq!(device.kind, "phone");
+        assert_eq!(device.name, "Sample phone");
+        assert_eq!(device.platform.as_deref(), Some(platform.unwrap_or("ios")));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_reaches_a_live_phone_and_the_answer_comes_back() {
     let fx = Fixture::new().await;
     let mut phone = fx.live_phone().await;
@@ -2909,4 +2936,470 @@ async fn a_restored_question_keeps_its_notification_and_snapshot_waits_for_its_s
         0,
         "the successor must reuse the recorded push fact"
     );
+}
+
+async fn register_fcm(phone: &mut TestPhone, verified: Option<bool>) -> u64 {
+    phone
+        .send(&wire::PushRegister {
+            provider: Some("fcm".into()),
+            verified,
+            handle: "v2.test".into(),
+            env: "production".into(),
+            expires_at: BASE_MS / 1000 + 86400,
+        })
+        .await;
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.provider.as_deref(), Some("fcm"));
+    assert_eq!(state.verified, Some(false));
+    assert_eq!(state.probe_status, None);
+    state.reg_generation.unwrap()
+}
+
+async fn probe_status(phone: &mut TestPhone, generation: u64, expected: &str) -> wire::PushState {
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.reg_generation, Some(generation));
+    assert_eq!(state.probe_status.as_deref(), Some(expected));
+    assert_eq!(state.verified, Some(false));
+    state
+}
+
+async fn verify_fcm(fx: &Fixture, phone: &mut TestPhone) {
+    let generation = register_fcm(phone, Some(true)).await;
+    phone
+        .send(&wire::PushProbe {
+            probe_nonce: "test-probe".into(),
+            reg_generation: generation,
+            delay_secs: None,
+        })
+        .await;
+    probe_status(phone, generation, "sent").await;
+    probe_status(phone, generation, "accepted").await;
+    phone
+        .send(&wire::PushProbeAck {
+            probe_nonce: "test-probe".into(),
+            reg_generation: generation,
+        })
+        .await;
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.verified, Some(true));
+    fx.pusher.sent.lock().unwrap().clear();
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_ack_prevents_fallback_but_never_marks_the_request_seen() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    verify_fcm(&fx, &mut phone).await;
+    assert_eq!(
+        fx.gateway.state().await.unwrap().phones[0]
+            .push_transport
+            .as_deref(),
+        Some("hybrid")
+    );
+    deliver_ask(&fx, "req1");
+    let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(alert.payload.k, "ask");
+    assert_eq!(alert.payload.eid.as_ref(), Some(&alert.event_id));
+    assert_eq!(crypto::b64u_decode(&alert.event_id).unwrap().len(), 16);
+    phone
+        .send(&wire::PushAck {
+            event_id: alert.event_id.clone(),
+        })
+        .await;
+    tokio::time::sleep(5 * SECOND).await;
+    let delivery = fx.host.recovery.lock().unwrap().clone().unwrap()["deliveries"]["req1"]
+        [&phone.phone_id]
+        .clone();
+    assert_eq!(delivery["alert_attempted"], true);
+    assert_eq!(delivery["alert_acked"], true);
+    assert_eq!(delivery["acked"], false);
+    assert_eq!(delivery["seen"], false);
+    assert_eq!(delivery["last_alert_eid"], alert.event_id);
+    fx.gateway
+        .resolve_and_wait("req1", Resolution::Expired)
+        .await;
+    let withdrawal: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(withdrawal.kind, "replace");
+    assert_eq!(withdrawal.payload.k, "resolved");
+    assert_eq!(withdrawal.collapse_id, alert.collapse_id);
+    assert_ne!(withdrawal.event_id, alert.event_id);
+    phone
+        .send(&wire::PushAck {
+            event_id: withdrawal.event_id,
+        })
+        .await;
+    assert!(!phone.gets(t::REQUEST_RESOLVED, 5 * SECOND).await);
+    assert_eq!(fx.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_timeout_or_disconnect_falls_back_exactly_once_with_the_same_event() {
+    for disconnect in [false, true] {
+        let fx = Fixture::new().await;
+        let mut phone = fx.pair_phone_without_push().await;
+        phone.set_presence(true, false).await;
+        phone.android_hello(true).await;
+        verify_fcm(&fx, &mut phone).await;
+        deliver_ask(&fx, "req1");
+        let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+        phone
+            .send(&wire::PushAck {
+                event_id: "wrong".into(),
+            })
+            .await;
+        tokio::time::sleep(2 * SECOND).await;
+        assert_eq!(fx.pusher.count(), 0);
+        if disconnect {
+            phone.set_presence(false, false).await;
+            fx.settle().await;
+        } else {
+            tokio::time::sleep(2 * SECOND).await;
+        }
+        let fallback = fx.pusher.last().unwrap();
+        assert_eq!(fallback.handle, "v2.test");
+        assert_eq!(fallback.collapse_id, alert.collapse_id);
+        assert_eq!(
+            open_push(&phone, &fallback),
+            serde_json::to_value(&alert.payload).unwrap()
+        );
+        tokio::time::sleep(10 * SECOND).await;
+        assert_eq!(fx.pusher.count(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn resolving_before_a_lost_ack_only_falls_back_for_the_withdrawal() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    deliver_ask(&fx, "req1");
+    let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    fx.gateway
+        .resolve_and_wait("req1", Resolution::Expired)
+        .await;
+    let withdrawal: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    phone
+        .send(&wire::PushAck {
+            event_id: alert.event_id,
+        })
+        .await;
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 1);
+    let fallback = fx.pusher.last().unwrap();
+    assert_eq!(fallback.kind, "replace");
+    assert_eq!(open_push(&phone, &fallback)["eid"], withdrawal.event_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_foreground_restores_the_normal_idle_delay_and_reconnect_reuses_the_event() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.android_hello(false).await;
+    fx.host.set_alert_after(60);
+    fx.host.touch_input();
+    deliver_ask(&fx, "req1");
+    phone.recv(t::REQUEST_NEW).await;
+    phone.set_presence(true, false).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, 5 * SECOND).await);
+    fx.host.idle_for(90);
+    let first: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, 10 * SECOND).await);
+    phone.set_presence(false, false).await;
+    tokio::time::advance(61 * MINUTE).await;
+    phone.set_presence(true, false).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, SECOND).await);
+    phone.android_hello(true).await;
+    let second: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert!(second.payload.ts > first.payload.ts + 3_600_000);
+    assert!((fx.host.now_ms() - second.payload.ts).abs() < 1000);
+    let mut expected = first;
+    expected.payload.ts = second.payload.ts;
+    assert_eq!(expected, second);
+    assert_eq!(fx.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unverified_fcm_requires_a_sent_matching_probe_and_rotation_invalidates_old_results() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.android_hello(false).await;
+    let generation = register_fcm(&mut phone, Some(true)).await;
+    let probe = wire::PushProbe {
+        probe_nonce: "probe-one".into(),
+        reg_generation: generation,
+        delay_secs: Some(12),
+    };
+    let ack = wire::PushProbeAck {
+        probe_nonce: probe.probe_nonce.clone(),
+        reg_generation: generation,
+    };
+    phone.send(&probe).await;
+    phone.send(&ack).await;
+    assert!(!phone.gets(t::PUSH_STATE, SECOND).await);
+    assert_eq!(fx.pusher.count(), 0);
+    phone.set_presence(true, false).await;
+    fx.settle().await;
+    assert_eq!(fx.pusher.count(), 1);
+    let push = fx.pusher.last().unwrap();
+    let plain = open_push(&phone, &push);
+    assert_eq!(plain["text"], "probe-one");
+    assert_eq!(plain["k"], "probe");
+    probe_status(&mut phone, generation, "sent").await;
+    probe_status(&mut phone, generation, "accepted").await;
+    assert!(!phone.gets(t::PUSH_DELIVER, SECOND).await);
+    phone
+        .send(&wire::PushProbeAck {
+            probe_nonce: "wrong".into(),
+            ..ack.clone()
+        })
+        .await;
+    assert!(!phone.gets(t::PUSH_STATE, SECOND).await);
+    phone.send(&ack).await;
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.verified, Some(true));
+    assert_eq!(state.reg_generation, Some(generation));
+    let rotated = register_fcm(&mut phone, Some(true)).await;
+    assert!(rotated > generation);
+    fx.gateway
+        .cmd
+        .send(Cmd::PushResult {
+            phone_id: phone.phone_id.clone(),
+            reg_generation: generation,
+            probe_nonce: None,
+            outcome: PushOutcome::Gone,
+        })
+        .unwrap();
+    phone.send(&ack).await;
+    phone
+        .send(&wire::PushUnregister {
+            reg_generation: Some(generation),
+        })
+        .await;
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.reg_generation, Some(rotated));
+    assert_eq!(state.status, "ok");
+    assert_eq!(state.verified, Some(false));
+    phone
+        .send(&wire::PushUnregister {
+            reg_generation: Some(rotated),
+        })
+        .await;
+    let missing: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(missing.status, "missing");
+    assert_eq!(missing.reg_generation, None);
+    let _fx = fx.restart().await;
+    assert!(register_fcm(&mut phone, None).await > rotated);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fcm_probe_delay_is_capped_and_an_expired_ack_never_activates_push() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.hello().await;
+    let generation = register_fcm(&mut phone, None).await;
+    assert_eq!(
+        fx.gateway.state().await.unwrap().phones[0]
+            .push_transport
+            .as_deref(),
+        Some("fcm_unverified")
+    );
+    phone
+        .send(&wire::PushProbe {
+            probe_nonce: "expired".into(),
+            reg_generation: generation,
+            delay_secs: Some(100),
+        })
+        .await;
+    tokio::time::sleep(59 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 0);
+    tokio::time::sleep(2 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 1);
+    probe_status(&mut phone, generation, "sent").await;
+    probe_status(&mut phone, generation, "accepted").await;
+    tokio::time::sleep(240 * SECOND).await;
+    phone
+        .send(&wire::PushProbeAck {
+            probe_nonce: "expired".into(),
+            reg_generation: generation,
+        })
+        .await;
+    assert!(!phone.gets(t::PUSH_STATE, SECOND).await);
+    phone.set_presence(false, false).await;
+    deliver_ask(&fx, "req1");
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_probe_ack_can_beat_the_http_reply_but_only_the_current_probe_can_activate_fcm() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    let generation = register_fcm(&mut phone, None).await;
+    let id = phone.phone_id.clone();
+    // Process the ACK before the actor can consume the fake relay's response.
+    fx.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            actor.on_push_probe(
+                &id,
+                wire::PushProbe {
+                    probe_nonce: "active".into(),
+                    reg_generation: generation,
+                    delay_secs: None,
+                },
+            );
+            actor.on_push_result(
+                &id,
+                generation,
+                Some("superseded".into()),
+                PushOutcome::Gone,
+            );
+            actor.on_push_probe_ack(
+                &id,
+                wire::PushProbeAck {
+                    probe_nonce: "active".into(),
+                    reg_generation: generation,
+                },
+            );
+            assert!(!actor.can_relay_push(&id, actor.now()));
+        })))
+        .unwrap();
+    probe_status(&mut phone, generation, "sent").await;
+    let accepted: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(accepted.probe_status.as_deref(), Some("accepted"));
+    assert_eq!(accepted.verified, Some(true));
+    assert_eq!(accepted.status, "ok");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_probe_is_reported_and_cannot_activate_fcm() {
+    for (outcome, status) in [
+        (PushOutcome::Failed("provider unavailable".into()), "error"),
+        (PushOutcome::Gone, "gone"),
+    ] {
+        let fx = Fixture::new().await;
+        let mut phone = fx.pair_phone_without_push().await;
+        phone.set_presence(true, true).await;
+        phone.hello().await;
+        let generation = register_fcm(&mut phone, Some(true)).await;
+        *fx.pusher.outcome.lock().unwrap() = Some(outcome);
+        phone
+            .send(&wire::PushProbe {
+                probe_nonce: "failure".into(),
+                reg_generation: generation,
+                delay_secs: None,
+            })
+            .await;
+        probe_status(&mut phone, generation, "sent").await;
+        let failed = probe_status(&mut phone, generation, "failed").await;
+        assert_eq!(failed.status, status);
+        phone
+            .send(&wire::PushProbeAck {
+                probe_nonce: "failure".into(),
+                reg_generation: generation,
+            })
+            .await;
+        assert!(!phone.gets(t::PUSH_STATE, SECOND).await);
+        phone.set_presence(false, false).await;
+        deliver_ask(&fx, "unverified");
+        tokio::time::sleep(5 * SECOND).await;
+        assert_eq!(fx.pusher.count(), 1, "only the probe reached the relay");
+        phone.set_presence(true, true).await;
+        phone.hello().await;
+        probe_status(&mut phone, generation, "failed").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn resolution_before_rebuild_withdraws_only_unseen_recovered_attempts_once() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    deliver_ask(&fx, "unseen");
+    let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    deliver_ask(&fx, "seen");
+    phone.recv(t::PUSH_DELIVER).await;
+    phone
+        .send(&wire::RequestSeen {
+            request_id: "seen".into(),
+        })
+        .await;
+    fx.settle().await;
+    let fx = fx.handoff().await;
+    for id in ["seen", "unseen", "unseen"] {
+        fx.gateway.resolve_and_wait(id, Resolution::Expired).await;
+    }
+    phone.android_hello(true).await;
+    let withdrawal: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(withdrawal.kind, "replace");
+    assert_eq!(withdrawal.payload.k, "resolved");
+    assert_eq!(withdrawal.collapse_id, alert.collapse_id);
+    assert_ne!(withdrawal.event_id, alert.event_id);
+    assert!(!phone.gets(t::PUSH_DELIVER, 5 * SECOND).await);
+    assert_eq!(
+        fx.host.recovery.lock().unwrap().as_ref().unwrap()["deliveries"],
+        serde_json::json!({})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_push_checkpoint_migrates_and_withdraws_after_restart() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    phone.set_presence(true, false).await;
+    deliver_ask(&fx, "req1");
+    fx.settle().await;
+    fx.gateway.suspend().await.unwrap();
+    fx.host.recovery.lock().unwrap().as_mut().unwrap()["deliveries"]["req1"][&phone.phone_id] =
+        serde_json::json!({"mqtt_sent_ms": null, "acked": false, "pushed": true, "seen": false});
+    let fx = Fixture::build(fx.dir, fx.broker, fx.host).await;
+    phone.android_hello(true).await;
+    deliver_ask(&fx, "req1");
+    fx.settle().await;
+    assert_eq!(
+        fx.host.recovery.lock().unwrap().as_ref().unwrap()["deliveries"]["req1"][&phone.phone_id]
+            ["alert_attempted"],
+        true
+    );
+    fx.gateway
+        .resolve_and_wait("req1", Resolution::Expired)
+        .await;
+    let withdrawal: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(withdrawal.payload.k, "resolved");
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_withdrawal_and_displayed_reconciliation_send_one_replacement() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    deliver_ask(&fx, "req1");
+    let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    phone.set_presence(false, false).await;
+    fx.gateway
+        .resolve_and_wait("req1", Resolution::Expired)
+        .await;
+    phone.set_presence(true, false).await;
+    phone
+        .hello_with(|h| {
+            h.bg_mqtt_push = true;
+            h.defer_sync = true;
+            h.displayed_request_ids = vec!["req1".into()];
+        })
+        .await;
+    let replacement: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(replacement.payload.k, "resolved");
+    assert_eq!(replacement.collapse_id, alert.collapse_id);
+    assert_ne!(replacement.event_id, alert.event_id);
+    assert!(!phone.gets(t::PUSH_DELIVER, 5 * SECOND).await);
 }

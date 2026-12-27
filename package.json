@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "pnpm run typecheck && vite build && vite build --config vite.attachment.config.ts",
     "typecheck": "vue-tsc --noEmit",
-    "test": "node scripts/run-tests.mjs",
+    "test": "node --test ios/Tools/web-markdown/*.test.cjs && node scripts/run-tests.mjs",
     "icons:generate": "node scripts/generate-app-icons.mjs",
     "table-lab": "node scripts/table-layout-lab.mjs",
     "preview": "vite preview",

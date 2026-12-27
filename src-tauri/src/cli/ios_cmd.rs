@@ -1,5 +1,5 @@
 //! `AskHuman channel ios <status|devices|pair|allow|deny|test-question|revoke|rename|export|import|--agent-guide>` —
-//! management of the iOS channel for headless use. Pairing state lives in the daemon's gateway; the
+//! management of the mobile channel for headless use. Pairing state lives in the daemon's gateway; the
 //! commands talk to it through `ClientMsg::Ios`.
 
 use super::cfgio;
@@ -54,8 +54,8 @@ fn running_state(lang: Lang) -> Result<GatewayState, String> {
     fetch_state()?.ok_or_else(|| {
         cfgio::t(
             lang,
-            "the iOS channel is not running: enable it and complete the broker settings first ('channel set ios', 'channel enable ios')",
-            "iOS 渠道未运行：请先填好 Broker 设置并启用（'channel set ios'、'channel enable ios'）",
+            "the mobile channel is not running: enable it and complete the broker settings first ('channel set ios', 'channel enable ios')",
+            "手机渠道未运行：请先填好 Broker 设置并启用（'channel set ios'、'channel enable ios'）",
         )
     })
 }
@@ -107,8 +107,8 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
     let Some(state) = state else {
         print_line(&cfgio::t(
             lang,
-            "iOS channel: not running (disabled or broker settings incomplete)",
-            "iOS 渠道：未运行（未启用或 Broker 设置不完整）",
+            "Mobile channel: not running (disabled or broker settings incomplete)",
+            "手机渠道：未运行（未启用或 Broker 设置不完整）",
         ));
         return Ok(());
     };
@@ -1127,12 +1127,12 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
                         lang,
                         &format!(
                             "\n\"{}\" wants to pair. Confirm that the app shows this code: {}",
-                            pairing.phone_name.as_deref().unwrap_or("iPhone"),
+                            pairing.phone_name.as_deref().unwrap_or("Phone"),
                             pairing.sas.as_deref().unwrap_or("?")
                         ),
                         &format!(
                             "\n「{}」请求配对。请确认 App 上显示的确认码一致：{}",
-                            pairing.phone_name.as_deref().unwrap_or("iPhone"),
+                            pairing.phone_name.as_deref().unwrap_or("手机"),
                             pairing.sas.as_deref().unwrap_or("?")
                         ),
                     )
@@ -1221,7 +1221,7 @@ fn decide(allow: bool, lang: Lang) -> Result<(), String> {
 
 // ——— test question ———
 
-/// The settings card's test question, sent from the command line: one question that only the iOS
+/// The settings card's test question, sent from the command line: one question that only the mobile
 /// channel carries, answered on the phone (`docs/specs/ios-setup-experience.md` §9).
 fn test_question(lang: Lang) -> Result<(), String> {
     let state = running_state(lang)?;
@@ -1366,7 +1366,9 @@ pub(crate) fn apply_connection(cfg: &mut AppConfig, text: &str) -> Result<(), St
 pub(crate) fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman channel ios — the iOS app channel\n\
+        "AskHuman channel ios — Mobile App (iOS / Android) and linked Macs\n\
+  Alias: AskHuman channel mobile <subcommand>\n\
+  Install via iOS TestFlight or download the Android APK from GitHub Releases.\n\
 \n\
   channel ios --agent-guide          Setup guide for an Agent, with the current state\n\
   channel ios status [--json]        Broker connection, devices and pending requests\n\
@@ -1383,8 +1385,10 @@ pub(crate) fn help(lang: Lang) -> String {
 \n\
   Broker settings: AskHuman channel set ios --host <h> --username <u>\n\
                    --password-{env <VAR>|file <path>|stdin}  (or --connection-{env|file|stdin})\n\
-  Push relay:      the public relay is used unless you add --relay-url <url> (your own)",
-        "AskHuman channel ios —— iOS App 渠道\n\
+  Push relay:      APNs / FCM use the public relay or --relay-url <url>. Background MQTT needs no relay.",
+        "AskHuman channel ios —— 手机 App（iOS / Android）和关联 Mac\n\
+  别名：AskHuman channel mobile <子命令>\n\
+  iOS 通过 TestFlight 安装，Android APK 从 GitHub Releases 下载。\n\
 \n\
   channel ios --agent-guide          给 Agent 的配置指南（含当前状态）\n\
   channel ios status [--json]        Broker 连接、设备与待回答请求\n\
@@ -1401,7 +1405,7 @@ pub(crate) fn help(lang: Lang) -> String {
 \n\
   Broker 设置: AskHuman channel set ios --host <主机> --username <用户名>\n\
                --password-{env <变量>|file <路径>|stdin}（或 --connection-{env|file|stdin}）\n\
-  推送中继:    默认用公共中继；用自己部署的再加 --relay-url <地址>",
+  推送中继:    APNs / FCM 默认用公共中继，可用 --relay-url <地址> 指定自建中继。后台直连 MQTT 无需中继。",
     )
 }
 
@@ -1416,6 +1420,8 @@ mod tests {
 
     fn phone(id: &str, name: &str, alias: Option<&str>) -> PhoneView {
         PhoneView {
+            platform: None,
+            push_transport: None,
             phone_id: id.into(),
             name: name.into(),
             alias_name: alias.map(str::to_string),

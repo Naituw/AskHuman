@@ -222,6 +222,8 @@ fn auto_reply_history_entry(
 ) -> crate::history::HistoryEntry {
     crate::history::HistoryEntry {
         winner_device: None,
+        device_name: None,
+        platform: None,
         id: request_id.to_string(),
         timestamp_ms,
         asked_at_ms: Some(timestamp_ms),

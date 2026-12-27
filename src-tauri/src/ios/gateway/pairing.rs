@@ -28,6 +28,7 @@ enum Stage {
     Pending {
         phone_id: String,
         name: String,
+        platform: Option<String>,
         sas: String,
         keys: PairKeys,
     },
@@ -222,11 +223,12 @@ impl Actor {
             },
         );
         let sas = crypto::sas_code(&keys.sas);
-        let name = sanitize_name(&request.name);
+        let name = sanitize_name(&request.name, request.platform.as_deref());
         let mac_id = self.mac_id.clone();
         if let Some(pairing) = self.pairing.as_mut() {
             pairing.stage = Stage::Pending {
                 phone_id: request.phone_id,
+                platform: request.platform,
                 name,
                 sas,
                 keys,
@@ -251,6 +253,7 @@ impl Actor {
         let Stage::Pending {
             phone_id,
             name,
+            platform,
             keys,
             ..
         } = std::mem::replace(&mut pairing.stage, Stage::Waiting)
@@ -274,10 +277,18 @@ impl Actor {
 
         let now = self.now();
         // Re-pairing a known phone starts from scratch: old keys, follow set and push handle go.
+        let last_reg_generation = self
+            .store
+            .state
+            .phone(&phone_id)
+            .map_or(0, |p| p.last_reg_generation);
         self.store.remove_phone(&phone_id);
         self.store
             .put_keys(&phone_id, PhoneKeys::from_pair_keys(&keys));
         self.store.upsert_phone(PhoneRecord {
+            platform,
+            bg_mqtt_push: false,
+            last_reg_generation,
             phone_id: phone_id.clone(),
             name,
             alias_name: None,
@@ -318,13 +329,20 @@ impl Actor {
         if !waiting_for_this_phone {
             return;
         }
-        let name = sanitize_name(&done.name);
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
             phone.state = PhoneState::Active;
-            phone.name = name;
+            phone.name = sanitize_name(&done.name, phone.platform.as_deref());
             phone.push = match (done.handle, done.env, done.expires_at) {
-                (Some(handle), Some(env), Some(expires_at)) if !handle.is_empty() => {
+                (Some(handle), Some(env), Some(expires_at))
+                    if !handle.is_empty()
+                        && handle.len() <= 2048
+                        && phone.platform.as_deref() != Some("android") =>
+                {
+                    phone.last_reg_generation += 1;
                     Some(PushReg {
+                        provider: None,
+                        verified: true,
+                        reg_generation: phone.last_reg_generation,
                         handle,
                         env,
                         expires_at,

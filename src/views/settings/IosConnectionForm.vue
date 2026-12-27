@@ -2,7 +2,7 @@
 // The broker connection (host, ports, user name, password), its test, and the settings that rarely
 // change. One form for step 1 and for the "Connection settings" of a finished setup
 // (docs/specs/ios-setup-experience.md §4.3). The password is always typed here, by the person.
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import DeviceIconPicker from "../../components/DeviceIconPicker.vue";
 import { useSettingsContext } from "./context";
@@ -22,7 +22,8 @@ const {
   setRelayMode,
   testing,
   testMessage,
-  testError,
+  testTone,
+  testRelay,
   testWarnings,
   testHint,
   runTest,
@@ -34,6 +35,12 @@ const {
 } = injectIosChannel();
 
 const importOpen = ref(false);
+const providerSummary = computed(() => {
+  const { apns, fcm } = testRelay.value;
+  const status = (name: string, ready?: boolean) => ready == null ? "" :
+    t(ready ? "settings.channels.ios.providerReady" : "settings.channels.ios.providerMissing", { name });
+  return [status("APNs", apns), status("FCM", fcm)].filter(Boolean).join(" · ");
+});
 
 async function doImport() {
   await importConnection(t("settings.channels.ios.importDone"));
@@ -109,13 +116,14 @@ async function doImport() {
       </button>
       <span class="spacer"></span>
     </div>
-    <p v-if="testMessage" class="result" :class="testError ? 'err' : 'ok'" data-testid="ios-test-result">
+    <p v-if="testMessage" class="result" :class="testTone" data-testid="ios-test-result">
       {{ testMessage }}
     </p>
+    <p v-if="providerSummary" class="ios-subdesc" data-testid="ios-test-providers">{{ providerSummary }}</p>
     <p v-if="testHint" class="ios-test-hint">
       {{ t(`settings.channels.ios.broker.${testHint.broker}.hint.${testHint.kind}`) }}
     </p>
-    <p v-for="warning in testWarnings" :key="warning" class="result warn">⚠ {{ warning }}</p>
+    <p v-for="warning in testWarnings" :key="warning" class="result warn">{{ warning }}</p>
 
     <div v-if="importOpen" class="field ios-import">
       <label>{{ t("settings.channels.ios.importLabel") }}</label>

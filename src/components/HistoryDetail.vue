@@ -157,7 +157,9 @@ const statusText = computed(() => {
       ? t("history.remote.status.answeredBy", { by: r.by })
       : t(`history.remote.status.${r.outcome}`);
   }
-  const ch = channelName(props.entry.channel);
+  const ch = props.entry.channel === "ios"
+    ? (props.entry.deviceName?.trim() || (props.entry.platform === "android" ? "Android" : props.entry.platform === "ios" ? "iOS" : channelName(props.entry.channel)))
+    : channelName(props.entry.channel);
   if (isNote.value) return t("history.statusNoteHandled", { channel: ch });
   return isCancel.value
     ? t("history.statusCancelled", { channel: ch })

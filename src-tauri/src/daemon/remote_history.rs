@@ -114,6 +114,8 @@ pub(crate) fn entry(
     }
     Some(HistoryEntry {
         winner_device: None,
+        device_name: None,
+        platform: None,
         id: format!("mac:{}:{}", origin.host_id, origin.origin_request_id),
         timestamp_ms,
         asked_at_ms,
@@ -304,6 +306,7 @@ mod tests {
         .expect("an ask this Mac answered is kept");
 
         assert_eq!(kept.id, "mac:mac-a:r1");
+        assert!(!crate::history::is_own(&kept));
         assert_eq!(kept.project, "mac:mac-a:/Users/me/app");
         assert_eq!(kept.agent_kind.as_deref(), Some("claude"));
         assert_eq!(kept.agent_session_id.as_deref(), Some("ns:sess:42"));
@@ -383,6 +386,9 @@ mod tests {
             ("answered", None, None),
         ] {
             let kept = entry(&ask_entry(), &resolved(how, Some(false), by), None, NOW).unwrap();
+            assert!(!crate::history::is_own(&kept));
+            assert_eq!(kept.device_name, None);
+            assert_eq!(kept.platform, None);
             let remote = kept.remote.as_ref().unwrap();
             assert_eq!(remote.outcome, RemoteOutcome::AnsweredElsewhere, "{how}");
             assert_eq!(remote.by.as_deref(), expected_by, "{how}");

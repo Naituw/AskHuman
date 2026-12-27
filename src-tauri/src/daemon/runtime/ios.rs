@@ -663,6 +663,8 @@ impl Host for DaemonHost {
 
 pub(super) fn desktop_caps() -> Caps {
     Caps {
+        bg_mqtt_push: true,
+        push_probe: true,
         traffic_usage: true,
         traffic_sync: false,
         live_update: true,
@@ -1721,6 +1723,8 @@ mod tests {
             .is_none());
 
         // When the phone returns and refreshes, the stale failure must not reappear.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());
@@ -1819,6 +1823,8 @@ mod tests {
             .is_none());
 
         // Returning to foreground must not resurrect the retired failure.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());

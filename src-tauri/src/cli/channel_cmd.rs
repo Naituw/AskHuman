@@ -21,7 +21,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
         "disable" => toggle(rest, false, lang),
         "test" => test(rest, lang),
         "detect" => detect(rest, lang),
-        "ios" => ios_cmd::dispatch(rest, lang),
+        "ios" | "mobile" => ios_cmd::dispatch(rest, lang),
         "help" | "-h" | "--help" => {
             print_line(&help(lang));
             Ok(())
@@ -766,11 +766,13 @@ fn canon(name: &str, lang: Lang) -> Result<&'static str, String> {
         "dingding" | "dingtalk" | "ding" => Ok("dingding"),
         "feishu" | "lark" => Ok("feishu"),
         "slack" => Ok("slack"),
-        "ios" => Ok("ios"),
+        "ios" | "mobile" => Ok("ios"),
         other => Err(cfgio::t(
             lang,
-            &format!("unknown channel: {other} (expected telegram|dingding|feishu|slack|ios)"),
-            &format!("未知渠道: {other}（应为 telegram|dingding|feishu|slack|ios）"),
+            &format!(
+                "unknown channel: {other} (expected telegram|dingding|feishu|slack|ios|mobile)"
+            ),
+            &format!("未知渠道: {other}（应为 telegram|dingding|feishu|slack|ios|mobile）"),
         )),
     }
 }
@@ -835,7 +837,6 @@ pub(crate) fn is_configured(cfg: &AppConfig, name: &str) -> bool {
         "ios" => {
             !cfg.channels.ios.host.trim().is_empty()
                 && !cfg.channels.ios.username.trim().is_empty()
-                && !cfg.channels.ios.effective_relay_url().is_empty()
                 && cfgio::secret_is_set(ACCOUNT_IOS_BROKER_PASSWORD)
         }
         _ => false,
@@ -902,6 +903,8 @@ mod tests {
         for lang in [Lang::Zh, Lang::En] {
             let text = help(lang);
             assert!(text.contains("channel ios --agent-guide"), "{lang:?}");
+            assert!(text.contains("channel mobile"), "{lang:?}");
+            assert!(text.contains("TestFlight") && text.contains("Android APK"));
             assert!(!text.to_lowercase().contains("experimental"), "{lang:?}");
             assert!(!text.contains("实验"), "{lang:?}");
         }
@@ -911,6 +914,8 @@ mod tests {
     fn ios_is_a_channel_name_like_the_others() {
         assert_eq!(canon("ios", Lang::En), Ok("ios"));
         assert_eq!(canon(" iOS ", Lang::En), Ok("ios"));
+        assert_eq!(canon("mobile", Lang::En), Ok("ios"));
+        assert_eq!(canon(" Mobile ", Lang::Zh), Ok("ios"));
         for lang in [Lang::Zh, Lang::En] {
             let error = canon("nope", lang).unwrap_err();
             assert!(error.contains("slack|ios"), "{lang:?}: {error}");

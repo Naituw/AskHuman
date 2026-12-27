@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
-const SLASH_EXTS = new Set([".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".vue", ".swift", ".m", ".mm", ".c", ".h"]);
+const SLASH_EXTS = new Set([".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".vue", ".swift", ".kt", ".kts", ".m", ".mm", ".c", ".h"]);
 const HASH_EXTS = new Set([".py", ".sh", ".bash", ".zsh"]);
 
 function extOf(filePath) {

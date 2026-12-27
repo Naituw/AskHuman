@@ -53,8 +53,13 @@ const pairNoticeText = computed(() => {
   return n.text;
 });
 
-function phoneName(phone: IosPhone): string {
-  return phone.aliasName || phone.name;
+function defaultName(platform: IosPhone["platform"]): string {
+  return platform === "android" ? "Android" : t("history.channel.ios");
+}
+
+function transport(phone: IosPhone): IosPhone["pushTransport"] {
+  // Older gateways reported only APNs registration, before Android pairing was available.
+  return phone.pushTransport ?? (phone.platform !== "android" && phone.push === "ok" ? "apns" : undefined);
 }
 
 function lastSeenText(phone: IosPhone): string {
@@ -108,7 +113,7 @@ function pushWarning(phone: IosPhone): string {
       </template>
       <template v-else-if="livePairing.stage === 'pending'">
         <p class="ios-pair-title">
-          {{ t("settings.channels.ios.pairConfirmTitle", { name: livePairing.phoneName || "iPhone" }) }}
+          {{ t("settings.channels.ios.pairConfirmTitle", { name: livePairing.phoneName || defaultName(livePairing.platform) }) }}
         </p>
         <p class="card-desc">{{ t("settings.channels.ios.pairConfirmDesc") }}</p>
         <p class="ios-sas">{{ sasText }}</p>
@@ -141,7 +146,7 @@ function pushWarning(phone: IosPhone): string {
         :model-value="phone.iconOverride ?? ''"
         :default-icon="phone.icon ?? null"
         default-kind="reported"
-        fallback="iphone"
+        :fallback="phone.platform === 'android' ? 'android-phone' : 'iphone'"
         :testid="`phone-icon-picker-${phone.phoneId}`"
         @select="setPhoneIcon(phone.phoneId, $event)"
       />
@@ -155,8 +160,13 @@ function pushWarning(phone: IosPhone): string {
             @blur="commitRename"
           />
         </template>
-        <p v-else class="ios-device-name">{{ phoneName(phone) }}</p>
-        <p class="ios-device-meta">{{ lastSeenText(phone) }}</p>
+        <p v-else class="ios-device-name">{{ phone.aliasName || phone.name || defaultName(phone.platform) }}</p>
+        <p class="ios-device-meta">
+          {{ lastSeenText(phone) }}
+          <span v-if="transport(phone)" class="push-transport" :data-transport="transport(phone)">
+            {{ t(`settings.channels.ios.transport.${transport(phone)}`) }}
+          </span>
+        </p>
         <p v-if="pushWarning(phone)" class="ios-device-meta warn">{{ pushWarning(phone) }}</p>
       </div>
       <button class="btn" type="button" @click="beginRename(phone)">
@@ -168,3 +178,17 @@ function pushWarning(phone: IosPhone): string {
     </li>
   </ul>
 </template>
+
+<style scoped>
+.push-transport {
+  display: inline-block;
+  margin-inline-start: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+.push-transport[data-transport="fcm_unverified"] {
+  color: var(--accent-orange);
+}
+</style>

@@ -593,7 +593,7 @@ export default {
     },
     setupHint: {
       remote: {
-        text: "Set up an IM channel or the iOS app to receive and answer prompts on your phone when away.",
+        text: "Set up an IM channel or the mobile app (iOS / Android) to receive and answer prompts on your phone when away.",
         action: "Set up",
         dismiss: "Do not show again",
       },

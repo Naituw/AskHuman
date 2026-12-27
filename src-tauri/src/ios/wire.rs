@@ -181,6 +181,11 @@ pub mod t {
     pub const UNPAIRED: &str = "unpaired";
     pub const PUSH_REGISTER: &str = "push.register";
     pub const PUSH_STATE: &str = "push.state";
+    pub const PUSH_DELIVER: &str = "push.deliver";
+    pub const PUSH_ACK: &str = "push.ack";
+    pub const PUSH_UNREGISTER: &str = "push.unregister";
+    pub const PUSH_PROBE: &str = "push.probe";
+    pub const PUSH_PROBE_ACK: &str = "push.probe.ack";
 
     pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
     pub const REQUEST_NEW: &str = "request.new";
@@ -302,6 +307,10 @@ fn is_zero(v: &u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Caps {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bg_mqtt_push: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub push_probe: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub traffic_usage: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -429,6 +438,8 @@ pub struct ProjectRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub phone_id: String,
     pub name: String,
     /// Phone ephemeral X25519 public key, base64url.
@@ -480,6 +491,16 @@ msg!(PairDone, t::PAIR_DONE);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bg_mqtt_push: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub defer_sync: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displayed_request_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub displayed_overflow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_kind: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -539,6 +560,8 @@ msg!(Hello, t::HELLO);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloAck {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sync_deferred: bool,
     pub nonce: String,
     /// Gateway epoch (16 hex chars); changes on every Mac gateway start.
     pub epoch: String,
@@ -601,6 +624,10 @@ msg!(Unpaired, t::UNPAIRED);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushRegister {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
@@ -608,11 +635,64 @@ pub struct PushRegister {
 msg!(PushRegister, t::PUSH_REGISTER);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reg_generation: Option<u64>,
+    /// Relay progress for the current FCM probe: sent, accepted or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_status: Option<String>,
     /// `ok`, `missing`, `gone` or `error`.
     pub status: String,
 }
 msg!(PushState, t::PUSH_STATE);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDeliver {
+    pub event_id: String,
+    pub kind: String,
+    pub collapse_id: String,
+    pub payload: PushPlain,
+}
+msg!(PushDeliver, t::PUSH_DELIVER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushAck {
+    pub event_id: String,
+}
+msg!(PushAck, t::PUSH_ACK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushUnregister {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reg_generation: Option<u64>,
+}
+msg!(PushUnregister, t::PUSH_UNREGISTER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushProbe {
+    pub probe_nonce: String,
+    pub reg_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_secs: Option<u32>,
+}
+msg!(PushProbe, t::PUSH_PROBE);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushProbeAck {
+    pub probe_nonce: String,
+    pub reg_generation: u64,
+}
+msg!(PushProbeAck, t::PUSH_PROBE_ACK);
 
 // ---------------------------------------------------------------- requests
 
@@ -2776,6 +2856,11 @@ registry!(
     Unpaired,
     PushRegister,
     PushState,
+    PushDeliver,
+    PushAck,
+    PushUnregister,
+    PushProbe,
+    PushProbeAck,
     InboxSnapshot,
     RequestNew,
     RequestGet,
@@ -2849,10 +2934,12 @@ registry!(
 
 // ---------------------------------------------------------------- push plaintext (plan §4.8)
 
-/// Plaintext carried (encrypted) inside an APNs push; the notification extension decrypts it.
+/// Authenticated notification payload shared by MQTT and the push relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPlain {
-    /// `ask`, `confirm`, `follow.done`, `follow.failed` or `resolved` (older Macs also sent
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eid: Option<String>,
+    /// `ask`, `confirm`, `follow.done`, `follow.failed`, `probe` or `resolved` (older Macs also sent
     /// `follow.waiting`).
     pub k: String,
     /// Request id (or agent key for follow events).
@@ -2865,7 +2952,7 @@ pub struct PushPlain {
     /// Title of the Agent session behind a request (cut short for a notification).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Preview text (<= 120 characters).
+    /// Preview text (<= 120 characters) or the nonce for a probe.
     pub text: String,
     pub ts: i64,
 }
@@ -3016,6 +3103,11 @@ mod tests {
     #[test]
     fn the_lean_watch_bit_of_a_hello_is_additive_in_both_directions() {
         let hello = |lean_watch: bool| Hello {
+            platform: None,
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3142,6 +3234,11 @@ mod tests {
     #[test]
     fn the_traffic_reduction_bits_are_additive_in_both_directions() {
         let hello = |lean_agents: bool, compression: bool| Hello {
+            platform: None,
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3180,6 +3277,8 @@ mod tests {
 
         // The Mac's bit is left out when false, so the capability sets pinned by the fixtures keep their shape.
         let caps = |lean_agents: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3307,6 +3406,8 @@ mod tests {
     #[test]
     fn the_notes_fields_are_additive_in_both_directions() {
         let caps = |annotations: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3380,6 +3481,7 @@ mod tests {
     #[test]
     fn the_session_title_is_optional_in_both_directions() {
         let plain = |session: Option<&str>| PushPlain {
+            eid: None,
             k: "ask".into(),
             rid: Some("r".into()),
             mac: "Home".into(),
@@ -3473,6 +3575,8 @@ mod tests {
     #[test]
     fn the_session_history_additions_are_additive_in_both_directions() {
         let caps = |session_history: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3746,6 +3850,8 @@ mod tests {
     #[test]
     fn the_picture_additions_are_additive_in_both_directions() {
         let caps = |history_pictures: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3904,6 +4010,8 @@ mod tests {
 
         // The Mac's capability bit.
         let caps = |asset_preview: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
