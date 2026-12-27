@@ -28,6 +28,7 @@ struct PairingSheet: View {
                             .accessibilityIdentifier("pairing-close")
                     } else {
                         CancelToolbarButton { close() }
+                            .disabled(!canCancel)
                             .accessibilityIdentifier("pairing-close")
                     }
                 }
@@ -53,10 +54,21 @@ struct PairingSheet: View {
         }
     }
 
+    private var canCancel: Bool {
+        store.state.pairing?.canCancel ?? true
+    }
+
     private func close() {
         Task {
-            if store.state.pairing != nil {
-                if isDone || isTerminal { await store.finishPairing() } else { await store.cancelPairing() }
+            if let pairing = store.state.pairing {
+                if isDone || isTerminal {
+                    await store.finishPairing()
+                } else if pairing.canCancel {
+                    await store.cancelPairing()
+                    if store.state.pairing != nil { return }
+                } else {
+                    return
+                }
             }
             dismiss()
         }
@@ -207,7 +219,7 @@ private struct PairingProgress: View {
 
     private var statusLine: LocalizedStringKey {
         switch pairing.stage {
-        case .connecting: "Reaching the broker"
+        case .connecting: "Connecting…"
         case .waitingForMac: "Waiting for your Mac"
         case .macConfirming: "Waiting for you to allow it on the Mac"
         case .finishing: "Finishing"

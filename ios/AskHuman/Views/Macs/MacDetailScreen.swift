@@ -41,9 +41,10 @@ struct MacDetailScreen: View {
                             if mac.isUpdating { Text("Updating…") } else if mac.update == "pending" { Text("Update pending") } else { Text(mac.link.title) }
                         }
                     }
-                    if mac.link == .online {
+                    if mac.isDirectMode || mac.link == .online {
                         LabeledContent("Connection") {
-                            Text(mac.directConnected ? "Direct" : "Via broker")
+                            if mac.isDirectMode { Text("Direct mode") }
+                            else { Text(mac.directConnected ? "Direct" : "Via broker") }
                         }
                         .accessibilityIdentifier("mac-connection-path")
                     }

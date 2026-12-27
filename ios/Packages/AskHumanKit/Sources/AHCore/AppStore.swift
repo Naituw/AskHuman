@@ -412,7 +412,8 @@ public final class AppStore {
     /// The Macs by link, as ` (online direct ×2, offline ×1)`; empty when there are none.
     static func diagnosticLinks(of macs: [MacState]) -> String {
         let links = Dictionary(grouping: macs) { mac in
-            mac.link == .online ? (mac.directConnected ? "online direct" : "online broker") : String(describing: mac.link)
+            if mac.isDirectMode { return "\(mac.link == .macOffline ? "offline" : String(describing: mac.link)) direct-mode" }
+            return mac.link == .online ? (mac.directConnected ? "online direct" : "online broker") : String(describing: mac.link)
         }.map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
         return links.isEmpty ? "" : " (\(links))"
     }

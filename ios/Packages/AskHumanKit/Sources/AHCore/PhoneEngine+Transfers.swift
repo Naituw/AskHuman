@@ -75,14 +75,15 @@ extension PhoneEngine {
         }
         guard macs[macId] != nil else { throw BackendError.macOffline }
         let token = UUID()
-        assetExports.insert(token)
+        assetExports[token] = macId
+        startDirectPeers()
         startConnecting()
         do {
             // A receiver may ask for the promise only after the ordinary foreground connection closed.
             let deadline = clock.now().addingTimeInterval(15)
             while departing || macs[macId]?.sync != .synced {
                 try Task.checkCancellation()
-                if presenceSettled, macs[macId]?.online != true { throw BackendError.macOffline }
+                if !isDirectMac(macId), presenceSettled, macs[macId]?.online != true { throw BackendError.macOffline }
                 if clock.now() >= deadline { throw BackendError.timedOut }
                 try await clock.sleep(seconds: 0.1)
             }
@@ -97,15 +98,17 @@ extension PhoneEngine {
     }
 
     private func finishAssetExport(_ token: UUID) async {
-        assetExports.remove(token)
+        assetExports[token] = nil
         if !foreground, assetExports.isEmpty, !departing {
             await goodbye()
-            if foreground || !assetExports.isEmpty { startConnecting() }
+            if foreground || !assetExports.isEmpty { startDirectPeers(); startConnecting() }
+        } else if !foreground, !departing {
+            await reconcileBackgroundExports()
         }
     }
 
     func exportBackgroundPresence() async {
-        guard subscribed, !exportPresencePublished, let active = activeSettings else { return }
+        guard !foreground, wantsBrokerConnection(), subscribed, !exportPresencePublished, let active = activeSettings else { return }
         exportPresencePublished = true
         let presence = Presence(o: 1, t: clock.nowMs() / 1000, r: "phone", fg: 0)
         if let payload = try? AHJSON.encoder.encode(presence) {

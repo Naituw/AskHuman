@@ -1,5 +1,4 @@
-//! A single-use listener per paired phone. MQTT carries the rendezvous secret over the
-//! authenticated session. After mutual proof the socket carries sealed envelopes and heartbeats.
+//! Shared framing for broker-negotiated links and the standalone listener.
 use super::{crypto, t, wire, Actor, Cmd, Duration, PhoneState, UnboundedSender};
 use std::{
     io,
@@ -15,8 +14,8 @@ use tokio_util::task::AbortOnDropHandle;
 
 pub(super) struct Direct {
     id: String,
-    sender: Option<DirectSender>,
-    _task: AbortOnDropHandle<()>,
+    pub(super) sender: Option<DirectSender>,
+    _task: Option<AbortOnDropHandle<()>>,
 }
 
 impl Direct {
@@ -33,7 +32,7 @@ pub(crate) enum Event {
 }
 
 #[cfg(unix)]
-fn dual_listener() -> io::Result<TcpListener> {
+fn dual_listener(port: u16) -> io::Result<TcpListener> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // SAFETY: transfer the new descriptor immediately to its sole owner. The option
     // and address pointers remain valid for each call and match the supplied sizes.
@@ -46,6 +45,7 @@ fn dual_listener() -> io::Result<TcpListener> {
         let fd = listener.as_raw_fd();
         let off: libc::c_int = 0;
         let mut addr: libc::sockaddr_in6 = std::mem::zeroed();
+        addr.sin6_port = port.to_be();
         addr.sin6_family = libc::AF_INET6 as _;
         #[cfg(target_vendor = "apple")]
         {
@@ -58,6 +58,13 @@ fn dual_listener() -> io::Result<TcpListener> {
                 libc::IPV6_V6ONLY,
                 (&off as *const libc::c_int).cast(),
                 size_of_val(&off) as _,
+            ) < 0
+            || libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&1 as *const libc::c_int).cast(),
+                size_of::<libc::c_int>() as _,
             ) < 0
             || libc::bind(
                 fd,
@@ -74,12 +81,23 @@ fn dual_listener() -> io::Result<TcpListener> {
     TcpListener::from_std(listener)
 }
 
-async fn bind_listener() -> io::Result<TcpListener> {
+pub(crate) async fn bind_direct_port(preferred: u16) -> io::Result<TcpListener> {
+    if preferred != 0 {
+        for port in (preferred..=u16::MAX).take(16) {
+            if let Ok(listener) = bind_listener(port).await {
+                return Ok(listener);
+            }
+        }
+    }
+    bind_listener(0).await
+}
+
+async fn bind_listener(port: u16) -> io::Result<TcpListener> {
     #[cfg(unix)]
-    if let Ok(listener) = dual_listener() {
+    if let Ok(listener) = dual_listener(port) {
         return Ok(listener);
     }
-    TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await
+    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
 }
 
 fn advertise(ip: IpAddr) -> bool {
@@ -94,7 +112,7 @@ fn advertise(ip: IpAddr) -> bool {
 }
 
 #[cfg(unix)]
-fn addresses(dual_stack: bool) -> Vec<String> {
+pub(crate) fn addresses(dual_stack: bool) -> Vec<String> {
     let mut list = std::ptr::null_mut();
     let mut hosts = Vec::new();
     // SAFETY: copy addresses according to their family while the list is alive.
@@ -136,7 +154,7 @@ fn addresses(dual_stack: bool) -> Vec<String> {
 }
 
 #[cfg(not(unix))]
-fn addresses(_dual_stack: bool) -> Vec<String> {
+pub(crate) fn addresses(_dual_stack: bool) -> Vec<String> {
     // Connecting a UDP socket selects the outbound interface without sending a packet.
     let addr = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| {
         s.connect("192.0.2.1:9")?;
@@ -174,7 +192,7 @@ async fn serve(phone: &str, id: &str, tx: &UnboundedSender<Cmd>) -> io::Result<(
             .is_ok()
     };
     let secret = crypto::random_bytes::<32>();
-    let listener = bind_listener().await?;
+    let listener = bind_listener(0).await?;
     let hosts = addresses(listener.local_addr()?.is_ipv6());
     let port = listener.local_addr()?.port();
     if hosts.is_empty() {
@@ -200,23 +218,59 @@ async fn serve(phone: &str, id: &str, tx: &UnboundedSender<Cmd>) -> io::Result<(
 }
 
 pub(crate) struct DirectSender {
-    high: mpsc::Sender<Vec<u8>>,
+    high: mpsc::Sender<Interactive>,
     bulk: mpsc::Sender<Vec<u8>>,
     stream: mpsc::Sender<Vec<u8>>,
 }
 
+enum Interactive {
+    Frame(Vec<u8>),
+    Flush(oneshot::Sender<()>),
+}
+
+pub(crate) struct Lanes {
+    interactive: mpsc::Receiver<Interactive>,
+    chunks: mpsc::Receiver<Vec<u8>>,
+    preview: mpsc::Receiver<Vec<u8>>,
+}
+
 impl DirectSender {
-    pub(super) fn try_send_high(
-        &self,
-        frame: Vec<u8>,
-    ) -> Result<(), mpsc::error::TrySendError<Vec<u8>>> {
-        self.high.try_send(frame)
+    fn channels() -> (Self, Lanes) {
+        let (high, interactive) = mpsc::channel(256);
+        let (bulk, chunks) = mpsc::channel(256);
+        let (stream, preview) = mpsc::channel(16);
+        (
+            Self { high, bulk, stream },
+            Lanes {
+                interactive,
+                chunks,
+                preview,
+            },
+        )
     }
-    pub(super) fn try_send_bulk(
-        &self,
-        frame: Vec<u8>,
-    ) -> Result<(), mpsc::error::TrySendError<Vec<u8>>> {
-        self.bulk.try_send(frame)
+
+    pub(super) async fn send_terminal(&self, frame: Vec<u8>) -> bool {
+        let (done, wait) = oneshot::channel();
+        timeout(Duration::from_secs(2), async {
+            self.high.send(Interactive::Frame(frame)).await.is_ok()
+                && self.high.send(Interactive::Flush(done)).await.is_ok()
+                && wait.await.is_ok()
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub(super) fn try_send_high(&self, frame: Vec<u8>) -> Result<(), Vec<u8>> {
+        match self.high.try_reserve() {
+            Ok(slot) => {
+                slot.send(Interactive::Frame(frame));
+                Ok(())
+            }
+            Err(_) => Err(frame),
+        }
+    }
+    pub(super) fn try_send_bulk(&self, frame: Vec<u8>) -> Result<(), Vec<u8>> {
+        self.bulk.try_send(frame).map_err(|err| err.into_inner())
     }
     pub(super) fn stream_sender(&self) -> mpsc::Sender<Vec<u8>> {
         self.stream.clone()
@@ -245,13 +299,33 @@ async fn run_connection(
     keepalive_interval: Duration,
     read_timeout: Duration,
 ) -> io::Result<()> {
-    let (mut reader, mut writer) = tokio::io::split(socket);
-    let (high, mut interactive) = mpsc::channel(256);
-    let (bulk, mut chunks) = mpsc::channel(256);
-    let (stream, mut preview) = mpsc::channel(16);
-    if !emit(Event::Connected(DirectSender { high, bulk, stream })) {
+    let (sender, lanes) = DirectSender::channels();
+    if !emit(Event::Connected(sender)) {
         return Ok(());
     }
+    drive_connection(
+        socket,
+        lanes,
+        |frame, done| emit(Event::Frame(frame, done)),
+        keepalive_interval,
+        read_timeout,
+    )
+    .await
+}
+
+async fn drive_connection(
+    socket: impl AsyncRead + AsyncWrite,
+    lanes: Lanes,
+    emit: impl Fn(Vec<u8>, oneshot::Sender<()>) -> bool,
+    keepalive_interval: Duration,
+    read_timeout: Duration,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = tokio::io::split(socket);
+    let Lanes {
+        mut interactive,
+        mut chunks,
+        mut preview,
+    } = lanes;
     let incoming = async {
         let mut header = [0; 4];
         while read_idle(&mut reader, &mut header, read_timeout).await? {
@@ -267,7 +341,7 @@ async fn run_connection(
                 break;
             }
             let (done, wait) = oneshot::channel();
-            if !emit(Event::Frame(data, done)) || wait.await.is_err() {
+            if !emit(data, done) || wait.await.is_err() {
                 break;
             }
         }
@@ -277,7 +351,15 @@ async fn run_connection(
         loop {
             let frame = tokio::select! {
                 biased;
-                frame = interactive.recv() => frame,
+                frame = interactive.recv() => match frame {
+                    Some(Interactive::Frame(bytes)) => Some(bytes),
+                    Some(Interactive::Flush(done)) => {
+                        writer.flush().await?;
+                        let _ = done.send(());
+                        continue;
+                    }
+                    None => None,
+                },
                 frame = chunks.recv() => frame,
                 frame = preview.recv() => frame,
                 _ = tokio::time::sleep(keepalive_interval) => Some(Vec::new()),
@@ -292,6 +374,9 @@ async fn run_connection(
 
 impl Actor {
     pub(super) fn request_direct(&mut self, phone: &str, req: wire::DirectRequest) {
+        if self.cfg.mode.is_direct() {
+            return;
+        }
         if req.close {
             if self
                 .rt
@@ -322,16 +407,25 @@ impl Actor {
         rt.direct = Some(Direct {
             id,
             sender: None,
-            _task: AbortOnDropHandle::new(task),
+            _task: Some(AbortOnDropHandle::new(task)),
         });
     }
 
     pub(super) fn direct_sender(&self, phone: &str) -> Option<&DirectSender> {
-        self.rt.get(phone)?.direct.as_ref()?.sender.as_ref()
+        self.rt
+            .get(phone)?
+            .direct
+            .as_ref()
+            .and_then(|link| link.sender.as_ref())
     }
 
     pub(super) fn drop_direct_link(&mut self, phone: &str) {
         if let Some(rt) = self.rt.get_mut(phone) {
+            if self.cfg.mode.is_direct() {
+                rt.peer_offline();
+                self.refresh_status();
+                return;
+            }
             rt.direct = None;
             if rt.page.as_ref().is_some_and(|p| !p.broker) {
                 self.end_page(phone);
@@ -387,6 +481,230 @@ impl Actor {
     }
 }
 
+pub(super) struct Server {
+    pub port: u16,
+    pub bonjour: bool,
+    dual_stack: bool,
+    task: AbortOnDropHandle<()>,
+}
+
+impl Server {
+    #[cfg(test)]
+    pub(super) fn in_memory() -> Self {
+        Self {
+            port: 48791,
+            bonjour: false,
+            dual_stack: true,
+            task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+        }
+    }
+
+    pub(super) fn hosts(&self) -> Vec<String> {
+        addresses(self.dual_stack)
+    }
+    pub(super) async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+pub(super) async fn inbound(
+    mut socket: impl AsyncRead + AsyncWrite + Unpin,
+    tx: UnboundedSender<Cmd>,
+) -> io::Result<()> {
+    let id = crypto::new_id();
+    let first = timeout(Duration::from_secs(2), async {
+        let len = socket.read_u32().await? as usize;
+        if !(1..=wire::MAX_ENVELOPE_BYTES).contains(&len) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut frame = vec![0; len];
+        socket.read_exact(&mut frame).await?;
+        Ok::<_, io::Error>(frame)
+    })
+    .await??;
+    let (reply, wait) = oneshot::channel();
+    if tx
+        .send(Cmd::DirectInbound(id.clone(), first, reply))
+        .is_err()
+    {
+        return Ok(());
+    }
+    let Ok(Ok(lanes)) = wait.await else {
+        return Ok(());
+    };
+    let emit = |frame, done| {
+        tx.send(Cmd::DirectPeerFrame(id.clone(), frame, done))
+            .is_ok()
+    };
+    let result = drive_connection(
+        socket,
+        lanes,
+        emit,
+        Duration::from_secs(10),
+        Duration::from_secs(25),
+    )
+    .await;
+    let _ = tx.send(Cmd::DirectPeerClosed(id));
+    result
+}
+
+async fn listen(listener: TcpListener, tx: UnboundedSender<Cmd>) {
+    let mut peers = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            socket = listener.accept() => match socket {
+                Ok((socket, _)) => {
+                    if socket.set_nodelay(true).is_ok() {
+                        peers.spawn(inbound(socket, tx.clone()));
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Cmd::DirectFailed(err.to_string()));
+                    return;
+                }
+            },
+            _ = peers.join_next(), if !peers.is_empty() => {}
+        }
+    }
+}
+
+impl Actor {
+    pub(super) async fn start_direct(&mut self) {
+        let preferred = self.cfg.effective_direct_port();
+        #[cfg(test)]
+        let preferred = if self.cfg.direct_port == 0 {
+            0
+        } else {
+            preferred
+        };
+        let result = bind_direct_port(preferred)
+            .await
+            .and_then(|listener| Ok((listener.local_addr()?, listener)));
+        let (addr, listener) = match result {
+            Ok(pair) => pair,
+            Err(err) => return self.direct_failed(err.to_string()),
+        };
+        let port = addr.port();
+        let guard = if cfg!(test) {
+            None
+        } else {
+            crate::ios::bonjour::BonjourGuard::register(&self.mac_id, port)
+        };
+        let tx = self.cmd_tx.clone();
+        self.server = Some(Server {
+            port,
+            dual_stack: addr.is_ipv6(),
+            bonjour: guard.is_some(),
+            task: AbortOnDropHandle::new(tokio::spawn(async move {
+                let _guard = guard;
+                listen(listener, tx).await;
+            })),
+        });
+        self.connected = true;
+        self.via = Some("direct".into());
+        self.last_error = None;
+        self.direct_retry = None;
+        self.refresh_status();
+    }
+
+    pub(super) fn direct_failed(&mut self, error: String) {
+        self.server = None;
+        self.last_error = Some(error);
+        self.connected = false;
+        let delay = self
+            .direct_retry
+            .map_or(1, |(_, delay)| (delay * 2).min(30));
+        self.direct_retry = Some((self.now() + delay * 1000, delay));
+        for rt in self.rt.values_mut() {
+            rt.peer_offline();
+        }
+        self.refresh_status();
+    }
+
+    pub(super) async fn direct_inbound(&mut self, id: String, frame: Vec<u8>) -> Result<Lanes, ()> {
+        let (sender, lanes) = DirectSender::channels();
+        let link = Direct {
+            id,
+            sender: Some(sender),
+            _task: None,
+        };
+        let topic = wire::topic_up(&self.user, &self.mac_id);
+        if let Some((phone, PhoneState::Active, plain, _)) = self.open_up(&topic, &frame) {
+            if plain.t != t::HELLO {
+                return Err(());
+            }
+            let hello: wire::Hello = serde_json::from_value(plain.b.clone()).map_err(|_| ())?;
+            if hello.proto != wire::PROTO || !self.accept_up(&phone, &plain, PhoneState::Active) {
+                return Err(());
+            }
+            let rt = self.rt.get_mut(&phone).unwrap();
+            rt.page = None;
+            rt.direct = Some(link);
+            self.on_hello(&phone, hello).await;
+        } else {
+            self.direct_knock(link, &frame).await?;
+        }
+        Ok(lanes)
+    }
+
+    pub(super) async fn direct_frame(&mut self, id: &str, frame: &[u8]) {
+        let topic = wire::topic_up(&self.user, &self.mac_id);
+        let Some((phone, state, plain, blob)) = self.open_up(&topic, frame) else {
+            return;
+        };
+        let allowed = match state {
+            PhoneState::Active => {
+                self.rt.get(&phone).is_some_and(|rt| rt.owns(id))
+                    && !matches!(plain.t.as_str(), t::DIRECT_REQUEST | t::PAIR_DONE)
+            }
+            PhoneState::PendingConfirm => self
+                .pairing
+                .as_ref()
+                .is_some_and(|p| p.accepted_link(&phone).is_some_and(|link| link.id == id)),
+        };
+        if allowed && self.accept_up(&phone, &plain, state) {
+            self.dispatch(&phone, plain, blob, 0, false).await;
+        }
+    }
+
+    pub(super) async fn peer_closed(&mut self, id: &str) {
+        if self
+            .pairing
+            .as_ref()
+            .and_then(|p| p.direct.as_ref())
+            .is_some_and(|link| link.id == id)
+        {
+            // Approval names the ticket, so it must never outlive the socket that showed the SAS.
+            self.pair_cancel().await;
+            return;
+        }
+        if let Some(rt) = self.rt.values_mut().find(|rt| rt.owns(id)) {
+            rt.peer_offline();
+            self.refresh_status();
+        }
+    }
+}
+
+impl super::PhoneRt {
+    fn owns(&self, id: &str) -> bool {
+        self.direct.as_ref().is_some_and(|link| link.id == id)
+    }
+    pub(super) fn attach(&mut self, link: Direct) {
+        self.direct = Some(link);
+        self.online = true;
+        self.foreground = true;
+    }
+    pub(super) fn peer_offline(&mut self) {
+        self.direct = None;
+        self.page = None;
+        self.watches.clear();
+        self.online = false;
+        self.foreground = false;
+        self.hello_at = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,7 +756,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_listener_serves_both_families() {
-        let listener = bind_listener().await.unwrap();
+        let listener = bind_listener(0).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let _v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
             .await
@@ -577,7 +895,7 @@ mod tests {
             actor.rt.get_mut(phone).unwrap().direct = Some(Direct {
                 id: "test".into(),
                 sender: None,
-                _task: AbortOnDropHandle::new(task),
+                _task: Some(AbortOnDropHandle::new(task)),
             });
         })
         .await;

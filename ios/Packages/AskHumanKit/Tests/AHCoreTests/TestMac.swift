@@ -705,17 +705,29 @@ struct TestFailure: LocalizedError {
 final class FakeRelay: RelayRegistering, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    private var registeredURL: String?
+    var lastRelayURL: String? { lock.withLock { registeredURL } }
     private var failure: Error?
+    private var urlFailures: [String: Error] = [:]
+    private var hook: (@Sendable (String) async -> Void)?
     var expiresAt: Int64 = 1_900_000_000
 
     var calls: Int { lock.withLock { count } }
 
     func fail(with error: Error?) { lock.withLock { failure = error } }
+    func fail(url: String, with error: Error?) { lock.withLock { urlFailures[url] = error } }
+    var beforeRegister: (@Sendable (String) async -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
 
     func register(relayUrl: String, deviceToken: Data, env: String, bundleId: String) async throws -> RelayHandle {
+        let before = lock.withLock { hook }
+        if let before { await before(relayUrl) }
         let (number, error): (Int, Error?) = lock.withLock {
+            registeredURL = relayUrl
             count += 1
-            return (count, failure)
+            return (count, urlFailures[relayUrl] ?? failure)
         }
         if let error { throw error }
         return RelayHandle(handle: "v1.handle-\(number)", expiresAt: expiresAt)

@@ -1700,8 +1700,12 @@ export interface SlackChannelConfig {
   userId: string;
 }
 
-/** iOS 渠道（docs/specs/ios-channel.md）：自备 MQTT broker + 推送中继。 */
+export type IosTransportMode = "broker" | "direct";
+
 export interface IosChannelConfig {
+  mode?: IosTransportMode;
+  directHost?: string;
+  directPort?: number;
   enabled: boolean;
   host: string;
   port: number;
@@ -2134,6 +2138,7 @@ export interface SecretActions {
 
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */
 export interface IosPhone {
+  direct?: boolean;
   phoneId: string;
   name: string;
   aliasName?: string;
@@ -2235,8 +2240,11 @@ export interface IosMacJoin {
 
 export interface IosGatewayState {
   connected: boolean;
-  /** `tls` | `wss` | `tcp` */
+  /** `tls` | `wss` | `tcp` | `direct` */
   via?: string;
+  directPort?: number;
+  directHosts?: string[];
+  bonjour?: boolean;
   lastError?: string;
   macId: string;
   macName: string;
@@ -2247,6 +2255,8 @@ export interface IosGatewayState {
   macInvites?: IosMacInvite[];
   macJoins?: IosMacJoin[];
   pairing?: IosPairing;
+  lastPairedTicket?: string;
+  lastPairedPhoneName?: string;
   traffic?: IosTraffic;
   trafficRecords?: IosTrafficRecord[];
   usageRecords?: IosTrafficRecord[];

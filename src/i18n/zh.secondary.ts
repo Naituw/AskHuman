@@ -672,7 +672,7 @@ export default {
         stepsHide: "收起设置步骤",
         stepsNext: "下一步",
         step: {
-          broker: "连接 Broker",
+          broker: "选择连接方式",
           app: "安装 iPhone App",
           pair: "配对手机",
         },
@@ -704,18 +704,37 @@ export default {
           locked: "已被「允许从手机 / IM 创建 Agent 任务」固定为常驻。",
         },
         connectionTitle: "连接设置",
-        brokerLabel: "Broker 服务商",
+        repairNote: "在直连模式和 Broker 模式之间切换后，请重新配对手机。别名、图标和历史记录都会保留。",
+        direct: {
+          host: "固定域名或 IP 地址（可选）",
+          hostHint: "留空即可自动发现，也可填写手机能访问的地址，例如 my-mac.sgponte。",
+          port: "监听端口",
+          portError: "请输入 0 到 65535 之间的整数，或留空使用默认端口。",
+          portHint: "默认使用 {port}。端口被占用时，Mac 会自动改用其他端口。",
+          listening: "正在监听端口 {port}",
+          bonjour: "Bonjour 已启用",
+          stopped: "直连端口未监听",
+          check: "检查直连状态",
+        },
+        brokerLabel: "连接方式",
         tile: {
           emqx: { name: "EMQX Cloud", sub: "国内节点 · 限量免费额度" },
           flespi: { name: "flespi", sub: "欧洲节点 · 免费测试套餐" },
           cloudflare: { name: "Cloudflare Workers", sub: "海外 · 无月流量上限" },
           custom: { name: "自建或其它", sub: "如 Mosquitto" },
+          direct: { name: "直连模式", sub: "局域网或私有网络" },
         },
         guide: {
           fold: "配置步骤",
           foldNamed: "配置步骤（{name}）",
-          lead: "Broker 负责在 Mac 与手机之间转发消息，请选择一个服务商：",
+          lead: "手机可以直连这台 Mac，也可以通过 Broker 转发消息。",
           word: { username: "用户名", number: "编号" },
+          direct: {
+            notice: "手机直接连接这台 Mac，无需 Broker 账号。",
+            step1: "让手机和 Mac 连接同一 Wi-Fi，或通过 Tailscale、Surge、WireGuard 访问这台 Mac。",
+            step2: "使用蜂窝网络且未接入私有网络时，请切换到 Broker 模式。",
+            step3: "公共推送中继仍可发送通知。",
+          },
           emqx: {
             notice: "需要注意：如果免费额度（每月 100 万连接分钟、1 GB 流量）用完，最低充值金额可能需要 ¥100。建议关注流量使用，尽量保持在免费额度内。",
             step1: "[打开 EMQX Cloud ↗](console)，注册并新建 **Serverless** 部署，**消费限额保持 0**。",
@@ -899,6 +918,7 @@ export default {
         pairAllow: "允许",
         pairDeny: "拒绝",
         pairFinishing: "正在完成配对…",
+        pairDoneUnnamed: "手机已配对。",
         pairDone: "已配对「{name}」。",
         pairEnded: "配对已结束（已过期、被拒绝或已取消）。",
       },
@@ -1194,9 +1214,9 @@ export default {
       // The iOS App tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
       // so the words below only add the one-line hints and the labels the card does not have.
       iosTile: {
-        needsItems: "MQTT Broker 账号 · iPhone（iOS 17+，通过 TestFlight 安装）",
+        needsItems: "iPhone（iOS 17+，通过 TestFlight 安装）",
         cap: {
-          broker: "注册服务商账号并填入",
+          broker: "直连或使用 Broker",
           app: "通过 TestFlight 安装",
           pair: "扫码并核对确认码",
         },

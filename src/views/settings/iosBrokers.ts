@@ -1,11 +1,13 @@
 // The services the iOS channel's connection form can help with (docs/specs/ios-open-access.md OA11,
-// docs/specs/ios-setup-experience.md §4). Pure data: no config field records the choice, so a service
+// docs/specs/ios-setup-experience.md §4). Direct mode is explicit. A broker
 // is recognized by the host name, and anything unknown is "custom" (self-hosted or another provider).
 // The wording of every entry — tile, notice, steps, hints — lives in the i18n files under
 // `settings.channels.ios.tile.<id>`, `…guide.<id>` and `…broker.<id>.hint`.
 // Facts here mirror docs/wiki/ios-broker.md, which stays the place that carries their dates.
 
-export type IosBrokerId = "emqx" | "flespi" | "cloudflare" | "custom";
+export type IosBrokerId = "emqx" | "flespi" | "cloudflare" | "custom" | "direct";
+
+export const IOS_DIRECT_DEFAULT_PORT = 48791;
 
 /** One line of a service's instructions: `…guide.<id>.<key>`, with optional sub-lines under it. */
 export interface IosGuideStep {
@@ -25,7 +27,7 @@ export type IosGuideChip = { value: string } | { acl: string };
 
 export interface IosBrokerPreset {
   id: IosBrokerId;
-  /** Lower-case domain suffixes of the service's host names; empty for "custom". */
+  /** Lower-case domain suffixes of the service's host names; empty for "custom" and "direct". */
   hostSuffixes: readonly string[];
   /** The host when the service has one for everybody; other services give each account its own. */
   host?: string;
@@ -111,18 +113,31 @@ export const IOS_BROKERS: readonly IosBrokerPreset[] = [
     links: { mosquitto: { anchor: WIKI_MOSQUITTO }, suite: { anchor: WIKI_VERIFY } },
     chips: { mosquitto: { value: "pattern readwrite ah/%u/#" } },
   },
+  {
+    id: "direct",
+    hostSuffixes: [],
+    tlsPort: 0,
+    wssPort: 0,
+    notice: "info",
+    aclWord: "username",
+    footer: false,
+    numbered: false,
+    steps: [{ key: "step1" }, { key: "step2" }, { key: "step3" }],
+    links: {},
+    chips: {},
+  },
 ];
 
 export function brokerPreset(id: IosBrokerId): IosBrokerPreset {
-  return IOS_BROKERS.find((b) => b.id === id) ?? IOS_BROKERS[IOS_BROKERS.length - 1]!;
+  return IOS_BROKERS.find((b) => b.id === id)!;
 }
 
 /** The service a host name belongs to; "custom" when it is not one the form knows. */
-export function detectBroker(host: string): IosBrokerId {
+export function detectBroker(host: string): Exclude<IosBrokerId, "direct"> {
   const name = host.trim().toLowerCase().replace(/\.$/, "");
   if (!name) return "custom";
   for (const preset of IOS_BROKERS) {
-    if (preset.hostSuffixes.some((suffix) => name.endsWith(suffix))) return preset.id;
+    if (preset.id !== "direct" && preset.hostSuffixes.some((suffix) => name.endsWith(suffix))) return preset.id;
   }
   return "custom";
 }
@@ -132,7 +147,7 @@ export function detectBroker(host: string): IosBrokerId {
  * never clears what the user typed, so "custom" fills nothing at all.
  */
 export function brokerFill(id: IosBrokerId): { host?: string; port: number; wsPort: number } | null {
-  if (id === "custom") return null;
+  if (id === "custom" || id === "direct") return null;
   const preset = brokerPreset(id);
   return {
     ...(preset.host ? { host: preset.host } : {}),

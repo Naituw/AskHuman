@@ -243,6 +243,7 @@ public struct Hello: WireMessage {
     public var appVer: String
     public var deviceName: String
     public var deviceIcon: String?
+    public var foreground: Bool?
     @OmitFalse public var trafficUsage: Bool
     @OmitFalse public var lifecycleResults: Bool
     @OmitFalse public var trafficSync: Bool
@@ -273,7 +274,7 @@ public struct Hello: WireMessage {
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
-        lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
+        foreground: Bool? = nil, lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
         inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
@@ -287,6 +288,7 @@ public struct Hello: WireMessage {
         self.appVer = appVer
         self.deviceName = deviceName
         self.deviceIcon = deviceIcon
+        self.foreground = foreground
         self.lifecycleResults = lifecycleResults
         self.trafficUsage = trafficUsage
         self.trafficSync = trafficSync
@@ -305,6 +307,9 @@ public struct HelloAck: WireMessage {
     public var macIcon: String?
     public var caps: Caps
     public var slot: SlotInfo
+    public var directHosts: [String]?
+    public var directPort: UInt16?
+    public var directFixedHost: String?
 }
 
 public struct ErrorBody: WireMessage {

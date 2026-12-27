@@ -135,7 +135,7 @@ private struct MacsList: View {
                 Text("Puts a button above every screen. Press and hold it, then slide to a shortcut and let go. Drag it to move it.")
             }
 
-            TrafficSection()
+            if !store.brokerMacs.isEmpty { TrafficSection() }
 
             Section {
                 LabeledContent("Version", value: Self.version)
@@ -166,7 +166,7 @@ private struct MacsList: View {
         .onDisappear { saveDeviceName() }
         // The usage section is part of this page. The Macs do not send their records on every session, so they are asked
         // when the page opens, and again when one of them becomes ready while it is open.
-        .task(id: store.macs.filter { $0.link == .online && $0.caps.trafficUsage }.map(\.id)) {
+        .task(id: store.brokerMacs.filter { $0.link == .online && $0.caps.trafficUsage }.map(\.id)) {
             await store.refreshTraffic()
         }
     }

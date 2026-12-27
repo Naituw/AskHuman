@@ -35,6 +35,13 @@ describe("the status tag", () => {
     }
   });
 
+  it("needs no broker credentials in Direct mode and follows the listener state", () => {
+    const direct = { mode: "direct", host: "", username: "", passwordFilled: false } as const;
+    expect(setup({ ...direct, gateway: null })).toMatchObject({ configured: true, connected: false, current: 1 });
+    expect(setup(direct)).toMatchObject({ configured: true, connected: true, current: 2 });
+    expect(setup({ ...direct, phones: 1 }).ready).toBe(true);
+  });
+
   it("counts a stored password as filled in", () => {
     expect(setup({ gateway: null, passwordFilled: true }).configured).toBe(true);
   });

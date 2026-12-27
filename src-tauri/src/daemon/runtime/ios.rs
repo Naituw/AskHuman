@@ -18,34 +18,78 @@ use crate::ios::transport::{ConnectParams, RumqttcTransport, Will};
 use crate::ios::views::AssetSource;
 use crate::ios::wire::{self, Caps, Presence, SlotInfo};
 
-/// Settings that need a fresh broker connection when they change.
+#[derive(Clone, PartialEq, Eq)]
+enum Endpoint {
+    Broker {
+        host: String,
+        port: u16,
+        ws_port: u16,
+        username: String,
+        password: String,
+        insecure_local: bool,
+    },
+    Direct {
+        host: String,
+        port: u16,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ConnKey {
-    host: String,
-    port: u16,
-    ws_port: u16,
-    username: String,
-    password: String,
+    endpoint: Endpoint,
     relay_url: String,
     mac_name: String,
-    insecure_local: bool,
 }
 
 impl ConnKey {
     fn of(cfg: &IosChannelConfig) -> Self {
         Self {
-            host: cfg.host.trim().to_string(),
-            port: cfg.port,
-            ws_port: cfg.ws_port,
-            username: cfg.username.trim().to_string(),
-            password: cfg.password.clone(),
+            endpoint: if cfg.mode.is_direct() {
+                Endpoint::Direct {
+                    host: cfg.direct_host.trim().to_string(),
+                    port: cfg.effective_direct_port(),
+                }
+            } else {
+                Endpoint::Broker {
+                    host: cfg.host.trim().to_string(),
+                    port: cfg.port,
+                    ws_port: cfg.ws_port,
+                    username: cfg.username.trim().to_string(),
+                    password: cfg.password.clone(),
+                    insecure_local: cfg.insecure_local,
+                }
+            },
             // The address in effect, so switching between "public" and an address equal to the
             // built-in one does not reconnect the gateway.
             relay_url: cfg.effective_relay_url(),
             mac_name: cfg.mac_name.trim().to_string(),
-            insecure_local: cfg.insecure_local,
         }
     }
+}
+
+#[test]
+fn connection_key_tracks_only_the_selected_endpoint() {
+    let mut cfg = IosChannelConfig::default();
+    let broker = ConnKey::of(&cfg);
+    cfg.direct_host = " mac.example ".into();
+    cfg.direct_port = 48791;
+    assert!(broker == ConnKey::of(&cfg));
+    cfg.mode = crate::config::IosTransportMode::Direct;
+    let direct = ConnKey::of(&cfg);
+    assert!(broker != direct);
+    cfg.direct_host = "mac.example".into();
+    cfg.direct_port = 0;
+    cfg.username = "user1".into();
+    cfg.host = "broker.example".into();
+    cfg.password = "test".into();
+    assert!(direct == ConnKey::of(&cfg));
+    cfg.direct_port = 1234;
+    assert!(direct != ConnKey::of(&cfg));
+    cfg.direct_port = 0;
+    cfg.direct_host.clear();
+    assert!(direct != ConnKey::of(&cfg));
+    cfg.mode = crate::config::IosTransportMode::Broker;
+    assert!(broker != ConnKey::of(&cfg));
 }
 
 /// A running gateway and the settings it was started with.
@@ -738,36 +782,45 @@ pub(super) fn computer_name() -> String {
 
 fn build_gateway(state: &Arc<ServerState>, cfg: &IosChannelConfig) -> Arc<IosGateway> {
     let store = Store::open(state.remote.store_dir.clone());
-    let mac_id = store.state.mac_id.clone();
-    let user = cfg.username.trim().to_string();
-    let will = Will {
-        topic: wire::topic_presence(&user, &mac_id),
-        payload: serde_json::to_vec(&Presence {
-            u: None,
-            o: 0,
-            t: 0,
-            r: "mac".into(),
-            fg: 0,
-            e: None,
-        })
-        .expect("presence serializes"),
-        retain: true,
+    use crate::ios::transport::{BrokerTransport, NullBrokerTransport};
+    let (transport, events): (Arc<dyn BrokerTransport>, _) = if cfg.mode.is_direct() {
+        (
+            Arc::new(NullBrokerTransport),
+            tokio::sync::mpsc::unbounded_channel().1,
+        )
+    } else {
+        let mac_id = store.state.mac_id.clone();
+        let user = cfg.username.trim().to_string();
+        let will = Will {
+            topic: wire::topic_presence(&user, &mac_id),
+            payload: serde_json::to_vec(&Presence {
+                u: None,
+                o: 0,
+                t: 0,
+                r: "mac".into(),
+                fg: 0,
+                e: None,
+            })
+            .expect("presence serializes"),
+            retain: true,
+        };
+        let client_suffix: String = crate::ios::crypto::random_bytes::<4>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (transport, events) = RumqttcTransport::spawn(ConnectParams {
+            host: cfg.host.trim().to_string(),
+            tls_port: cfg.port,
+            wss_port: cfg.ws_port,
+            username: user,
+            password: cfg.password.clone(),
+            client_id: format!("mac-{mac_id}-{client_suffix}"),
+            will,
+            prefer: store.state.last_transport.clone(),
+            insecure_local: cfg.insecure_local,
+        });
+        (transport, events)
     };
-    let client_suffix: String = crate::ios::crypto::random_bytes::<4>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let (transport, events) = RumqttcTransport::spawn(ConnectParams {
-        host: cfg.host.trim().to_string(),
-        tls_port: cfg.port,
-        wss_port: cfg.ws_port,
-        username: user,
-        password: cfg.password.clone(),
-        client_id: format!("mac-{mac_id}-{client_suffix}"),
-        will,
-        prefer: store.state.last_transport.clone(),
-        insecure_local: cfg.insecure_local,
-    });
     let host = Arc::new(DaemonHost {
         state: Arc::downgrade(state),
         computer_name: computer_name(),
@@ -1019,9 +1072,8 @@ pub(super) async fn handle_ios_op(
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::PairDecision { ticket_id, allow } => {
-            gateway.pair_decision(&ticket_id, allow);
+            gateway.pair_decision(&ticket_id, allow).await?;
             if allow {
-                let _ = gateway.state().await;
                 let config = state.config_snapshot();
                 backfill_inflight(state, "ios", &config).await;
             }

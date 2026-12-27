@@ -15,7 +15,7 @@ private extension DirectStream {
 }
 
 /// An in-process byte stream for exercising the same framing and dispatch without a listener.
-private actor MemoryStream: DirectStream {
+actor MemoryStream: DirectStream {
     let incoming: (stream: AsyncStream<Data>, continuation: AsyncStream<Data>.Continuation)
     let output: AsyncStream<Data>.Continuation
     var buffer = Data()
@@ -115,7 +115,7 @@ private extension PhoneEngine {
 
 final class DirectTests: XCTestCase {
     /// Accept only on IPv4. The non-listening IPv6 candidate must not prevent the IPv4 proof.
-    private func loopback(keepalive: Double = 10, timeout: Double = 5) async throws -> (DirectSocket, NWConnection) {
+    private func loopback(persistent: Bool = false, keepalive: Double = 10, timeout: Double = 5) async throws -> (DirectSocket, NWConnection) {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: params)
@@ -142,16 +142,28 @@ final class DirectTests: XCTestCase {
         let port = try unwrap(try await portsIterator.next())
         let key = Bytes.random(32)
         let offer = DirectOffer(id: Bytes.newId(), hosts: ["::1", "127.0.0.1"], port: port, secret: Bytes.b64u(key))
-        async let client = DirectSocket.connect(offer, allowLoopback: true, keepaliveInterval: keepalive, readTimeout: timeout)
+        async let client = persistent
+            ? DirectSocket.connectDirectMode(endpoints: [.host("::1", port), .fixedHost("127.0.0.1", port)],
+                                             allowLoopback: true, keepaliveInterval: keepalive, readTimeout: timeout)?.socket
+            : DirectSocket.connect(offer, allowLoopback: true, keepaliveInterval: keepalive, readTimeout: timeout)
         var peerIterator = peers.stream.makeAsyncIterator()
         let peer = try unwrap(await peerIterator.next())
         peer.start(queue: .global())
         addTeardownBlock { peer.cancel() }
+        if persistent { return (try unwrap(await client), peer) }
         let aad = Data(offer.id.utf8)
         let proof = try await peer.read(16)
         XCTAssertEqual(AHCrypto.open(key: key, nonce: Data(repeating: 0, count: 12), aad: aad, ciphertext: proof), Data())
         try await peer.write(AHCrypto.seal(key: key, nonce: Data(repeating: 1, count: 12), aad: aad, plaintext: Data()))
         return (try unwrap(await client), peer)
+    }
+
+    func testDirectTCPPersistentPortStartsWithLengthAndNoProof() async throws {
+        let (socket, peer) = try await loopback(persistent: true)
+        defer { socket.close() }
+        try await socket.send(Data([1, 2, 3]), priority: .high)
+        let frame = try await peer.read(7)
+        XCTAssertEqual(frame, Data([0, 0, 0, 3, 1, 2, 3]))
     }
 
     func testDirectTCPHeartbeatAndReadTimeout() async throws {

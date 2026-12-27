@@ -907,14 +907,14 @@ describe("setup wizard", () => {
       it("lays the road out for a fresh setup: what to prepare, the guide, the three steps", async () => {
         const w = await mountWizard("remote");
         expect(text(w, "ios-tile-needs")).toContain(
-          "Needs an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
+          "Needs an iPhone (iOS 17+, installed via TestFlight)",
         );
         expect(text(w, "ios-tile-guide")).toContain("Setup guide");
         expect(stepClasses(w, 1)).toContain("current");
         expect(stepClasses(w, 2)).toContain("upcoming");
         expect(stepClasses(w, 3)).toContain("upcoming");
         expect(stepText(w, 1)).toContain(message("settings.channels.ios.step.broker"));
-        expect(stepText(w, 1)).toContain("Create an account");
+        expect(stepText(w, 1)).toContain("Direct or via a broker");
         expect(stepText(w, 2)).toContain(message("settings.channels.ios.step.app"));
         expect(stepText(w, 2)).toContain("Install via TestFlight");
         expect(stepText(w, 3)).toContain(message("settings.channels.ios.step.pair"));

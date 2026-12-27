@@ -10,7 +10,6 @@ final class Harness: @unchecked Sendable {
     let clock = ManualClock()
     let broker = LoopbackBroker(accounts: ["u1": "pw", "u2": "pw2"])
     let phone: LoopbackClient
-    let secrets = MemorySecretStore()
     let vault: Vault
     let store: LocalStore
     let root: URL
@@ -22,7 +21,7 @@ final class Harness: @unchecked Sendable {
     private var eventTask: Task<Void, Never>?
 
     init(
-        relay: FakeRelay = FakeRelay(), collectEvents: Bool = true,
+        secrets: any SecretStore = MemorySecretStore(), relay: FakeRelay = FakeRelay(), collectEvents: Bool = true,
         trafficInterval: TimeInterval = EngineConfig.defaultTrafficInterval, stateBufferSize: Int = 1
     ) {
         self.relay = relay

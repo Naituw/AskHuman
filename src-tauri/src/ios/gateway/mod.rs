@@ -11,7 +11,7 @@ mod assets;
 mod history;
 mod hostapi;
 mod html_blocks;
-mod local_transfer;
+pub(crate) mod local_transfer;
 mod mac_pairing;
 mod marks;
 mod pairing;
@@ -36,6 +36,8 @@ mod tests_away;
 mod tests_binary;
 #[cfg(test)]
 mod tests_counts;
+#[cfg(test)]
+mod tests_direct;
 #[cfg(test)]
 mod tests_history;
 #[cfg(test)]
@@ -504,8 +506,18 @@ impl std::ops::Deref for MacPeerView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_paired_ticket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_paired_phone_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bonjour: bool,
     pub connected: bool,
-    /// Transport in use: `tls`, `wss` or `tcp`.
+    /// Transport in use: `tls`, `wss`, `tcp` or `direct`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +575,14 @@ pub struct SharedStatus {
 
 pub(crate) enum Cmd {
     Direct(String, String, local_transfer::Event),
+    DirectInbound(
+        String,
+        Vec<u8>,
+        oneshot::Sender<Result<local_transfer::Lanes, ()>>,
+    ),
+    DirectPeerFrame(String, Vec<u8>, oneshot::Sender<()>),
+    DirectPeerClosed(String),
+    DirectFailed(String),
     PageOutput(
         String,
         wire::PreviewData,
@@ -589,6 +609,7 @@ pub(crate) enum Cmd {
     PairStart(oneshot::Sender<Result<PairInfo, String>>),
     PairCancel,
     PairDecision {
+        reply: oneshot::Sender<Result<(), String>>,
         ticket_id: String,
         allow: bool,
     },
@@ -736,11 +757,16 @@ impl IosGateway {
         let _ = self.cmd.send(Cmd::PairCancel);
     }
 
-    pub fn pair_decision(&self, ticket_id: &str, allow: bool) {
-        let _ = self.cmd.send(Cmd::PairDecision {
-            ticket_id: ticket_id.to_string(),
-            allow,
-        });
+    pub async fn pair_decision(&self, ticket_id: &str, allow: bool) -> Result<(), String> {
+        let (reply, wait) = oneshot::channel();
+        self.cmd
+            .send(Cmd::PairDecision {
+                ticket_id: ticket_id.to_owned(),
+                allow,
+                reply,
+            })
+            .map_err(|_| "gateway stopped".to_string())?;
+        wait.await.map_err(|_| "gateway stopped".to_string())?
     }
 
     pub async fn revoke(&self, phone_id: &str) -> bool {
@@ -1091,6 +1117,10 @@ pub(crate) struct Actor {
     /// phone gets paired.
     pub presence_cache: HashMap<String, Presence>,
     pub pairing: Option<pairing::Pairing>,
+    last_paired_ticket: Option<String>,
+    last_paired_phone_name: Option<String>,
+    server: Option<local_transfer::Server>,
+    direct_retry: Option<(i64, i64)>,
     pub revs: Revs,
     pub requests: requests::Requests,
     pub uploads: Uploads,
@@ -1215,7 +1245,13 @@ impl Actor {
             recovery_loaded: false,
             recovered_deliveries: HashMap::new(),
             last_checkpoint: None,
-            user: cfg.username.clone(),
+            user: if cfg.mode.is_direct() {
+                wire::DIRECT_USER.to_owned()
+            } else {
+                cfg.username.clone()
+            },
+            server: None,
+            direct_retry: None,
             mac_id,
             epoch: hex16(),
             store,
@@ -1235,6 +1271,8 @@ impl Actor {
             rt: HashMap::new(),
             presence_cache: HashMap::new(),
             pairing: None,
+            last_paired_ticket: None,
+            last_paired_phone_name: None,
             revs: Revs::default(),
             requests: requests::Requests::default(),
             uploads: Uploads::default(),
@@ -1335,11 +1373,14 @@ impl Actor {
         mut cmds: UnboundedReceiver<Cmd>,
         mut events: UnboundedReceiver<TransportEvent>,
     ) {
+        if self.cfg.mode.is_direct() {
+            self.start_direct().await;
+        }
         let mut ticker = tokio::time::interval(Duration::from_millis(250));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                Some(event) = events.recv() => self.on_transport(event).await,
+                Some(event) = events.recv(), if self.cfg.mode.is_broker() => self.on_transport(event).await,
                 cmd = cmds.recv() => match cmd {
                     #[cfg(test)]
                     Some(Cmd::Crash) => break,
@@ -1379,6 +1420,18 @@ impl Actor {
         match cmd {
             #[cfg(test)]
             Cmd::Crash => unreachable!("handled in run"),
+            Cmd::DirectInbound(id, frame, reply) => {
+                let _ = reply.send(self.direct_inbound(id, frame).await);
+            }
+            Cmd::DirectPeerFrame(id, frame, done) => {
+                self.direct_frame(&id, &frame).await;
+                let _ = done.send(());
+            }
+            Cmd::DirectPeerClosed(id) => self.peer_closed(&id).await,
+            Cmd::DirectFailed(error) => {
+                self.pair_cancel().await;
+                self.direct_failed(error);
+            }
             Cmd::Direct(phone, id, event) => self.on_direct(&phone, &id, event).await,
             Cmd::PageOutput(phone, head, bytes, done) => {
                 self.page_output(&phone, head, bytes, done)
@@ -1437,7 +1490,13 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Cmd::PairCancel => self.pair_cancel().await,
-            Cmd::PairDecision { ticket_id, allow } => self.pair_decision(&ticket_id, allow).await,
+            Cmd::PairDecision {
+                ticket_id,
+                allow,
+                reply,
+            } => {
+                let _ = reply.send(self.pair_decision(&ticket_id, allow).await);
+            }
             Cmd::Revoke { phone_id, reply } => {
                 let _ = reply.send(self.revoke(&phone_id).await);
             }
@@ -1531,6 +1590,11 @@ impl Actor {
             })
             .collect();
         GatewayState {
+            last_paired_ticket: self.last_paired_ticket.clone(),
+            last_paired_phone_name: self.last_paired_phone_name.clone(),
+            direct_port: self.server.as_ref().map(|s| s.port),
+            direct_hosts: self.server.as_ref().map(|s| s.hosts()).unwrap_or_default(),
+            bonjour: self.server.as_ref().is_some_and(|s| s.bonjour),
             connected: self.connected,
             via: self.via.clone(),
             last_error: self
@@ -1700,6 +1764,9 @@ impl Actor {
     }
 
     pub(crate) fn publish_presence(&self, online: bool) {
+        if self.cfg.mode.is_direct() {
+            return;
+        }
         let presence = Presence {
             u: self.host.update_status(),
             o: online as u8,
@@ -1827,6 +1894,24 @@ impl Actor {
             return None;
         }
         let state = self.store.state.phone(&frame.sender)?.state;
+        // A re-pair must also recover a phone whose previous keys were lost.
+        if let Some(staged) = self
+            .pairing
+            .as_ref()
+            .and_then(|p| p.replacement_keys(&frame.sender))
+            .filter(|keys| keys.kid == frame.kid)
+        {
+            if let Ok(Opened::Message(plain)) =
+                envelope::open_message(&staged.p2m, Scope::Topic(topic), &frame)
+            {
+                return (plain.t == t::PAIR_DONE).then_some((
+                    frame.sender,
+                    PhoneState::PendingConfirm,
+                    plain,
+                    None,
+                ));
+            }
+        }
         let keys = self.store.keys(&frame.sender)?;
         if frame.kid != keys.kid {
             return None;
@@ -1844,6 +1929,9 @@ impl Actor {
                 (head, Some(bytes))
             }
         };
+        if state == PhoneState::Active && plain.t == t::PAIR_DONE {
+            return None;
+        }
         Some((frame.sender, state, plain, blob))
     }
 
@@ -1921,6 +2009,7 @@ impl Actor {
             };
         }
         match plain.t.as_str() {
+            "traffic.usage" if self.cfg.mode.is_direct() => {}
             "traffic.usage" => {
                 let sync = body!(wire::TrafficSync);
                 self.on_traffic_sync(phone_id, sync);
@@ -2210,13 +2299,15 @@ impl Actor {
         bytes: Vec<u8>,
         part: Option<AssetPart>,
     ) -> bool {
+        let direct = self.cfg.mode.is_direct();
         let Some(sender) = self.direct_sender(phone_id).filter(|_| {
-            !matches!(
-                msg_type,
-                t::DIRECT_OFFER | t::HELLO_ACK | t::UNPAIRED | t::HTML_CHUNK
-            ) && self.mac_receiver(phone_id).is_none()
+            direct
+                || !matches!(
+                    msg_type,
+                    t::DIRECT_OFFER | t::HELLO_ACK | t::UNPAIRED | t::HTML_CHUNK
+                ) && self.mac_receiver(phone_id).is_none()
         }) else {
-            return self.queue_down(topic, msg_type, bytes, part);
+            return !direct && self.queue_down(topic, msg_type, bytes, part);
         };
         if bytes.len() > wire::MAX_ENVELOPE_BYTES {
             return false;
@@ -2229,7 +2320,7 @@ impl Actor {
             Ok(()) => true,
             Err(err) => {
                 self.drop_direct_link(phone_id);
-                self.queue_down(topic, msg_type, err.into_inner(), part)
+                !direct && self.queue_down(topic, msg_type, err, part)
             }
         }
     }
@@ -2355,10 +2446,16 @@ impl Actor {
         }
         let caps = self.host.caps();
         if let Some(rt) = self.rt.get_mut(phone_id) {
-            rt.direct = None;
-            rt.page = None;
+            if self.cfg.mode.is_broker() {
+                rt.direct = None;
+                rt.page = None;
+            } else {
+                rt.online = true;
+                rt.foreground = hello.foreground.unwrap_or(true);
+            }
             rt.hello_at = Some(now);
-            rt.traffic_sync = hello.traffic_usage && caps.traffic_usage;
+            rt.traffic_sync =
+                self.cfg.mode.is_broker() && hello.traffic_usage && caps.traffic_usage;
             rt.lean_watch = hello.lean_watch;
             rt.lean_agents = hello.lean_agents && caps.lean_agents;
             rt.compression = hello.compression;
@@ -2387,20 +2484,29 @@ impl Actor {
         self.refresh_status();
     }
 
+    fn phone_caps(&self) -> Caps {
+        let mut caps = self.host.caps();
+        caps.traffic_usage &= self.cfg.mode.is_broker();
+        caps
+    }
+
     fn send_hello_sync(&mut self, phone_id: &str, nonce: &str) {
         let ack = wire::HelloAck {
+            direct_hosts: self.server.as_ref().map(|s| s.hosts()),
+            direct_port: self.server.as_ref().map(|s| s.port),
+            direct_fixed_host: self.server.as_ref().and_then(|_| self.cfg.fixed_host()),
             nonce: nonce.to_string(),
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),
             mac_icon: Some(self.mac_icon().to_string()),
-            caps: self.host.caps(),
+            caps: self.phone_caps(),
             slot: self.host.slot(),
         };
         self.send(phone_id, &ack);
         self.send_snapshots(phone_id);
         // The ledger only goes along when the phone has not had it for a while. Otherwise it waits for the tick (the
         // hello itself already marked it pending), or for the phone to ask.
-        if self.traffic_due(phone_id, self.now()) {
+        if self.cfg.mode.is_broker() && self.traffic_due(phone_id, self.now()) {
             self.send_traffic(phone_id);
         }
     }
@@ -2551,6 +2657,13 @@ impl Actor {
 
     /// Drops a pairing for good (the phone asked for it, or the user revoked it).
     pub(crate) fn remove_phone(&mut self, phone_id: &str) -> bool {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|p| p.replacement_keys(phone_id).is_some())
+        {
+            self.pairing = None;
+        }
         self.requests.forget_phone(phone_id);
         self.todos.watchers.remove(phone_id);
         self.drop_phone_uploads(phone_id);
@@ -2567,10 +2680,19 @@ impl Actor {
         if self.store.state.phone(phone_id).is_none() {
             return false;
         }
-        // Tell the phone first (best effort), while the keys still exist.
-        self.drop_direct_link(phone_id);
-        self.send(phone_id, &wire::Unpaired {});
-        self.outbox.flush().await;
+        if self.cfg.mode.is_direct() {
+            if let Some(sender) = self.direct_sender(phone_id) {
+                if let Some((_, frame)) =
+                    self.seal_downlink(phone_id, t::UNPAIRED, wire::Unpaired {}.to_value())
+                {
+                    sender.send_terminal(frame).await;
+                }
+            }
+        } else {
+            self.drop_direct_link(phone_id);
+            self.send(phone_id, &wire::Unpaired {});
+            self.outbox.flush().await;
+        }
         self.remove_phone(phone_id)
     }
 
@@ -2578,6 +2700,9 @@ impl Actor {
 
     async fn tick(&mut self) {
         let now = self.now();
+        if self.direct_retry.is_some_and(|(at, _)| now >= at) {
+            self.start_direct().await;
+        }
         let update = self.host.update_status();
         if update != self.last_update_status {
             self.last_update_status = update;
@@ -2592,8 +2717,10 @@ impl Actor {
             }
         }
         self.tick_pairing(now).await;
-        self.expire_mac_pairings().await;
-        self.tick_mac_clients(now);
+        if self.cfg.mode.is_broker() {
+            self.expire_mac_pairings().await;
+            self.tick_mac_clients(now);
+        }
         self.tick_requests(now);
         self.prune_uploads(now);
         self.tick_slot();
@@ -2744,8 +2871,13 @@ impl Actor {
         if self.dirty {
             self.store.save_state();
         }
-        self.outbox.flush().await;
-        self.transport.disconnect().await;
+        if let Some(server) = self.server.take() {
+            server.stop().await;
+        }
+        if self.cfg.mode.is_broker() {
+            self.outbox.flush().await;
+            self.transport.disconnect().await;
+        }
         while let Ok(event) = events.try_recv() {
             match event {
                 TransportEvent::Published {

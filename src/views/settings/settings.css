@@ -1049,7 +1049,7 @@
   color: var(--text-secondary);
 }
 
-/* Broker choice (2x2 grid for 4 options). */
+/* Connection choices. */
 .ios-tiles {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1070,6 +1070,9 @@
   font: inherit;
   text-align: left;
   cursor: default;
+}
+.ios-tile:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 .ios-tile:hover {
   background: var(--control-hover-bg);

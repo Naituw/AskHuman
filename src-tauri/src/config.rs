@@ -493,12 +493,40 @@ pub struct SlackChannelConfig {
     pub user_id: String,
 }
 
+pub const IOS_DIRECT_DEFAULT_PORT: u16 = 48791;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IosTransportMode {
+    #[default]
+    Broker,
+    Direct,
+}
+impl IosTransportMode {
+    pub fn is_broker(&self) -> bool {
+        matches!(self, Self::Broker)
+    }
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+}
+
+pub(crate) fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
 /// iOS 渠道配置（docs/specs/ios-channel.md）。
 /// Shape: a bring-your-own MQTT broker (requirements: docs/wiki/ios-broker.md) plus a push relay; the phone and the
 /// Mac encrypt end to end, so the broker only sees ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IosChannelConfig {
+    #[serde(default, skip_serializing_if = "IosTransportMode::is_broker")]
+    pub mode: IosTransportMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub direct_host: String,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub direct_port: u16,
     pub enabled: bool,
     /// Broker host name.
     pub host: String,
@@ -555,6 +583,19 @@ fn effective_relay_url_with(configured: &str, built_in: &str) -> String {
 }
 
 impl IosChannelConfig {
+    pub fn effective_direct_port(&self) -> u16 {
+        if self.direct_port == 0 {
+            IOS_DIRECT_DEFAULT_PORT
+        } else {
+            self.direct_port
+        }
+    }
+
+    pub fn fixed_host(&self) -> Option<String> {
+        let host = self.direct_host.trim();
+        (!host.is_empty()).then(|| host.to_owned())
+    }
+
     /// The push timing D in effect, clamped to `0..=IOS_ALERT_AFTER_SECS_MAX`; the file keeps
     /// whatever was written.
     pub fn effective_alert_after_secs(&self) -> u64 {
@@ -580,6 +621,9 @@ impl Default for IosChannelConfig {
         Self {
             enabled: false,
             host: String::new(),
+            mode: IosTransportMode::Broker,
+            direct_host: String::new(),
+            direct_port: 0,
             port: 8883,
             ws_port: 8084,
             username: String::new(),
@@ -1554,6 +1598,31 @@ mod tests {
         let json = serde_json::to_value(&partial).unwrap();
         assert!(json["channels"]["ios"].get("insecureLocal").is_none());
         assert_eq!(json["channels"]["ios"]["relayUrl"], "");
+    }
+
+    #[test]
+    fn ios_direct_config_is_additive_and_needs_no_broker() {
+        let mut config = AppConfig::default();
+        config.channels.ios.enabled = true;
+        let broker = serde_json::to_value(&config.channels.ios).unwrap();
+        for key in ["mode", "directHost", "directPort"] {
+            assert!(broker.get(key).is_none());
+        }
+        assert!(!crate::app::is_ios_active(&config));
+        config.channels.ios.mode = IosTransportMode::Direct;
+        assert!(crate::app::is_ios_active(&config));
+        assert_eq!(config.channels.ios.effective_direct_port(), 48791);
+        config.channels.ios.enabled = false;
+        assert!(!crate::app::is_ios_active(&config));
+        let mut direct = broker;
+        direct["mode"] = "direct".into();
+        direct["enabled"] = false.into();
+        direct["directHost"] = "mac.example".into();
+        direct["directPort"] = 1234.into();
+        let cfg: IosChannelConfig = serde_json::from_value(direct.clone()).unwrap();
+        assert_eq!(cfg.effective_direct_port(), 1234);
+        assert_eq!(cfg.mode, IosTransportMode::Direct);
+        assert_eq!(serde_json::to_value(cfg).unwrap(), direct);
     }
 
     #[test]

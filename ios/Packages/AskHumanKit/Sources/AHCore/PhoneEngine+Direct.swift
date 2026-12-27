@@ -2,6 +2,8 @@ import AHProtocol
 import Foundation
 import Network
 
+typealias DirectDialResult = (socket: DirectSocket, target: DirectDialTarget)
+
 enum DirectPriority: Sendable { case high, bulk }
 
 enum DirectTransferKey: Hashable, Sendable {
@@ -180,6 +182,55 @@ actor DirectSocket {
         return ip.rawValue[0] & 0xfe == 0xfc || (allowLoopback && ip == .loopback)
     }
 
+    private static func firstReady(_ group: inout TaskGroup<DirectDialResult?>) async -> DirectDialResult? {
+        while let candidate = await group.next() {
+            guard let winner = candidate else { continue }
+            group.cancelAll()
+            while let other = await group.next() { other?.socket.close() }
+            await winner.socket.pump()
+            return winner
+        }
+        return nil
+    }
+
+    static func connectDirectMode(
+        endpoints: [DirectDialTarget], allowLoopback: Bool = false,
+        keepaliveInterval: TimeInterval = 10, readTimeout: TimeInterval = 25
+    ) async -> DirectDialResult? {
+        await withTaskGroup(of: DirectDialResult?.self) { group in
+            for target in endpoints {
+                guard let endpoint = target.endpoint(allowLoopback: allowLoopback) else { continue }
+                group.addTask {
+                    let tcp = NWProtocolTCP.Options()
+                    tcp.noDelay = true
+                    let connection = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+                    let (states, output) = AsyncStream<NWConnection.State>.makeStream()
+                    connection.stateUpdateHandler = { output.yield($0) }
+                    connection.start(queue: .global())
+                    let timeout = Task {
+                        try await Task.sleep(for: .seconds(readTimeout))
+                        output.finish()
+                    }
+                    defer {
+                        timeout.cancel()
+                        connection.stateUpdateHandler = nil
+                    }
+                    for await state in states {
+                        switch state {
+                        case .ready:
+                            return (DirectSocket(connection: connection, keepaliveInterval: keepaliveInterval, readTimeout: readTimeout), target)
+                        case .failed, .cancelled: output.finish()
+                        default: continue
+                        }
+                    }
+                    connection.cancel()
+                    return nil
+                }
+            }
+            return await firstReady(&group)
+        }
+    }
+
     static func connect(
         _ offer: DirectOffer, allowLoopback: Bool = false,
         keepaliveInterval: TimeInterval = 10, readTimeout: TimeInterval = 25
@@ -189,7 +240,7 @@ actor DirectSocket {
         let nonce = Data(repeating: 0, count: 12)
         let aad = Data(offer.id.utf8)
         guard let proof = try? AHCrypto.seal(key: key, nonce: nonce, aad: aad, plaintext: Data()) else { return nil }
-        return await withTaskGroup(of: DirectSocket?.self) { group in
+        let result = await withTaskGroup(of: DirectDialResult?.self) { group in
             for host in offer.hosts where isAllowedDirectHost(host, allowLoopback: allowLoopback) {
                 group.addTask {
                     let tcp = NWProtocolTCP.Options()
@@ -202,7 +253,7 @@ actor DirectSocket {
                             try await socket.write(proof)
                             let tag = try await socket.readExact(16)
                             if AHCrypto.open(key: key, nonce: Data(repeating: 1, count: 12), aad: aad, ciphertext: tag) != nil {
-                                return socket
+                                return (socket, .host(host, offer.port))
                             }
                         } catch {}
                         connection.cancel()
@@ -210,16 +261,9 @@ actor DirectSocket {
                     } onCancel: { connection.cancel() }
                 }
             }
-            for await result in group {
-                if let result {
-                    group.cancelAll()
-                    while let other = await group.next() { other?.close() }
-                    await result.pump()
-                    return result
-                }
-            }
-            return nil
+            return await firstReady(&group)
         }
+        return result?.socket
     }
 }
 
@@ -231,7 +275,7 @@ struct DirectAttempt {
 
 extension PhoneEngine {
     func maybeAutoConnectDirect(_ macId: String) {
-        guard autoDirect, foreground, let mac = macs[macId], mac.sync == .synced, mac.caps?.localTransfer == true,
+        guard !isDirectMac(macId), autoDirect, foreground, let mac = macs[macId], mac.sync == .synced, mac.caps?.localTransfer == true,
               mac.takesBinary, directSockets[macId] == nil, directAttempts[macId] == nil,
               !unreachable.contains(macId) else { return }
         Task { [weak self] in await self?.ensureDirect(macId) }
@@ -241,6 +285,11 @@ extension PhoneEngine {
     /// a network change, a new session, or when the person explicitly opens a local page.
     @discardableResult
     func ensureDirect(_ macId: String, explicit: Bool = false) async -> Bool {
+        if isDirectMac(macId) {
+            if explicit { wakeDirect(macId) }
+            await directConnectTasks[macId]?.value
+            return directSockets[macId] != nil
+        }
         guard let mac = macs[macId], mac.caps?.localTransfer == true, mac.takesBinary, mac.sync == .synced else { return false }
         if directSockets[macId] != nil { return true }
         if !explicit && (!autoDirect || unreachable.contains(macId)) { return false }
@@ -300,8 +349,8 @@ extension PhoneEngine {
     }
 
     func readDirect(_ macId: String, socket: DirectSocket) async {
-        frames: while let frame = try? await socket.receive(), directSockets[macId] === socket, let active = activeSettings {
-            let topic = Wire.topicDown(user: active.username, phoneId: vault.phoneId())
+        frames: while let frame = try? await socket.receive(), directSockets[macId] === socket, let user = topicUser(for: macId) {
+            let topic = Wire.topicDown(user: user, phoneId: vault.phoneId())
             switch openFromMac(topic: topic, payload: frame, expected: macId) {
             case .duplicate: continue
             case .invalid: break frames
@@ -319,6 +368,16 @@ extension PhoneEngine {
 
     func onUnexpectedDirectLoss(_ macId: String, socket: DirectSocket, transferKey: DirectTransferKey? = nil) {
         guard directSockets[macId] === socket else { return }
+        if isDirectMac(macId) {
+            let remaining = remainingTargets.removeValue(forKey: macId)
+            resetPeer(macId, preserveTransfers: exportingMacIds.contains(macId))
+            if let remaining, !remaining.isEmpty {
+                connectPeer(macId, remaining: remaining)
+            } else {
+                scheduleDirectRetry(macId)
+            }
+            return
+        }
         let failedId = directLinkIds[macId]
         dropDirect(macId)
         unreachable.insert(macId)
@@ -388,7 +447,7 @@ extension PhoneEngine {
     enum DirectSendResult { case sent, fallback, aborted }
 
     func liveSession(_ macId: String, _ sessionSeq: UInt64) -> Bool {
-        guard case .connected = phase else { return false }
+        guard isTransportReady(for: macId) else { return false }
         return macs[macId]?.sessionSeq == sessionSeq
     }
 
@@ -402,7 +461,7 @@ extension PhoneEngine {
             return .sent
         } catch {
             onUnexpectedDirectLoss(macId, socket: socket, transferKey: transferKey)
-            return liveSession(macId, sessionSeq) ? .fallback : .aborted
+            return !isDirectMac(macId) && liveSession(macId, sessionSeq) ? .fallback : .aborted
         }
     }
 

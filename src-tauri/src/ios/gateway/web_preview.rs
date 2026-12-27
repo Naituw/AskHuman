@@ -205,7 +205,10 @@ impl Page {
 }
 
 impl Actor {
-    pub(super) fn start_page(&mut self, phone: &str, start: wire::PreviewStart) {
+    pub(super) fn start_page(&mut self, phone: &str, mut start: wire::PreviewStart) {
+        if self.cfg.mode.is_direct() {
+            start.broker = false;
+        }
         if !self.phone_takes_binary(phone)
             || self.mac_receiver(phone).is_some()
             || !crypto::is_valid_id(&start.id)

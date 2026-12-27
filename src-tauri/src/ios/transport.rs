@@ -244,6 +244,25 @@ impl RumqttcTransport {
     }
 }
 
+pub struct NullBrokerTransport;
+
+#[async_trait]
+impl BrokerTransport for NullBrokerTransport {
+    async fn publish(&self, _: &str, _: Vec<u8>, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    async fn subscribe(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn unsubscribe(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn disconnect(&self) {}
+    fn is_connected(&self) -> bool {
+        false
+    }
+}
+
 #[async_trait]
 impl BrokerTransport for RumqttcTransport {
     async fn publish(&self, topic: &str, payload: Vec<u8>, retain: bool) -> Result<(), String> {

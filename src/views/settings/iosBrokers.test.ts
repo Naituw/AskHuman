@@ -56,6 +56,7 @@ describe("brokerFill", () => {
 
   it("fills nothing for a broker the form knows nothing about", () => {
     expect(brokerFill("custom")).toBeNull();
+    expect(brokerFill("direct")).toBeNull();
   });
 });
 
@@ -101,9 +102,9 @@ describe("brokerChips", () => {
 });
 
 describe("the catalog", () => {
-  it("has one entry per service, with 'custom' last as the fallback", () => {
-    expect(IOS_BROKERS.map((b) => b.id)).toEqual(["emqx", "flespi", "cloudflare", "custom"]);
-    expect(brokerPreset("custom")).toBe(IOS_BROKERS[IOS_BROKERS.length - 1]);
+  it("lists Direct mode after the four broker choices", () => {
+    expect(IOS_BROKERS.map((b) => b.id)).toEqual(["emqx", "flespi", "cloudflare", "custom", "direct"]);
+    expect(brokerPreset("direct").hostSuffixes).toEqual([]);
   });
 
   it("never lists the same host suffix twice", () => {
@@ -120,7 +121,7 @@ describe("the catalog", () => {
           ["tile.%.name", 3] as const,
           ["tile.%.sub", 3] as const,
           ...guideKeys(preset.id).map((key) => [`guide.%.${key}`, 8] as const),
-          ...HINT_KINDS.map((kind) => [`broker.%.hint.${kind}`, 12] as const),
+          ...(preset.id === "direct" ? [] : HINT_KINDS).map((kind) => [`broker.%.hint.${kind}`, 12] as const),
         ];
         for (const [template, shortest] of entries) {
           const path = `settings.channels.ios.${template.replace("%", preset.id)}`;

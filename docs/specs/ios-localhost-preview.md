@@ -22,6 +22,19 @@
 - **自动建连、状态可见与确定性恢复**：前台完成 `inbox.snapshot` 同步、切回前台或系统网络路径变化后自动后台试连；断线或切网时通过带链接 ID 的 `direct.request`（`close: true`）先通知 Mac 拆除旧链接，再统一恢复在途拉取、提交重放与状态流同步，且按 `sessionSeq` 防止会话重置后的误回发。`MacDetailScreen` 在线时展示「直连 / 经 Broker」，`AppStore.diagnosticSummary()` 与 `channel ios status --json`（`PhoneView.direct`）同步暴露实况。
 - **验证结果**：三轮独立高档位评审收口后，Rust `ios::` 全量 754 项单测与 `cargo clippy --all-targets -- -D warnings` 均通过；AskHumanKit SwiftPM 完整测试套件（含真 TCP 单测与 887 项 `AHAppTests`）、仓库不变量、公开卫生及 3/3 本地化校验全通；真 Mac 守护进程 + 本地 Broker E2E 通过 `BinaryTransportE2ETests`（3/3，直连附件计费 0 字节）、`LocalPreviewE2ETests`（1/1）、`TrafficReductionE2ETests`（2/2）、`E2ETests`（19/19）、`SessionHistoryE2ETests`（5/5）、`TodoE2ETests`（10/10）；iOS 18.5 模拟器通过 `SimulatorLiveTests/testLocalPreviewFromMessage`。
 
+## 2026-12-27 升级：独立「直连模式（免 Broker）」（Phase 2）
+
+在 Phase 1 通用全流量直连底座之上，新增面向局域网及自有私网（Tailscale / Surge / WireGuard / 公司内网）用户的独立「直连模式（免 Broker）」选项，彻底免除 MQTT Broker 账号与 ACL 配置：
+
+- **单机 5 选 1 互斥与多机混合共存**：桌面端 iOS 通道提供与 EMQX / Flespi / Cloudflare / 自定义并列的第 5 个选项「直连模式（免 Broker）」。选择前 4 项（Broker 模式）继续自带 Phase 1 自动全流量直连加速与蜂窝网无缝回落；选择直连模式则跳过 Broker 连接与相关账本/多 Mac 互联面板，保留已有 Broker 凭据不清空以便随时切回。iOS 端在 `PairingRecord` 增量保存可选 `direct: DirectEndpoint?` 及按 Mac 独立的 `relayUrl`，支持直连 Mac 与 Broker Mac 同时在线，且在零 Broker Mac 时独立工作并正常向推送中继注册通知。
+- **常驻双栈监听、Bonjour 发现与固定地址**：Mac 侧直连模式通过 `NullBrokerTransport` 启动常驻双栈监听（默认 TCP 端口 `48791`，可自定义，占用时自动顺序回退 `+1..+16` 或临时端口），经 macOS 原生 `DNSServiceRegister` FFI 广播 `_askhuman._tcp.`（以不透明 `mac_id` 作为服务实例名，TXT `id=<macId>&v=1`，零新增 Rust crate 依赖），并支持用户选填固定域名或非回环 IP（如 `.ts.net` / `.sgponte`）。iOS 侧以原生 `NWBrowser`（`NSBonjourServices: ["_askhuman._tcp"]`）配合固定域名与缓存私网 IP 并发竞速，并在同轮内跳过未通过首帧认证的无效端点。
+- **首帧认证直连配对与重连**：`ahpair1.` 增量扩展可选字段 `dm`、`dh`、`dp`、`df`（`u = "direct"`，`h/pw` 为空，`r` 保留 Push Relay 地址）。新入站 TCP 连接须在首帧提交可认证的 `pair.request`（票据密钥）或 `hello`（已配对设备密钥）；配对通过后在同一条连接完成 `pair.pending` → `pair.accept` → `pair.done` 并原地升级为常驻直连会话，断线或拒绝立即失效该票据；重配对期间对新密钥进行暂存与回滚保护，避免打断既有连接或丢失备注/图标。重连时 `hello` 携带 `foreground` 标记，`hello.ack` 增量刷新最新候选地址、端口与固定域名，并按 Mac 隔离后台附件导出保活。
+- **验证结果**：三轮独立高档位评审（零 Blocker）及收口修复后，通过全部自动化与实机/模拟器回归：
+  - **Rust**：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 零警告；`ios::` 772 项（含新增 `tests_direct` 16 项与 `bonjour` 单测，1 项忽略；另有 2 项主干 `40a4cf2e` 既有 `tokio::select!` 顺序竞态测试在未改动的 `main` `e0115cc7` 独立复现）、`config::tests::ios` 2/2、`cli::ios_cmd::tests` 13/13 全部通过。
+  - **iOS SwiftPM & App**：`AskHumanKit` 完整测试套件（含新增 `DirectModeTests` 17 项、`PairingTests` 11 项、`PushTests` 16 项与 887 项 `AHAppTests`，总计 1,500+ 项）零失败；`xcodegen` + `xcodebuild build-for-testing` 与 iOS 18.5 模拟器 `SimulatorLiveTests/testLocalPreviewFromMessage` 通过。
+  - **真 Mac 守护进程 E2E**：新增 `DirectModeE2ETests` 2/2（零 Broker 独立直连配对、问答、1 MB `localhost` 预览 `usage=0`、前后台断线重连与 Mac 侧撤销解绑；以及 Broker Mac + 直连 Mac 双真守护进程同时配对并发问答）、`BinaryTransportE2ETests` 3/3、`LocalPreviewE2ETests` 1/1、`TrafficReductionE2ETests` 2/2、`E2ETests` 19/19 全部通过。
+  - **桌面前端与仓库规范**：桌面 Vitest 6 个测试文件 322/322、`vue-tsc` 新增代码零类型错误、仓库不变量、公开卫生与 `ios-catalog.node-test.mjs` 3/3 全部通过。
+
 ## 2026-12-14 实现与验收
 
 本次验收使用安装到独立工作树的 AskHuman v0.20.1。在临时目录复制并逐字节比对安装程序，使用独立的测试主目录、本机 Aedes broker 和测试服务。没有向日常 broker 发送测试内容，未改动真机。下文的流量对照、性能数字和 Iroh 实验是选型时的原型记录。

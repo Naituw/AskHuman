@@ -18,6 +18,14 @@ extension PhoneEngine {
 
     public func checkLink(macId: String) async {
         guard foreground, macs[macId] != nil else { return }
+        if isDirectMac(macId) {
+            wakeDirect(macId)
+            if macs[macId]?.sync == .synced {
+                await requestResync(macId, stream: "inbox")
+                await requestResync(macId, stream: "agents")
+            }
+            return
+        }
         let now = clock.now()
         if let last = lastRepairAt[macId], now.timeIntervalSince(last) < Self.repairCooldown { return }
         lastRepairAt[macId] = now
@@ -73,7 +81,7 @@ extension PhoneEngine {
         // The echo came back (it cleared the token), or a newer probe or a new connection took over.
         guard probeToken == token else { return }
         probeToken = nil
-        guard wantsConnection(), case .connected = phase else { return }
+        guard wantsBrokerConnection(), case .connected = phase else { return }
         reconnectNow()
     }
 
@@ -86,11 +94,17 @@ extension PhoneEngine {
         }
         lastNetworkPath = (satisfied, interfaceFingerprint)
         if previous != nil {
+            for id in directConnectTasks.keys { stopDirectPeer(id) }
+            remainingTargets.removeAll()
             for id in directAttempts.keys { dropDirect(id) }
             for (id, socket) in directSockets { onUnexpectedDirectLoss(id, socket: socket) }
             unreachable.removeAll()
         }
-        guard satisfied, wantsConnection() else { return }
+        if satisfied {
+            startDirectPeers()
+            if pairingFlow?.isDirect == true { dialPairing() }
+        }
+        guard satisfied, wantsBrokerConnection() else { return }
         switch phase {
         case .backoff:
             // Network just came back or switched interfaces: reconnect immediately instead of sitting out backoff.

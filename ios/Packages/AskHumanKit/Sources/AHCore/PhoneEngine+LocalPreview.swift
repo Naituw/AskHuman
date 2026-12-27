@@ -29,6 +29,10 @@ struct PageSession {
 
 extension PhoneEngine {
     public func openLocalPreview(macId: String, broker: Bool) async throws -> LocalPreviewChannel {
+        if isDirectMac(macId) {
+            if broker { throw LocalPreviewError.unsupported }
+            wakeDirect(macId)
+        }
         guard let mac = macs[macId], mac.sync == .synced else { throw BackendError.macOffline }
         guard mac.caps?.localTransfer == true, mac.takesBinary else { throw LocalPreviewError.unsupported }
         if !broker {
@@ -96,9 +100,9 @@ extension PhoneEngine {
 
     private func sendPage(_ macId: String, id: String, data: Data) async -> Bool {
         guard let page = pages[macId], page.id == id, page.ready, let mac = macs[macId],
-              let active = activeSettings, case .connected = phase,
+              let user = topicUser(for: macId), isTransportReady(for: macId),
               let head = try? Plain(blobHeader: PreviewData(id: id, seq: page.sent), nowMs: clock.nowMs()) else { return false }
-        let topic = Wire.topicUp(user: active.username, macId: macId)
+        let topic = Wire.topicUp(user: user, macId: macId)
         guard let frame = AHEnvelope.sealBlob(key: mac.record.p2m, scope: .topic(topic),
             sender: mac.record.phoneId, kid: mac.record.kid, head: head, bytes: data) else { return false }
         pages[macId]?.sent += 1

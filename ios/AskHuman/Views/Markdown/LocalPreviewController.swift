@@ -138,7 +138,7 @@ final class LocalPreviewController: UIViewController, WKNavigationDelegate {
         state.button = .bordered()
         state.button.title = String(localized: "Try again")
         state.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.connect(broker: false) }
-        if offerBroker {
+        if offerBroker && !mac.isDirectMode {
             state.secondaryText = String(localized: "Check Local Network access and your connection. Using the broker counts page traffic and live updates toward your quota.")
             state.secondaryButton = .plain()
             state.secondaryButton.title = String(localized: "Use broker for this preview")

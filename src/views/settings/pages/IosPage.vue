@@ -3,7 +3,7 @@
 // "turn it on" to a working phone. What it shows follows facts the Mac already knows (useIosSetup.ts),
 // in three forms:
 //   off     one line about the channel and the two ways to begin
-//   setup   a three-step guide: connect a broker, install the app, pair a phone
+//   setup   a three-step guide: choose a connection, install the app, pair a phone
 //   ready   set up with a phone paired: the guide is one line plus a test question, and the
 //           usual sections follow (a broker that is down for now shows in the tag and that line,
 //           and does not take the page back to the steps)
@@ -44,6 +44,7 @@ const channel = useIosChannel();
 provideIosChannel(channel);
 const {
   ios,
+  isDirectMode,
   provider,
   passwordFilled,
   state,
@@ -77,6 +78,7 @@ const appInstalled = ref(false);
 const setup = computed(() =>
   deriveIosSetup({
     enabled: ios.value.enabled,
+    mode: ios.value.mode,
     host: ios.value.host,
     username: ios.value.username,
     passwordFilled: passwordFilled.value,
@@ -99,20 +101,19 @@ const showAgent = computed(() => agentOpen.value && !(ios.value.enabled && setup
 
 const issueText = computed(() => {
   if (setup.value.tag !== "issue") return "";
-  return `${t("settings.channels.ios.statusDisconnected")}: ${state.value?.lastError ?? ""}`;
+  const status = isDirectMode.value ? "settings.channels.ios.direct.stopped" : "settings.channels.ios.statusDisconnected";
+  return `${t(status)}: ${state.value?.lastError ?? ""}`;
 });
 
 // Which sections follow the guide. Another Mac, or a phone, can already be there while the guide is
 // still open (a Mac joined through an invite needs no phone), so each follows what exists.
-const showMacs = computed(
-  () =>
-    ios.value.enabled &&
-    (setup.value.ready ||
-      setup.value.connected ||
-      activeMacs.value.length > 0 ||
-      activeMacInvites.value.length > 0 ||
-      activeMacJoins.value.length > 0),
-);
+const showMacs = computed(() => {
+  if (!ios.value.enabled) return false;
+  if (activeMacs.value.length) return true;
+  return !isDirectMode.value && (
+    setup.value.ready || setup.value.connected || activeMacInvites.value.length > 0 || activeMacJoins.value.length > 0
+  );
+});
 const showConnection = computed(
   () => secretsReady.value && ios.value.enabled && (setup.value.ready || setup.value.connected || activeMacs.value.length > 0),
 );
@@ -308,7 +309,7 @@ function onSettingsAction(event: Event) {
           </button>
 
           <div v-if="isOpen(step.n)" class="ios-step-body">
-            <!-- 1 · Broker -->
+            <!-- 1 · Connection -->
             <template v-if="step.n === 1">
               <IosProviderGuide :folded="foldGuide" />
               <IosConnectionForm v-if="provider" />
@@ -368,14 +369,16 @@ function onSettingsAction(event: Event) {
   <SGroup v-if="showConnection" id="ios-connection">
     <details class="ios-conn" data-testid="ios-conn">
       <summary class="ios-conn-summary">
-        {{ t("settings.channels.ios.connectionTitle")
-        }}<span class="ios-subdesc">{{ providerName }} · {{ ios.host }} · {{ ios.username }}</span>
+        {{ t("settings.channels.ios.connectionTitle") }}
+        <span class="ios-subdesc">
+          {{ providerName }}<template v-if="!isDirectMode"> · {{ ios.host }} · {{ ios.username }}</template>
+        </span>
       </summary>
       <div class="ios-conn-body"><IosConnectionForm show-export /></div>
     </details>
   </SGroup>
 
-  <SGroup v-if="showKeep">
+  <SGroup v-if="showKeep && !isDirectMode">
     <IosTrafficInfo />
     <p v-if="setup.ready && provider === 'emqx'" class="ios-notice info" data-testid="ios-emqx-notice">
       {{ t("settings.channels.ios.guide.emqx.notice") }}

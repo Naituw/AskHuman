@@ -675,7 +675,7 @@ export default {
         stepsHide: "Hide setup steps",
         stepsNext: "Next",
         step: {
-          broker: "Connect a broker",
+          broker: "Choose a connection",
           app: "Install the iPhone app",
           pair: "Pair a phone",
         },
@@ -707,18 +707,37 @@ export default {
           locked: "Kept running by \"Allow creating Agent tasks from phone or IM\".",
         },
         connectionTitle: "Connection",
-        brokerLabel: "Broker service",
+        repairNote: "After switching between Direct mode and a broker, pair your phones again. Aliases, icons and history are preserved.",
+        direct: {
+          host: "Fixed hostname or IP address (optional)",
+          hostHint: "Leave blank for automatic discovery, or enter an address your phone can reach.",
+          port: "Listening port",
+          portError: "Enter a whole number from 0 to 65535, or leave blank for the default.",
+          portHint: "The default is {port}. If the port is busy, this Mac automatically uses another one.",
+          listening: "Listening on port {port}",
+          bonjour: "Bonjour active",
+          stopped: "Direct mode is not listening",
+          check: "Check readiness",
+        },
+        brokerLabel: "Connection method",
         tile: {
           emqx: { name: "EMQX Cloud", sub: "China region · limited free tier" },
           flespi: { name: "flespi", sub: "EU region · free dev plan" },
           cloudflare: { name: "Cloudflare Workers", sub: "Global edge · no monthly cap" },
           custom: { name: "Self-hosted or other", sub: "e.g. Mosquitto" },
+          direct: { name: "Direct mode", sub: "Wi-Fi or private network" },
         },
         guide: {
           fold: "Setup instructions",
           foldNamed: "Setup instructions ({name})",
-          lead: "The broker relays messages between your Mac and phone. Choose a provider:",
+          lead: "Connect your phone to this Mac directly or through a broker.",
           word: { username: "username", number: "number" },
+          direct: {
+            notice: "Your phone connects directly to this Mac. No broker account is required.",
+            step1: "Use the same Wi-Fi network or reach this Mac through Tailscale, Surge or WireGuard.",
+            step2: "On cellular without a private network, switch to a broker to connect.",
+            step3: "The public push relay can still deliver notifications.",
+          },
           emqx: {
             notice: "Note: if the free allowance (1 million connection minutes and 1 GB of traffic per month) runs out, the minimum top-up may be ¥100. Keep an eye on traffic and try to stay within the free allowance.",
             step1: "[Open EMQX Cloud ↗](console), sign up and create a **Serverless** deployment. **Keep the spending limit at 0**.",
@@ -902,6 +921,7 @@ export default {
         pairAllow: "Allow",
         pairDeny: "Deny",
         pairFinishing: "Finishing the pairing…",
+        pairDoneUnnamed: "Phone paired.",
         pairDone: "Paired \"{name}\".",
         pairEnded: "Pairing ended (expired, denied or cancelled).",
       },
@@ -1205,9 +1225,9 @@ export default {
       // The iOS App tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
       // so the words below only add the one-line hints and the labels the card does not have.
       iosTile: {
-        needsItems: "an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
+        needsItems: "an iPhone (iOS 17+, installed via TestFlight)",
         cap: {
-          broker: "Create an account",
+          broker: "Direct or via a broker",
           app: "Install via TestFlight",
           pair: "Scan, compare codes",
         },

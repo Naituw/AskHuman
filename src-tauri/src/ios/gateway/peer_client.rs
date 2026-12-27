@@ -488,6 +488,7 @@ impl Actor {
         }
         if handshake_due && s.attempts < 3 && (s.attempts == 0 || now - s.last_hello >= RETRY_MS) {
             let hello = wire::Hello {
+                foreground: None,
                 device_kind: Some("mac".into()),
                 receive_paused: paused,
                 mac_request_deflate: true,

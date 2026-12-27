@@ -229,8 +229,10 @@ extension PhoneEngine {
                     await self?.resumeTransfers(macId)
                 }
             }
-            group.addTask { [weak self] in
-                await self?.ensureForegroundPresence()
+            if !isDirectMac(macId) {
+                group.addTask { [weak self] in
+                    await self?.ensureForegroundPresence()
+                }
             }
         }
     }

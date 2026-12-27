@@ -2965,6 +2965,16 @@
         }
       }
     },
+    "Direct mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连模式"
+          }
+        }
+      }
+    },
     "Discard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6239,16 +6249,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "运行了"
-          }
-        }
-      }
-    },
-    "Reaching the broker" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在连接 Broker"
           }
         }
       }
