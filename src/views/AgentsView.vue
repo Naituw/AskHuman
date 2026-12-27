@@ -1970,7 +1970,7 @@ onBeforeUnmount(() => {
             <span v-if="!hasAgentBadge(sel.kind)" class="ws-meta-kind">{{ kindLabel(sel.kind) }}</span>
             <span v-if="sel.cwd" class="ws-meta-where" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
             <span v-if="isRemoteSel && sel.hostName" class="ws-meta-mac" data-testid="console-detail-mac">
-              <DeviceIcon :icon="sel.hostIcon" fallback="imac" />{{ sel.hostName }}
+              <DeviceIcon :icon="sel.hostIcon" />{{ sel.hostName }}
             </span>
           </span>
           <div class="ws-head-actions">

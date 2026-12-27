@@ -51,7 +51,7 @@ function choose(id: string) {
     <button v-for="source in macFilters" :key="source.id" type="button" role="menuitemradio"
       class="irm-item" :data-mac-filter="source.id" :aria-checked="source.id === (macFilter ?? 'all')" @click="choose(source.id)">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path v-if="source.id === (macFilter ?? 'all')" d="M2.5 8.5 6 12 13.5 4.5"/></svg>
-      <DeviceIcon v-if="source.id !== 'all'" :icon="source.icon" fallback="imac" class="inbox-device-icon" />
+      <DeviceIcon v-if="source.id !== 'all'" :icon="source.icon" class="inbox-device-icon" />
       <span>{{ source.id === "all" ? t("popup.workspace.devices") : source.label }}</span>
       <i v-if="filterDots?.has(source.id)" :aria-label="t('popup.inbox.unread')" />
       <small>{{ source.count }}</small>

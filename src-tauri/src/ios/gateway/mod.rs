@@ -679,9 +679,9 @@ impl IosGateway {
         let (tx, rx) = oneshot::channel();
         self.cmd
             .send(Cmd::Suspend(tx))
-            .map_err(|_| "iOS gateway unavailable".to_string())?;
+            .map_err(|_| "Mobile gateway unavailable".to_string())?;
         rx.await
-            .map_err(|_| "iOS gateway stopped before saving its state".to_string())?
+            .map_err(|_| "Mobile gateway stopped before saving its state".to_string())?
     }
     /// Starts the gateway actor. The transport and its event stream are created by the caller
     /// (the real client in the daemon, the loopback broker in tests).
@@ -817,7 +817,7 @@ impl IosGateway {
     pub fn deliver(&self, request: DeliverRequest) {
         if let Err(err) = self.cmd.send(Cmd::Deliver(Box::new(request))) {
             if let Cmd::Deliver(request) = err.0 {
-                request.sink.surface_lost("iOS gateway retired");
+                request.sink.surface_lost("Mobile gateway retired");
             }
         }
     }
@@ -1420,7 +1420,7 @@ impl Actor {
                         break;
                     }
                     Some(Cmd::Retire(done)) => {
-                        self.drop_requests("iOS gateway restarted");
+                        self.drop_requests("Mobile gateway restarted");
                         self.shutdown(&mut events).await;
                         let _ = done.send(());
                         break;
@@ -2013,7 +2013,7 @@ impl Actor {
                 phone_id,
                 &plain.i,
                 "clock_skew",
-                Some("check the clocks of the Mac and the phone"),
+                Some("Check the clocks on the computer and the phone"),
             );
             return false;
         }

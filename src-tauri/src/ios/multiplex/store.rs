@@ -289,7 +289,7 @@ impl MultiplexState {
                     .count()
                 >= MAX_MAC_PEERS
         {
-            return Err("Mac peer limit reached".into());
+            return Err("Linked computer limit reached".into());
         }
         Ok(())
     }
@@ -440,7 +440,7 @@ impl Store {
                 RetiredSecret::Peer(_) => Ok(()),
             };
             if let Err(error) = result {
-                eprintln!("askhuman: could not remove retired Mac keys: {error}");
+                eprintln!("askhuman: could not remove retired computer pairing keys: {error}");
                 next.retired_secrets.insert(secret);
             }
         }
@@ -448,7 +448,7 @@ impl Store {
             return;
         }
         if let Err(error) = self.write_mesh(next) {
-            eprintln!("askhuman: could not save Mac key cleanup: {error}");
+            eprintln!("askhuman: could not save computer pairing key cleanup: {error}");
         }
     }
 
@@ -474,7 +474,7 @@ impl Store {
         if self.mesh.retired_secrets.contains(&secret) {
             self.clean_retired_mesh_keys();
             if self.mesh.retired_secrets.contains(&secret) {
-                return Err("previous Mac secret deletion is still pending".into());
+                return Err("Previous computer pairing key deletion is still pending".into());
             }
         }
         let mut intent = self.mesh.clone();
@@ -544,7 +544,7 @@ impl Store {
     pub fn mesh_ticket(&self, id: &str) -> Result<(crypto::KeyPair, [u8; 32]), String> {
         let keys = self
             .keys(&ios_mesh_ticket_account(id))
-            .ok_or("missing Mac ticket secret")?;
+            .ok_or("Missing computer invitation secret")?;
         Ok((crypto::KeyPair::from_secret_bytes(keys.m2p), keys.p2m))
     }
 

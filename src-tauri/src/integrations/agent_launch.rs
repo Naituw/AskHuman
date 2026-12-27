@@ -3520,7 +3520,7 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(unix)]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file() && fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
@@ -3539,12 +3539,12 @@ pub(super) fn is_windows_launchable(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     is_windows_launchable(path)
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 

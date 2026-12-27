@@ -168,6 +168,30 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Standing note from the user (valid for as long as they are away): {note}",
             "用户的常驻备注（离开期间一直有效）：{note}",
         ),
+        "away.endOnly" => pick(
+            lang,
+            "You can only turn off away mode for all computers that are away",
+            "对全部处于离开模式的电脑，只能执行「结束离开模式」。",
+        ),
+        "sessionEdit.notPaired" => pick(lang, "That computer is not paired", "尚未与那台电脑配对"),
+        "sessionEdit.offline" => pick(lang, "That computer is offline", "那台电脑已离线"),
+        "sessionEdit.updateRequired" => pick(
+            lang,
+            "Update AskHuman on that computer to change marks and titles",
+            "请先更新那台电脑上的 AskHuman，再更改标记和标题",
+        ),
+        "sessionEdit.unsupported" => pick(
+            lang,
+            "On another computer, you can only change a session’s mark or title",
+            "在其他电脑上只能更改会话标记或标题",
+        ),
+        "sessionEdit.timeout" => pick(
+            lang,
+            "The other computer did not answer in time",
+            "另一台电脑未及时响应",
+        ),
+        "sessionEdit.unpaired" => pick(lang, "That computer is no longer paired", "已与那台电脑取消配对"),
+        "preferences.defaultAlias" => pick(lang, "Computer {id}", "电脑 {id}"),
         // The factory quick replies (docs/specs/special-replies.md D27); the user's own list replaces
         // them as soon as it is edited. Each one is a whole sentence an Agent can act on.
         "quickReply.factory.1" => pick(lang, "Continue", "继续"),
@@ -604,7 +628,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "channel.dingtalkTodo" => pick(lang, "【TODO】", "【TODO】"),
         "channel.tgSendButton" => pick(lang, "↑ Submit", "↑ 提交"),
         // 抢答收尾：赢家端名称 + 卡片终态状态行。
-        "channel.sourcePopup" => pick(lang, "Popup", "弹窗"),
+        "channel.sourcePopup" => pick(lang, "Desktop popup", "桌面弹窗"),
         "channel.sourceTelegram" => pick(lang, "Telegram", "Telegram"),
         "channel.sourceDingTalk" => pick(lang, "DingTalk", "钉钉"),
         "channel.sourceFeishu" => pick(lang, "Feishu", "飞书"),
@@ -1756,13 +1780,13 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.awayEnd" => pick(lang, "End Away Mode", "结束离开模式"),
         "tray.awayAllStart" => pick(
             lang,
-            "Turn On Away Mode (All Online Macs)",
-            "开启离开模式（全部在线 Mac）",
+            "Turn On Away Mode (All online computers)",
+            "开启离开模式（全部在线电脑）",
         ),
         // The way out names what it reaches once another Mac is away too, e.g. "(This Mac + Studio)".
         "tray.awayEndScoped" => pick(lang, "End Away Mode ({scope})", "结束离开模式（{scope}）"),
-        "tray.awayThisMac" => pick(lang, "This Mac", "本机"),
-        "tray.awayManyMacs" => pick(lang, "{n} Macs", "{n} 台 Mac"),
+        "tray.awayThisMac" => pick(lang, "This computer", "本机"),
+        "tray.awayManyMacs" => pick(lang, "{n} computers", "{n} 台电脑"),
         // Status rows of the other Macs that are away, and the dialog for the ones that were not reached.
         "tray.awayMacStatus" => pick(
             lang,
@@ -1777,17 +1801,17 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "tray.awayUnreached" => pick(lang, "{name} (offline)", "{name}（离线）"),
         "tray.awayPartial" => pick(
             lang,
-            "Some Macs did not apply Away mode: {list}",
-            "部分 Mac 未生效：{list}",
+            "Could not change away mode on {list}",
+            "无法更改 {list} 的离开模式",
         ),
-        "tray.macsMenu" => pick(lang, "Macs ({online}/{total})", "关联 Mac（{online}/{total}）"),
+        "tray.macsMenu" => pick(lang, "Linked computers ({online}/{total})", "关联电脑（{online}/{total}）"),
         "tray.macOnline" => pick(lang, "● {name}", "● {name}"),
         "tray.macPaused" => pick(lang, "⏸ {name} (Paused)", "⏸ {name}（已暂停弹窗）"),
         "tray.macOffline" => pick(lang, "○ {name} (Offline)", "○ {name}（离线）"),
         "tray.macPauseReceiving" => pick(lang, "Pause Remote Popups", "暂停接收弹窗"),
         "tray.macResumeReceiving" => pick(lang, "Resume Remote Popups", "恢复接收弹窗"),
-        "tray.macPauseAll" => pick(lang, "Pause All Macs", "全部暂停接收"),
-        "tray.macResumeAll" => pick(lang, "Resume All Macs", "全部恢复接收"),
+        "tray.macPauseAll" => pick(lang, "Pause Popups from All Computers", "暂停接收全部电脑的弹窗"),
+        "tray.macResumeAll" => pick(lang, "Resume Popups from All Computers", "恢复接收全部电脑的弹窗"),
         "tray.awayStatus" => pick(lang, "☾ Away mode on · {d}", "☾ 离开模式开启中 · {d}"),
         "tray.awayTooltip" => pick(lang, "Away mode on", "离开模式开启中"),
         "tray.awayForNow" => pick(lang, "just now", "刚刚开启"),

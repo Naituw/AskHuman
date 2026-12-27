@@ -155,7 +155,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(proj.projects.find(p => p.hostId === null)!.rows[0].memberIds).toEqual(["local-1"]);
   });
 
-  it("renders Mac filter pills, displayProject, and per-row Mac badges in InboxSidebar", async () => {
+  it("uses the generic computer icon for inbox filters and badges without a reported model", async () => {
     const localAsk = makeRequest("local-1", 1, { project: "/work/app" });
     const macAAsk = makeRequest("remote/a-1", 2, {
       project: "mac:mac-a:/work/app",
@@ -177,8 +177,8 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
         motion: null,
         collapsingGroup: null,
         macFilters: [
-          { id: "all", label: "All", count: 2 },
-          { id: "local", label: "This Mac", count: 1 },
+          { id: "all", label: "All computers", count: 2 },
+          { id: "local", label: "This computer", count: 1 },
           { id: "mac-a", label: "Studio Mac", count: 1 },
         ],
         macFilter: "all",
@@ -188,7 +188,10 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     wrappers.push(w);
 
     expect(w.findAll(".inbox-mac-pill")).toHaveLength(3);
+    expect(w.get(".inbox-mac-filters").attributes("aria-label")).toBe("Filter by computer");
+    expect(w.get('[data-mac-filter="local"] .device-icon').attributes("data-device-icon")).toBe("pc");
     expect(w.find(".inbox-host-badge").text()).toBe("Studio Mac");
+    expect(w.get(".inbox-host-badge .device-icon").attributes("data-device-icon")).toBe("pc");
     expect(w.find('[data-testid="inbox-row-host"]').text()).toBe("Studio Mac");
 
     await w.get('[data-mac-filter="mac-a"]').trigger("click");
@@ -205,8 +208,8 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     const { projects } = groupPages(requests, requests.map(r => r.project), null,
       { visited: new Set(), drafts: new Set(), secondary: new Set() });
     const macFilters = [
-      { id: "all", label: "All", count: requests.length },
-      ...(remoteOnly ? [] : [{ id: "local", label: "This Mac", count: 1 }]),
+      { id: "all", label: "All computers", count: requests.length },
+      ...(remoteOnly ? [] : [{ id: "local", label: "This computer", count: 1 }]),
       { id: "mac-a", label: "Studio Mac", count: 1 },
     ];
     const w = mount(InboxSidebar, {
@@ -283,7 +286,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
       macReceivePaused: { local: true, "mac-a": false },
     });
     const [local, remote] = w.findAll(".device-source");
-    expect(local.text()).toBe("This Mac");
+    expect(local.text()).toBe("This computer");
     await local.trigger("click");
     await flushPromises();
     expect(local.attributes("aria-expanded")).toBe("true");
@@ -306,13 +309,13 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
     expect(actions()).toEqual(["filter", "agents", "toggleReceivePaused", "settings"]);
     expect(item("filter")!.querySelector("span")?.textContent).toBe("Show requests from Studio Mac only");
     expect(item("filter")!.querySelector("small")?.textContent).toBe("3");
-    expect(item("toggleReceivePaused")!.textContent).toBe("Pause requests from this device");
+    expect(item("toggleReceivePaused")!.textContent).toBe("Pause requests from this computer");
     item("toggleReceivePaused")!.click();
     await flushPromises();
     expect(deviceMenu()).toBeNull();
     await remote.trigger("click");
     await w.setProps({ macReceivePaused: { "mac-a": true } });
-    expect(item("toggleReceivePaused")!.textContent).toBe("Resume requests from this device");
+    expect(item("toggleReceivePaused")!.textContent).toBe("Resume requests from this computer");
     item("toggleReceivePaused")!.click();
     expect(w.emitted("deviceAction")).toEqual([["pause", "mac-a", "Studio Mac"], ["resume", "mac-a", "Studio Mac"]]);
     expect(w.emitted("filterMac")).toBeUndefined();
@@ -435,9 +438,9 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
   it("opens Agents and device settings for the chosen host and refreshes peers on leaving settings", async () => {
     const { sidebar, choose, peer, readPeers } = await openWorkspace();
     expect(readPeers).toHaveBeenCalledTimes(1);
-    await choose("This Mac", "agents");
+    await choose("This computer", "agents");
     expect(mocks.invoke).toHaveBeenCalledWith("open_console_target", { targetHost: "local", session: null });
-    await choose("This Mac", "settings");
+    await choose("This computer", "settings");
     expect(mocks.invoke).toHaveBeenCalledWith("open_settings", { tab: "remote/ios#channel-ios" });
     expect(readPeers).toHaveBeenCalledTimes(1);
     await choose("Studio Mac", "agents");
@@ -496,7 +499,7 @@ describe("Mac Multiplex P4 popup inbox and forms", () => {
       setPaused.mockImplementationOnce(() => { throw new Error("offline"); });
       await choose("Studio Mac", "toggleReceivePaused");
       expect(warn).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
-      expect(w.get('.inbox-notice[role="alert"]').text()).toBe("Could not update device setting");
+      expect(w.get('.inbox-notice[role="alert"]').text()).toBe("Could not update computer settings");
       expect(readPeers).toHaveBeenCalledTimes(3);
       expect(sidebar.props("macReceivePaused")).toEqual({ "mac-a": false });
     } finally {

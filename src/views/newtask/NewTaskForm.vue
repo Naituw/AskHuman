@@ -2440,7 +2440,7 @@ onBeforeUnmount(() => {
                       class="ntc-target-device-tag"
                       data-testid="nt-target-device-tag"
                     >
-                      <DeviceIcon :icon="currentHostEntry?.hostIcon" fallback="imac" />
+                      <DeviceIcon :icon="currentHostEntry?.hostIcon" />
                       <span>{{ currentHostLabel }}</span>
                     </span>
                     <span

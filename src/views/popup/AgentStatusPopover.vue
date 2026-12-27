@@ -256,7 +256,7 @@ onBeforeUnmount(() => {
         <div class="asp-body">
           <section v-for="device in devices" :key="device.hostId" class="asp-dev" :class="{ plain: !summary.showHostHeaders }">
             <div v-if="summary.showHostHeaders" class="asp-dev-head">
-              <DeviceIcon :icon="device.hostIcon" fallback="imac" />
+              <DeviceIcon :icon="device.hostIcon" />
               <span>{{ device.isLocal ? t("popup.inbox.thisMac") : device.hostName }}</span>
               <span class="asp-dev-tally">{{ device.count }}</span>
             </div>

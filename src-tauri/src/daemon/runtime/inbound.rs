@@ -758,10 +758,10 @@ pub(super) async fn start_new_task_flow(
                 "Creating Agent tasks from phone or IM is not allowed yet. Turn on \"Allow creating Agent tasks from phone or IM\" in Settings first."
             }
             (TaskBlock::NotReady, Lang::Zh) => {
-                "功能尚未就绪：请在设置中重新保存此功能，以启用 Daemon 保活与登录项。"
+                "功能尚未就绪。请在设置中重新保存此功能，以启用 Daemon 保活，并在系统支持时设置自动启动。"
             }
             (TaskBlock::NotReady, Lang::En) => {
-                "This feature is not ready. Save it again in Settings to enable daemon keepalive and its login item."
+                "This feature is not ready. Save it again in Settings to keep the daemon running and set up automatic startup where supported."
             }
             (TaskBlock::NoTerminal, Lang::Zh) => {
                 "没有找到可用的终端、桌面应用或已连接的 Agent 主机。"
@@ -784,12 +784,11 @@ pub(super) async fn start_new_task_flow(
     .await
     .ok();
     let Some((workspaces, readiness, statuses)) = probed else {
-        let _ = reply_channel_text(
-            channel_id,
-            config,
-            "Failed to check this Mac's workspaces and Agents",
-        )
-        .await;
+        let text = match lang {
+            Lang::Zh => "无法检查这台电脑上的工作目录和 Agent。",
+            Lang::En => "Could not check workspaces and Agents on this computer.",
+        };
+        let _ = reply_channel_text(channel_id, config, text).await;
         return;
     };
     if workspaces.is_empty() {
@@ -1318,21 +1317,21 @@ async fn start_task_input_form(
         .unwrap_or_else(|| payload.workspace.clone());
     let mut task_prompt = match (selected_todo.as_ref(), lang) {
         (Some(todo), Lang::Zh) => format!(
-            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后将在 Mac 上通过新 Terminal 窗口启动 Agent。",
+            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在这台电脑上启动。",
             todo.text,
             kind.label(),
             workspace_label,
             permission_label
         ),
         (Some(todo), Lang::En) => format!(
-            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on your Mac in a new Terminal window.",
+            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this computer.",
             todo.text,
             kind.label(),
             workspace_label,
             permission_label
         ),
         (None, Lang::Zh) => format!(
-            "**{}**\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后将在 Mac 上通过新 Terminal 窗口启动 Agent。",
+            "**{}**\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在这台电脑上启动。",
             if has_todo_choices {
                 "请输入需要 Agent 执行的任务，或选择一个项目 TODO。"
             } else {
@@ -1341,7 +1340,7 @@ async fn start_task_input_form(
             kind.label(), workspace_label, permission_label
         ),
         (None, Lang::En) => format!(
-            "**{}**\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on your Mac in a new Terminal window.",
+            "**{}**\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this computer.",
             if has_todo_choices {
                 "Enter a task for the Agent, or select a project TODO."
             } else {

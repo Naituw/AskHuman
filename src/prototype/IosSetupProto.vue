@@ -20,7 +20,7 @@ const s = createState(scene);
 // Three lines: what to do and where to read the rest. The rules for the Agent (credentials never
 // pass through it, which steps only the person may run) live in the guide's own output.
 const PROMPT =
-  "请帮我配置 AskHuman 的 iOS App 渠道。先运行：\n" +
+  "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联电脑）。先运行以下命令。\n" +
   "AskHuman channel ios --agent-guide\n" +
   "然后按输出的步骤做。";
 
@@ -78,7 +78,7 @@ function copyPrompt() {
 
 const online = computed(() => s.phones.filter((p) => p.online).length);
 const lockedKeep = computed(() => s.agentTasks);
-const KEEP_DESC = "开启后，后台服务常驻并开机自启，手机上不会显示这台 Mac 离线。";
+const KEEP_DESC = "开启后，后台服务保持运行，并在系统支持时自动启动，方便手机随时连接这台电脑。";
 const KEEP_LOCKED = "已被「允许从手机 / IM 创建 Agent 任务」固定为常驻。";
 const keep = computed({
   get: () => s.keepAlive || s.agentTasks,
@@ -94,19 +94,19 @@ const steps = [
 <template>
   <div class="card channel-card ios2-card" data-testid="ios-card">
     <div class="row channel-head">
-      <BrandBadge id="ios" label="iOS App" />
+      <BrandBadge id="ios" label="多设备互联" />
       <div class="channel-id">
-        <p class="card-title">iOS App</p>
+        <p class="card-title">多设备互联</p>
         <span class="status-tag" :class="tag.tone">{{ tag.text }}</span>
       </div>
       <a class="link guide-link" href="#" @click.prevent>配置指南 ↗</a>
       <label class="switch">
-        <input type="checkbox" v-model="s.enabled" aria-label="iOS App" />
+        <input type="checkbox" v-model="s.enabled" aria-label="多设备互联" />
         <span class="track"></span>
       </label>
     </div>
     <p class="card-desc ios2-desc">
-      在 iPhone 上用 AskHuman App 回答问题。消息端到端加密，Broker 只能看到密文。需要自备 MQTT Broker；推送默认走公共中继，也可以换成自己的。
+      在手机或关联电脑上回答问题。Android 和电脑互联需要 MQTT Broker，iOS 也可直连。消息端到端加密，Broker 只能看到密文。
     </p>
 
     <!-- Off: nothing to fill in yet, so only the two ways to begin. -->
@@ -164,12 +164,12 @@ const steps = [
               <div v-if="s.provider" class="ios2-keep">
                 <div class="row">
                   <div class="col">
-                    <span class="label">保持这台 Mac 随时可连</span>
+                    <span class="label">保持此电脑随时可连接</span>
                     <p class="ios2-subdesc">{{ lockedKeep ? KEEP_LOCKED : KEEP_DESC }}</p>
                   </div>
                   <span class="spacer"></span>
                   <label class="switch">
-                    <input type="checkbox" v-model="keep" :disabled="lockedKeep" aria-label="保持这台 Mac 随时可连" />
+                    <input type="checkbox" v-model="keep" :disabled="lockedKeep" aria-label="保持此电脑随时可连接" />
                     <span class="track"></span>
                   </label>
                 </div>
@@ -247,12 +247,12 @@ const steps = [
       <hr class="divider" />
       <div class="row">
         <div class="col">
-          <span class="label">保持这台 Mac 随时可连</span>
+          <span class="label">保持此电脑随时可连接</span>
           <p class="ios2-subdesc">{{ lockedKeep ? KEEP_LOCKED : KEEP_DESC }}</p>
         </div>
         <span class="spacer"></span>
         <label class="switch">
-          <input type="checkbox" v-model="keep" :disabled="lockedKeep" aria-label="保持这台 Mac 随时可连" />
+          <input type="checkbox" v-model="keep" :disabled="lockedKeep" aria-label="保持此电脑随时可连接" />
           <span class="track"></span>
         </label>
       </div>
@@ -260,7 +260,7 @@ const steps = [
       <hr class="divider" />
       <p class="ios2-section">推送时机</p>
       <div class="row">
-        <span class="label">Mac 空闲多久后推送</span>
+        <span class="label">本机空闲多久后推送</span>
         <span class="spacer"></span>
         <select class="select" v-model.number="s.alertAfter">
           <option :value="0">立即</option>
@@ -271,7 +271,7 @@ const steps = [
         </select>
       </div>
       <p class="ios2-subdesc">
-        问题一出现就会同步到手机 App。手机通知只在 Mac 键盘和鼠标空闲满这个时长后发送，每个问题最多通知一次；选「立即」则立刻通知。
+        问题一出现就会同步到手机 App。本机的键盘和鼠标空闲满所选时长后才发送手机通知，每个问题最多通知一次。选「立即」则立刻通知。
       </p>
 
       <hr class="divider" />

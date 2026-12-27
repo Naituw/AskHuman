@@ -210,6 +210,11 @@ fn parse_flags(args: &[String], lang: Lang) -> Result<ParsedFlags, String> {
                 if v == "-" {
                     pf.secrets.insert(name.to_string(), SecretSource::Stdin);
                 } else {
+                    let name = if name == "computer-name" {
+                        "mac-name"
+                    } else {
+                        name
+                    };
                     pf.values.insert(name.to_string(), v.clone());
                 }
                 i += 2;
@@ -707,7 +712,8 @@ fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), S
                 );
             }
             c.relay_url = cfgio::prompt_line("relayUrl", &c.relay_url)?;
-            c.mac_name = cfgio::prompt_line("macName", &c.mac_name)?;
+            c.mac_name =
+                cfgio::prompt_line(&cfgio::t(lang, "Computer name", "电脑名称"), &c.mac_name)?;
         }
         _ => unreachable!(),
     }
@@ -911,6 +917,19 @@ mod tests {
             assert!(text.contains("TestFlight") && text.contains("Android APK"));
             assert!(!text.to_lowercase().contains("experimental"), "{lang:?}");
             assert!(!text.contains("实验"), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn computer_name_and_mac_name_set_the_same_field() {
+        for names in [
+            ["--computer-name", "--mac-name"],
+            ["--mac-name", "--computer-name"],
+        ] {
+            let args = [names[0], "First", names[1], "Second"].map(String::from);
+            let parsed = parse_flags(&args, Lang::En).unwrap();
+            assert_eq!(parsed.values.len(), 1);
+            assert_eq!(parsed.values["mac-name"], "Second");
         }
     }
 

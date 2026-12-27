@@ -16,6 +16,8 @@ export const DEVICE_ICONS = [
 
 export type DeviceIconId = (typeof DEVICE_ICONS)[number];
 
+export const DEFAULT_COMPUTER_ICON: DeviceIconId = "pc";
+
 const DEVICE_ICON_SET: ReadonlySet<string> = new Set(DEVICE_ICONS);
 
 export function isDeviceIcon(value: string): value is DeviceIconId {
@@ -33,7 +35,7 @@ export function normalizeDeviceIcon(value?: string | null): DeviceIconId | null 
 export function effectiveDeviceIcon(
   override?: string | null,
   reported?: string | null,
-  fallback: DeviceIconId = "imac",
+  fallback: DeviceIconId = DEFAULT_COMPUTER_ICON,
 ): DeviceIconId {
   return normalizeDeviceIcon(override) ?? normalizeDeviceIcon(reported) ?? fallback;
 }

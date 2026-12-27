@@ -518,7 +518,7 @@ const thumbs = computed(() => {
         class="meta-chip meta-host"
         :title="t('history.remote.fromTitle', { host: remote.hostName })"
       >
-        <DeviceIcon :icon="remote.hostIcon" fallback="imac" />
+        <DeviceIcon :icon="remote.hostIcon" />
         <span class="meta-host-name">{{ t("history.remote.from", { host: remote.hostName }) }}</span>
       </span>
       <span v-if="isNote" class="meta-chip note-chip" :data-away-report="entry.awayReport || undefined">

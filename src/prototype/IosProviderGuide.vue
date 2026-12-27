@@ -33,7 +33,7 @@ function copy(text: string) {
 <template>
   <component :is="folded ? 'details' : 'div'" :class="{ 'ios2-more': folded, 'ios2-guide-fold': folded }">
   <summary v-if="folded">配置步骤{{ s.provider ? `（${PROVIDERS[s.provider].name}）` : "" }}</summary>
-  <p class="ios2-lead">Broker 在 Mac 和手机之间转发消息，选一个服务商：</p>
+  <p class="ios2-lead">Broker 在电脑和手机之间转发消息。请选择服务商。</p>
   <div class="ios2-tiles" role="radiogroup" aria-label="Broker 服务商">
     <button
       v-for="id in ids"

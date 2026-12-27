@@ -396,7 +396,7 @@ function onNavigationMouseDown(event: MouseEvent) {
           :aria-selected="(macFilter ?? 'all') === pill.id"
           @click="emit('filterMac', pill.id)"
         >
-          <DeviceIcon v-if="pill.id !== 'all'" :icon="pill.icon" fallback="imac" class="inbox-device-icon" />
+          <DeviceIcon v-if="pill.id !== 'all'" :icon="pill.icon" class="inbox-device-icon" />
           <span class="inbox-mac-pill-label">{{ pill.label }}</span>
           <span class="inbox-mac-pill-count">{{ pill.count }}</span>
         </button>
@@ -419,13 +419,13 @@ function onNavigationMouseDown(event: MouseEvent) {
                 aria-haspopup="menu" :aria-expanded="deviceMenu?.groupPath === group.path"
                 :title="t('popup.workspace.deviceMenu', { name: deviceLabel(group) })"
                 @click="toggleDeviceMenu($event, group)">
-                <DeviceIcon :icon="group.hostIcon" fallback="imac" class="inbox-device-icon" />
+                <DeviceIcon :icon="group.hostIcon" class="inbox-device-icon" />
                 {{ deviceLabel(group) }}
               </button>
             </template>
             <template v-else>
               {{ group.displayProject || projectName(group.path) }}
-              <em v-if="group.hostName" class="inbox-host-badge"><DeviceIcon :icon="group.hostIcon" fallback="imac" class="inbox-device-icon" />{{ group.hostName }}</em>
+              <em v-if="group.hostName" class="inbox-host-badge"><DeviceIcon :icon="group.hostIcon" class="inbox-device-icon" />{{ group.hostName }}</em>
               <span>{{ group.rows.length }}</span>
             </template>
           </h2>
@@ -444,11 +444,11 @@ function onNavigationMouseDown(event: MouseEvent) {
                 </span>
               </span>
               <span class="inbox-row-content">
-                <strong v-if="!persistent"><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" fallback="imac" class="inbox-device-icon" />{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
+                <strong v-if="!persistent"><span v-if="row.hostName" class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" class="inbox-device-icon" />{{ row.hostName }}</span><template v-if="isFolded(row)"><template v-if="!isMixed(row)"><span v-if="row.reportCount" class="inbox-kind" data-kind="report" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ reportTag(row) }}</span><span v-if="plainNotes(row)" class="inbox-kind" data-kind="note" aria-hidden="true">{{ noteTag(row) }}</span></template><span class="inbox-sr-only">{{ foldedLabel(row) }}</span></template><span v-else-if="singleKind(row) !== 'ask'" class="inbox-kind" :data-kind="singleKind(row)"><svg v-if="singleKind(row) === 'report'" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>{{ t(`popup.inbox.kind.${singleKind(row)}`) }}</span>{{ inboxTitle(row.face) || t('popup.inbox.untitled') }}</strong>
                 <span v-if="showRowMeta(row)" class="inbox-row-meta" :class="{ 'has-session': !!row.sessionTitle }">
                   <template v-if="persistent">
                     <span v-if="row.hostName && mixedHostGroups.has(group)"
-                      class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" fallback="imac" class="inbox-device-icon" />{{ row.hostName }}</span>
+                      class="inbox-row-host" data-testid="inbox-row-host"><DeviceIcon :icon="row.hostIcon" class="inbox-device-icon" />{{ row.hostName }}</span>
                     <InboxFadeText class="inbox-session-title" :text="row.sessionTitle || agentLabel(row.face)"
                       :title="row.sessionTitle || agentLabel(row.face)" />
                     <span v-if="isFolded(row)" class="inbox-sr-only">{{ foldedLabel(row) }}</span>
@@ -525,7 +525,7 @@ function onNavigationMouseDown(event: MouseEvent) {
       menu-class="ws-menu device-group-menu" persistent modal :row-actions="false" :auto-focus-item="deviceMenu.viaKeyboard"
       @close="deviceMenu = null">
       <div class="irm-title device-group-menu-title">
-        <DeviceIcon :icon="deviceMenu.icon" fallback="imac" class="inbox-device-icon" />
+        <DeviceIcon :icon="deviceMenu.icon" class="inbox-device-icon" />
         <span>{{ deviceMenu.label }}</span>
       </div>
       <button v-if="devices && !scope" class="irm-item" type="button" role="menuitem" data-device-action="filter"

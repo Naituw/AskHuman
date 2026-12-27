@@ -87,7 +87,7 @@ async function doImport() {
           class="input"
           v-model.trim="ios.directHost"
           spellcheck="false"
-          placeholder="my-mac.tailnet.ts.net"
+          placeholder="my-computer.tailnet.ts.net"
           data-testid="ios-direct-host"
           @change="persist"
         />
@@ -252,7 +252,6 @@ async function doImport() {
           :model-value="ios.macIcon ?? ''"
           :default-icon="state?.detectedMacIcon ?? state?.macIcon ?? null"
           default-kind="detected"
-          fallback="imac"
           testid="ios-form-mac-icon"
           @select="setLocalMacIcon"
         />

@@ -4567,7 +4567,7 @@ mod tests {
         // reached, so it is not named there and its row stays.
         assert_eq!(
             item(nodes, "away_end"),
-            ("End Away Mode (This Mac + Studio)", true)
+            ("End Away Mode (This computer + Studio)", true)
         );
         assert!(!has_item(nodes, "away_all_end"));
         assert!(!has_item(nodes, "away_start"));
@@ -4632,7 +4632,7 @@ mod tests {
         );
         assert_eq!(
             label(true, &["A", "B", "C"]).as_deref(),
-            Some("结束离开模式（4 台 Mac）")
+            Some("结束离开模式（4 台电脑）")
         );
         assert_eq!(label(false, &[]), None);
     }
@@ -4692,7 +4692,9 @@ mod tests {
             ["gone（离线）", "Laptop（离线）", "Studio: no ack"]
         );
         results.insert("local".to_string(), AwayResult::Failed("busy".into()));
-        assert!(away_issues(&results, &peers, Lang::En).contains(&"This Mac: busy".to_string()));
+        assert!(
+            away_issues(&results, &peers, Lang::En).contains(&"This computer: busy".to_string())
+        );
         let applied: std::collections::BTreeMap<_, _> = [(
             "local".to_string(),
             AwayResult::Applied(serde_json::json!({})),
@@ -5182,7 +5184,7 @@ mod tests {
 
         let (title_a, peers_a) = find_sub(&nodes_a, "mac_peers_menu").expect("macs submenu");
         let (_, peers_b) = find_sub(&nodes_b, "mac_peers_menu").expect("macs submenu after rename");
-        assert!(title_a.contains("1/2"));
+        assert_eq!(title_a, "Linked computers (1/2)");
         // Same stable host_id key before and after rename/pause/away!
         let peer_a = find_sub(&peers_a, "mac_peer:mac-a").expect("mac-a before");
         let peer_b = find_sub(&peers_b, "mac_peer:mac-a").expect("mac-a after");

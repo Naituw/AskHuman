@@ -71,7 +71,7 @@ describe("the Agent-task confirmation", () => {
         .findAll(".confirm-list li")
         .map((li) => li.text());
       expect(items).toHaveLength(3);
-      expect(items[2]).toContain("IM bot channel");
+      expect(items[2]).toContain("This computer keeps the IM bot connected.");
     },
   );
 

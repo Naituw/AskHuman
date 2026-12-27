@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { DEVICE_ICONS, normalizeDeviceIcon, type DeviceIconId } from "../lib/deviceIcons";
+import { DEFAULT_COMPUTER_ICON, DEVICE_ICONS, normalizeDeviceIcon, type DeviceIconId } from "../lib/deviceIcons";
 import DeviceIcon from "./DeviceIcon.vue";
 
 const props = withDefaults(
@@ -25,7 +25,7 @@ const props = withDefaults(
     modelValue: "",
     defaultIcon: null,
     defaultKind: "detected",
-    fallback: "imac",
+    fallback: DEFAULT_COMPUTER_ICON,
     align: "start",
     compact: false,
     disabled: false,
@@ -103,7 +103,7 @@ onBeforeUnmount(() => {
       :data-testid="testid"
       @click="toggle"
     >
-      <DeviceIcon :icon="effective" :fallback="fallback" class="dip-trigger-icon" />
+      <DeviceIcon :icon="effective" class="dip-trigger-icon" />
       <span v-if="!compact" class="dip-trigger-label">{{ iconLabel(effective) }}</span>
       <svg
         v-if="!compact"

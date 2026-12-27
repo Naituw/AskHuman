@@ -440,7 +440,7 @@ impl Store {
         let (mesh, mesh_load_error) = match super::multiplex::store::load(&dir) {
             Ok(mesh) => (mesh, None),
             Err(error) => {
-                eprintln!("askhuman: Mac trust disabled: {error}");
+                eprintln!("askhuman: computer linking disabled: {error}");
                 (Default::default(), Some(error))
             }
         };
@@ -521,7 +521,7 @@ impl Store {
 
     pub fn save_state(&self) {
         if let Err(error) = self.save_state_checked() {
-            eprintln!("askhuman: could not save iOS state: {error}");
+            eprintln!("askhuman: could not save mobile gateway state: {error}");
         }
     }
 

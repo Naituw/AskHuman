@@ -679,18 +679,16 @@ impl RemoteBridge {
     }
     /// Whether an edit of a mark or a title can be sent to `host` now: it is online and its AskHuman takes
     /// `session.edit`. `Err` says why not, for the window.
-    pub(super) fn session_edit_ready(&self, host: &str) -> Result<(), String> {
+    pub(super) fn session_edit_ready(&self, host: &str, lang: Lang) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let Some(h) = inner.hosts.get(host) else {
-            return Err("That Mac is not paired".into());
+            return Err(crate::i18n::tr(lang, "sessionEdit.notPaired").into());
         };
         if !h.online {
-            return Err("That Mac is offline".into());
+            return Err(crate::i18n::tr(lang, "sessionEdit.offline").into());
         }
         if !h.caps.as_ref().is_some_and(|caps| caps.session_marks) {
-            return Err(
-                "That Mac's AskHuman is too old to change marks and titles; update it first".into(),
-            );
+            return Err(crate::i18n::tr(lang, "sessionEdit.updateRequired").into());
         }
         Ok(())
     }

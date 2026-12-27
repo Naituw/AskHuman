@@ -2162,7 +2162,7 @@ impl Actor {
     pub(super) fn winner_name(&self, winner: &str) -> String {
         self.winner_device(winner)
             .map(|device| device.name)
-            .unwrap_or_else(|| "iOS".to_string())
+            .unwrap_or_else(|| "Another device".to_string())
     }
 
     /// What one phone is told about how a request ended: a phone that lost to another phone hears
@@ -2217,7 +2217,7 @@ impl Actor {
             if let Some(position) = self.requests.pending.iter().position(|p| p.view.id == id) {
                 let pending = self.requests.pending.remove(position);
                 self.revs.inbox += 1;
-                pending.sink.surface_lost("iOS broker unreachable");
+                pending.sink.surface_lost("Mobile broker unreachable");
             }
         }
 

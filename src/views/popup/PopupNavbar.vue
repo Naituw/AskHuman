@@ -170,7 +170,7 @@ const titles = useSessionTitleTimeline({
         </button>
       </SourcePopover>
       <span v-if="remoteHostName" class="workspace-host">
-        <DeviceIcon :icon="remoteHostIcon" fallback="imac" />
+        <DeviceIcon :icon="remoteHostIcon" />
         <span>{{ remoteHostName }}</span>
       </span>
       <SourcePopover v-if="projectName" kind="project" :request-id="popupRequestId" :active="popupActive"
@@ -226,7 +226,7 @@ const titles = useSessionTitleTimeline({
         data-testid="popup-mac-badge"
         :title="remoteHostName"
       >
-        <DeviceIcon :icon="remoteHostIcon" fallback="imac" />
+        <DeviceIcon :icon="remoteHostIcon" />
         <span class="chip-text">{{ remoteHostName }}</span>
       </span>
       <SourcePopover v-if="agentLabel && !isRemote" kind="agent" :request-id="popupRequestId" :active="popupActive" :enabled="!!agentSessionId" :label="agentLabel" :agent-kind="agentKind" :session-id="agentSessionId" :session-title="agentSessionTitle">

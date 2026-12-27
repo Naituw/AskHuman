@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
             :data-host-id="host.hostId"
             @click="emit('selectHost', host.hostId)"
           >
-            <DeviceIcon :icon="host.hostIcon" fallback="imac" />
+            <DeviceIcon :icon="host.hostIcon" />
             <span class="ntc-device-name">{{ host.hostId === "local" ? t("console.macs.thisMac") : (host.hostName || host.hostId) }}</span>
             <span v-if="!host.online" class="ntc-device-off">{{ t("console.macs.offline") }}</span>
           </button>

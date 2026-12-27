@@ -43,7 +43,8 @@ const trafficNote = computed(() => {
   <details v-if="state?.usageRecords?.length" class="card-desc ios-traffic-details">
     <summary>{{ t("settings.channels.ios.trafficDetails") }}</summary>
     <p v-for="record in state.usageRecords" :key="`${record.deviceKind ?? 'mac'}|${record.macId}`">
-      {{ record.deviceKind === 'phone' ? t("settings.channels.ios.trafficMobile") : 'Mac' }} · {{ record.macName || record.macId.slice(0, 8) }} · {{ formatBytes(brokerEstimate(record)) }} ·
+      {{ t(record.deviceKind === 'phone' ? "settings.channels.ios.trafficMobile" : "settings.channels.ios.trafficComputer") }} ·
+      {{ record.macName || record.macId.slice(0, 8) }} · {{ formatBytes(brokerEstimate(record)) }} ·
       {{ t("settings.channels.ios.trafficUpdated", { time: new Date(record.updatedAt).toLocaleString() }) }}
       <template v-if="state.trafficSyncedAt?.[`${record.broker}|${record.month}|${record.deviceKind ?? 'mac'}|${record.macId}`]">
         · {{ t("settings.channels.ios.trafficSynced", { time: new Date(state.trafficSyncedAt[`${record.broker}|${record.month}|${record.deviceKind ?? 'mac'}|${record.macId}`]!).toLocaleString() }) }}

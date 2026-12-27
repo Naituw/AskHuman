@@ -393,6 +393,7 @@ describe("Agent console Sidebar", () => {
       const wrapper = mountMacs();
       expect(wrapper.findAll(".dev").map((dev) => dev.attributes("data-host-id"))).toEqual(["local", "air", "studio"]);
       expect(wrapper.findAll(".dev-name").map((name) => name.text())).toEqual(["本机", "Air", "Studio"]);
+      expect(wrapper.findAll(".dev-icon").map((icon) => icon.attributes("data-device-icon"))).toEqual(["macbook", "pc", "imac"]);
       expect(deviceOf(wrapper, "studio").findAll(".dev-body .proj-name").map((name) => name.text())).toEqual(["beta", "gamma"]);
       expect(deviceOf(wrapper, "studio").findAll(".dev-body .sess")).toHaveLength(4);
       expect(deviceOf(wrapper, "local").findAll(".dev-body .proj-name").map((name) => name.text())).toEqual(["alpha", "最近项目"]);

@@ -307,6 +307,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.channels.ios.step.pair"),
     "iOS App",
     "iPhone",
+    "Android",
     "Mac",
     "Multi-Mac",
     "Interconnect",

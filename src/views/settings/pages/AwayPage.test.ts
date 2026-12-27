@@ -45,8 +45,8 @@ describe("AwayPage", () => {
     expect(wrapper.find('[data-testid="away-welcome-back"]').exists()).toBe(true);
     expect(waitOptions(wrapper)).toEqual([
       "Immediately",
-      "After the Mac is idle for 1 min",
-      "After the Mac is idle for 5 min",
+      "After this computer is idle for 1 min",
+      "After this computer is idle for 5 min",
     ]);
     expect((wrapper.get('[data-testid="away-push-after"]').element as HTMLSelectElement).value).toBe("60");
   });
@@ -72,7 +72,7 @@ describe("AwayPage", () => {
     const { wrapper } = setup({ mac: true, pushAfterSecs: 120 });
     const options = waitOptions(wrapper);
     expect(options).toHaveLength(4);
-    expect(options[2]).toBe("After the Mac is idle for 2 min (custom)");
+    expect(options[2]).toBe("After this computer is idle for 2 min (custom)");
   });
 
   it("off a Mac has only what applies there: the push wait", () => {

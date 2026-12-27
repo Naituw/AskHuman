@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { normalizeDeviceIcon, type DeviceIconId } from "../lib/deviceIcons";
+import { DEFAULT_COMPUTER_ICON, normalizeDeviceIcon, type DeviceIconId } from "../lib/deviceIcons";
 
 const props = withDefaults(
   defineProps<{
@@ -9,7 +9,7 @@ const props = withDefaults(
   }>(),
   {
     icon: null,
-    fallback: "imac",
+    fallback: DEFAULT_COMPUTER_ICON,
   },
 );
 

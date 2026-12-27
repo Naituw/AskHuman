@@ -209,7 +209,7 @@ describe("HistoryDetail", () => {
     it("tags it and says it was received instead of showing the empty question", () => {
       const { wrapper } = mountDetail(received());
       expect(wrapper.get(".note-chip").text()).toBe("Note");
-      expect(wrapper.get(".status-text").text()).toBe("Handled via Popup");
+      expect(wrapper.get(".status-text").text()).toBe("Handled via Desktop popup");
       expect(wrapper.get(".note-received").text()).toBe("Received");
       expect(wrapper.find(".option").exists()).toBe(false);
       expect(wrapper.find(".unanswered").exists()).toBe(false);
@@ -218,8 +218,8 @@ describe("HistoryDetail", () => {
     });
 
     it.each([
-      ["en", "Away report", "Note", "Woke the Agent", "Handled via Popup"],
-      ["zh", "离开汇报", "留言", "唤醒", "由 弹窗 处理"],
+      ["en", "Away report", "Note", "Woke the Agent", "Handled via Desktop popup"],
+      ["zh", "离开汇报", "留言", "唤醒", "由 桌面弹窗 处理"],
     ] as const)("marks the away report chip and preserves its reply route in %s", (locale, reportLabel, noteLabel, route, status) => {
       i18n.global.locale.value = locale;
       const { wrapper: report } = mountDetail({ ...replied(), awayReport: true });
@@ -240,7 +240,7 @@ describe("HistoryDetail", () => {
       const { wrapper } = mountDetail(baseEntry({ id: "plain", questions: [{ message: "Go ahead?", predefinedOptions: [] }] }));
       expect(wrapper.find(".note-chip").exists()).toBe(false);
       expect(wrapper.find(".note-outcome").exists()).toBe(false);
-      expect(wrapper.get(".status-text").text()).toBe("Submitted via Popup");
+      expect(wrapper.get(".status-text").text()).toBe("Submitted via Desktop popup");
       wrapper.unmount();
     });
 

@@ -5,6 +5,8 @@
 
 use std::sync::OnceLock;
 
+const DEFAULT_COMPUTER_ICON: &str = "pc";
+
 /// Supported preset device icons, mirrored in Desktop (`src/lib/deviceIcons.ts`) and iOS (`DeviceIcon`).
 pub const DEVICE_ICONS: &[&str] = &[
     "macbook",
@@ -96,9 +98,11 @@ pub fn parse_linux_dmi(
         }
     }
     match chassis_type.map(str::trim) {
-        Some("8" | "9" | "10" | "14" | "31" | "32") => Some("macbook"),
         Some("17" | "18" | "19" | "20" | "21" | "22" | "23" | "24" | "28") => Some("server"),
-        Some("3" | "4" | "5" | "6" | "7" | "13" | "15" | "16" | "35") => Some("pc"),
+        Some(
+            "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "13" | "14" | "15" | "16" | "31"
+            | "32" | "35",
+        ) => Some("pc"),
         _ => None,
     }
 }
@@ -129,7 +133,7 @@ fn probe_local() -> &'static str {
             }
         }
     }
-    "imac"
+    DEFAULT_COMPUTER_ICON
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -163,12 +167,12 @@ fn probe_local() -> &'static str {
         vendor.as_deref(),
         product.as_deref(),
     )
-    .unwrap_or("pc")
+    .unwrap_or(DEFAULT_COMPUTER_ICON)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn probe_local() -> &'static str {
-    "pc"
+    DEFAULT_COMPUTER_ICON
 }
 
 /// Auto-detected preset icon for this machine, cached once per process.
@@ -236,6 +240,10 @@ mod tests {
         );
         assert_eq!(
             parse_linux_dmi(Some("6.8.0"), Some("10"), Some("LENOVO"), Some("ThinkPad")),
+            Some("pc")
+        );
+        assert_eq!(
+            parse_linux_dmi(None, Some("10"), Some("Apple Inc."), Some("MacBookPro15,1")),
             Some("macbook")
         );
         assert_eq!(

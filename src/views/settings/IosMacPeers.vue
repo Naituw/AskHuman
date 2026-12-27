@@ -242,7 +242,6 @@ function peerMeta(peer: IosMacPeer): string {
           :model-value="peer.iconOverride ?? ''"
           :default-icon="peer.icon ?? null"
           default-kind="reported"
-          fallback="imac"
           :testid="`mac-icon-picker-${peer.hostId}`"
           @select="setMacIcon(peer.hostId, $event)"
         />

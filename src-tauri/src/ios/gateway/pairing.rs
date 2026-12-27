@@ -87,7 +87,7 @@ impl Actor {
             }
         } else if self.cfg.host.trim().is_empty() || self.cfg.username.trim().is_empty() {
             return Err(
-                "iOS channel is not configured (broker host and username are required)".into(),
+                "Mobile channel is not configured (broker host and username are required)".into(),
             );
         }
         self.pair_cancel().await;

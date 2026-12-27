@@ -25,17 +25,26 @@ describe("deviceIcons", () => {
     expect(normalizeDeviceIcon("")).toBeNull();
     expect(normalizeDeviceIcon(null)).toBeNull();
 
-    expect(effectiveDeviceIcon("server", "mac-mini", "imac")).toBe("server");
-    expect(effectiveDeviceIcon("", "mac-mini", "imac")).toBe("mac-mini");
+    expect(effectiveDeviceIcon("server", "mac-mini")).toBe("server");
+    expect(effectiveDeviceIcon("", "mac-mini")).toBe("mac-mini");
+    expect(effectiveDeviceIcon("unknown", "also-unknown")).toBe("pc");
     expect(effectiveDeviceIcon("unknown", "also-unknown", "iphone")).toBe("iphone");
   });
 
   it("renders DeviceIcon with normalized icon or fallback", () => {
-    const w = mount(DeviceIcon, { props: { icon: "mac-studio", fallback: "imac" } });
+    const w = mount(DeviceIcon, { props: { icon: "mac-studio" } });
     expect(w.get("svg").attributes("data-device-icon")).toBe("mac-studio");
+
+    const computer = mount(DeviceIcon, { props: { icon: "unrecognized" } });
+    expect(computer.get("svg").attributes("data-device-icon")).toBe("pc");
 
     const fallback = mount(DeviceIcon, { props: { icon: "unrecognized", fallback: "iphone" } });
     expect(fallback.get("svg").attributes("data-device-icon")).toBe("iphone");
+  });
+
+  it("uses the generic computer icon when the picker has no reported icon", () => {
+    const picker = mount(DeviceIconPicker, { global: { plugins: [makeI18n()] } });
+    expect(picker.get("svg").attributes("data-device-icon")).toBe("pc");
   });
 
   it("DeviceIconPicker marks default icon and emits empty string when selecting it", async () => {

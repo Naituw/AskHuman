@@ -227,7 +227,6 @@ function onSettingsAction(event: Event) {
         :model-value="ios.macIcon ?? ''"
         :default-icon="state?.detectedMacIcon ?? state?.macIcon ?? null"
         default-kind="detected"
-        fallback="imac"
         testid="ios-local-icon-picker"
         @select="setLocalMacIcon"
       />

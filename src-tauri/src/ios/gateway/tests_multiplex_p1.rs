@@ -652,7 +652,7 @@ async fn missing_notification_key_does_not_block_local_revoke_or_expiry() {
             .unwrap()
             .last_error
             .unwrap()
-            .contains("notify peer"));
+            .contains("notify the other computer"));
     }
 }
 
@@ -773,7 +773,7 @@ async fn more_than_256_terminal_entries_cannot_reopen_a_cancelled_code() {
         .mac_join(&code.encode())
         .await
         .unwrap_err()
-        .contains("consumed"));
+        .contains("already used"));
     let state = net.disk("O").mesh;
     assert_eq!(state.terminal_tickets.len(), 301);
     assert_eq!(state.joins.len(), 256);

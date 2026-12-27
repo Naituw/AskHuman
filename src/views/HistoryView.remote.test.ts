@@ -109,7 +109,7 @@ describe("history: requests another Mac asked", () => {
     const view = await mountHistory();
     const rows = view.findAll(".entry");
     expect(rows.map((row) => row.get(".badge").text())).toEqual([
-      "Popup", "Answered", "Answered elsewhere", "Cancelled", "Timed out",
+      "Desktop popup", "Answered", "Answered elsewhere", "Cancelled", "Timed out",
     ]);
     expect(rows.map((row) => row.find(".host-badge").exists())).toEqual([false, true, true, true, true]);
     expect(rows[1].get(".host-badge").text()).toBe("Mac Studio");

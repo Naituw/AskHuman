@@ -238,7 +238,7 @@ impl Actor {
                 self.live.failure_cards.remove(key);
             }
             self.trace(format_args!(
-                "agent list from the Mac: {} now, new [{}], gone [{}]",
+                "agent list from this computer: {} now, new [{}], gone [{}]",
                 agents.len(),
                 names(added),
                 names(gone)

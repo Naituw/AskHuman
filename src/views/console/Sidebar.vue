@@ -364,7 +364,7 @@ function forkParentLabel(a: AgentRecord): string {
           :title="deviceNoteTitle(section.device)"
           @click="toggleCollapse(section.device.key)"
         >
-          <DeviceIcon :icon="section.device.icon" fallback="imac" class="dev-icon" />
+          <DeviceIcon :icon="section.device.icon" class="dev-icon" />
           <span class="dev-name">{{ deviceLabel(section.device) }}</span>
         </button>
         <span v-if="deviceNote(section.device)" class="dev-note" :data-host-status="section.device.status">{{ deviceNote(section.device) }}</span>
