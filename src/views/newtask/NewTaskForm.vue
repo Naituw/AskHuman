@@ -37,6 +37,7 @@ import type {
   TodoEntry,
 } from "../../lib/types";
 import {
+  canStartRemoteTask,
   connectDesktopV7,
   type ConsoleHost,
   type DesktopV7Client,
@@ -46,6 +47,7 @@ import {
   type RemoteTaskTodos,
 } from "../../lib/desktopV7";
 import { AGENT_INSTALL_DOCS } from "../settings/useAgentTasks";
+import { isStartable } from "../settings/readiness";
 import { todoLink } from "../../lib/todoRefs";
 import { displayProjectPath } from "../../lib/projectPath";
 import { basename } from "../console/model";
@@ -152,7 +154,12 @@ const currentHostLabel = computed(() =>
     ? t("console.macs.thisMac")
     : currentHostEntry.value?.hostName || targetHost.value,
 );
-const remoteHostOnline = computed(() => !isRemoteHost.value || (currentRemoteHost.value?.online ?? true));
+function remoteHostBlock(host: ConsoleHost | null): string {
+  if (!host || canStartRemoteTask(host)) return "";
+  const key = host.online && host.brokerConnected ? "newTask.remoteBlocked.notReady" : "newTask.targetMacOffline";
+  return t(key, { mac: host.hostName || host.hostId });
+}
+const remoteHostError = computed(() => remoteHostBlock(currentRemoteHost.value));
 const remoteOptions = ref<RemoteTaskOptions | null>(null);
 const remoteOptionsLoading = ref(false);
 const remoteOptionsError = ref("");
@@ -416,19 +423,11 @@ const paletteLoading = computed(() =>
     ? !loaded.value || localProjectsLoading.value || remoteOptionsLoading.value
     : paletteBrowseLoading.value,
 );
-const paletteOfflineHostName = computed(() => {
+const paletteError = computed(() => {
   const hostId = paletteBrowseHost.value;
   if (hostId === "local") return "";
-  const host = findHost(hostId);
-  return host && !host.online ? host.hostName || hostId : "";
+  return remoteHostBlock(findHost(hostId)) || (browsingCommittedHost.value ? remoteOptionsError.value : paletteBrowseError.value);
 });
-const paletteError = computed(() =>
-  paletteBrowseHost.value === "local"
-    ? ""
-    : browsingCommittedHost.value
-      ? remoteOptionsError.value
-      : paletteBrowseError.value,
-);
 
 function mapRemoteWorkspaces(opts: RemoteTaskOptions): NewTaskProject[] {
   return (opts.workspaces ?? []).map((w) => ({
@@ -496,12 +495,6 @@ async function browseHostCatalog(hostId: string): Promise<void> {
   paletteBrowseOptions.value = null;
 
   if (hostId === targetHost.value) {
-    paletteBrowseLoading.value = false;
-    return;
-  }
-
-  const host = findHost(hostId);
-  if (hostId !== "local" && host && !host.online) {
     paletteBrowseLoading.value = false;
     return;
   }
@@ -874,6 +867,7 @@ function resetMark(): void {
 
 function agentAvailable(item: AgentTaskReadiness): boolean {
   if (isRemoteHost.value) return item.ready;
+  if (item.startable !== undefined) return isStartable(item);
   if (item.kind === "codex") return !!desktop.value?.target;
   if (item.kind === "cursor" && cursorLaunch.value) return !!cursorLaunch.value.target;
   if (item.kind === "antigravity" && antigravityLaunch.value) return !!antigravityLaunch.value.target;
@@ -1576,7 +1570,7 @@ const canLaunch = computed(() => {
   if (isRemoteHost.value) {
     return (
       !launching.value &&
-      remoteHostOnline.value &&
+      !remoteHostError.value &&
       !remoteOptionsLoading.value &&
       !remoteOptionsError.value &&
       targetReady.value &&
@@ -2372,7 +2366,6 @@ onBeforeUnmount(() => {
         :pinning-paths="pinningPaths"
         :loading="paletteLoading"
         :error="paletteError"
-        :offline-host-name="paletteOfflineHostName"
         @select-host="onPaletteSelectHost"
         @select-project="onPaletteSelectProject"
         @toggle-pin="onPaletteTogglePin"
@@ -2576,8 +2569,8 @@ onBeforeUnmount(() => {
       >
         <div class="ntc-composer-wrap">
           <!-- Inline Alert Stack (only rendered when active) -->
-          <div v-if="isRemoteHost && !remoteHostOnline" class="ntc-alert" role="alert">
-            <span class="nt-error">{{ t("newTask.targetMacOffline", { mac: currentRemoteHost?.hostName || targetHost }) }}</span>
+          <div v-if="remoteHostError" class="ntc-alert" role="alert">
+            <span class="nt-error">{{ remoteHostError }}</span>
           </div>
           <div v-else-if="remoteOptionsLoading" class="ntc-alert info" role="status">
             <span class="nt-note">{{ t("newTask.loadingTarget", { mac: currentRemoteHost?.hostName || targetHost }) }}</span>
@@ -3143,7 +3136,6 @@ onBeforeUnmount(() => {
       :pinning-paths="pinningPaths"
       :loading="paletteLoading"
       :error="paletteError"
-      :offline-host-name="paletteOfflineHostName"
       @select-host="onPaletteSelectHost"
       @select-project="onPaletteSelectProject"
       @toggle-pin="onPaletteTogglePin"

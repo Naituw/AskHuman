@@ -43,6 +43,8 @@ pub(crate) fn has_display() -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::apply;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) use linux::resolve as linux_environment;
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux {
@@ -97,7 +99,7 @@ mod linux {
         })
     }
 
-    pub(super) fn resolve() -> Environment {
+    pub(crate) fn resolve() -> Environment {
         let current = local();
         if !current.is_empty() || crate::dev_instance::is_dev_instance_context() {
             return current;

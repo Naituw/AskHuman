@@ -1326,7 +1326,7 @@ async fn serve(
         }
     }
 
-    // 保活模式：让 daemon 登录项（下次登录自启）与配置一致（幂等，纯文件；exe 路径变化会刷新）。
+    // Refresh the daemon's login item when the installed program or service template changes.
     sync_daemon_login_item();
     crate::integrations::agent_launch::cleanup_expired_records();
 
@@ -7179,13 +7179,15 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     log("config reloaded");
 }
 
-/// 让 daemon 登录项（开机自启）与 `general.daemonLifecycle` 一致。best-effort、幂等、纯文件操作。
+/// A failed login item update must be visible without interrupting an active daemon.
 fn sync_daemon_login_item() {
     let keep_alive = crate::config::AppConfig::load_without_secrets()
         .general
         .daemon_lifecycle
         == crate::config::DaemonLifecycleMode::KeepAlive;
-    let _ = crate::integrations::login_item::sync_daemon(keep_alive);
+    if let Err(error) = crate::integrations::login_item::sync_daemon(keep_alive) {
+        log(&format!("could not sync daemon login item: {error}"));
+    }
 }
 
 /// 比对新旧配置：凭据变更或渠道被禁用 → 丢弃对应缓存 Router（惰性失效，Q1）+ 停掉旧入站监听。

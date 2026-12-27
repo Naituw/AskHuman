@@ -28,6 +28,11 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::tmux_helper_env;
+
 const RECORD_TTL_SECS: u64 = 5 * 60;
 pub(crate) const MAX_TASK_CHARS: usize = 3000;
 pub(crate) const MAX_LAUNCH_PROMPT_CHARS: usize = 16000;
@@ -1091,12 +1096,22 @@ pub fn terminal_available() -> bool {
     true
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
+    terminal_available()
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminal_available() -> bool {
+    linux::resolve().is_some()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
     false
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn terminal_available() -> bool {
     false
 }
@@ -1185,7 +1200,12 @@ fn test_windows_terminal_in_console() -> Result<()> {
     .context("failed to open a Windows console test window")
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn test_terminal() -> Result<()> {
+    linux::open(None).map(|_| ())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn test_terminal() -> Result<()> {
     Err(anyhow!(
         "Agent task terminal launch is unsupported on this platform"
@@ -1929,73 +1949,31 @@ pub(crate) fn terminal_helper_command(askhuman_executable: &str, launch_id: &str
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
+    linux::open(Some(record))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn open_terminal_named(_record: &LaunchRecord) -> Result<&'static str> {
     Err(anyhow!("IM Agent launch is unsupported on this platform"))
 }
 
 pub(crate) fn development_terminal_available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        [
-            "x-terminal-emulator",
-            "gnome-terminal",
-            "konsole",
-            "xfce4-terminal",
-            "xterm",
-        ]
-        .into_iter()
-        .any(|name| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|dir| is_executable(&dir.join(name)))
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        terminal_available()
-    }
+    terminal_available()
 }
 
-#[cfg(not(target_os = "linux"))]
 pub(crate) fn open_development_terminal(record: &LaunchRecord) -> Result<()> {
     open_terminal(record)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn open_development_terminal(record: &LaunchRecord) -> Result<()> {
-    let candidates = [
-        "x-terminal-emulator",
-        "gnome-terminal",
-        "konsole",
-        "xfce4-terminal",
-        "xterm",
-    ];
-    for candidate in candidates {
-        let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|directory| directory.join(candidate))
-            .find(|path| is_executable(path));
-        let Some(executable) = executable else {
-            continue;
-        };
-        let mut command = Command::new(executable);
-        command.arg(match candidate {
-            "gnome-terminal" => "--",
-            "xfce4-terminal" => "-x",
-            _ => "-e",
-        });
-        command
-            .arg(&record.askhuman_executable)
-            .arg("__agent-launch")
-            .arg(&record.id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        crate::daemon::spawn::spawn_and_reap(&mut command)?;
-        return Ok(());
-    }
-    Err(anyhow!(
-        "no supported terminal is installed; use AskHuman dev session --stdio"
-    ))
+/// Only the formal instance shares the user's ordinary tmux server.
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, unix)))]
+pub(crate) fn tmux_socket_name() -> Option<String> {
+    crate::dev_instance::is_dev_instance_context().then(|| {
+        let digest = sha256(paths::config_dir().as_os_str().as_encoded_bytes());
+        format!("askhuman-{}", &digest[..16])
+    })
 }
 
 /// Hidden helper entry point. Returns only on validation failure; success replaces this process
@@ -2060,10 +2038,7 @@ fn run_claimed(
                 Ok(status) => eprintln!("AskHuman: Agent exited with {status}"),
                 Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
             }
-            let shell = std::env::var_os("SHELL")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/zsh".into());
-            return Err(Command::new(shell).arg("-i").exec())
+            return Err(Command::new(login_shell()).arg("-i").exec())
                 .context("failed to open interactive shell");
         }
         Err(command.exec()).context("failed to start Agent")
@@ -2860,13 +2835,22 @@ pub(crate) fn lookup_with_login_path(name: &'static str) -> (EnvLookup, String) 
     }
 }
 
-/// `$SHELL` when it is an absolute path, else zsh (macOS's default).
+/// A Linux user service can start before login, without the account's shell in its environment.
 #[cfg(unix)]
 fn login_shell() -> String {
-    std::env::var("SHELL")
+    let shell = std::env::var("SHELL")
         .ok()
-        .filter(|value| Path::new(value).is_absolute())
-        .unwrap_or_else(|| "/bin/zsh".to_string())
+        .filter(|value| Path::new(value).is_absolute());
+    #[cfg(target_os = "linux")]
+    {
+        shell
+            .or_else(crate::paths::account::shell)
+            .unwrap_or_else(|| "/bin/sh".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        shell.unwrap_or_else(|| "/bin/zsh".into())
+    }
 }
 
 /// What one run of the login shell produced.

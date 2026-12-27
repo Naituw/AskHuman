@@ -1883,6 +1883,13 @@ export type RexSessionMode = "by-workspace" | "shared" | "per-task";
 
 export interface AgentTaskTerminalStatus {
   rexAvailable: boolean;
+  daemonService?: {
+    backend: "systemd" | "autostart" | "unsupported";
+    installed: boolean;
+    enabled: boolean;
+    supervised: boolean;
+    linger: boolean | null;
+  };
 }
 
 export interface AgentTasksConfig {

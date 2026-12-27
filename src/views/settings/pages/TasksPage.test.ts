@@ -7,14 +7,16 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
+import { copyToClipboard } from "../../../lib/clipboard";
 import type { AntigravityLaunchStatus, CursorLaunchStatus } from "../../../lib/ipc";
-import type { AgentKind, AgentTaskReadiness, AppConfig } from "../../../lib/types";
+import type { AgentKind, AgentTaskReadiness, AgentTaskTerminalStatus, AppConfig } from "../../../lib/types";
 import type { ReadinessIssue } from "../readiness";
 import TasksPage from "./TasksPage.vue";
 
 const useSettingsContext = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
+vi.mock("../../../lib/clipboard", () => ({ copyToClipboard: vi.fn(async () => true) }));
 
 function agent(
   kind: AgentKind,
@@ -61,6 +63,7 @@ interface MountOptions {
   permission?: string;
   workspaces?: unknown[];
   rexAvailable?: boolean;
+  daemonService?: AgentTaskTerminalStatus["daemonService"];
   /** The handlers the window gives the page; without them the page saves the choice itself. */
   handlers?: boolean;
 }
@@ -88,6 +91,7 @@ function mountPage(items: AgentTaskReadiness[] = AGENTS, options: MountOptions =
     changeDaemonLifecycle: vi.fn(),
     toggleAgentTasks: vi.fn(),
     rexAvailable: ref(options.rexAvailable ?? true),
+    daemonService: ref(options.daemonService),
     ...(options.handlers
       ? { changeAgentTaskTerminal: vi.fn(), changeRexSessionMode: vi.fn() }
       : {}),
@@ -552,7 +556,7 @@ describe("TasksPage: the switch and the rest of the page", () => {
     expect(toggle.element.checked).toBe(false);
     expect(wrapper.find("#agent-tasks .sx-row-sub").exists()).toBe(false);
     expect(wrapper.find("#agent-tasks .sx-group-footer").exists()).toBe(false);
-    expect(wrapper.get("#agent-tasks .sx-info").attributes("data-tip")).toContain("login item");
+    expect(wrapper.get("#agent-tasks .sx-info").attributes("data-tip")).toContain("starts automatically where supported");
     await toggle.setValue(true);
     expect(api.toggleAgentTasks).toHaveBeenCalledTimes(1);
   });
@@ -609,11 +613,15 @@ describe("TasksPage: the switch and the rest of the page", () => {
       expect(wrapper.get('[data-testid="rex-unavailable"]').text()).toContain("Rex");
     });
 
-    it("has no terminal choice on Windows, only the test", async () => {
-      const { wrapper, api } = mountPage(AGENTS, { windows: true, mac: false });
+    it.each(["Windows", "Linux"])("hides all Rex controls on %s even with a saved Rex preference", async (os) => {
+      const { wrapper, api } = mountPage(AGENTS, { windows: os === "Windows", mac: false, rexAvailable: false });
+      api.config.value.agentTasks.terminal = "rex";
       await flushPromises();
 
       expect(wrapper.find('[data-testid="agent-task-terminal"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="rex-session-mode-row"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="rex-unavailable"]').exists()).toBe(false);
+      expect(wrapper.find("#task-service").exists()).toBe(false);
       expect(wrapper.get("#task-terminal").text()).toContain("CLI terminal");
       await wrapper.get("#task-terminal .btn").trigger("click");
       expect(api.testAgentTaskTerminal).toHaveBeenCalledTimes(1);
@@ -631,6 +639,35 @@ describe("TasksPage: the switch and the rest of the page", () => {
       expect(
         busy.wrapper.findAll("#task-terminal button").find((b) => b.text() === "Refresh")!.attributes("disabled"),
       ).toBeDefined();
+    });
+  });
+
+  describe("Linux background service", () => {
+    const systemd = { backend: "systemd", installed: true, enabled: true, supervised: false, linger: false } as const;
+
+    it("distinguishes an enabled unit from active supervision and offers to copy the linger command", async () => {
+      const { wrapper, api } = mountPage(AGENTS, { mac: false, daemonService: systemd });
+      const service = wrapper.get("#task-service");
+      expect(service.findAll(".sx-pill").map((pill) => pill.text())).toEqual(["Yes", "Yes", "No"]);
+      expect(service.get("code").text()).toBe("loginctl enable-linger");
+      await service.get("button").trigger("click");
+      expect(copyToClipboard).toHaveBeenCalledWith("loginctl enable-linger");
+
+      api.daemonService.value = { ...systemd, enabled: false, linger: null };
+      await flushPromises();
+      expect(service.findAll(".sx-pill").map((pill) => pill.text())).toEqual(["Yes", "No", "No"]);
+      expect(service.text()).toContain(i18n.global.t("settings.agentTasks.lingerUnknown"));
+      expect(service.find("button").exists()).toBe(false);
+    });
+
+    it("shows graphical autostart or manual startup without systemd linger instructions", async () => {
+      const { wrapper, api } = mountPage(AGENTS, { mac: false, daemonService: { ...systemd, backend: "autostart" } });
+      expect(wrapper.get("#task-service").text()).toContain(i18n.global.t("settings.agentTasks.serviceAutostart"));
+      expect(wrapper.find("#task-service code").exists()).toBe(false);
+      api.daemonService.value = { ...systemd, backend: "unsupported", installed: false, enabled: false };
+      await flushPromises();
+      expect(wrapper.get("#task-service").text()).toBe(i18n.global.t("settings.agentTasks.serviceUnsupported"));
+      expect(wrapper.get('[data-testid="agent-tasks-switch"]').attributes("disabled")).toBeUndefined();
     });
   });
 

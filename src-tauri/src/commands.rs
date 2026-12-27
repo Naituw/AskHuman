@@ -1605,7 +1605,7 @@ pub struct TodosInit {
     lang: String,
     /// 与弹窗一致的提交快捷键：`cmdEnter`（⌘/Ctrl+Enter）或 `enter`（裸 Enter）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Whether this computer can start a task for a local todo.
     new_task_supported: bool,
     /// Perf instrumentation is on for this process (`ASKHUMAN_PERF_ID` present); the frontend
     /// reports its milestones only then.
@@ -1632,7 +1632,9 @@ pub async fn todos_init() -> TodosInit {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available(),
+            new_task_supported: crate::integrations::agent_start::has_launcher(
+                config.agent_tasks.terminal,
+            ),
             perf: !crate::perf::effective_id().is_empty(),
             home: crate::paths::home().to_string_lossy().to_string(),
             thread_text_max: crate::todos::MAX_TEXT_CHARS,
@@ -4031,7 +4033,7 @@ pub struct AgentsInit {
     lang: String,
     /// 与弹窗一致的提交快捷键（控制台输入框 ⌘↵ 发送）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Local launchers only. Linked computers report their own capabilities in the console.
     new_task_supported: bool,
     /// Whether the Labs Agent-collaboration master switch is currently enabled.
     agent_collaboration_enabled: bool,
@@ -4047,7 +4049,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available_for(
+            new_task_supported: crate::integrations::agent_start::has_launcher(
                 config.agent_tasks.terminal,
             ),
             agent_collaboration_enabled: config.agent_collaboration.enabled,
@@ -5051,9 +5053,7 @@ fn save_settings_sync(
 ) -> Result<(crate::config::GeneralConfig, bool), String> {
     if config.agent_tasks.enabled {
         config.general.daemon_lifecycle = crate::config::DaemonLifecycleMode::KeepAlive;
-        if !crate::dev_instance::is_dev_instance_context() {
-            crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
-        }
+        crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
     }
     let cursor_bg_changed = {
         let _lock = crate::file_lock::FileLock::exclusive(
@@ -5275,17 +5275,21 @@ pub async fn agent_launch_command_test(
 #[serde(rename_all = "camelCase")]
 pub struct AgentTaskTerminalStatus {
     pub rex_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_service: Option<crate::integrations::login_item::DaemonServiceStatus>,
 }
 
 #[tauri::command]
 pub async fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
     tokio::task::spawn_blocking(|| AgentTaskTerminalStatus {
         rex_available: crate::integrations::rex::is_available(),
+        daemon_service: crate::integrations::login_item::daemon_service_status(),
     })
     .await
     .inspect_err(|e| eprintln!("[askhuman] agent_task_terminal_status worker failed: {e}"))
     .unwrap_or(AgentTaskTerminalStatus {
         rex_available: false,
+        daemon_service: None,
     })
 }
 

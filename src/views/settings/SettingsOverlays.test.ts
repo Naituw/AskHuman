@@ -58,7 +58,8 @@ describe("the Agent-task confirmation", () => {
       .findAll(".confirm-list li")
       .map((li) => li.text());
     expect(items).toHaveLength(2);
-    expect(items[0]).toContain("start-at-login item");
+    expect(items[0]).toContain("Always running");
+    expect(items[0]).toContain("starts automatically where supported");
     expect(items.join(" ")).not.toContain("IM bot");
   });
 

@@ -1491,15 +1491,14 @@ impl TextDeps for RealDeps {
     }
 
     fn agent_tasks_supported(&mut self) -> bool {
-        // The same platforms as the settings page (a terminal the daemon can drive).
-        cfg!(any(target_os = "macos", target_os = "windows"))
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        ))
     }
 
     fn install_daemon_login_item(&mut self) -> Result<(), String> {
-        // A Dev instance has no daemon login item of its own (Settings skips it too).
-        if crate::dev_instance::is_dev_instance_context() {
-            return Ok(());
-        }
         login_item::sync_daemon(true).map_err(|error| error.to_string())
     }
 

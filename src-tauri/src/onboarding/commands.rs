@@ -152,7 +152,9 @@ pub async fn setup_finish(app: AppHandle) -> Result<(), String> {
         state::mark_background_decided();
         if AppConfig::load_without_secrets().general.menu_bar_icon == MenuBarIconMode::Always {
             // A refusal (no login item on this platform / instance) must not fail the wizard.
-            let _ = login_item::ensure_installed();
+            if let Err(error) = login_item::ensure_installed() {
+                eprintln!("[setup] could not install the GUI Host login item: {error}");
+            }
         }
         if !state::agents_decided() {
             state::mark_skipped(state::DOMAIN_AGENTS);

@@ -5,7 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import DeviceIcon from "../../components/DeviceIcon.vue";
-import type { ConsoleHost } from "../../lib/desktopV7";
+import { canStartRemoteTask, type ConsoleHost } from "../../lib/desktopV7";
 import { displayProjectPath, isInProject } from "../../lib/projectPath";
 import type { NewTaskProject } from "../../lib/types";
 
@@ -20,7 +20,6 @@ const props = defineProps<{
   pinningPaths?: readonly string[];
   loading?: boolean;
   error?: string;
-  offlineHostName?: string;
   /** Render flat inside the centered New Task sheet without its own scrim, card chrome, or header row. */
   embedded?: boolean;
 }>();
@@ -90,7 +89,7 @@ const kbdIndex = computed<number>(() => {
 });
 
 const listVisible = computed(
-  () => !props.offlineHostName && !props.loading && !props.error && navigableProjects.value.length > 0,
+  () => !props.loading && !props.error && navigableProjects.value.length > 0,
 );
 const canPin = computed(() => props.browseHost === "local");
 
@@ -321,7 +320,7 @@ onBeforeUnmount(() => {
             class="ntc-device-tab"
             :class="{ active: browseHost === host.hostId }"
             :aria-selected="browseHost === host.hostId"
-            :disabled="!host.online"
+            :disabled="host.hostId === 'local' ? host.caps?.newTask === false : !canStartRemoteTask(host)"
             :data-host-id="host.hostId"
             @click="emit('selectHost', host.hostId)"
           >
@@ -357,14 +356,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div ref="scrollBody" class="ntc-palette-scroll">
-        <div v-if="offlineHostName" class="ntc-palette-state">
-          <p class="nt-error" role="alert">{{ t("newTask.targetMacOffline", { mac: offlineHostName }) }}</p>
+        <div v-if="error" class="ntc-palette-state">
+          <p class="nt-error" role="alert">{{ error }}</p>
         </div>
         <div v-else-if="loading" class="ntc-palette-state">
           <span class="nt-spinner" />
-        </div>
-        <div v-else-if="error" class="ntc-palette-state">
-          <p class="nt-error" role="alert">{{ error }}</p>
         </div>
         <div v-else-if="!orderedProjects.length" class="ntc-palette-state">
           <p class="nt-empty-title">{{ t("newTask.noProjects") }}</p>

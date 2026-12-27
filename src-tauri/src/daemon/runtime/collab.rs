@@ -1671,7 +1671,7 @@ async fn spawn(
         return Ok(denied_error(decision.reason.as_deref()));
     }
     let supervisor = parent.filter(|_| !detached);
-    let parent_pid = parent.and_then(|(k, id)| state.agents.pid_of(k, id));
+    let parent_pid = parent.and_then(|(k, id)| state.agents.live_pid_of(k, id));
     let request = SpawnPlacementRequest {
         parent_pid,
         parent_terminal: parent_pid

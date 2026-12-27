@@ -3,8 +3,9 @@
 // switch they share, the terminal the sessions open in, how permission prompts are handled, which
 // Agents are ready to start and what each still lacks, and the folders a task may start in. How a
 // task of Cursor, Codex, Antigravity or DeepSeek Harness starts is on that Agent's own page, linked from here.
-import { computed, unref } from "vue";
+import { computed, ref, unref } from "vue";
 import { useI18n } from "vue-i18n";
+import { copyToClipboard } from "../../../lib/clipboard";
 import BrandBadge from "../../setup/BrandBadge.vue";
 import { useSettingsContext } from "../context";
 import {
@@ -26,12 +27,13 @@ import SSwitch from "../shell/SSwitch.vue";
 const { t } = useI18n();
 const ctx = useSettingsContext();
 const {
-  isWindows,
+  isMac,
   limits,
   goTo,
   persist,
   toggleAgentTasks,
   rexAvailable,
+  daemonService,
   changeAgentTaskTerminal,
   changeRexSessionMode,
   testAgentTaskTerminal,
@@ -49,8 +51,20 @@ const enabled = computed(() => config.value.agentTasks.enabled);
 const selectedTerminal = computed(() => config.value.agentTasks.terminal ?? "system");
 const rexSessionMode = computed(() => config.value.agentTasks.rexSessionMode ?? "by-workspace");
 const showRexUnavailable = computed(
-  () => !unref(isWindows) && selectedTerminal.value === "rex" && rexAvailable?.value === false,
+  () => unref(isMac) && selectedTerminal.value === "rex" && rexAvailable?.value === false,
 );
+
+const serviceLabels = {
+  installed: "settings.agentTasks.serviceInstalled",
+  enabled: "settings.agentTasks.serviceEnabled",
+  supervised: "settings.agentTasks.serviceSupervised",
+};
+const lingerCommand = "loginctl enable-linger";
+const copyLabel = ref("settings.about.copyCommand");
+
+async function copyLingerCommand() {
+  copyLabel.value = (await copyToClipboard(lingerCommand)) ? "common.copied" : "common.wideBlock.copyFailed";
+}
 
 const terminalOptions = computed<{ value: "system" | "rex"; label: string }[]>(() => [
   { value: "system", label: t("settings.agentTasks.terminalSystemMac") },
@@ -165,10 +179,10 @@ const launchAgents = computed(() => {
   <SGroup id="task-terminal" :title="t('settings.ui.tasks.runtime')">
     <SRow
       :title="t('settings.agentTasks.terminalLabel')"
-      :tip="isWindows ? undefined : t('settings.agentTasks.terminalHint')"
+      :tip="isMac ? t('settings.agentTasks.terminalHint') : undefined"
     >
       <SSeg
-        v-if="!isWindows"
+        v-if="isMac"
         data-testid="agent-task-terminal"
         :model-value="selectedTerminal"
         :options="terminalOptions"
@@ -194,7 +208,7 @@ const launchAgents = computed(() => {
       >
     </SRow>
     <SRow
-      v-if="!isWindows && selectedTerminal === 'rex'"
+      v-if="isMac && selectedTerminal === 'rex'"
       :title="t('settings.agentTasks.rexSessionMode')"
       data-testid="rex-session-mode-row"
     >
@@ -204,6 +218,28 @@ const launchAgents = computed(() => {
         <option value="per-task">{{ t("settings.agentTasks.rexSessionPerTask") }}</option>
       </select>
     </SRow>
+  </SGroup>
+
+  <SCallout v-if="daemonService?.backend === 'unsupported'" id="task-service">
+    {{ t("settings.agentTasks.serviceUnsupported") }}
+  </SCallout>
+  <SGroup v-else-if="daemonService" id="task-service">
+    <template #title>
+      {{ t("settings.ui.overview.tileDaemon") }} ·
+      {{ t(daemonService.backend === "systemd" ? "settings.agentTasks.serviceSystemd" : "settings.agentTasks.serviceAutostart") }}
+    </template>
+    <SRow v-for="(label, key) in serviceLabels" :key="key" :title="t(label)">
+      <SPill :tone="daemonService[key] ? 'ok' : 'muted'" dot flat>
+        {{ t(daemonService[key] ? "settings.agentTasks.serviceYes" : "settings.agentTasks.serviceNo") }}
+      </SPill>
+    </SRow>
+    <template v-if="daemonService.backend === 'systemd'">
+      <SRow v-if="daemonService.linger === false" :desc="t('settings.agentTasks.lingerOff')">
+        <template #title><code class="sx-code">{{ lingerCommand }}</code></template>
+        <button class="btn" type="button" @click="copyLingerCommand">{{ t(copyLabel) }}</button>
+      </SRow>
+      <SRow v-else :desc="t(daemonService.linger ? 'settings.agentTasks.lingerOn' : 'settings.agentTasks.lingerUnknown')" />
+    </template>
   </SGroup>
 
   <template v-if="enabled">

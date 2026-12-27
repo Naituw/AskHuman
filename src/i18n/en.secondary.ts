@@ -219,7 +219,7 @@ export default {
       daemonLifecycleActivity: "On demand",
       daemonLifecycleKeepalive: "Always running",
       daemonLifecycleHint:
-        "\"On demand\": the background service starts only when an Agent becomes active or asks a question, and exits after a period of idleness. \"Always running\": the background service stays up and starts at login, so IM channels can receive messages at any time; it uses a small amount of system resources continuously and holds the IM channel open. When several devices are used at once, configure a different IM bot for each device.",
+        "In \"On demand\" mode, the service starts when an Agent becomes active or asks a question and exits after a period of inactivity. In \"Always running\" mode, it stays open to receive IM messages and starts automatically where supported. This uses a small amount of system resources. Use a different IM bot on each device.",
       daemonLifecycleLockedByTasks:
         "Fixed to \"Always running\" by \"Allow creating Agent tasks from phone or IM\". After that is turned off, it can be switched back to \"On demand\".",
     },
@@ -549,7 +549,18 @@ export default {
     },
     agentTasks: {
       title: "Allow creating Agent tasks from phone or IM",
-      description: "Tap \"New task\" in the mobile app, or use /new (!new in Slack) in IM, to choose a workspace and Agent, and this computer opens a new Agent session: in a system terminal window, or in the Codex / Cursor desktop app. Allowing this keeps the background service running and installs its login item.",
+      description: "Tap \"New task\" in the mobile app or send /new (!new in Slack) in IM. Choose a workspace and Agent to start a session on this computer. The background service stays running and starts automatically where supported.",
+      serviceSystemd: "systemd user service",
+      serviceAutostart: "Desktop autostart at graphical login",
+      serviceUnsupported: "Automatic startup at boot or login is unavailable. You can start the service manually in \"Always running\" mode to accept remote tasks.",
+      serviceInstalled: "Installed",
+      serviceEnabled: "Enabled",
+      serviceSupervised: "Supervised by systemd",
+      serviceYes: "Yes",
+      serviceNo: "No",
+      lingerOn: "Lingering is on. The user service can start at boot and keep running after logout.",
+      lingerOff: "Lingering is off. Run this command to let the user service start at boot and keep running after logout.",
+      lingerUnknown: "Could not determine whether lingering is on.",
       channelStuck: "No Agent can be started from the phone yet. Open to see what is missing.",
       permission: "Permission selection",
       permissionAsk: "Ask every time",
@@ -559,7 +570,7 @@ export default {
       confirmTitle: "Allow creating Agent tasks from phone or IM?",
       confirmIntro: "Allowing this takes effect immediately:",
       confirmKeepalive:
-        "The background service stays resident and installs a start-at-login item; the Background service setting under General is fixed to \"Always running\", so changes there do not take effect.",
+        "The Background service setting under General is locked to \"Always running\". The service starts automatically where supported.",
       confirmResources: "A small amount of system resources is used continuously in the background.",
       confirmBotChannel:
         "This device holds the IM bot channel long-term; devices sharing the same bot compete for its incoming messages.",
@@ -577,7 +588,7 @@ export default {
       terminalHint:
         "Used for CLI new tasks, forks, and popup \"Open in Terminal\". Remote Rex launches open a tab in the background without stealing focus.",
       testTerminal: "Test terminal",
-      terminalTestDone: "The terminal test window opened successfully. No Agent was started.",
+      terminalTestDone: "The terminal test session opened successfully. No Agent was started.",
       refresh: "Refresh",
       readiness: "Agent readiness",
       ready: "Ready",

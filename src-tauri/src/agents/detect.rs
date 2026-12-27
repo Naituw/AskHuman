@@ -713,9 +713,21 @@ pub fn process_env(pid: u32) -> Option<HashMap<String, String>> {
     parse_procargs2_env(&procargs2_raw(pid)?)
 }
 
-/// Read a process's environment on macOS, falling back to its ancestors below the terminal server
+/// Linux exposes the initial environment as NUL-separated key/value pairs.
+#[cfg(target_os = "linux")]
+pub fn process_env(pid: u32) -> Option<HashMap<String, String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(
+        raw.split(|byte| *byte == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+    )
+}
+
+/// Read a process's environment, falling back to its ancestors below the terminal server
 /// when the target process cleared its own environment.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn find_process_env_with(pid: u32, required_key: &str) -> Option<HashMap<String, String>> {
     if let Some(env) = process_env(pid) {
         if env.get(required_key).is_some_and(|v| !v.trim().is_empty()) {
@@ -2177,7 +2189,7 @@ mod tests {
         assert!(!env.contains_key("executable_path"));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn process_env_reads_own_environment() {
         let env = process_env(std::process::id()).expect("own env is readable");

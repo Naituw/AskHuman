@@ -219,7 +219,7 @@ export default {
       daemonLifecycleActivity: "按需启动",
       daemonLifecycleKeepalive: "常驻",
       daemonLifecycleHint:
-        "「按需启动」：Agent 开始活动或提问时才启动后台服务，空闲一段时间后自动退出。「常驻」：后台服务保持运行并开机自启，使 IM 渠道可随时接收消息；会持续占用少量系统资源，并占用 IM 渠道。多台设备同时使用时，建议为各设备配置不同的 IM 机器人。",
+        "选择「按需启动」时，后台服务在 Agent 开始活动或提问时启动，空闲一段时间后自动退出。选择「常驻」时，后台服务保持运行，随时接收 IM 消息，并在系统支持时自动启动。这会持续占用少量系统资源。多台设备同时使用时，建议为各设备配置不同的 IM 机器人。",
       daemonLifecycleLockedByTasks:
         "已被「允许从手机 / IM 创建 Agent 任务」固定为常驻；取消允许后，可改回「按需启动」。",
     },
@@ -547,7 +547,18 @@ export default {
     },
     agentTasks: {
       title: "允许从手机 / IM 创建 Agent 任务",
-      description: "在 手机 App 中点击「新任务」，或在 IM 中发送 /new（Slack 使用 !new），选择工作目录与 Agent 后，这台电脑会新建一个 Agent 会话：在系统终端窗口中，或在 Codex / Cursor 的桌面 App 中。允许后，后台服务将保持常驻，并安装开机自启登录项。",
+      description: "在手机 App 中点击「新任务」，或在 IM 中发送 /new（Slack 使用 !new），选择工作目录与 Agent 后，即可在这台电脑上新建会话。允许后，后台服务将保持常驻，并在系统支持时自动启动。",
+      serviceSystemd: "systemd 用户服务",
+      serviceAutostart: "登录图形桌面时自动启动",
+      serviceUnsupported: "这台电脑不支持开机或登录时自动启动。你可以在「常驻」模式下手动启动后台服务，接收远程任务。",
+      serviceInstalled: "已安装",
+      serviceEnabled: "已启用",
+      serviceSupervised: "由 systemd 托管",
+      serviceYes: "是",
+      serviceNo: "否",
+      lingerOn: "已启用 linger，用户服务可以在开机时启动，并在退出登录后继续运行。",
+      lingerOff: "尚未启用 linger。运行此命令可让用户服务在开机时启动，并在退出登录后继续运行。",
+      lingerUnknown: "无法确定是否已启用 linger。",
       channelStuck: "暂无可从手机启动的 Agent，展开查看缺少的条件。",
       permission: "权限选择",
       permissionAsk: "每次询问",
@@ -557,7 +568,7 @@ export default {
       confirmTitle: "允许从手机 / IM 创建 Agent 任务？",
       confirmIntro: "允许后将立即产生以下影响：",
       confirmKeepalive:
-        "后台服务将保持常驻并安装开机自启登录项；「通用」中的「后台服务」将被固定为「常驻」，期间的更改不会生效。",
+        "「通用」中的「后台服务」将固定为「常驻」，并在系统支持时自动启动。",
       confirmResources: "后台持续占用少量系统资源。",
       confirmBotChannel:
         "本机将长期占用 IM 渠道；多台设备共用同一机器人时，会争用其收到的消息。",
@@ -575,7 +586,7 @@ export default {
       terminalHint:
         "CLI 新任务、Fork 与弹窗「在终端打开目录」均使用所选终端；远程通过 Rex 启动时在后台新建标签页，不抢占当前窗口焦点。",
       testTerminal: "测试终端",
-      terminalTestDone: "终端测试窗口已成功打开，未启动任何 Agent。",
+      terminalTestDone: "终端测试会话已成功打开，未启动任何 Agent。",
       refresh: "刷新",
       readiness: "Agent 就绪状态",
       ready: "已就绪",

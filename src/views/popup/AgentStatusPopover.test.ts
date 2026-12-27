@@ -284,6 +284,17 @@ describe("persistent Agent button", () => {
     expect(wrapper.emitted("openAgentsWindow")).toEqual([[]]);
   });
 
+  it("enables New task for an available peer when this computer has no launcher", async () => {
+    const button = sidebar(summary, { newTaskSupported: false });
+    const capable = { brokerConnected: true, caps: { newTask: true } };
+    await wrapper.setProps({ agentHosts: [{ ...local, ...capable }] });
+    await button.trigger("keydown", { key: "ArrowDown" });
+    expect(panel()!.querySelector('[data-footer-key="new-task"]')).toBeNull();
+    await wrapper.setProps({ agentHosts: [{ ...remote, ...capable }] });
+    panel()!.querySelector<HTMLButtonElement>('[data-footer-key="new-task"]')!.click();
+    expect(wrapper.emitted("openNewTask")).toEqual([[]]);
+  });
+
   it("offers a split New task footer when supported, including empty state and keyboard navigation", async () => {
     const button = sidebar(summarizePopupAgents([]), { newTaskSupported: true });
     await button.trigger("keydown", { key: "ArrowDown" });

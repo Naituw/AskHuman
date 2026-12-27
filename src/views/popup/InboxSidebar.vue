@@ -23,7 +23,7 @@ import InboxWorkspacePreview from "./InboxWorkspacePreview.vue";
 import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import UnreadRipple from "./UnreadRipple.vue";
-import type { ConsoleHost } from "../../lib/desktopV7";
+import { canStartRemoteTask, type ConsoleHost } from "../../lib/desktopV7";
 import { isOtherMac } from "../../lib/sessionMarkStore";
 import type { AgentKind, AgentRecord, PopupInboxRequest } from "../../lib/types";
 import { useSessionMarks } from "../../lib/useSessionMarks";
@@ -517,7 +517,7 @@ function onNavigationMouseDown(event: MouseEvent) {
       :hosts="agentHosts" @menu-open-change="onAgentMenuOpenChange"
       @row-tool="(tool, record) => emit('agentRowTool', tool, record)" @edit-mark="editAgentMark"
       :anchor="agentAnchor" :summary="props.agentStatus" :now-ms="agentNowMs ?? Date.now()" :anchors="agentAnchors"
-      :new-task-supported="newTaskSupported" :auto-focus="agentAutoFocus"
+      :new-task-supported="newTaskSupported || agentHosts?.some(canStartRemoteTask)" :auto-focus="agentAutoFocus"
       @pointer-enter="cancelAgentTimer" @pointer-leave="leaveAgent" @close="closeAgentPopover"
       @open-agent="(hostId, sessionId) => emit('openAgent', hostId, sessionId)" @open-window="emit('openAgentsWindow')"
       @open-new-task="emit('openNewTask')" />

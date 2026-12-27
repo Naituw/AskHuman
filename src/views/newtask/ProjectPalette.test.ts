@@ -17,8 +17,8 @@ function makeProjects(count: number): NewTaskProject[] {
 function makeHosts(): ConsoleHost[] {
   return [
     { hostId: "local", hostName: "This Mac", online: true, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
-    { hostId: "studio", hostName: "Mac Studio", online: true, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
-    { hostId: "air", hostName: "MacBook Air", online: false, receivePaused: false, brokerConnected: true, recentProjects: [], agents: [] },
+    { hostId: "studio", hostName: "Mac Studio", online: true, receivePaused: false, brokerConnected: true, caps: { newTask: true }, recentProjects: [], agents: [] },
+    { hostId: "air", hostName: "MacBook Air", online: false, receivePaused: false, brokerConnected: true, caps: { newTask: true }, recentProjects: [], agents: [] },
   ];
 }
 
@@ -162,6 +162,9 @@ describe("ProjectPalette", () => {
     expect(w.get('[data-host-id="air"]').attributes("disabled")).toBeDefined();
     await w.get('[data-host-id="studio"]').trigger("click");
     expect(w.emitted("selectHost")).toEqual([["studio"]]);
+    await w.setProps({ hosts: makeHosts().map((host) => ({ ...host, caps: { newTask: false } })) });
+    expect(w.get('[data-host-id="studio"]').attributes("disabled")).toBeDefined();
+    expect(w.get('[data-host-id="local"]').attributes("disabled")).toBeDefined();
 
     w.unmount();
   });
@@ -180,7 +183,7 @@ describe("ProjectPalette", () => {
     loadingW.unmount();
 
     const offlineW = mount(ProjectPalette, {
-      props: { open: true, hosts: makeHosts(), browseHost: "air", selectedHost: "local", selectedProject: "", projects: cached, offlineHostName: "MacBook Air" },
+      props: { open: true, hosts: makeHosts(), browseHost: "air", selectedHost: "local", selectedProject: "", projects: cached, error: "MacBook Air is offline" },
       global: { plugins: [i18n] },
     });
     expect(offlineW.get(".nt-error").text()).toContain("MacBook Air");

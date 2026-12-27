@@ -320,7 +320,7 @@ struct TrayHostSnapshot {
     integration_updates: Vec<String>,
     lifecycle_any_installed: bool,
     setup_pending: bool,
-    terminal_available: bool,
+    local_task_launcher: bool,
     // Eligibility also determines which manual installation route the menu must offer.
     update_apply_mode: crate::update::UpdateApplyMode,
     handoff_failed: bool,
@@ -1151,7 +1151,7 @@ fn sync_integration_updates(app: &AppHandle, state: &HostState) -> bool {
         integration_updates: detect_integration_updates(),
         lifecycle_any_installed: crate::integrations::agent_lifecycle::any_installed(),
         setup_pending: !crate::onboarding::state::agents_decided(),
-        terminal_available: crate::integrations::agent_launch::terminal_available_for(
+        local_task_launcher: crate::integrations::agent_start::has_launcher(
             state.config().agent_tasks.terminal,
         ),
         update_apply_mode: crate::update::apply_mode(),
@@ -1433,7 +1433,9 @@ fn build_specs(
             nodes.push(Node::submenu("st.pending_menu", title, true, children));
         }
     }
-    let new_task_available = snapshot.terminal_available;
+    // The tray opens the picker. The console checks the chosen computer's capabilities.
+    let new_task_available =
+        snapshot.local_task_launcher || (up && data.mac_peers.iter().any(|peer| peer.online));
     let agents = if up { data.agents.as_slice() } else { &[] };
     // Reserve a stable row for the first live Agent while the macOS menu tracks the pointer.
     let overview_visible = lifecycle_on && (!agents.is_empty() || cfg!(target_os = "macos"));
@@ -3797,7 +3799,7 @@ mod tests {
         let mut snapshot = TrayHostSnapshot::default();
         let mut previous = sig(&snapshot);
         let changes: [fn(&mut TrayHostSnapshot); 5] = [
-            |s| s.terminal_available = true,
+            |s| s.local_task_launcher = true,
             |s| s.handoff_failed = true,
             |s| s.update_apply_mode = crate::update::UpdateApplyMode::Automatic,
             |s| s.lifecycle_any_installed = true,
@@ -4520,6 +4522,17 @@ mod tests {
             away: away_for_min.is_some(),
             away_since_ms: away_for_min.map(|m| now_ms_u64() - m * 60_000 - 1_000),
         }
+    }
+
+    #[test]
+    fn tray_opens_the_task_picker_with_only_a_remote_launcher() {
+        let mut data = TrayData {
+            mac_peers: vec![mac_peer("studio", "Studio", true, None)],
+            ..Default::default()
+        };
+        assert!(has_item(&menu_for(&data), "open_new_task"));
+        data.mac_peers[0].online = false;
+        assert!(!has_item(&menu_for(&data), "open_new_task"));
     }
 
     #[test]

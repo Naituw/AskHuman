@@ -336,6 +336,10 @@ describe("Agent console Sidebar", () => {
       { id: "local", label: "MacBook Pro", icon: "macbook", count: 2, status: "online", online: true },
       { id: "air", label: "Air", icon: null, count: 1, status: "offline", online: false },
     ];
+    const studio: ConsoleHost = {
+      hostId: "studio", hostName: "Studio", online: true, receivePaused: true, brokerConnected: true,
+      caps: { newTask: true }, recentProjects: [], agents: [],
+    };
     const group = (key: string, label: string, hostId: string, items: AgentRecord[], patch: Partial<ProjectGroup> = {}): ProjectGroup => ({
       key,
       label,
@@ -375,6 +379,7 @@ describe("Agent console Sidebar", () => {
           todoCounts: {},
           nowMs: 1_700_000_020_000,
           macs,
+          remoteHosts: [studio, { ...studio, hostId: "air", online: false }],
           showHostHeaders: true,
           ...patch,
         },
@@ -489,12 +494,18 @@ describe("Agent console Sidebar", () => {
       expect(wrapper.emitted("plus")).toEqual([["/p/beta", "studio"]]);
     });
 
-    it("offers no task on a Mac that is off, nor anywhere when tasks cannot be started", async () => {
+    it("gates each device and project on that computer's launcher", async () => {
       const wrapper = mountMacs();
       expect(deviceOf(wrapper, "air").find(".plus-btn").exists()).toBe(false);
       await wrapper.setProps({ newTaskSupported: false });
-      expect(wrapper.find(".plus-btn").exists()).toBe(false);
+      expect(deviceOf(wrapper, "local").find(".plus-btn").exists()).toBe(false);
       expect(wrapper.find(".group.recent").exists()).toBe(false);
+      expect(deviceOf(wrapper, "studio").findAll(".plus-btn")).toHaveLength(3);
+      await wrapper.setProps({ remoteHosts: [{ ...studio, brokerConnected: false }] });
+      expect(wrapper.find(".plus-btn").exists()).toBe(false);
+      await wrapper.setProps({ newTaskSupported: true, remoteHosts: [{ ...studio, caps: { newTask: false } }] });
+      expect(deviceOf(wrapper, "studio").find(".plus-btn").exists()).toBe(false);
+      expect(deviceOf(wrapper, "local").find(".plus-btn").exists()).toBe(true);
     });
 
     it("closes the head of this Mac with the projects that have no session, and no other Mac's", () => {

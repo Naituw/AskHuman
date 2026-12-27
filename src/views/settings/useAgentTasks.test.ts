@@ -3,13 +3,13 @@ import { mount } from "@vue/test-utils";
 import { defineComponent, h, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
-import type { AppConfig } from "../../lib/types";
+import type { AgentTaskTerminalStatus, AppConfig } from "../../lib/types";
 import type { SettingsCore } from "./context";
 import { useAgentTasks } from "./useAgentTasks";
 
 const ipc = vi.hoisted(() => ({
   agentTaskReadiness: vi.fn(),
-  agentTaskTerminalStatus: vi.fn(async () => ({ rexAvailable: true })),
+  agentTaskTerminalStatus: vi.fn(async (): Promise<AgentTaskTerminalStatus> => ({ rexAvailable: true })),
   agentTaskTestTerminal: vi.fn(),
   agentTaskWorkspaceAdd: vi.fn(),
   agentTaskWorkspaceForget: vi.fn(),
@@ -99,10 +99,14 @@ it("shares an in-flight Tasks read and releases it after both failure and succes
   await Promise.all([api.ensureAgentTaskSettings(), api.ensureAgentTaskSettings()]);
   expect(ipc.agentTaskWorkspaces).toHaveBeenCalledTimes(1);
   expect(api.taskSettingsMessage.value).toContain("unavailable");
+  const daemonService = { backend: "systemd", installed: true, enabled: true, supervised: false, linger: false } as const;
+  ipc.agentTaskTerminalStatus.mockResolvedValueOnce({ rexAvailable: false, daemonService });
   await api.ensureAgentTaskSettings();
   expect(api.taskSettingsMessage.value).toBe("");
-  expect(api.rexAvailable.value).toBe(true);
+  expect(api.daemonService.value).toEqual(daemonService);
   await api.ensureAgentTaskSettings();
+  expect(api.rexAvailable.value).toBe(true);
+  expect(api.daemonService.value).toBeUndefined();
   expect(ipc.agentTaskWorkspaces).toHaveBeenCalledTimes(3);
   wrapper.unmount();
 });

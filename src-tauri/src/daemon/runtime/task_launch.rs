@@ -41,20 +41,24 @@ pub(super) fn task_gate(
     Ok(())
 }
 
-/// Login item and cold launch probes can run external programs.
 pub(super) async fn task_gate_now(config: &AppConfig) -> Result<(), TaskBlock> {
+    task_gate_for(config, agent_start::has_launcher).await
+}
+
+/// Forks require a terminal. Both kinds of task use the same permission and persistence checks.
+/// Login item and cold launch probes can run external programs.
+pub(super) async fn task_gate_for(
+    config: &AppConfig,
+    has_launcher: fn(crate::config::AgentTaskTerminal) -> bool,
+) -> Result<(), TaskBlock> {
     let enabled = config.agent_tasks.enabled;
     let keepalive =
         config.general.daemon_lifecycle == crate::config::DaemonLifecycleMode::KeepAlive;
     let terminal = config.agent_tasks.terminal;
     tokio::task::spawn_blocking(move || {
-        let keepalive_ready = enabled
-            && keepalive
-            && crate::integrations::login_item::daemon_is_installed()
-            && !crate::integrations::login_item::daemon_needs_update();
-        task_gate(enabled, keepalive_ready, || {
-            agent_start::has_launcher(terminal)
-        })
+        let keepalive_ready =
+            enabled && keepalive && crate::integrations::login_item::daemon_persistence_ready();
+        task_gate(enabled, keepalive_ready, || has_launcher(terminal))
     })
     .await
     .map_err(|_| TaskBlock::NotReady)?

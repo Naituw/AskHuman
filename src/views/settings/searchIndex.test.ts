@@ -113,6 +113,15 @@ describe("the places", () => {
       expect(build("en", { isMac: false, newWindowDesign: false }).some((entry) => entry.element === element), `${element} elsewhere`).toBe(false);
     }
   });
+
+  it("only advertises the terminal picker on macOS, while keeping the terminal test searchable", () => {
+    const elsewhere = build("en", { isMac: false });
+    for (const query of ["Terminal.app", "Rex"]) {
+      expect(find(build(), query).some((entry) => entry.element === "task-terminal")).toBe(true);
+      expect(find(elsewhere, query).some((entry) => entry.element === "task-terminal")).toBe(false);
+    }
+    expect(find(elsewhere, "Test terminal").some((entry) => entry.element === "task-terminal")).toBe(true);
+  });
 });
 
 describe("what an Agent's page offers", () => {

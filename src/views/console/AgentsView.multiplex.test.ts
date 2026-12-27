@@ -117,6 +117,7 @@ function sampleHosts(studioAgent: Partial<RemoteAgentView> = {}): ConsoleHost[] 
       online: true,
       receivePaused: true, // Paused for passive popups, still active in Console!
       brokerConnected: true,
+      caps: { newTask: true },
       recentProjects: [],
       agents: [
         {

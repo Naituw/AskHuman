@@ -91,6 +91,7 @@ function sampleHosts(): ConsoleHost[] {
       online: true,
       receivePaused: false,
       brokerConnected: true,
+      caps: { newTask: true },
       recentProjects: [],
       agents: [
         {
@@ -120,6 +121,7 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
 
   let launchResolver: (() => void) | null = null;
   let launchRejecter: ((err: Error) => void) | null = null;
+  let localLauncher: boolean;
 
   beforeEach(() => {
     mocks.listeners.clear();
@@ -128,10 +130,11 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
     mocks.invoke.mockReset();
     launchResolver = null;
     launchRejecter = null;
+    localLauncher = true;
     localStorage.clear();
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "agents_init") {
-        return { theme: "dark", lang: "en", newTaskSupported: true, popupSubmitKey: "cmdEnter" };
+        return { theme: "dark", lang: "en", newTaskSupported: localLauncher, popupSubmitKey: "cmdEnter" };
       }
       if (cmd === "new_task_init") {
         return { theme: "dark", lang: "en", popupSubmitKey: "cmdEnter", permissionPrompt: "agent-default" };
@@ -312,9 +315,43 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
     expect(w.get(".ws-head-title").text()).toBe("Refactor launch flow");
   });
 
-  it("streams real 3-stage remote progress (accepted -> launching -> launched -> watching) and hands off automatically", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  it("opens the tray picker on a capable peer when the console starts without a local launcher", async () => {
+    localLauncher = false;
+    const original = window.location.href;
+    try {
+      history.replaceState(null, "", "?newTask=1");
+      const w = await mountConsole();
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(w.get('[data-testid="nt-target-host"] [data-host-id="mac-a"]').attributes("aria-selected")).toBe("true");
+      expect(w.get('[data-testid="nt-target-host"] [data-host-id="local"]').attributes("disabled")).toBeDefined();
+      expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "agent_task_readiness")).toBe(false);
+    } finally {
+      history.replaceState(null, "", original);
+    }
+  });
+
+  it("uses the local start verdict even when the CLI is installed", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_task_readiness") return [{
+        kind: "claude", label: "Claude", ready: true, launchSupported: true, startable: false, diagnostics: [],
+      }];
+      return invoke(cmd);
+    });
     const w = await mountConsole();
+    await w.get('.dev[data-host-id="local"] .group .plus-btn').trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(w.get(".nt-agent").classes()).toContain("disabled");
+  });
+
+  it("streams remote progress and hands off automatically without a local launcher", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    localLauncher = false;
+    const w = await mountConsole();
+    expect(w.find('[data-testid="new-task-button"]').exists()).toBe(true);
+    expect(w.find('.dev[data-host-id="local"] .plus-btn').exists()).toBe(false);
 
     // Open New Task on remote Studio Mac (mac-a).
     await w.get('.dev[data-host-id="mac-a"] .dev-head .plus-btn').trigger("click");
@@ -323,6 +360,7 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
 
     // Answer remote options request.
     const optsReq = mocks.v7Sent.find((c) => c.op === "targetTask" && c.operation?.kind === "options")!;
+    expect(optsReq.targetHost).toBe("mac-a");
     mocks.emitV7({
       event: "targetTaskResult",
       hostId: "mac-a",
@@ -341,12 +379,20 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
     await w.get('[data-project-path="/remote/photo"]').trigger("click");
     await flushPromises();
     await w.get("#nt-input").setValue("Profile Metal shaders");
+    const hosts = sampleHosts();
+    hosts[1].caps = { newTask: false };
+    mocks.emitV7({ event: "consoleState", hosts });
     await flushPromises();
+    expect(w.get(".nt-btn-launch").attributes("disabled")).toBeDefined();
+    mocks.emitV7({ event: "consoleState", hosts: sampleHosts() });
+    await flushPromises();
+    expect(w.get<HTMLTextAreaElement>("#nt-input").element.value).toBe("Profile Metal shaders");
     await w.get(".nt-btn-launch").trigger("click");
     await flushPromises();
 
     const createReq = mocks.v7Sent.find((c) => c.op === "targetTask" && c.operation?.kind === "create")!;
-    expect(createReq).toBeTruthy();
+    expect(createReq.targetHost).toBe("mac-a");
+    expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === "new_task_launch")).toBe(false);
 
     // Initial remote progress: 3 steps (send running, create waiting, wait waiting).
     expect(w.get('[data-step-id="send"]').attributes("data-step-state")).toBe("running");

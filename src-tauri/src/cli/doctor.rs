@@ -11,12 +11,40 @@ use crate::integrations::agent_rules::AgentTarget;
 use crate::integrations::codex_protocol::{self, Delivery};
 use crate::integrations::{
     agent_delegated, agent_lifecycle, agent_mode, agent_permission, agent_profiles, agent_rules,
-    agent_subagent_guard, antigravity_plugin, mcp_config,
+    agent_subagent_guard, antigravity_plugin, login_item, mcp_config,
 };
 
 fn daemon_login_ready() -> bool {
-    crate::integrations::login_item::daemon_is_installed()
-        && !crate::integrations::login_item::daemon_needs_update()
+    login_item::daemon_is_installed() && !login_item::daemon_needs_update()
+}
+
+fn render_service(service: login_item::DaemonServiceStatus, lang: Lang) -> String {
+    use login_item::PersistenceBackend;
+    let backend = match service.backend {
+        PersistenceBackend::Systemd => "systemd --user",
+        PersistenceBackend::Autostart => "desktop autostart",
+        PersistenceBackend::Unsupported => return cfgio::t(
+            lang,
+            "  Automatic startup at boot or login is unavailable. Start the daemon manually in Always running mode to accept remote tasks.\n",
+            "  本机不支持开机或登录时自动启动。请在「常驻」模式下手动启动后台服务以接收远程任务。\n",
+        ),
+    };
+    let mut line = format!(
+        "  {backend} installed={} enabled={} supervised={}\n",
+        service.installed, service.enabled, service.supervised
+    );
+    if service.backend == PersistenceBackend::Systemd {
+        line.push_str(&match service.linger {
+            Some(true) => cfgio::t(lang, "  linger=yes\n", "  linger=是\n"),
+            Some(false) => cfgio::t(
+                lang,
+                "  linger=no  To run at boot and after logout, run loginctl enable-linger\n",
+                "  linger=否  如需开机启动并在注销后继续运行，请执行 loginctl enable-linger\n",
+            ),
+            None => cfgio::t(lang, "  linger=unknown\n", "  linger=未知\n"),
+        });
+    }
+    line
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,6 +411,9 @@ fn render_text(
         yn(crate::integrations::agent_launch::terminal_available()),
         workspaces,
     ));
+    if let Some(service) = login_item::daemon_service_status() {
+        out.push_str(&render_service(service, lang));
+    }
     // `ready` is the CLI route's own verdict; `start` is the one the phone and IM act on, which
     // also counts the Codex App, Cursor's Agents window and the Antigravity App
     // (`integrations::agent_start`).
@@ -735,6 +766,7 @@ fn render_json(
             "enabled": cfg.agent_tasks.enabled,
             "keepalive": cfg.general.daemon_lifecycle == crate::config::DaemonLifecycleMode::KeepAlive,
             "loginItemReady": daemon_login_ready(),
+            "daemonService": login_item::daemon_service_status(),
             "terminalReady": crate::integrations::agent_launch::terminal_available(),
             "workspaceCount": task_workspaces,
             "agents": task_readiness,
@@ -809,6 +841,26 @@ mod tests {
 #[cfg(test)]
 mod daemon_tests {
     use super::*;
+
+    #[test]
+    fn linux_service_diagnostics_separate_supervision_from_boot_and_login() {
+        use login_item::{DaemonServiceStatus, PersistenceBackend};
+        let mut service = DaemonServiceStatus {
+            backend: PersistenceBackend::Systemd,
+            installed: true,
+            enabled: true,
+            supervised: false,
+            linger: Some(false),
+        };
+        let text = render_service(service, Lang::En);
+        assert!(text.contains("installed=true enabled=true supervised=false"));
+        assert!(text.contains("loginctl enable-linger"));
+        service.backend = PersistenceBackend::Autostart;
+        assert!(!render_service(service, Lang::En).contains("linger"));
+        service.backend = PersistenceBackend::Unsupported;
+        assert!(render_service(service, Lang::En).contains("manually"));
+        assert!(render_service(service, Lang::Zh).contains("手动"));
+    }
 
     fn running_status() -> crate::ipc::StatusInfo {
         serde_json::from_value(serde_json::json!({

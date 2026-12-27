@@ -23,6 +23,28 @@ use crate::dev_instance::is_dev_instance_context;
 #[cfg(unix)]
 use std::path::PathBuf;
 
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+mod linux;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum PersistenceBackend {
+    Systemd,
+    Autostart,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonServiceStatus {
+    pub backend: PersistenceBackend,
+    pub installed: bool,
+    pub enabled: bool,
+    pub supervised: bool,
+    pub linger: Option<bool>,
+}
+
 /// LaunchAgent / autostart 的标识（基于 bundle id 派生）。
 const LABEL: &str = "com.naituw.humaninloop.guihost";
 
@@ -34,7 +56,7 @@ const WINDOWS_DAEMON_VALUE: &str = "AskHuman Daemon";
 
 /// 当前可执行文件路径（解析失败回退到字面名，仅用于内容生成）。
 fn current_exe() -> String {
-    std::env::current_exe()
+    crate::executable::launch_path()
         .ok()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "AskHuman".to_string())
@@ -423,16 +445,9 @@ pub fn uninstall() -> std::io::Result<()> {
     Ok(())
 }
 
-// ===== Daemon 登录项（保活模式：daemon 本体开机自启）=====
-//
-// 与 guihost 登录项**分开**，且**纯文件写/删**（不 launchctl bootstrap/bootout）。理由：
-// - 保活模式下 daemon 由「打开开关即 `client::ensure_running`」在当前会话即起；登录项只负责**下次登录**自启
-//   （~/Library/LaunchAgents 下的 plist 会在登录时被 launchd 自动加载，无需显式 bootstrap）。
-// - 关闭保活时只删文件、**绝不 bootout**：bootout 会给正在跑的 daemon 发 SIGTERM 强杀，而需求是让它按
-//   原 5min 空闲策略自然退出。故避免任何会杀进程的 launchctl 操作。
-// - KeepAlive=false：避免「daemon 空闲退出后被 launchd 立刻拉起」与自然退出/换挡打架。
-// - macOS 必须用 Interactive：daemon 会直接 spawn GUI popup helper；若自身是 Background，
-//   helper 会继承后台调度角色（即使窗口已显示/聚焦仍是低优先级），造成整窗交互持续掉帧。
+// Daemon startup is independent of the GUI Host. Enabling or disabling it must never stop
+// an active daemon. The macOS plist starts at login without KeepAlive so an idle exit sticks,
+// and uses Interactive so a popup it starts does not inherit background scheduling.
 
 const DAEMON_LABEL: &str = "com.naituw.humaninloop.daemon";
 
@@ -473,35 +488,62 @@ fn daemon_contents(exe: &str) -> String {
     )
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn daemon_item_path() -> PathBuf {
-    crate::paths::integration_home()
-        .join(".config")
-        .join("autostart")
-        .join("askhuman-daemon.desktop")
+#[cfg(all(unix, not(target_os = "macos"), any(not(target_os = "linux"), test)))]
+use linux::{desktop_contents as daemon_contents, desktop_path as daemon_item_path};
+
+#[cfg(target_os = "linux")]
+pub fn daemon_is_installed() -> bool {
+    !is_dev_instance_context() && linux::backend().installed()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn daemon_contents(exe: &str) -> String {
-    format!(
-        "[Desktop Entry]\n\
-Type=Application\n\
-Name=AskHuman Daemon\n\
-Exec=\"{exe}\" daemon start\n\
-X-GNOME-Autostart-enabled=true\n\
-NoDisplay=true\n\
-Terminal=false\n"
-    )
+#[cfg(target_os = "linux")]
+pub fn daemon_needs_update() -> bool {
+    if is_dev_instance_context() {
+        return false;
+    }
+    let backend = linux::backend();
+    backend.installed() && !backend.ready()
+}
+
+/// A running KeepAlive daemon on a headless host without a user manager still accepts tasks.
+/// Neither linger nor active supervision is necessary for launching one.
+pub fn daemon_persistence_ready() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !is_dev_instance_context() && linux::backend().ready()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        daemon_is_installed() && !daemon_needs_update()
+    }
+}
+
+/// Additional diagnostics for Linux user services, outside the task launch path.
+pub fn daemon_service_status() -> Option<DaemonServiceStatus> {
+    #[cfg(target_os = "linux")]
+    if !is_dev_instance_context() {
+        return Some(linux::backend().status());
+    }
+    None
+}
+
+/// Called under the daemon startup lock, only for a fresh start.
+#[cfg(target_os = "linux")]
+pub fn start_systemd_daemon() -> std::io::Result<bool> {
+    if is_dev_instance_context() {
+        return Ok(false);
+    }
+    linux::start()
 }
 
 /// daemon 登录项是否已安装。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn daemon_is_installed() -> bool {
-    daemon_item_path().exists()
+    !is_dev_instance_context() && daemon_item_path().exists()
 }
 
 /// 已装模板与当前期望不一致（移动安装位置或模板升级后需刷新）。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn daemon_needs_update() -> bool {
     if !daemon_is_installed() {
         return false;
@@ -514,13 +556,13 @@ pub fn daemon_needs_update() -> bool {
 
 /// daemon 登录项是完全托管文件，逐字比较可同时发现 exe 迁移与模板语义升级
 /// （例如旧版 macOS plist 的 Background → Interactive）。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn daemon_template_needs_update(installed: &str, exe: &str) -> bool {
     installed != daemon_contents(exe)
 }
 
 /// 写入/刷新 daemon 登录项文件（纯文件、不 launchctl）。幂等。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn install_daemon() -> std::io::Result<()> {
     if is_dev_instance_context() {
         return Ok(()); // dev 实例不触碰全局登录项（见 is_dev_instance_context 注释）。
@@ -533,7 +575,7 @@ pub fn install_daemon() -> std::io::Result<()> {
 }
 
 /// 删除 daemon 登录项文件（**不** bootout，避免强杀正在运行的 daemon）。幂等。
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn uninstall_daemon() -> std::io::Result<()> {
     if is_dev_instance_context() {
         return Ok(()); // dev 实例不触碰全局登录项（见 is_dev_instance_context 注释）。
@@ -547,11 +589,15 @@ pub fn uninstall_daemon() -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn daemon_is_installed() -> bool {
-    windows_run::read(WINDOWS_DAEMON_VALUE).is_ok_and(|value| value.is_some())
+    !is_dev_instance_context()
+        && windows_run::read(WINDOWS_DAEMON_VALUE).is_ok_and(|value| value.is_some())
 }
 
 #[cfg(windows)]
 pub fn daemon_needs_update() -> bool {
+    if is_dev_instance_context() {
+        return false;
+    }
     match windows_run::read(WINDOWS_DAEMON_VALUE) {
         Ok(Some(installed)) => {
             installed != windows_command("daemon") || !windows_launcher_is_current()
@@ -582,6 +628,18 @@ pub fn uninstall_daemon() -> std::io::Result<()> {
 /// 让 daemon 登录项与「是否保活」一致：保活→写/刷新文件、否则→删文件。幂等，供 daemon 启动 /
 /// 配置变更 / 宿主换挡复用。
 pub fn sync_daemon(keep_alive: bool) -> std::io::Result<()> {
+    if is_dev_instance_context() {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if keep_alive {
+            linux::backend().install()
+        } else {
+            linux::uninstall()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     if keep_alive {
         if daemon_is_installed() && !daemon_needs_update() {
             Ok(())
@@ -598,7 +656,7 @@ pub fn sync_daemon(keep_alive: bool) -> std::io::Result<()> {
 /// 登录项是否已安装。
 #[cfg(unix)]
 pub fn is_installed() -> bool {
-    item_path().exists()
+    !is_dev_instance_context() && item_path().exists()
 }
 
 /// 已安装但记录的 exe 路径与当前不一致（移动安装位置后需刷新）。
@@ -618,7 +676,7 @@ pub fn needs_update() -> bool {
 /// context: the item is machine-global, so its presence says nothing about an isolated instance
 /// (and an instance must never read it as evidence about its own state).
 pub fn instance_has_login_item() -> bool {
-    !is_dev_instance_context() && is_installed()
+    is_installed()
 }
 
 /// 确保登录项与当前 exe 一致：缺失或需更新则（重）安装。幂等。
@@ -651,11 +709,15 @@ fn run(cmd: &str, args: &[&str]) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn is_installed() -> bool {
-    windows_run::read(WINDOWS_GUI_VALUE).is_ok_and(|value| value.is_some())
+    !is_dev_instance_context()
+        && windows_run::read(WINDOWS_GUI_VALUE).is_ok_and(|value| value.is_some())
 }
 
 #[cfg(windows)]
 pub fn needs_update() -> bool {
+    if is_dev_instance_context() {
+        return false;
+    }
     match windows_run::read(WINDOWS_GUI_VALUE) {
         Ok(Some(installed)) => {
             installed != windows_command("gui-host") || !windows_launcher_is_current()
