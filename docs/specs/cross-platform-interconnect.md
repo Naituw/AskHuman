@@ -178,3 +178,30 @@ Each milestone should land as one or more clean Conventional Commits on `feat/cr
 6. **M6 — Full-Suite Final Verification & Clean Handoff**:
    - Run `node scripts/machine-health.mjs` before cargo/xcode commands; run full `pnpm run typecheck && pnpm test`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `swift test`, and `scripts/lint-public-hygiene.mjs`.
    - Do not invent hypothetical extra work after M1–M6 pass cleanly — summarize commits, verification evidence, and native Win/Linux test checklist for Supervisor review.
+
+## 3. Native Windows and Linux verification checklist
+
+Use disposable accounts for System startup tests. Use a harmless fixture CLI for launch tests. Record OS, session type, and observed results. Keep pairing secrets and personal paths out of reports.
+
+### Both platforms
+
+- [ ] Run `node scripts/machine-health.mjs` before each native Rust test and Clippy run. In Dev and isolated instances, inspect startup status and save settings. Verify that these instances do not read or change host startup entries, the real keychain, or the default tmux server.
+- [ ] With the daemon stopped, use both `channel ios` and `channel mobile` to check `status --json`, `devices`, and `--agent-guide`. Confirm no daemon start or credential prompt. Import a test Broker connection in Direct mode and confirm Broker is selected.
+- [ ] In a disposable profile with the keyring unavailable, pair a phone and reconnect after restarting and unlocking the keyring. Confirm the stored fallback key still works. With both stores unwritable, verify pairing fails before acceptance.
+- [ ] Pair iOS over Direct. Browse `_askhuman._tcp` from a second device, verify the instance ID, TXT `id` and `v=1`, then stop Direct and confirm removal. Check IPv4 and IPv6 where available. With discovery unavailable, pair by IP and QR.
+- [ ] Pair Android and link another computer over Broker. Check the legacy `mac` and current `peer` commands, status JSON, desktop popup replies, and remote task selection. With no usable local terminal, a connected host must remain selectable. Check unknown devices show a PC and explicit Apple icons remain intact.
+
+### Windows
+
+- [ ] Follow the [Windows VM guide](../windows-vm-testing.md) and run `node scripts/windows-smoke.mjs` in an unlocked session. Verify console and interactive RDP show a GUI and Session 0 does not. Check the PowerShell guide and the System Run entry.
+- [ ] With Ethernet or Wi-Fi and a VPN active, check the advertised addresses for duplicates, loopback, and inactive adapters. Verify that registration reflects the DNS-SD callback, including when the listener closes during registration.
+- [ ] Use a workspace with spaces and mixed slash styles. Verify launch matching, labels, and image attachments with both drive path spellings. Check that paths outside the workspace stay blocked and reserved download names are sanitized.
+- [ ] Verify idle time increases without input and resets on a key or mouse action. Confirm the phone notification respects the configured idle threshold.
+
+### Linux
+
+- [ ] Test GNOME Wayland, X11 without Mutter, and headless SSH. Verify the matching clipboard or SSH guidance, idle time and input reset. With no idle source, verify immediate mobile notification. Check Direct with and without Avahi.
+- [ ] Start a task on a desktop and again without a reachable display or supported terminal. Verify the workspace, login PATH, and interactive PTY. On System, attach with `tmux attach -t ah-<short-id>`. On Dev and isolated instances, verify the separate `-L` socket.
+- [ ] With a user systemd manager, enable keepalive during an active request. Check `systemctl --user is-enabled askhuman-daemon.service`, a fresh supervised start, and session survival across a daemon restart. Compare Settings and `doctor` with linger off and on. Verify no linger change by AskHuman.
+- [ ] Start the daemon before graphical login and verify a later GUI launch picks up the imported display. Disable keepalive and verify removal of the daemon unit without disturbing GUI autostart.
+- [ ] Without a user manager, check graphical desktop autostart separately. On a headless machine with neither backend, verify Settings and `doctor` report that automatic startup is unavailable and a manually started KeepAlive daemon can still launch tasks.
