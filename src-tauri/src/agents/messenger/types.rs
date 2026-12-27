@@ -103,6 +103,8 @@ pub(crate) struct MessageRequest {
     pub queue_mode: QueueMode,
     /// Explicit queue edits and unconfirmed note replies cannot start a new turn.
     pub allow_wake: bool,
+    /// Immediate wakes must not downgrade a coalescible inbox notice into a plain hook entry.
+    pub allow_hook: bool,
 }
 
 impl MessageRequest {
@@ -126,6 +128,7 @@ impl MessageRequest {
             expected_queue_revision: None,
             queue_mode: QueueMode::Append,
             allow_wake: true,
+            allow_hook: true,
         }
     }
 

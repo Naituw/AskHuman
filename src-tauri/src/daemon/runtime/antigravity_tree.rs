@@ -927,6 +927,8 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
     }
     if let Some(end) = state.antigravity_trees.settle(&root) {
         end_turn(state, &root, end);
+    } else {
+        super::collab::wake_if_parked(state, &root);
     }
 }
 

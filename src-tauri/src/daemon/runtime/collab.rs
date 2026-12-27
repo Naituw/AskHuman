@@ -2159,12 +2159,24 @@ fn deliver_pointer(state: &Arc<ServerState>, sup: &Session) {
     }
 }
 
+fn wake_state(state: &ServerState, sup: &Session) -> Option<EffectiveState> {
+    if !state.agents.has_active_session(sup.0, &sup.1) || state.registry.waiting_for_session(&sup.1)
+    {
+        return None;
+    }
+    if !state.agents.session_working(sup.0, &sup.1) {
+        return Some(EffectiveState::Idle);
+    }
+    (sup.0 == AgentKind::Antigravity && state.antigravity_trees.parked_on_tasks(&sup.1))
+        .then_some(EffectiveState::Parked)
+}
+
 fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
-    if state.registry.waiting_for_session(&sup.1) || state.agents.session_working(sup.0, &sup.1) {
+    if wake_state(state, sup).is_none() {
         return;
     }
-    // Working sessions use the coalescible hook tier. Idle wakes must carry a real Agent
-    // identity, as ordinary system notices are never permitted to start a turn.
+    // Working sessions use the coalescible hook tier. Idle and parked wakes must carry a real
+    // Agent identity, as ordinary system notices are never permitted to start a turn.
     let state = state.clone();
     let sup = sup.clone();
     tokio::spawn(async move {
@@ -2183,16 +2195,23 @@ fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
     });
 }
 
+/// Wake an Antigravity supervisor that just parked on background tasks with a queued inbox notice.
+pub(super) fn wake_if_parked(state: &Arc<ServerState>, id: &str) {
+    let _routing = state.collab_supervision.routing.lock().unwrap();
+    if state.antigravity_trees.parked_on_tasks(id)
+        && state.interject.has_tagged_notice(id, INBOX_TAG)
+    {
+        wake_if_idle(state, &(AgentKind::Antigravity, id.to_owned()));
+    }
+}
+
 async fn deliver_idle_wake(state: &Arc<ServerState>, sup: &Session) -> Option<DeliveryOutcome> {
     // Leave the pointer revocable while another send owns the gate.
     let gate = state.agent_controls.send_gate.lock().await;
-    let request = {
+    let (expected, request) = {
         let _routing = state.collab_supervision.routing.lock().unwrap();
-        if !state.agents.has_active_session(sup.0, &sup.1)
-            || state.agents.session_working(sup.0, &sup.1)
-            || state.registry.waiting_for_session(&sup.1)
-            || !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG)
-        {
+        let expected = wake_state(state, sup)?;
+        if !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG) {
             return None;
         }
         let items = pointer_items(state, sup);
@@ -2202,9 +2221,12 @@ async fn deliver_idle_wake(state: &Arc<ServerState>, sup: &Session) -> Option<De
             from_session_id: first.child.1.clone(),
             from_title: first.title.clone(),
         };
-        MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![])
+        let mut request =
+            MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![]);
+        request.allow_hook = false;
+        (expected, request)
     };
-    Some(agent_control::deliver_agent_message(state, &request, EffectiveState::Idle, gate).await)
+    Some(agent_control::deliver_agent_message(state, &request, expected, gate).await)
 }
 
 fn make_notice(
@@ -2410,6 +2432,7 @@ pub(super) fn observe_lifecycle(
     use crate::agents::LifecycleEvent;
     match event {
         LifecycleEvent::TurnStart => state.collab_supervision.turn_started(&(kind, id.into())),
+        LifecycleEvent::Activity if kind == AgentKind::Antigravity => wake_if_parked(state, id),
         LifecycleEvent::TurnEnd => return turn_ended(state, kind, id, failed),
         LifecycleEvent::SessionEnd => session_ended(state, kind, id, failed),
         _ => {}
@@ -3910,6 +3933,71 @@ mod supervision_tests {
         drop(gate);
         assert!(wake.await.is_none());
         assert_eq!(state.interject.pending_count(SID), 0);
+    }
+
+    #[tokio::test]
+    async fn parked_antigravity_supervisor_wakes_without_creating_untagged_hook_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let root = "ag-sup";
+        let sup = (AgentKind::Antigravity, root.to_string());
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, root, None, Some("/repo".into()));
+        state
+            .agents
+            .upsert_working(CHILD, "child-1", None, Some("/repo".into()));
+        state
+            .agents
+            .set_supervisor(CHILD, "child-1", AgentKind::Antigravity, root)
+            .unwrap();
+
+        assert_eq!(wake_state(&state, &sup), None);
+
+        // Parking on a background task makes the Antigravity supervisor wakeable as Parked.
+        state.antigravity_trees.park_for_test(root);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+
+        // A running folded sub-agent clears parked_on_tasks until the sub-agent finishes.
+        state.antigravity_trees.link(root, "sub-1");
+        assert_eq!(wake_state(&state, &sup), None);
+        state
+            .antigravity_trees
+            .record("sub-1", super::super::antigravity_tree::Seen::Final);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+
+        // Queue a supervised ask while parked; deliver_idle_wake must attempt a Parked wake
+        // (returning Some(Rejected) when no live LS/Rex is attached) and never enqueue an
+        // untagged hook item.
+        let (_entry, _, supervised) = submit(&state, task("child-1", false));
+        assert!(supervised);
+        let outcome = deliver_idle_wake(&state, &sup).await;
+        assert!(matches!(outcome, Some(DeliveryOutcome::Rejected { .. })));
+        assert_eq!(state.interject.pending_count(root), 0);
+
+        // Case B: a pointer queued while actively working triggers wake_if_parked once the
+        // supervisor parks on background tasks, restoring the coalescible notice if no
+        // immediate transport is available.
+        assert!(queue_pointer(&state, &sup));
+        assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
+        observe_lifecycle(
+            &state,
+            AgentKind::Antigravity,
+            root,
+            crate::agents::LifecycleEvent::Activity,
+            false,
+        );
+        tokio::task::yield_now().await;
+        let _gate = state.agent_controls.send_gate.lock().await;
+        drop(_gate);
+        tokio::task::yield_now().await;
+        assert_eq!(state.interject.pending_count(root), 0);
+        assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
+
+        // Idle sessions still wake as Idle.
+        state.agents.force_idle(root);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
     }
 
     #[tokio::test]

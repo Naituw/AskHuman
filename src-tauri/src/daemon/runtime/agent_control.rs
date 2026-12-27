@@ -1021,7 +1021,8 @@ async fn deliver_checked(
         turn_id: None,
     };
     // Reserve the receipt before a hook can consume the append.
-    let pure_hook = request.queue_mode == QueueMode::Append
+    let pure_hook = request.allow_hook
+        && request.queue_mode == QueueMode::Append
         && matches!(request.sender, Sender::Human { .. } | Sender::Agent { .. })
         && matches!(
             target.can_send(&request.sender),
@@ -2495,6 +2496,85 @@ mod tests {
                 assert_eq!(saved_outcome(&state, &receipt), expected);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn parked_wake_without_hook_fallback_uses_native_or_rejects_cleanly() {
+        use crate::agents::messenger::DeliveryTier::NativeProtocol;
+        use AgentKind::Antigravity;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "parked-sup";
+        state.agents.apply_event(
+            Antigravity,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            None,
+            0,
+        );
+        state.agents.set_transcript_path(
+            Antigravity,
+            sid,
+            "/example/antigravity-cli/brain/parked-sup/log".into(),
+        );
+        state.antigravity_trees.park_for_test(sid);
+
+        let sender = Sender::Agent {
+            from_kind: AgentKind::Codex,
+            from_session_id: "child-1".into(),
+            from_title: None,
+        };
+        let mut wake = MessageRequest::new(
+            Antigravity,
+            sid,
+            sender.clone(),
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        wake.allow_hook = false;
+
+        let delivered_chat = Chat::native(NativeDelivery::Delivered);
+        let gate = state.agent_controls.send_gate.lock().await;
+        let delivered = deliver_checked(
+            &state,
+            &wake,
+            &delivered_chat,
+            Some(EffectiveState::Parked),
+            gate,
+        )
+        .await;
+        assert_eq!(
+            delivered,
+            DeliveryOutcome::Delivered {
+                woke: false,
+                tier: NativeProtocol,
+                transport: "antigravityLs",
+                started_control: None,
+            }
+        );
+        assert_eq!(state.interject.pending_count(sid), 0);
+
+        let mut unavailable_wake = MessageRequest::new(
+            Antigravity,
+            sid,
+            sender,
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        unavailable_wake.allow_hook = false;
+        let unavailable_chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let gate = state.agent_controls.send_gate.lock().await;
+        let rejected = deliver_checked(
+            &state,
+            &unavailable_wake,
+            &unavailable_chat,
+            Some(EffectiveState::Parked),
+            gate,
+        )
+        .await;
+        assert_eq!(rejected, DeliveryOutcome::rejected("nativeUnavailable"));
+        assert_eq!(state.interject.pending_count(sid), 0);
     }
 
     #[tokio::test]

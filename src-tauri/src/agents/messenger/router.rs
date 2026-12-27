@@ -230,6 +230,9 @@ impl AgentMessenger {
         }
         let mut reason = None;
         for adapter in self.plan(&request.sender) {
+            if !request.allow_hook && matches!(adapter, Lossless | Deny) {
+                continue;
+            }
             let tier = adapter.tier();
             let transport = adapter.name();
             return match adapter.deliver(request, queue, &mut immediate).await {
@@ -668,5 +671,46 @@ mod tests {
             crate::prompts::interject_lossless_context(&delivery.interjections()),
             request.visible_text()
         );
+    }
+
+    #[tokio::test]
+    async fn parked_immediate_wake_uses_visible_transport_and_skips_hook_fallback() {
+        let mut parked = target(AgentKind::Antigravity, EffectiveState::Parked);
+        let queue = InterjectStore::new();
+        let mut request = MessageRequest::new(
+            AgentKind::Antigravity,
+            "s",
+            Sender::Agent {
+                from_kind: AgentKind::Codex,
+                from_session_id: "child-1".into(),
+                from_title: None,
+            },
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        request.allow_hook = false;
+
+        let mut tried = Vec::new();
+        let outcome = parked
+            .send(&request, &queue, |adapter| {
+                tried.push(adapter);
+                std::future::ready(AdapterResult::NotSent("nativeUnavailable".into()))
+            })
+            .await;
+        assert_eq!(tried, [AntigravityLs, Rex]);
+        assert_eq!(outcome, DeliveryOutcome::rejected("nativeUnavailable"));
+        assert_eq!(queue.pending_count("s"), 0);
+
+        parked.antigravity_ls = false;
+        parked.rex = false;
+        let unavailable = parked
+            .send(&request, &queue, |_| {
+                panic!("no immediate transport should run");
+                #[allow(unreachable_code)]
+                std::future::ready(AdapterResult::Unknown)
+            })
+            .await;
+        assert_eq!(unavailable, DeliveryOutcome::rejected("idleUnsupported"));
+        assert_eq!(queue.pending_count("s"), 0);
     }
 }
