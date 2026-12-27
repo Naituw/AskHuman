@@ -2223,18 +2223,17 @@ impl AgentRegistry {
     pub(crate) fn prune_interjections(&self, store: &super::interject::InterjectStore) -> bool {
         let inner = self.inner.lock().unwrap();
         store.retain_sessions_for(|sid, _unread| {
-            if inner.active.iter().any(|r| r.session_id == sid) {
-                return true;
-            }
             #[cfg(target_os = "macos")]
-            if _unread {
-                return inner.evicted_codex_cli.contains_key(sid)
+            if _unread
+                && (inner.evicted_codex_cli.contains_key(sid)
                     || inner
                         .ended
                         .iter()
-                        .any(|r| r.session_id == sid && RetiredCodexCli::candidate(r).is_some());
+                        .any(|r| r.session_id == sid && RetiredCodexCli::candidate(r).is_some()))
+            {
+                return true;
             }
-            false
+            inner.active.iter().any(|r| r.session_id == sid)
         })
     }
 
@@ -7191,6 +7190,30 @@ mod tests {
         // 最早的应被淘汰，保留最近 10（s5..s14）。
         assert!(ended.iter().any(|x| x["sessionId"] == "s14"));
         assert!(!ended.iter().any(|x| x["sessionId"] == "s0"));
+    }
+
+    #[test]
+    fn pruning_keeps_ordinary_interjections_only_for_active_sessions() {
+        let r = reg();
+        let store = crate::agents::interject::InterjectStore::new();
+        for (sid, event) in [
+            ("working", LifecycleEvent::TurnStart),
+            ("idle", LifecycleEvent::TurnEnd),
+            ("ended", LifecycleEvent::SessionStart),
+            ("ended", LifecycleEvent::SessionEnd),
+        ] {
+            r.apply_event(AgentKind::Codex, event, sid, None, None, 1);
+        }
+        for sid in ["working", "idle", "ended", "unknown"] {
+            store.submit(sid, "ordinary", vec![]);
+        }
+
+        assert!(r.prune_interjections(&store));
+        assert_eq!(store.pending_count("working"), 1);
+        assert_eq!(store.pending_count("idle"), 1);
+        assert_eq!(store.pending_count("ended"), 0);
+        assert_eq!(store.pending_count("unknown"), 0);
+        assert!(!r.prune_interjections(&store));
     }
 
     #[cfg(target_os = "macos")]
