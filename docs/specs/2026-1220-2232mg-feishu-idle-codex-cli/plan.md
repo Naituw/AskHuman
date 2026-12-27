@@ -33,7 +33,7 @@ Covers: REQ-001, REQ-002, REQ-003, REQ-004, REQ-005, NFR-001, NFR-002. Design: E
 
 ## Risks and verification
 
-Check the full isolated matrix in the specification, including duplicate delivery during an unknown result. If confirmation evidence is missing, diagnose the protocol before reporting success. Keep a real idle interval longer than one hour in one open terminal. A rebuild or restarted test instance invalidates an affected continuity measurement. Keep operational evidence private and separate from public test reports.
+Check the full isolated matrix in the specification, including duplicate delivery during an unknown result. If confirmation evidence is missing, diagnose the protocol before reporting success. In one open terminal, verify the normal expiry of a registration without a dedicated process ID. Either wait more than one hour or set the isolated registration’s last activity to at least 3,601 seconds ago before the sweep. A rebuild or restarted test instance invalidates an affected continuity measurement. Keep operational evidence private and separate from public test reports.
 
 ## Requirements coverage
 

@@ -4,7 +4,7 @@
 
 **Status**: Confirmed
 
-**Last Confirmed**: 2026-12-26 (UTC+08:00)
+**Last Confirmed**: 2026-12-27 (UTC+08:00)
 
 ## Authority and terminology
 
@@ -54,13 +54,13 @@ An **idle** conversation has finished its previous turn and is waiting for the n
 ### NEED-006 — Verify the workflow on a real Mac
 
 - **Status**: confirmed
-- **Acceptance criteria**: Use real Feishu messages and Codex CLI on macOS. Across the checks, cover a regular terminal, tmux, a conversation started with `codex` and one opened by the user with `codex resume` and left open. At least one real conversation must remain inactive for more than one hour before the list and wake-up checks. Simulated elapsed time alone cannot satisfy this case.
+- **Acceptance criteria**: Use real Feishu messages and Codex CLI on macOS. Across the checks, cover a regular terminal, tmux, a conversation started with `codex` and one opened by the user with `codex resume` and left open. Before checking status and delivery, take at least one open CLI conversation without a dedicated process ID past the one-hour registration cutoff. Either wait or set only the isolated test registration’s `last_activity` to more than 3,600 seconds ago. Run the normal expiry sweep. Keep the daemon, conversation number and loaded thread unchanged.
 - **Procedure**:
   1. Give the conversation a random code word in a prior turn. Record its AskHuman number and Codex thread identity for local verification. Finish the turn and leave the terminal waiting for input.
   2. Query Feishu `/status`. Verify that the same conversation is listed under the same number and that the query creates no user input or turn.
   3. Send the numbered command asking for the previous code word without including the word in the message. Verify that the original thread receives exactly one new user input and starts exactly one new turn in this uncontended case.
   4. Verify that Codex returns the previous code word, that the Feishu receipt reflects the actual outcome and that the original terminal automatically shows progress. Continue the conversation from that terminal without reopening it.
-- **User Evidence**: The user selected real end-to-end coverage with at least one real idle interval exceeding one hour.
+- **User Evidence**: The user confirmed that the test may establish the expired state directly. The live Feishu and terminal checks still apply.
 
 ### NEED-007 — Verify isolation, failures and compatibility
 
@@ -182,3 +182,9 @@ The operator authorized a single warned recovery of an interrupted working hando
 ### 2026-12-26 (UTC+08:00)
 
 The operator confirmed that after a daemon restart, only a previously disproved working state stays blocked. A fresh work signal restores eligibility. Independent working sessions keep their ordinary delivery path. This clarifies DEC-001. The operator requested independent review and repair until no defects remain before any further assisted live acceptance. This changes verification order and preserves NEED-006.
+
+### 2026-12-27 (UTC+08:00)
+
+- **Status**: superseded
+- **Former timing requirement**: Wait more than one real hour before testing status and delivery.
+- **Replacement**: [NEED-006](#need-006--verify-the-workflow-on-a-real-mac) accepts either natural expiry or an aged test registration. Record which method was used. The one-hour production cutoff is unchanged.

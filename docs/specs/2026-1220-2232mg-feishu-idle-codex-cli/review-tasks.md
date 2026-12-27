@@ -42,6 +42,8 @@ None.
 
 The live workflow needs independent login and a dedicated Feishu test bot. Wall-clock time and automatic terminal refresh need direct observations.
 
+> **2026-12-27 clarification.** [NEED-006](requirements.md#need-006--verify-the-workflow-on-a-real-mac) now allows the test to age an isolated registration before the normal expiry sweep. Verify automatic progress and continuity in the original terminals.
+
 ## Design Opportunities
 
 None required.

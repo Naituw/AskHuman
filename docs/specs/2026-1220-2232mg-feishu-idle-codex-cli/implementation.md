@@ -2,9 +2,19 @@
 
 > The [specification](spec.md) describes the final behavior. This chronological record includes superseded approaches and interim failures. Run and job numbers refer to the contributor's fork. The [automated results](#event-96) and [real Mac acceptance](#event-99) cover the same source revision.
 
-## Integration with upstream e0115cc7
+## Integration checks
 
-The local integration uses the upstream messenger plan, per-entry queue claims and single-response hooks. It preserves direct starts and input attribution for explicitly numbered Feishu commands. The results below cover the pre-integration source at 6baebf71. The integrated tree requires its own build, review and live acceptance.
+The integration commit [03149ea6](https://github.com/Zts0hg/AskHuman/commit/03149ea6dcefd30df2673a73bc056e4f11e1a947) includes [upstream 46bd33ea](https://github.com/Naituw/AskHuman/commit/46bd33ea32f223175120716194da6d0415204c7a). It uses the upstream `AgentMessenger` plan, per-entry queue claims and single-response hooks. An explicit Feishu number selects the original CLI thread. The review covered queue revisions and agent-specific counts, profile ownership, pending human requests, restart recovery and the boundary between idle starts and working interjections.
+
+The merge retained upstream’s queue revision accessor alongside agent-specific pending counts. It also kept the upstream iOS gateway synchronization from `687461d8`, which supersedes the equivalent test ordering in `7df1bddf`. The cross-platform pruning fix from `c7c87fa2` remains in place.
+
+### Verification by revision
+
+- **Integrated code at `03149ea6`.** The isolated test binary passed 875 distinct Rust tests. They covered expiry and original-number delivery, refusal after thread unload, queue revision changes, agent isolation, interruption recovery and both iOS resumption cases. The local desktop checks passed 122 tests across the agent and interaction views. Another 21 Node tests covered commit messages, comments, repository invariants and public hygiene. Formatting, repository checks and the PR commit and comment checks passed.
+- **Earlier integration at `7df1bddf` on `e0115cc7`.** All nine jobs in the [fork workflow](https://github.com/Zts0hg/AskHuman/actions/runs/52055468698) passed across attempts for this commit. The [Apple Silicon job](https://github.com/Zts0hg/AskHuman/actions/runs/52055468698/job/161092089079) passed 6,185 main Rust tests with 15 ignored, Clippy, a release build and three process checks. Linux and Windows ran native checks. The Intel Mac build was cross-compiled.
+- **Before integration at `6baebf71`.** The [automated checks](#event-96) and [installed Mac exercise](#event-99) below cover that revision only.
+
+The local Rust test build used an isolated copy without `SpeechBridge.swift` and `SpeechEngine.swift` because the installed macOS 15.2 SDK lacks the speech APIs introduced in macOS 26. The repository retains both files. Full build verification and the live Feishu exercise remain open for the integrated revision. Setting the last activity on an isolated test registration can establish expiry. Delivery, recall, visible progress and further local input still require the original terminals.
 
 ## Pre-integration status
 

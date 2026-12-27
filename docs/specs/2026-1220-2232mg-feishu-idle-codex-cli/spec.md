@@ -2,7 +2,7 @@
 
 In a private Feishu chat, send `/status` and find the number of an available Codex CLI conversation. For example, `/msg 7 Summarize our last decision` continues conversation 7 if its original thread is still loaded and ready on the Mac.
 
-[Confirmed requirements](requirements.md) · [Design](design.md) · [Plan](plan.md) · [Tasks](tasks.md) · [Final review](review-code.md#round-25) · [Automated checks](implementation.md#event-96) · [Mac acceptance](implementation.md#event-99)
+[Confirmed requirements](requirements.md) · [Design](design.md) · [Plan](plan.md) · [Tasks](tasks.md) · [Integration checks](implementation.md#integration-checks) · [Pre-integration review](review-code.md#round-25) · [Earlier automated checks](implementation.md#event-96) · [Earlier Mac acceptance](implementation.md#event-99)
 
 ## Context and goals
 
@@ -60,11 +60,11 @@ Only an interrupted handoff of numbered working input with no reliable outcome m
 
 Sources: NEED-006, NEED-007, OUT-001, OUT-002, OUT-003
 
-Require both the real exercises and the isolated checks below for acceptance. Record evidence for each. A simulated clock cannot satisfy the real elapsed-time check.
+Require both the real exercises and the isolated checks below for acceptance. Record evidence for each. The one-hour condition depends on registration state. Record whether the test used elapsed time or an aged registration.
 
 ## Acceptance procedure
 
-**Real Mac.** Cover a regular terminal and tmux, a fresh `codex` conversation and an already open `codex resume` conversation. In each, establish a random code word in a previous turn, record the number and thread ID locally, end the turn and leave it open. Allow more than one hour of real inactivity in at least one case. Query Feishu status and verify stable numbering and zero new inputs or turns. From Feishu ask for the word without including it. Check that the same thread gains exactly one user input and one turn, the receipt agrees, progress appears automatically, the response recalls the word, and subsequent terminal input continues that thread.
+**Real Mac.** Cover a regular terminal and tmux, a fresh `codex` conversation and an already open `codex resume` conversation. In each, establish a random code word in a previous turn, record the number and thread ID locally, end the turn and leave it open. For at least one conversation without a dedicated process ID, wait past the cutoff or set its isolated test registration’s `last_activity` to at least 3,601 seconds ago. Run the normal sweep and verify that the ordinary registration has ended while the daemon, terminal and original thread remain open. Query Feishu status and verify stable numbering and zero new inputs or turns. From Feishu ask for the word without including it. Check that the same thread gains exactly one user input and one turn, the receipt agrees, progress appears automatically, the response recalls the word, and subsequent terminal input continues that thread.
 
 **Isolated checks.** Exercise a PID-less session past one hour and controls for unrelated cleanup, a closed terminal with a still-loaded thread, unknown and unloaded targets, pre-send failure, lost confirmation, a queue-only acknowledgment, unrelated turns, concurrent local input, duplicate IDs before and after the state transition and distinct IDs with identical text. Verify both working receipt sequences and pending questions and approvals on cards and in text. Deny unauthorized or excluded wake-ups and verify existing delivery remains available.
 

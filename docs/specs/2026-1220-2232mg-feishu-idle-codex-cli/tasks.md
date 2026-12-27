@@ -1,5 +1,7 @@
 # Implementation tasks
 
+Checked items record the earlier candidate `6baebf71`. See [integration checks](implementation.md#integration-checks) for the current verification scope.
+
 Rust paths below are relative to `src-tauri/src`. See [plan](plan.md) and [acceptance criteria](spec.md).
 
 ## P1 — Foundations
@@ -58,7 +60,7 @@ Rust paths below are relative to `src-tauri/src`. See [plan](plan.md) and [accep
   - **Test Scenarios**
     - S7.1 In a regular terminal use a fresh conversation, verify status, exactly one input and new turn, code-word recall, accurate receipt, automatic progress and subsequent local input.
     - S7.2 In tmux repeat the same checks with an already resumed conversation.
-    - S7.3 In at least one of these two sessions measure more than one real hour of inactivity before status and submission.
+    - S7.3 In at least one of these sessions, verify that the ordinary registration without a dedicated process ID has expired before status and submission. Record whether it expired naturally or after aging the isolated test registration.
 
 ## Coverage
 
@@ -82,4 +84,4 @@ Rust paths below are relative to `src-tauri/src`. See [plan](plan.md) and [accep
 | T06 | P3 | Build and test evidence |
 | T07 | P3 | S7.1, S7.2, S7.3 |
 
-No unmapped tasks. Do not close the live gate on synthetic evidence.
+No unmapped tasks. An aged timestamp covers expiry only. Verify Feishu delivery, recall and subsequent input in the original terminals.

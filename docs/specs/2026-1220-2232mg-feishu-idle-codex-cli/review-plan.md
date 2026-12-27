@@ -42,6 +42,8 @@ None.
 
 Rebuilding during the one-hour check can invalidate the measurement. Start the clock with the verified binary.
 
+> **2026-12-27 clarification.** [NEED-006](requirements.md#need-006--verify-the-workflow-on-a-real-mac) now allows the test to age an isolated registration before the normal expiry sweep. Verify automatic progress and continuity in the original terminals.
+
 ## Design Opportunities
 
 None required.

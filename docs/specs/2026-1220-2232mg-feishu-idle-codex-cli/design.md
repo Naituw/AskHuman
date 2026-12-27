@@ -32,7 +32,7 @@ For an idle target, bind a unique client input ID to a single `turn/start` with 
 
 Covers: REQ-001, REQ-002, REQ-003, REQ-004, REQ-005, NFR-001, NFR-002
 
-Use synthetic registry, private state and local fake server fixtures. Exercise status, duplicate events, questions, working delivery and failure paths without real credentials. For final acceptance use a separate Dev instance and a dedicated Feishu bot. Record real elapsed time and continuity for the two terminal forms and both launch modes. Keep private evidence local.
+Use synthetic registry, private state and local fake server fixtures. Exercise status, duplicate events, questions, working delivery and failure paths without real credentials. For final acceptance use a separate Dev instance and a dedicated Feishu bot. Record how the test reached expiry and verify continuity for both terminal forms and launch modes. If setting the last activity directly, change only the isolated test registration and run the normal sweep. Keep private evidence local.
 
 ## Key Design Decisions
 

@@ -2,7 +2,7 @@
 
 > **Reading this record.** Each report describes the code and evidence available at the time of that review. Fingerprints identify the original review inputs before publication. File paths in the reports refer to the indicated revision. The [final Mac exercise](implementation.md#event-99) took place after round 25.
 
-## Current Review Status
+## Pre-integration review status
 
 - **Latest review**: [Round 25 — complete PASS](#round-25)
 - **Latest scope / code state**: complete at 6baebf71448282246c8e7f638e40b9cf6d8efcfe
