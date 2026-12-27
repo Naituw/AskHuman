@@ -35,6 +35,8 @@
   - **真 Mac 守护进程 E2E**：新增 `DirectModeE2ETests` 2/2（零 Broker 独立直连配对、问答、1 MB `localhost` 预览 `usage=0`、前后台断线重连与 Mac 侧撤销解绑；以及 Broker Mac + 直连 Mac 双真守护进程同时配对并发问答）、`BinaryTransportE2ETests` 3/3、`LocalPreviewE2ETests` 1/1、`TrafficReductionE2ETests` 2/2、`E2ETests` 19/19 全部通过。
   - **桌面前端与仓库规范**：桌面 Vitest 6 个测试文件 322/322、`vue-tsc` 新增代码零类型错误、仓库不变量、公开卫生与 `ios-catalog.node-test.mjs` 3/3 全部通过。
 
+- **真机 iOS 27.3.1 本地预览代理绕过修复**：真机实测发现，不同于模拟器，物理 iOS 的 `Network.framework` / `CFNetwork` 会对裸主机名 `localhost` 及数字回环地址做硬绕过（无论 HTTP/HTTPS、HTTP CONNECT/SOCKS5 或 `URLSession`/`WKWebView` 均不走 `WKWebsiteDataStore.proxyConfigurations`），但 RFC 6761 `.localhost` 子域名可正常命中带 `Basic` 认证的 HTTP CONNECT 代理。现已将 `LocalPreviewTarget` 规范化目标主机更新为 `mac.localhost`（保留原端口、路径、查询参数、锚点与 W3C Secure Context），`LocalWebProxy` 与 `AHSetPreviewProxy` 同步收紧为仅匹配 `mac.localhost`，在 `ios/project.yml` 仅针对 `localhost` 子域名添加窄范围 ATS 例外（`NSExceptionDomains -> localhost -> NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true`，不放宽任何公网安全策略），并在 `WKContentRuleList` 一并拦截裸 `localhost` 子资源防误连手机回环。物理真机（iOS 27.3.1）实测通过标准 `localhost` 入口、数字回环 `127.0.0.1` 入口、同端口 POST API + Cookie 保持、跨端口 API 二次授权与 1 MiB 加密直连吞吐，同时通过 `LocalPreviewTests`（4/4）与 iOS 18.5 模拟器 `SimulatorLiveTests/testLocalPreviewFromMessage`。
+
 ## 2026-12-14 实现与验收
 
 本次验收使用安装到独立工作树的 AskHuman v0.20.1。在临时目录复制并逐字节比对安装程序，使用独立的测试主目录、本机 Aedes broker 和测试服务。没有向日常 broker 发送测试内容，未改动真机。下文的流量对照、性能数字和 Iroh 实验是选型时的原型记录。

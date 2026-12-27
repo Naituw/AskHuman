@@ -92,9 +92,10 @@ public final class LocalWebProxy {
             return
         }
         let fields = lines[0].split(separator: " ")
+        let expectedPrefix = LocalPreviewTarget.proxyHost + ":"
         guard fields.count == 3, fields[0] == "CONNECT",
-              fields[1].lowercased().hasPrefix("localhost:"),
-              let port = UInt16(fields[1].dropFirst("localhost:".count)), port > 0,
+              fields[1].lowercased().hasPrefix(expectedPrefix),
+              let port = UInt16(fields[1].dropFirst(expectedPrefix.count)), port > 0,
               await authorize(port), !stopped else {
             await refuse(connection, "403 Forbidden")
             return
