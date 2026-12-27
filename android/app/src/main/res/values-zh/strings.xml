@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AskHuman</string>
+    <string name="tab_inbox">收件箱</string>
+    <string name="tab_agents">Agents</string>
+    <string name="tab_todos">待办</string>
+    <string name="tab_history">历史</string>
+    <string name="tab_macs">电脑</string>
+
+    <string name="action_send">发送</string>
+    <string name="action_next_question">下一题</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_retry">重试</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_close">关闭</string>
+    <string name="action_done">完成</string>
+    <string name="action_received">已收到</string>
+    <string name="action_all_received">全部已收到</string>
+    <string name="action_pair_mac">添加电脑</string>
+    <string name="action_scan_qr">扫描二维码</string>
+    <string name="action_paste_pair_code">粘贴配对码</string>
+    <string name="action_new_task">新任务</string>
+    <string name="action_end_away">结束离开</string>
+    <string name="action_find">页内查找</string>
+    <string name="action_add_annotation">添加附注</string>
+
+    <string name="away_banner_active">离开模式开启中</string>
+    <string name="mac_offline_banner">电脑已离线</string>
+    <string name="inbox_empty_title">当前没有待答请求</string>
+    <string name="inbox_empty_body">已配对电脑上的 Agent 提问、确认与留言会自动出现在这里。</string>
+    <string name="onboarding_title">连接第一台电脑</string>
+    <string name="onboarding_body">在电脑端打开 AskHuman 设置 → 远程控制 → 多设备互联，点击「配对新手机」后扫码或粘贴配对码。</string>
+    <string name="demo_mode_button">使用示例数据预览</string>
+</resources>

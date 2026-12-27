@@ -1,0 +1,294 @@
+package com.naituw.humaninloop.android.ui.request
+
+import android.content.Intent
+import android.net.Uri
+import android.util.LruCache
+import android.widget.Toast
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.launchUi
+import com.naituw.humaninloop.android.webview.*
+import com.naituw.humaninloop.engine.MacRuntimeState
+import com.naituw.humaninloop.markdown.*
+import com.naituw.humaninloop.protocol.*
+import com.naituw.humaninloop.store.DraftAttachment
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.JsonObject
+
+internal data class Document(
+    val name: String,
+    val target: AttachmentAnnotationTarget? = null,
+    val asset: AssetRef? = null,
+    val reply: DraftAttachment? = null,
+    val source: String? = null,
+    val html: Boolean = false,
+    val selection: JsonObject? = null,
+    val elementTool: Boolean = false,
+    val lines: LongRange? = null,
+    val jumpIndex: Int? = null,
+    val marks: List<ImageMark> = emptyList(),
+) {
+    val isImage get() = asset?.isImage ?: reply?.isImage ?: false
+    val mime get() = asset?.mime ?: reply?.mime ?: if (html) "text/html" else "text/plain"
+}
+
+internal class AttachmentBrowser(
+    val editor: RequestEditor,
+    val request: RequestView,
+    val scope: CoroutineScope,
+    val onOpenTodo: (String) -> Unit,
+    private val editable: () -> Boolean,
+) {
+    var gallery by mutableStateOf(emptyList<Document>())
+    var current by mutableIntStateOf(0)
+    var external by mutableStateOf<String?>(null)
+    val canAnnotate get() = editable()
+    private val known = mutableMapOf<AttachmentAnnotationTarget, Document>()
+    private val macId get() = editor.key.macId
+
+    fun open(document: Document, all: List<Document> = listOf(document)) {
+        document.target?.let { known[it] = document }
+        gallery = if (document.isImage) all.filter { it.isImage } else listOf(document)
+        current = gallery.indexOf(document).coerceAtLeast(0)
+    }
+
+    fun jump(group: AttachmentAnnotationGroup, index: Int) {
+        val target = group.target
+        val doc = known[target] ?: when (target) {
+            is AttachmentAnnotationTarget.Attachment -> {
+                val asset = (request.ask?.message?.files.orEmpty() + request.inlineAssets.mapNotNull { it.asset })
+                    .find { it.assetId == target.assetId }
+                asset?.let { Document(it.name, target, asset = it) }
+            }
+            is AttachmentAnnotationTarget.ReplyImage -> editor.attachments.find { it.localName == target.imageId }
+                ?.let { Document(it.name, target, reply = it) }
+            is AttachmentAnnotationTarget.InlineHtml -> NativeMarkdown.parse(request.ask?.message?.text.orEmpty())
+                .filterIsInstance<MarkdownBlock.Code>().filter {
+                    it.directive == FenceDirective.HTML_AUTO || it.directive == FenceDirective.HTML_MANUAL
+                }.getOrNull(target.blockIndex)?.let { Document(target.label ?: "HTML", target, source = it.text, html = true) }
+            is AttachmentAnnotationTarget.LinkedFile -> null
+        }
+        if (doc == null) notice("Open the original attachment to view this annotation.")
+        else open(doc.copy(jumpIndex = index))
+    }
+
+    fun notice(text: String) = Toast.makeText(editor.context, text, Toast.LENGTH_SHORT).show()
+
+    fun link(action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean) {
+        when (action) {
+            is LinkAction.TodoRef -> {
+                gallery = emptyList()
+                onOpenTodo(action.id)
+            }
+            is LinkAction.ExternalWeb -> external = action.url
+            is LinkAction.Localhost -> notice("This address refers to the Mac's local server.")
+            is LinkAction.Rejected -> notice(action.reason)
+            is LinkAction.LocalFile -> scope.launchUi(editor.context) {
+                val ref = refs.find { action.refKey in it.refKeys }
+                val parentId = parent?.asset?.assetId
+                val file = when {
+                    parentId != null -> editor.backend.fetchAttachmentLink(macId, parentId, action.refKey)
+                    readOnly -> ref?.asset
+                    else -> editor.backend.fetchInlineAssetLink(macId, request.id, action.refKey)
+                }
+                if (file == null) {
+                    notice(when (ref?.status) {
+                        InlineAssetStatus.DIRECTORY -> "This link points to a folder."
+                        InlineAssetStatus.TOO_LARGE -> "File exceeds 10 MiB."
+                        else -> "File unavailable on the Mac."
+                    })
+                } else {
+                    val line = action.lineStart
+                    val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = file.assetId, name = file.name)
+                    open(Document(file.name, target, asset = file, lines = line?.let { it..(action.lineEnd ?: it) }))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentDialogs(browser: AttachmentBrowser, mac: MacRuntimeState) {
+    if (browser.gallery.isNotEmpty()) AttachmentViewerSheet(browser, mac)
+    browser.external?.let { url ->
+        val context = LocalContext.current
+        AlertDialog(onDismissRequest = { browser.external = null }, title = { Text("Open in browser?") },
+            text = { Text(url) }, dismissButton = {
+                TextButton(onClick = { browser.external = null }) { Text("Cancel") }
+            }, confirmButton = {
+                TextButton(onClick = {
+                    browser.external = null
+                    browser.scope.launchUi(context) {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                    }
+                }) { Text("Open") }
+            })
+    }
+}
+
+// A document can only ask its owning Mac to resolve links actually present in that document.
+private fun documentRefs(source: String): List<InlineAssetRef> {
+    val keys = mutableSetOf<String>()
+    fun add(href: String) { InlineRefKey.normalize(href)?.let { keys.add(it.refKey) } }
+    fun inline(nodes: Inlines) {
+        nodes.forEach { node ->
+            when (node) {
+                is MarkdownInline.Link -> add(node.href)
+                is MarkdownInline.Image -> add(node.source)
+                is MarkdownInline.Strong -> inline(node.content)
+                is MarkdownInline.Emphasis -> inline(node.content)
+                is MarkdownInline.Strike -> inline(node.content)
+                else -> Unit
+            }
+        }
+    }
+    fun visit(blocks: List<MarkdownBlock>) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Heading -> inline(block.content)
+                is MarkdownBlock.Paragraph -> inline(block.content)
+                is MarkdownBlock.ListBlock -> block.items.forEach { visit(it.blocks) }
+                is MarkdownBlock.Quote -> visit(block.blocks)
+                is MarkdownBlock.Table -> (block.header + block.rows.flatten()).forEach(::inline)
+                is MarkdownBlock.Image -> add(block.source)
+                else -> Unit
+            }
+        }
+    }
+    visit(NativeMarkdown.parse(source))
+    return keys.map { InlineAssetRef(listOf(it), InlineAssetStatus.FILE) }
+}
+
+private class InlineImages(private val refs: List<InlineAssetRef>) : InlineAssetProvider {
+    private val data = object : LruCache<String, Pair<String, ByteArray>>(2 * MAX_ASSET_BYTES) {
+        override fun sizeOf(key: String, value: Pair<String, ByteArray>) = value.second.size
+    }
+    override fun open(assetId: String) = data[assetId]?.let { InlineImage(it.first, it.second.inputStream()) }
+
+    suspend fun load(id: String, editor: RequestEditor): Boolean {
+        val file = refs.firstNotNullOfOrNull { it.asset?.takeIf { asset -> asset.assetId == id } } ?: return false
+        return try {
+            val bytes = editor.backend.fetchAsset(editor.key.macId, id, if (file.preview) "preview" else null)
+            data.put(id, (if (file.preview) "image/jpeg" else file.mime) to bytes)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+@Composable
+internal fun RequestMarkdown(
+    source: String, browser: AttachmentBrowser, mac: MacRuntimeState,
+    inline: List<InlineAssetRef> = emptyList(), refs: List<RefView> = emptyList(),
+    message: Boolean = false, parent: Document? = null, readOnly: Boolean = false,
+    onSettled: () -> Unit = {},
+) {
+    val editor = browser.editor
+    val canEdit = !readOnly && browser.canAnnotate
+    val target = parent?.target
+    val attachment = parent != null
+    val links = attachment && mac.caps.attachmentLinks && parent?.asset != null
+    val assets = remember(inline, source, links) {
+        if (links && parent?.asset?.projectFileLinks == true) documentRefs(source) else inline
+    }
+    val images = remember(assets) { InlineImages(assets) }
+    val options = remember(assets, refs, links, parent) {
+        WebMarkdownOptions(inlineRefs = assets, assetProvider = images, inlineAutoUpgrade = true,
+            attachmentLinks = links, projectFileLinks = !attachment || parent?.asset?.projectFileLinks == true,
+            todoRefs = refs.filter { it.kind == "todo" }.associate { it.id to it.state })
+    }
+    val textGroup = target?.let { editor.group(it) } as? AttachmentAnnotationGroup.Text
+    val notes = when {
+        message -> editor.draft.annotations.map { MarkdownNote(it.id, it.start, it.end, it.quote) }
+        textGroup != null -> textGroup.entries.mapIndexedNotNull { i, e ->
+            if (e.viewMode != TextAnnotationViewMode.RENDERED) null
+            else MarkdownNote(i + 1, e.start ?: 0, e.end ?: 0, e.quote)
+        }
+        else -> emptyList()
+    }
+    val htmlCounts = mutableMapOf<String, Int>()
+    val inlineCounts = mutableMapOf<String, Int>()
+    if (message) editor.draft.attachmentAnnotations.forEach { group ->
+        when (val item = group.target) {
+            is AttachmentAnnotationTarget.InlineHtml -> htmlCounts[item.blockIndex.toString()] = group.count
+            is AttachmentAnnotationTarget.Attachment -> assets.find { it.asset?.assetId == item.assetId }
+                ?.refKeys?.forEach { inlineCounts[it] = group.count }
+            else -> Unit
+        }
+    }
+    var pending by remember { mutableStateOf<MarkdownSelection?>(null) }
+    val find = rememberWebSearch()
+    val enabled = canEdit && if (attachment) {
+        mac.caps.attachmentAnnotations && target != null && (textGroup?.count ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET
+    } else message && mac.caps.annotations
+    WebMarkdownView(source, find.modifier, options,
+        annotations = MarkdownAnnotations(enabled, notes, pending, attachment, editor.draft.annotationCount,
+            canEdit && message && mac.caps.htmlAnnotations, htmlCounts, inlineCounts),
+        callbacks = WebMarkdownCallbacks(
+            onLink = { browser.link(it, assets, parent, readOnly) },
+            onSettled = onSettled, onFind = find.onResult, onAddAnnotation = { pending = it },
+            onNoteTap = { id ->
+                if (canEdit) notes.find { it.id == id }?.let { pending = MarkdownSelection(it.start, it.end, it.quote, id) }
+            },
+            onExpand = { body ->
+                val html = body["kind"].string() == "html"
+                val block = body["blockIndex"].int()
+                val name = body["title"].string() ?: "Preview"
+                val htmlTarget = if (message && html && block != null) AttachmentAnnotationTarget.InlineHtml(block) else null
+                body["text"].string()?.let {
+                    browser.open(Document(name, htmlTarget, source = it, html = html, selection = body["selection"] as? JsonObject,
+                        elementTool = body["initialTool"].string() == "element"))
+                }
+            },
+            documentThumbnail = { href ->
+                val id = parent?.asset?.assetId
+                val link = options.classifyInlineLink(href) as? LinkAction.LocalFile
+                if (mac.caps.attachmentImages && link != null && id != null) {
+                    editor.backend.fetchAttachmentLink(mac.macId, id, link.refKey, image = true)?.thumb
+                } else null
+            },
+            loadInlineImage = { images.load(it, editor) },
+        ), findController = find.controller)
+    pending?.let { anchor ->
+        if (message) PassageEditor(editor, anchor) { pending = null }
+        else if (target != null) TextEntryDialog(editor, target,
+            TextAttachmentEntry(anchor.quote, "", TextAnnotationViewMode.RENDERED, start = anchor.start, end = anchor.end),
+            anchor.overlapId?.minus(1)) { pending = null }
+    }
+}
+
+@Composable
+internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOnly: Boolean = false,
+    annotations: List<SessionAttachmentAnnotation> = emptyList()) {
+    val docs = files.map { file ->
+        val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = file.assetId, name = file.name)
+        Document(file.name, target, asset = file,
+            marks = annotations.find { it.pictureId == file.assetId }?.marks.orEmpty())
+    }
+    docs.forEach { doc ->
+        val file = requireNotNull(doc.asset)
+        OutlinedButton(onClick = { browser.open(doc, docs) }, modifier = Modifier.fillMaxWidth(),
+            enabled = !file.gone && !file.tooLarge) {
+            Icon(if (file.isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            FindText(doc.name, Modifier.weight(1f))
+            val n = doc.target?.let { browser.editor.group(it)?.count } ?: 0
+            Text(when {
+                file.gone -> "Unavailable"
+                file.tooLarge -> "Too large"
+                n > 0 -> "$n marks"
+                else -> "${(file.size + 1023uL) / 1024uL} KiB"
+            }, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}

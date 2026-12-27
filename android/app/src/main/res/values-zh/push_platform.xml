@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_urgent_channel">提问、确认与关注结果</string>
+    <string name="push_quiet_channel">静默留言</string>
+    <string name="push_connection_channel">后台连接</string>
+    <string name="push_check_requests">打开 AskHuman 查看新请求</string>
+    <string name="push_unlock_required">请解锁设备查看新请求</string>
+    <string name="push_probe_received">已在后台锁屏时收到测试通知</string>
+    <string name="qr_allow_camera">允许使用相机</string>
+    <string name="qr_no_camera">相机不可用</string>
+    <string name="qr_manual_paste">粘贴配对码</string>
+</resources>

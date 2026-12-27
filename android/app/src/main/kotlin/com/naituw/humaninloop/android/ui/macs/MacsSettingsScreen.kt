@@ -1,0 +1,346 @@
+package com.naituw.humaninloop.android.ui.macs
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.BuildConfig
+import com.naituw.humaninloop.android.platform.DirectUpdateInfo
+import com.naituw.humaninloop.engine.EngineState
+import com.naituw.humaninloop.engine.MacRuntimeState
+import com.naituw.humaninloop.protocol.DeviceIcon
+import com.naituw.humaninloop.protocol.TrafficRecord
+import com.naituw.humaninloop.store.DeliveryMode
+import com.naituw.humaninloop.store.TrafficReminderStep
+import com.naituw.humaninloop.store.UserPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.time.YearMonth
+import java.time.ZoneOffset
+
+internal suspend fun reportErrors(onError: (String) -> Unit, action: suspend () -> Unit) {
+    try {
+        action()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        onError(e.message ?: "Could not complete the operation.")
+    }
+}
+
+@Composable
+internal fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun PreferenceSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, change)
+    }
+}
+
+@Composable
+internal fun <T> ChoiceMenu(
+    label: String, selected: String, choices: List<T>, display: (T) -> String,
+    icon: ((T) -> ImageVector)? = null, onSelect: (T) -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { menu = true }) {
+            Text("$label · $selected", Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            choices.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(display(choice)) },
+                    leadingIcon = if (icon == null) null else ({ Icon(icon(choice), null) }),
+                    onClick = { menu = false; onSelect(choice) },
+                )
+            }
+        }
+    }
+}
+
+private fun deviceVector(icon: DeviceIcon?): ImageVector = when (icon) {
+    DeviceIcon.MACBOOK -> Icons.Default.LaptopMac
+    DeviceIcon.MAC_MINI -> Icons.Default.Memory
+    DeviceIcon.MAC_STUDIO -> Icons.Default.Storage
+    DeviceIcon.IMAC -> Icons.Default.DesktopMac
+    DeviceIcon.MAC_PRO -> Icons.Default.Dns
+    DeviceIcon.PC -> Icons.Default.DesktopWindows
+    DeviceIcon.SERVER -> Icons.Default.Lan
+    DeviceIcon.CLOUD -> Icons.Default.Cloud
+    DeviceIcon.IPHONE -> Icons.Default.PhoneIphone
+    DeviceIcon.IPAD -> Icons.Default.TabletMac
+    DeviceIcon.ANDROID_PHONE -> Icons.Default.PhoneAndroid
+    DeviceIcon.ANDROID_TABLET -> Icons.Default.TabletAndroid
+    null -> Icons.Default.Computer
+}
+
+private val MacRuntimeState.presence: String get() = when {
+    !online -> "Offline"
+    syncDeferred || !fullSynced -> "Syncing"
+    else -> "Online"
+}
+
+private fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean): String {
+    val push = pushState
+    val fcm = if (push?.verified == true && push.provider == "fcm") "FCM Verified" else "FCM Unverified"
+    return when {
+        push?.provider == "apns" || (push?.status == "ok" && push.provider == null) -> "APNs"
+        persistent && mode == DeliveryMode.HYBRID && bgMqttSupported -> "Hybrid · $fcm"
+        persistent && mode == DeliveryMode.BG_MQTT && bgMqttSupported -> "Background MQTT"
+        mode == DeliveryMode.FCM || (persistent && mode == DeliveryMode.HYBRID) -> fcm
+        else -> "Foreground only"
+    }
+}
+
+@Composable
+fun MacsSettingsScreen(
+    controller: AppController,
+    state: EngineState,
+    initialOpenPairing: Boolean = false,
+    onConsumedOpenPairing: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val prefs by controller.preferences.collectAsState()
+    val demo by controller.demoMode.collectAsState()
+    val backend = controller.backend
+    val scope = rememberCoroutineScope()
+    var pairing by rememberSaveable { mutableStateOf(false) }
+    var selected by remember(backend) { mutableStateOf<String?>(null) }
+    var forget by remember(backend) { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialOpenPairing) {
+        if (initialOpenPairing) {
+            pairing = true
+            onConsumedOpenPairing()
+        }
+    }
+    val persistent = controller.capabilities.supportsPersistentMqtt
+    Column(
+        modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Macs", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Button(onClick = { pairing = true }) { Text("Add Mac") }
+        }
+        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (state.macs.isEmpty()) Text("Pair a Mac to receive questions and manage sessions on this device.")
+        state.macs.values.forEach { mac ->
+            OutlinedCard(onClick = { selected = mac.macId }, modifier = Modifier.fillMaxWidth()) {
+                ListItem(
+                    leadingContent = { Icon(deviceVector(DeviceIcon.normalize(mac.icon)), mac.icon, Modifier.size(32.dp)) },
+                    headlineContent = { Text(mac.displayName, style = MaterialTheme.typography.titleMedium) },
+                    supportingContent = {
+                        Text("${mac.presence} · ${mac.pendingCount} pending\n${mac.transport(state.deliveryMode, persistent)}")
+                    },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, "Mac details") },
+                )
+            }
+        }
+        if (state.macs.isNotEmpty()) {
+            TextButton(onClick = { forget = true }) { Text("Forget all Macs", color = MaterialTheme.colorScheme.error) }
+        }
+        if (demo) {
+            SettingsCard("Demo mode") {
+                Text("Sample data is active. Leave demo mode to set up delivery on this phone.")
+                PreferenceSwitch("Demo mode", true, controller::setDemoMode)
+            }
+        } else {
+            DeliverySetupSection(controller, state, prefs)
+            TrafficSection(controller, state, prefs)
+            PhoneSection(controller, prefs)
+            if (controller.capabilities.supportsDirectUpdater) UpdateSection(controller)
+        }
+    }
+    if (pairing) PairingSheet(controller, state) { pairing = false }
+    state.macs[selected]?.let { mac ->
+        MacSheet(controller, mac, mac.transport(state.deliveryMode, persistent)) { selected = null }
+    }
+    if (forget) {
+        RemovalConfirmation(null, { forget = false }) {
+            forget = false
+            scope.launch { reportErrors({ failure = it }) { backend.forgetAll() } }
+        }
+    }
+}
+
+@Composable
+private fun RemovalConfirmation(name: String?, cancel: () -> Unit, remove: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text(if (name == null) "Forget all Macs?" else "Unpair $name?") },
+        text = { Text(if (name == null) "This removes all pairings, drafts, history, cached files and traffic records from this phone."
+            else "This removes the pairing and this Mac’s local history, drafts and cached files. Pair again to reconnect.") },
+        confirmButton = {
+            TextButton(onClick = remove) { Text(if (name == null) "Forget all" else "Unpair", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport: String, close: () -> Unit) {
+    val backend = controller.backend
+    val scope = rememberCoroutineScope()
+    var alias by remember(mac.macId, mac.aliasName) { mutableStateOf(mac.aliasName.orEmpty()) }
+    var unpair by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun run(action: suspend () -> Unit) {
+        error = null
+        scope.launch { reportErrors({ error = it }, action) }
+    }
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(deviceVector(DeviceIcon.normalize(mac.icon)), mac.icon, Modifier.size(32.dp))
+                Text(mac.name, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = close) { Text("Done") }
+            }
+            Text("${mac.presence} · ${mac.pendingCount} pending")
+            Text("Epoch · ${mac.epoch ?: "Unknown"}", style = MaterialTheme.typography.bodySmall)
+            Text(transport, color = MaterialTheme.colorScheme.primary)
+            mac.pushState?.let { Text("Push · ${it.status}", style = MaterialTheme.typography.bodySmall) }
+            if (!mac.caps.pushProbe) Text("Update AskHuman on this Mac for FCM verification.")
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("Alias on this phone") }, placeholder = { Text(mac.name) })
+            TextButton(enabled = alias.trim() != mac.aliasName.orEmpty(), onClick = {
+                run { backend.setMacAlias(mac.macId, alias.trim().ifBlank { null }) }
+            }) { Text("Save alias") }
+            ChoiceMenu("Device icon", mac.icon ?: "Default", listOf(null) + DeviceIcon.entries,
+                { it?.id ?: "Use Mac default" }, ::deviceVector) {
+                run { backend.setMacIcon(mac.macId, it?.id) }
+            }
+            HorizontalDivider()
+            val active = mac.slot?.active == true
+            Text(if (active) "Question channel · Active on this phone" else "Question channel · Inactive")
+            if (mac.slot?.autoActivation == true) Text("Automatic activation enabled", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(enabled = mac.online && !active, onClick = { run { backend.takeSlot(mac.macId) } }) {
+                Text("Take over question channel")
+            }
+            TextButton(onClick = { unpair = true }) { Text("Unpair Mac", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    if (unpair) {
+        RemovalConfirmation(mac.displayName, { unpair = false }) {
+            unpair = false
+            run {
+                backend.unpairMac(mac.macId)
+                close()
+            }
+        }
+    }
+}
+
+private fun List<TrafficRecord>.usage(): String {
+    val numbers = NumberFormat.getIntegerInstance()
+    val incoming = sumOf { it.bytesIn }
+    val outgoing = sumOf { it.bytesOut }
+    return "${numbers.format(incoming.toString().toBigInteger())} bytes in · ${numbers.format(outgoing.toString().toBigInteger())} bytes out"
+}
+
+@Composable
+private fun TrafficSection(controller: AppController, state: EngineState, prefs: UserPreferences) {
+    val month = YearMonth.now(ZoneOffset.UTC).toString()
+    val ledger = state.trafficLedger
+    val records = ledger.records.filter { it.month == month }
+    SettingsCard("Monthly traffic · $month UTC") {
+        Text(records.usage(), style = MaterialTheme.typography.titleSmall)
+        records.groupBy { it.deviceKind to it.macId }.forEach { (key, items) ->
+            val (kind, id) = key
+            val name = when {
+                kind == "phone" && id == ledger.localPhoneId -> "This phone"
+                kind == "phone" -> items.first().macName ?: "Phone"
+                else -> state.macs[id]?.displayName ?: items.first().macName ?: id
+            }
+            Text(name, style = MaterialTheme.typography.labelLarge)
+            Text(items.usage(), style = MaterialTheme.typography.bodySmall)
+        }
+        if (records.any { it.uncertain }) Text("Some records are estimates.")
+        fun label(step: TrafficReminderStep) = if (step == TrafficReminderStep.OFF) "Off" else "${step.gb} GB"
+        ChoiceMenu("Remind every", label(prefs.trafficReminderStep), TrafficReminderStep.entries, ::label) { step ->
+            controller.updatePreferences { it.copy(trafficReminderStep = step) }
+        }
+    }
+}
+
+@Composable
+private fun PhoneSection(controller: AppController, prefs: UserPreferences) {
+    var name by remember(prefs.phoneName) { mutableStateOf(prefs.phoneName) }
+    SettingsCard("This device") {
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text("Phone display name") }, placeholder = { Text("Android") })
+        TextButton(enabled = name.trim() != prefs.phoneName,
+            onClick = { controller.updatePreferences { it.copy(phoneName = name.trim()) } }) { Text("Save name") }
+        ChoiceMenu("Icon", prefs.phoneIcon ?: DeviceIcon.ANDROID_PHONE.id,
+            listOf(DeviceIcon.ANDROID_PHONE, DeviceIcon.ANDROID_TABLET), { it.id }, ::deviceVector) { icon ->
+            controller.updatePreferences { it.copy(phoneIcon = icon.id) }
+        }
+        PreferenceSwitch("Auto-advance after answering", prefs.autoAdvance) { enabled ->
+            controller.updatePreferences { it.copy(autoAdvance = enabled) }
+        }
+        PreferenceSwitch("Demo mode", false, controller::setDemoMode)
+    }
+}
+
+@Composable
+private fun UpdateSection(controller: AppController) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<DirectUpdateInfo?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    SettingsCard("AskHuman ${BuildConfig.VERSION_NAME}") {
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true
+            status = null
+            scope.launch {
+                reportErrors({ status = it }) {
+                    update = controller.capabilities.checkDirectUpdate(BuildConfig.VERSION_NAME)
+                    status = when {
+                        update == null -> "You’re up to date."
+                        update?.sha256 == null -> "The release has no checksum. Installation is unavailable."
+                        else -> "Update available · ${update?.version}"
+                    }
+                }
+                busy = false
+            }
+        }) { Text("Check for updates (GitHub Releases)") }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        status?.let { Text(it) }
+        update?.takeIf { it.sha256 != null }?.let { release ->
+            Button(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    reportErrors({ status = it }) { controller.capabilities.installDirectUpdate(context, release) }
+                    busy = false
+                }
+            }) { Text("Download and install ${release.version}") }
+        }
+    }
+}

@@ -1,0 +1,649 @@
+/* The Markdown body of the phone. The rules follow the Mac popup's `.markdown-body` (src/styles/controls.css),
+   with the iOS system colors and Dynamic Type. */
+:root {
+  color-scheme: light dark;
+  --fg: #303033;
+  --heading: #18181b;
+  --marker: #737783;
+  --pre: #f3f4f6;
+  --row-line: #0a142321;
+  --fg2: rgba(60, 60, 67, 0.6);
+  --link: #1857c8;
+  --ok: #34c759;
+  --code-bg: #18181b15;
+  --border: rgba(60, 60, 67, 0.29);
+  --surface: #fff;
+  --quote-border: rgba(60, 60, 67, 0.3);
+  --btn-bg: rgba(255, 255, 255, 0.85);
+  /* Notes written on the text (docs/specs/message-annotations.md D12): the system purple, which keeps them apart from
+     the blue of a selection and of links. */
+  --note: #af52de;
+  /* A todo that waits for the person (docs/specs/todo-collaboration.md D7): the system orange. */
+  --wait: #ff9500;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #dedee2;
+    --heading: #f5f5f7;
+    --marker: #aaadb4;
+    --pre: #202124;
+    --row-line: #f6f8ff29;
+    --fg2: rgba(235, 235, 245, 0.6);
+    --link: #75b2ff;
+    --ok: #30d158;
+    --code-bg: #f5f5f518;
+    --border: rgba(84, 84, 88, 0.65);
+    --surface: #1c1c1e;
+    --quote-border: rgba(235, 235, 245, 0.3);
+    --btn-bg: rgba(60, 60, 67, 0.85);
+    --note: #bf5af2;
+    --wait: #ff9f0a;
+  }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--fg);
+  /* The system's body size: it follows Dynamic Type like the native text next to it. */
+  font: -apple-system-body;
+  line-height: 1.43;
+  overflow-wrap: anywhere;
+}
+
+#content > :first-child { margin-top: 0; }
+#content > :last-child { margin-bottom: 0; }
+
+strong, h1, h2, h3, h4, h5, h6 {
+  color: var(--heading);
+  font-weight: 600;
+}
+h1, h2, h3, h4, h5, h6 {
+  line-height: 1.27;
+  margin: 1.04em 0 .43em;
+}
+h1 { font-size: 1.3em; }
+h2 { font-size: 1.17em; }
+h3 { font-size: 1.075em; }
+h4, h5, h6 { font-size: 1em; }
+
+.markdown-body details { margin-block: .5em; }
+.markdown-body summary { cursor: pointer; color: var(--heading); font-weight: 550; }
+.markdown-body details[open] > summary { margin-bottom: .4em; }
+.markdown-body kbd {
+  padding: .06em .35em;
+  border-radius: .32em;
+  border: 1px solid var(--row-line);
+  border-bottom-width: 2px;
+  background: var(--code-bg);
+  font: .88em ui-monospace, Menlo, monospace;
+}
+.markdown-body :is(th, td)[align="right" i] { text-align: right; }
+.markdown-body :is(th, td)[align="center" i] { text-align: center; }
+p, ul, ol { margin: 0 0 .65em; }
+ul, ol { padding-inline-start: 1.25em; }
+ol:is([start], :has(> li:nth-child(10))) { padding-inline-start: 2.1em; }
+li + li { margin-top: .3em; }
+li::marker { color: var(--marker); }
+li > p { margin: 0 0 4px; }
+li > ul, li > ol { margin: .3em 0 0; }
+
+blockquote {
+  margin: .88em 0 1em;
+  padding-inline-start: .88em;
+  border-inline-start: 2px solid var(--quote-border);
+}
+blockquote > :last-child { margin-bottom: 0; }
+hr {
+  border: none;
+  border-top: 0.5px solid var(--border);
+  margin: 14px 0;
+}
+a { color: var(--link); text-decoration: none; }
+del { color: var(--fg2); }
+img { max-width: 100%; border-radius: 6px; }
+.code-block {
+  position: relative;
+  margin: 10px 0;
+}
+pre {
+  margin: 0;
+  font: inherit;
+  line-height: 1.52;
+  background: var(--pre);
+  padding: 12px;
+  border-radius: 10px;
+  overflow-x: auto;
+}
+pre code {
+  font-family: var(--mono);
+  padding: 0;
+  background: none;
+  font-size: .84em;
+  white-space: pre;
+}
+.ah-hl { color: var(--hl-l, inherit); }
+pre code::highlight(ah-find),
+pre code *::highlight(ah-find) {
+  background-color: rgba(255, 214, 10, 0.72);
+  color: #111114;
+}
+pre code::highlight(ah-find-current),
+pre code *::highlight(ah-find-current) {
+  background-color: rgba(255, 159, 10, 0.9);
+  color: #111114;
+}
+@media (prefers-color-scheme: dark) {
+  .ah-hl { color: var(--hl-d, inherit); }
+  pre code::highlight(ah-find),
+  pre code *::highlight(ah-find) {
+    background-color: rgba(255, 214, 10, 0.78);
+    color: #111114;
+  }
+  pre code::highlight(ah-find-current),
+  pre code *::highlight(ah-find-current) {
+    background-color: rgba(255, 159, 10, 0.92);
+    color: #111114;
+  }
+}
+.code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: var(--btn-bg);
+  color: var(--fg2);
+}
+.code-copy .cc-ico { width: 14px; height: 14px; }
+.code-copy .cc-check { display: none; }
+.code-copy.copied { color: var(--fg); }
+.code-copy.copied .cc-copy { display: none; }
+.code-copy.copied .cc-check { display: block; }
+
+/* Controls are outside the selectable text. Narrow blocks keep their original silhouette. */
+.blk-bar { display: none; }
+.has-bar > .blk-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 8px 8px 0 0;
+  border-bottom: 0.5px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 93%, var(--fg));
+  color: var(--fg2);
+  font: -apple-system-caption1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+}
+.code-block.has-bar:not(.mermaid-block) > .blk-bar span {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.table-block.has-bar > .blk-bar {
+  position: static;
+  padding-inline: 0;
+  border-radius: 0;
+  border-bottom-color: var(--row-line);
+  background: none;
+}
+.blk-bar > span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.blk-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--fg2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  -webkit-tap-highlight-color: transparent;
+}
+.blk-bar button:active {
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg);
+}
+.blk-bar button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--link) 16%, transparent);
+  border-color: color-mix(in srgb, var(--link) 32%, transparent);
+  color: var(--link);
+}
+.blk-bar button.is-copied {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  color: var(--ok);
+}
+.blk-bar button.html-annotate-btn {
+  position: relative;
+}
+.blk-bar button.html-annotate-btn.has-count {
+  color: var(--note);
+}
+.blk-bar .blk-btn-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--note);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+.html-code-block:not(.is-html-previewing) > .blk-bar > .html-annotate-btn {
+  display: none;
+}
+.blk-bar .blk-ico {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+.has-bar > .code-copy { display: none; }
+.has-bar > pre { border-radius: 0 0 8px 8px; }
+.is-wrapped > pre, .is-wrapped > pre code {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.measure-unwrapped .is-wrapped > pre, .measure-unwrapped .is-wrapped > pre code { white-space: pre; }
+pre.fade-left, pre.fade-right {
+  --left-edge: black;
+  --right-edge: black;
+  mask-image: linear-gradient(to right, var(--left-edge), black 14px, black calc(100% - 14px), var(--right-edge));
+}
+pre.fade-left { --left-edge: transparent; }
+pre.fade-right { --right-edge: transparent; }
+
+.table-block { max-width: 100%; margin: 10px 0; }
+.table-scroll { overflow-x: auto; }
+table { font-size: .91em; font-variant-numeric: tabular-nums; border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
+th, td {
+  box-sizing: border-box;
+  border-bottom: 0.5px solid var(--row-line);
+  padding: .52em .48em;
+  line-height: 1.43;
+  text-align: left;
+  vertical-align: top;
+  min-width: 3.5em;
+  max-width: 16em;
+  overflow-wrap: anywhere;
+}
+.measure-unwrapped .table-block:not(.is-card) table { width: max-content; min-width: 0; }
+.measure-unwrapped .table-block.is-measuring-uncapped th,
+.measure-unwrapped .table-block.is-measuring-uncapped td { max-width: none; }
+.table-block.is-fit-table:not(.is-card) table { width: 100%; min-width: 0; }
+.table-block.is-fit-table:not(.is-card) th,
+.table-block.is-fit-table:not(.is-card) td { max-width: none; }
+.table-block:not(.is-card) tr > :first-child { padding-left: 0; }
+.table-block:not(.is-card) tr > :last-child { padding-right: 0; }
+thead th { color: var(--heading); font-weight: 600; border-color: var(--border); }
+td:first-child { color: var(--heading); font-weight: 500; }
+td code, th code, td a, th a { overflow-wrap: anywhere; word-break: break-word; }
+.has-sticky-col tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--table-surface, var(--surface));
+}
+.has-sticky-col.scrolled tr > :first-child { box-shadow: 1px 0 0 var(--row-line); }
+.has-sticky-col.scrolled tr > :first-child::after {
+  content: "";
+  position: absolute;
+  inset: 0 -12px 0 auto;
+  width: 11px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--table-surface, var(--surface)), transparent);
+}
+
+.table-block.is-card {
+  max-height: 3600px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.is-card .table-scroll { overflow: visible; }
+.is-card table, .is-card tbody { display: block; width: auto; min-width: 0; }
+.is-card thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.is-card tbody tr {
+  display: block;
+  padding: .5em 0;
+  border-bottom: .5px solid var(--row-line);
+}
+.is-card td {
+  display: flow-root;
+  min-width: 0;
+  max-width: none;
+  --label-width: clamp(4.6em, 22vw, 8em);
+  padding: .14em 0 .14em var(--label-width);
+  text-align: start !important;
+  border: none;
+}
+.is-card td::before {
+  content: attr(data-col-label);
+  float: left;
+  box-sizing: border-box;
+  width: var(--label-width);
+  margin-left: calc(0px - var(--label-width));
+  padding-right: 8px;
+  color: var(--marker);
+  font-weight: 400;
+  font-size: .92em;
+}
+.mermaid-rendered > .code-copy { display: none; }
+.mermaid-rendered.has-bar > .blk-bar {
+  border: 0.5px solid var(--border);
+}
+.mermaid-block.mermaid-rendered > pre { display: none; }
+.mermaid-block.mermaid-rendered.show-source > pre { display: block; }
+.mermaid-block.mermaid-rendered.show-source > .mermaid-canvas { display: none; }
+.mermaid-canvas {
+  overflow-x: auto;
+  padding: 8px;
+  border: 0.5px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+.mermaid-canvas svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+}
+.mermaid-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--fg2);
+  font-size: 0.8em;
+  padding: 0 2px;
+  min-height: 44px;
+}
+.mermaid-block:not(.has-bar) .mermaid-status { padding-right: 38px; }
+.mermaid-status button {
+  flex: none;
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--link);
+  padding: 8px;
+  font: inherit;
+  font-weight: 600;
+}
+.html-preview-rendered > .code-copy { display: none; }
+.html-preview-rendered.has-bar > .blk-bar {
+  border: 0.5px solid var(--border);
+}
+.html-preview-block.html-preview-rendered > pre { display: none; }
+.html-preview-block.html-preview-rendered.show-source > pre { display: block; }
+.html-preview-block.html-preview-rendered.show-source > .html-preview-canvas { display: none; }
+.html-code-block.is-html-previewing > pre { display: none; }
+.html-code-block:not(.is-html-previewing) > .html-preview-canvas { display: none; }
+.html-preview-canvas {
+  overflow: hidden;
+  border: 0.5px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+/* The card of a manual preview draws the page the way it was written, on paper like a browser tab: what the page leaves
+   unset is black text on white, whatever the theme (see buildSandboxedHtml). The paper is white until the page reports
+   the canvas its own colour scheme gives it (the frame's inline `background-color`, set by mountSandboxedHtmlCanvas): a
+   page that declares `color-scheme: light dark` and leaves its canvas to the browser gets the dark canvas in dark mode,
+   and a fixed white would leave its white text on white. This web view is transparent, so the browser paints no canvas
+   for the frame itself and the page's report is what backs it. A seamless page has no paper. */
+.html-preview-frame {
+  display: block;
+  width: 100%;
+  min-height: 80px;
+  border: 0;
+  background: #fff;
+}
+/* An auto preview is seamless: no frame of its own, so it reads as a part of the message. The frame reaches past the
+   text column by the paint gutter on every side (the page pads itself by the same width), so a shadow or an outline
+   at the page's edge is not clipped, and shows no edge of its own. */
+.html-preview-block.is-seamless > .html-preview-canvas {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+}
+.html-preview-block.is-seamless .html-preview-frame {
+  width: calc(100% + 10px);
+  min-height: 0;
+  background: transparent;
+  margin: -5px;
+}
+/* With no frame to say where a preview ends, the bar has to sit clearly nearer to the preview under it than to the
+   content above it, or in a run of previews it reads as the foot of the one over it. So the gap over a preview is
+   larger than the 10px between blocks, the way a heading has more space over it than under it, and it is in em so that
+   it follows the text size. The first block of a message keeps no margin (`#content > :first-child`). */
+.html-preview-block.html-preview-rendered.is-seamless { margin-top: 1.4em; }
+/* The bar of an auto preview is a line above it, not the header of a card: the caption on the left, the actions on the
+   right, no fill and no rule. It scrolls with the text and never floats, so a run of previews reads as text with one
+   quiet row over each. The buttons are 40 x 36 pt to be hit; the glyphs are smaller and the last one ends at the right
+   edge of the text column. Every selector names the three classes of this block so that it outranks the rules all bars
+   share (`.has-bar > .blk-bar`, the file-type icon that link-icons.css puts on the caption of an html block) without
+   `!important`, and leaves the bars of code blocks and tables as they are. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar {
+  position: static;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span {
+  font-family: inherit;
+  font-size: 1em;
+}
+/* The file-type icon the bar of an html code block carries is dropped: the caption already says what this is, and the row
+   stays in one colour. */
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar > span:first-child::before {
+  content: none;
+  padding: 0;
+  background: none;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar button {
+  width: 40px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 10px;
+}
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar button:last-child { margin-right: -11px; }
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar .blk-ico { width: 17px; height: 17px; }
+.html-preview-block.html-preview-rendered.is-seamless > .blk-bar .blk-btn-badge { top: 2px; right: 3px; }
+/* The source is a block of its own below the bar, not the body of an attached card. */
+.html-preview-block.html-preview-rendered.is-seamless > pre { border-radius: 10px; }
+.html-preview-status {
+  color: var(--fg2);
+  font-size: 0.8em;
+  padding: 6px 2px 0;
+}
+/* Notes on passages of the text (annotations.js wraps the text nodes in <mark>; the look is the Mac popup's). */
+mark.an-mark {
+  color: inherit;
+  /* A mark is only tapped when it is a thing to tap for the page (iOS sends no click to plain text). */
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  border-radius: 2px;
+  padding: 0;
+  background: color-mix(in srgb, var(--note) 16%, transparent);
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--note) 70%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+/* The number after the last piece of each passage: the one the list in the app shows. It grows with the text size. */
+mark.an-mark.an-last::after {
+  content: attr(data-annotation-n);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  box-sizing: border-box;
+  min-width: 1.35em;
+  height: 1.35em;
+  margin: 0 1px 0 2px;
+  padding: 0 0.3em;
+  border-radius: 0.7em;
+  background: var(--note);
+  color: #fff;
+  font-size: 0.62em;
+  font-weight: 700;
+  line-height: 1;
+}
+mark.an-mark.an-flash { animation: an-flash 1.2s ease-out; }
+@keyframes an-flash {
+  0% { background: color-mix(in srgb, var(--note) 55%, transparent); }
+  100% { background: color-mix(in srgb, var(--note) 16%, transparent); }
+}
+/* The passage a note is being written on is not a note yet: it is only outlined. */
+mark.an-draft {
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+  background: color-mix(in srgb, var(--note) 10%, transparent);
+  outline: 1px dashed color-mix(in srgb, var(--note) 80%, transparent);
+  outline-offset: 1px;
+}
+
+/* Inline local file links & inline images (docs/specs/remote-inline-assets.md). */
+a[data-md-file]:not([href]) {
+  color: var(--marker);
+  cursor: text;
+}
+a.md-inline-file {
+  display: inline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.md-inline-file.is-unavailable { cursor: pointer; }
+.md-inline-ico {
+  display: inline-block;
+  width: 0.92em;
+  height: 0.92em;
+  vertical-align: -0.13em;
+  margin-right: 0.22em;
+  opacity: 0.58;
+  flex-shrink: 0;
+}
+.md-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  min-width: 1.35em;
+  height: 1.35em;
+  margin-left: 0.22em;
+  padding: 0 0.32em;
+  border-radius: 0.7em;
+  background: var(--note);
+  color: #fff;
+  font-size: 0.64em;
+  font-weight: 700;
+  line-height: 1;
+}
+.md-inline-badge[hidden],
+.md-inline-badge:empty {
+  display: none;
+}
+/* Keep the count with its file when a note appears or disappears. */
+.markdown-body a[data-md-after]:has(+ .md-inline-badge:not([hidden])) { margin-inline-end: 0; }
+a[data-md-after] + .md-inline-badge { margin-inline-end: .25em; }
+.md-inline-figure {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.35em 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  vertical-align: top;
+  cursor: pointer;
+}
+.md-document-image {
+  display: inline-flex;
+  box-sizing: border-box;
+  width: min(100%, 240px);
+  height: 112px;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: hidden;
+  color: var(--fg2);
+  background: var(--code-bg);
+  border-radius: 10px;
+  font-size: 0.85em;
+}
+.md-inline-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: 0;
+}
+.md-inline-img-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  color: var(--fg2);
+  font-size: 0.85em;
+}
+.md-inline-img-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--note);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.md-inline-img-badge:empty {
+  display: none;
+}

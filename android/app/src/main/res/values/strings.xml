@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AskHuman</string>
+    <string name="tab_inbox">Inbox</string>
+    <string name="tab_agents">Agents</string>
+    <string name="tab_todos">Todos</string>
+    <string name="tab_history">History</string>
+    <string name="tab_macs">Macs</string>
+
+    <string name="action_send">Send</string>
+    <string name="action_next_question">Next question</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+    <string name="action_done">Done</string>
+    <string name="action_received">Received</string>
+    <string name="action_all_received">All received</string>
+    <string name="action_pair_mac">Add Mac</string>
+    <string name="action_scan_qr">Scan QR code</string>
+    <string name="action_paste_pair_code">Paste pairing code</string>
+    <string name="action_new_task">New task</string>
+    <string name="action_end_away">End away</string>
+    <string name="action_find">Find in page</string>
+    <string name="action_add_annotation">Add annotation</string>
+
+    <string name="away_banner_active">Away mode is active</string>
+    <string name="mac_offline_banner">Mac is offline</string>
+    <string name="inbox_empty_title">No pending requests</string>
+    <string name="inbox_empty_body">Questions, approvals, and notes from your paired computers appear here.</string>
+    <string name="onboarding_title">Connect your first computer</string>
+    <string name="onboarding_body">Open AskHuman Settings → Remote control → Multi-Device Interconnect on your computer and scan the pairing QR code.</string>
+    <string name="demo_mode_button">Preview with sample data</string>
+</resources>

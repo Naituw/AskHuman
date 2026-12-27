@@ -1,0 +1,61 @@
+package com.naituw.humaninloop.android.platform
+
+import android.content.Context
+import com.naituw.humaninloop.android.BuildConfig
+import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
+import com.naituw.humaninloop.android.push.NotificationOutcome
+import com.naituw.humaninloop.android.store.AndroidStoreFactory
+import com.naituw.humaninloop.engine.EngineEvent
+import com.naituw.humaninloop.engine.PhoneEngine
+import com.naituw.humaninloop.engine.RemoteBackend
+import com.naituw.humaninloop.transport.MqttClient
+import com.naituw.humaninloop.transport.MqttConfig
+import com.naituw.humaninloop.transport.MqttTraffic
+import com.naituw.humaninloop.transport.RealMqttClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+
+/** Both the UI and the connection service use this process-wide owner, including on a cold boot. */
+object BackgroundMqttHost {
+    @Volatile
+    var instance: RemoteBackend? = null
+        private set
+
+    internal val online = MutableStateFlow(true)
+    @Volatile internal var acquireForFrame: (() -> AutoCloseable)? = null
+
+    @Synchronized
+    fun get(context: Context, factory: (Context) -> RemoteBackend = ::createEngine): RemoteBackend =
+        instance ?: factory(context.applicationContext).also { instance = it }
+
+    private fun createEngine(app: Context): RemoteBackend {
+        val stores = AndroidStoreFactory.create(app)
+        val presenter = AndroidNotificationPresenter(app)
+        return PhoneEngine(
+            stores.vault, stores.localStore,
+            mqttFactory = ::mqttClient,
+            appVersion = BuildConfig.VERSION_NAME,
+            onProbeStarted = presenter::expectProbe,
+            onNotificationEvent = { event -> deliverNotification(event, presenter::onNotificationEvent) },
+        )
+    }
+
+    internal fun deliverNotification(
+        event: EngineEvent,
+        present: (EngineEvent) -> NotificationOutcome,
+    ): Boolean {
+        val lock = if (event is EngineEvent.NotificationReceived) acquireForFrame?.invoke() else null
+        return lock.use { present(event).shouldAcknowledge }
+    }
+
+    // A connection attempt belongs to PhoneEngine. While offline, suspend it before opening a socket.
+    private fun mqttClient(traffic: (MqttTraffic) -> Unit): MqttClient {
+        val client = RealMqttClient(traffic)
+        return object : MqttClient by client {
+            override suspend fun connect(config: MqttConfig) {
+                online.first { it }
+                acquireForFrame?.invoke().use { client.connect(config) }
+            }
+        }
+    }
+}
