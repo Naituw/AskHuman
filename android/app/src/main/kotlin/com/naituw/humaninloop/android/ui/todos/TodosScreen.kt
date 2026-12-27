@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -29,15 +31,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.TabRoot
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
@@ -81,6 +86,8 @@ fun TodosScreen(
     initialTodoMacId: String? = null,
     onConsumedInitialTodo: () -> Unit = {},
     isExpanded: Boolean = false,
+    popToRootTick: Int = 0,
+    compactBottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -116,7 +123,14 @@ fun TodosScreen(
         error = null
         if (todo != null) todo = null else project = null
     }
-    BackHandler(enabled = todo != null || project != null) { back() }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick > 0) {
+            todo = null
+            project = null
+            error = null
+        }
+    }
+    BackHandler(enabled = project != null || todo != null) { back() }
 
     suspend fun read(action: suspend RemoteBackend.() -> Unit) {
         try {
@@ -223,7 +237,8 @@ fun TodosScreen(
         val thread = selected.details[threadId]
         var reordering by rememberSaveable(id) { mutableStateOf(false) }
         val canReorder = available && list != null && list.pending.size > 1
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        val pageModifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        Column(if (destination.depth > 0) pageModifier.imePadding() else pageModifier) {
             if (threadId == null && id == null) {
                 CalmTopBar(title = {
                     TodoSourceMenu(state, enabled = !saving) { next ->
@@ -295,20 +310,21 @@ fun TodosScreen(
                     ) { change(action = it) }
                 }
             }
+            val parent = thread?.project
             if (available && threadId == null && list?.found == true) {
                 TodoAddBar(addDraft, canWrite) { text ->
                     change(onSuccess = { addDraft.value = "" }) { addTodo(list.id, text) }
                 }
-            }
-            val parent = thread?.project
-            if (available && thread?.found == true && parent != null && !thread.isDone) {
+            } else if (available && thread?.found == true && parent != null && !thread.isDone) {
                 TodoNoteBar(noteDraft, canWrite) { text ->
                     change(onSuccess = { noteDraft.value = "" }) { addTodoNote(parent.id, thread.todoId, text) }
                 }
+            } else if (destination.depth > 0) {
+                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
         }
     }
-    Box(modifier.fillMaxSize().imePadding()) {
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (isExpanded) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(0.42f)) { page(TodoPage(project, null)) }
@@ -325,10 +341,20 @@ fun TodosScreen(
             AnimatedContent(
                 targetState = TodoPage(project, todo),
                 transitionSpec = {
-                    AskHumanMotion.pushPopTransition(forward = targetState.depth > initialState.depth, reduceMotion = reduceMotion)
+                    AskHumanMotion.pushPopTransition(
+                        forward = targetState.depth > initialState.depth,
+                        reduceMotion = reduceMotion,
+                        targetDepth = targetState.depth,
+                    )
                 },
                 label = "todos",
-            ) { destination -> page(destination) }
+            ) { destination ->
+                if (destination.depth == 0) {
+                    TabRoot(compactBottomBar) { page(destination) }
+                } else {
+                    page(destination)
+                }
+            }
         }
     }
 
@@ -434,7 +460,11 @@ private fun Projects(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (available && projects.isNotEmpty()) item {
-            TonalSearchField(search, onSearch, placeholder = stringResource(R.string.todos_search_projects))
+            val focusManager = LocalFocusManager.current
+            TonalSearchField(
+                search, onSearch, placeholder = stringResource(R.string.todos_search_projects),
+                onSearch = { focusManager.clearFocus() },
+            )
         }
         catalog.sync?.let { sync -> item { SyncSummary(sync) } }
         if (active.isEmpty() && empty.isEmpty()) item {
@@ -704,24 +734,30 @@ private fun TodoInputBar(
 ) {
     val text = draft.value.trim()
     val count = text.codePointCount(0, text.length)
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                TonalTextField(
-                    draft.value, { draft.value = it }, enabled = enabled, maxLines = 4,
-                    shape = RoundedCornerShape(28.dp), placeholder = stringResource(placeholder),
-                    isError = count > TODO_TEXT_MAX_CHARS,
-                )
-                if (count > TODO_TEXT_MAX_CHARS) Text(
-                    "$count / $TODO_TEXT_MAX_CHARS", Modifier.align(Alignment.End),
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            FilledIconButton(onClick = { send(text) }, enabled = enabled && count in 1..TODO_TEXT_MAX_CHARS) {
-                Icon(Icons.Rounded.ArrowUpward, stringResource(action))
+    val canSend = enabled && count in 1..TODO_TEXT_MAX_CHARS
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
+            SoftDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    TonalTextField(
+                        draft.value, { draft.value = it }, enabled = enabled, maxLines = 4,
+                        shape = RoundedCornerShape(28.dp), placeholder = stringResource(placeholder),
+                        isError = count > TODO_TEXT_MAX_CHARS,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { if (canSend) send(text) }),
+                    )
+                    if (count > TODO_TEXT_MAX_CHARS) Text(
+                        "$count / $TODO_TEXT_MAX_CHARS", Modifier.align(Alignment.End),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                FilledIconButton(onClick = { send(text) }, enabled = canSend) {
+                    Icon(Icons.Rounded.ArrowUpward, stringResource(action))
+                }
             }
         }
     }

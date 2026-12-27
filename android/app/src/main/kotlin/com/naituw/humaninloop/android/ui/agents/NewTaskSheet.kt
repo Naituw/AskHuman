@@ -166,7 +166,8 @@ internal fun NewTaskSheet(
         ),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {

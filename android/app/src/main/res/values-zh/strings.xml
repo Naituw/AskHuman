@@ -446,4 +446,8 @@
     <string name="macs_delivery_subtitle_attention">需检查 · %1$s</string>
     <string name="macs_traffic_summary">接收 %1$s · 发送 %2$s</string>
     <string name="macs_version_label">版本</string>
+    <string name="attachment_original_size">原图 · %1$s</string>
+    <string name="attachment_image_position">第 %1$d 张，共 %2$d 张</string>
+    <string name="attachment_pdf_page">第 %1$d / %2$d 页</string>
+    <string name="attachment_tap_to_toggle_controls">切换工具栏</string>
 </resources>

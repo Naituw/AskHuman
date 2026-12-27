@@ -21,15 +21,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.GroupedListCard
+import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmView
+import com.naituw.humaninloop.store.DraftAnswer
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
 private val ConfirmChoiceView.isDanger get() = role == "deny" || role == "danger" || role == "destructive"
+
+private fun ConfirmView.selectedChoice(answer: DraftAnswer) =
+    choices.firstOrNull { it.wireIndex == answer.selected.firstOrNull() }
+
+private fun ConfirmView.visibleInput(selected: Int?) = input?.takeIf { field ->
+    val indices = field.visibleWhenIndices
+    if (!indices.isNullOrEmpty()) selected in indices
+    else field.visibleWhenIndex == null || field.visibleWhenIndex == selected
+}
 
 @Composable
 internal fun RecommendedStar() {
@@ -76,20 +87,12 @@ internal fun ConfirmDismissDialog(confirm: ConfirmView, editor: RequestEditor, e
 
 @Composable
 internal fun ConfirmationView(
-    confirm: ConfirmView, browser: AttachmentBrowser, mac: MacRuntimeState, enabled: Boolean, onDismiss: () -> Unit,
+    confirm: ConfirmView, browser: AttachmentBrowser, mac: MacRuntimeState, enabled: Boolean,
 ) {
     val editor = browser.editor
     val answer = editor.draft.answer(0)
-    val selectedChoice = confirm.choices.firstOrNull { it.wireIndex == answer.selected.firstOrNull() }
-    val selected = selectedChoice?.wireIndex
-    val field = confirm.input?.takeIf { input ->
-        val indices = input.visibleWhenIndices
-        if (!indices.isNullOrEmpty()) selected in indices
-        else input.visibleWhenIndex == null || input.visibleWhenIndex == selected
-    }
-    val input = if (field == null) null else answer.text.trim().ifEmpty { null }
-    val key = editor.key
-    val haptics = LocalHapticFeedback.current
+    val selected = confirm.selectedChoice(answer)?.wireIndex
+    val field = confirm.visibleInput(selected)
     RequestMessageSurface {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(if (browser.request.popupKind == "stop") Icons.Rounded.StopCircle else Icons.Rounded.Shield,
@@ -135,7 +138,27 @@ internal fun ConfirmationView(
                 onValue = {
                     if (it.codePointCount(0, it.length) <= field.maxChars) editor.answer(0, answer.copy(text = it))
                 }, label = field.label + if (field.required) " *" else "")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        }
+    }
+}
+
+@Composable
+internal fun ConfirmActionBar(
+    confirm: ConfirmView, browser: AttachmentBrowser, mac: MacRuntimeState, enabled: Boolean, onDismiss: () -> Unit,
+) {
+    val editor = browser.editor
+    val answer = editor.draft.answer(0)
+    val selectedChoice = confirm.selectedChoice(answer)
+    val selected = selectedChoice?.wireIndex
+    val field = confirm.visibleInput(selected)
+    val input = if (field == null) null else answer.text.trim().ifEmpty { null }
+    val key = editor.key
+    val haptics = LocalHapticFeedback.current
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
+            SoftDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (confirm.dismissIndex != null) {
                     TextButton(onClick = onDismiss,
                         shape = CircleShape, enabled = enabled && mac.online) { Text(stringResource(R.string.action_dismiss)) }

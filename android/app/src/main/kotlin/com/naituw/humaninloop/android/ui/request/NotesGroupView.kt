@@ -91,7 +91,6 @@ internal fun NoteActionBar(
 ) {
     val editor = browser.editor
     val draft = editor.draft
-    if (!canReply && !draft.isEmpty) return
     val answer = draft.answer(0)
     val answered = answer.text.isNotBlank() || answer.attachments.isNotEmpty() || draft.annotationCount > 0
     val ready = enabled && mac.online && editor.ready(state)
@@ -99,7 +98,7 @@ internal fun NoteActionBar(
     val replyAction = stringResource(if (wake) R.string.note_wake_reply else R.string.note_reply)
     var consent by remember(canReply, wake) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface) {
-        Column {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
             SoftDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

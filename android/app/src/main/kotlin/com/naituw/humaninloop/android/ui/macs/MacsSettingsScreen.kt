@@ -43,6 +43,7 @@ import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.push.UnifiedPushTransport
 import com.naituw.humaninloop.android.platform.DirectUpdateInfo
 import com.naituw.humaninloop.android.platform.RomGuideInfo
+import com.naituw.humaninloop.android.ui.TabRoot
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
@@ -165,6 +166,8 @@ fun MacsSettingsScreen(
     onConsumedOpenPairing: () -> Unit = {},
     initialProbeMacId: String? = null,
     onConsumedProbeMacId: () -> Unit = {},
+    popToRootTick: Int = 0,
+    compactBottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -204,6 +207,12 @@ fun MacsSettingsScreen(
         delivery = false
         if (initialProbeMacId != null) onConsumedProbeMacId()
     }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick > 0) {
+            if (delivery) leaveDelivery()
+            else if (mac == null) selected = null
+        }
+    }
     BackHandler(page == SettingsPage.Delivery, onBack = ::leaveDelivery)
     AnimatedContent(
         targetState = page,
@@ -212,66 +221,70 @@ fun MacsSettingsScreen(
             AskHumanMotion.pushPopTransition(
                 forward = targetState == SettingsPage.Delivery || initialState == SettingsPage.Root,
                 reduceMotion = reduceMotion,
+                targetDepth = if (targetState == SettingsPage.Root) 0 else 1,
             )
         },
-        modifier = modifier.fillMaxSize().imePadding(), label = "settings",
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), label = "settings",
     ) { current ->
         when (current) {
             is SettingsPage.Mac -> MacDetailSubScreen(
                 controller, current.device, current.device.transport(state.deliveryMode, persistent, unifiedSelected && !demo),
+                popToRootTick,
             ) { selected = null }
             SettingsPage.Delivery -> DeliverySetupSubScreen(
                 controller, state, prefs, unified, unifiedSelected, { unifiedSelected = it },
                 guide, blocked, initialProbeMacId, onConsumedProbeMacId, demo, ::leaveDelivery,
             )
-            SettingsPage.Root -> Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                CalmTopBar(title = { Text(stringResource(R.string.tab_macs), style = MaterialTheme.typography.titleLarge) })
-                Column(
-                    Modifier.fillMaxWidth().verticalScroll(scroll)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    SettingsSection(R.string.macs_section_paired) {
-                        GroupedListCard {
-                            state.macs.values.forEach { device ->
-                                MacIdentity(
-                                    device, device.displayName,
-                                    Modifier.clickable { selected = device.macId }.padding(horizontal = 14.dp, vertical = 10.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsPage.Root -> TabRoot(compactBottomBar) {
+                Column(Modifier.fillMaxSize().imePadding()) {
+                    CalmTopBar(title = { Text(stringResource(R.string.tab_macs), style = MaterialTheme.typography.titleLarge) })
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(scroll)
+                            .padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        SettingsSection(R.string.macs_section_paired) {
+                            GroupedListCard {
+                                state.macs.values.forEach { device ->
+                                    MacIdentity(
+                                        device, device.displayName,
+                                        Modifier.clickable { selected = device.macId }.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    GroupedListDivider(leadingInset = 64.dp)
                                 }
-                                GroupedListDivider(leadingInset = 64.dp)
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { pairing = true }.padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
+                                    Text(stringResource(R.string.action_pair_mac), color = MaterialTheme.colorScheme.primary)
+                                }
                             }
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { pairing = true }.padding(horizontal = 20.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
-                            ) {
-                                Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
-                                Text(stringResource(R.string.action_pair_mac), color = MaterialTheme.colorScheme.primary)
+                            if (state.macs.isEmpty()) Text(
+                                stringResource(R.string.macs_empty_body), Modifier.padding(6.dp),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SettingsSection(R.string.macs_section_delivery) {
+                            if (demo) {
+                                CalmNoticeRow(Icons.Rounded.Info, MaterialTheme.colorScheme.onSurfaceVariant,
+                                    stringResource(R.string.macs_demo_active_body))
+                            } else {
+                                DeliverySummaryRow(controller, state, prefs.deliveryMode, persistent, unified, unifiedSelected) {
+                                    delivery = true
+                                }
                             }
                         }
-                        if (state.macs.isEmpty()) Text(
-                            stringResource(R.string.macs_empty_body), Modifier.padding(6.dp),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    SettingsSection(R.string.macs_section_delivery) {
-                        if (demo) {
-                            CalmNoticeRow(Icons.Rounded.Info, MaterialTheme.colorScheme.onSurfaceVariant,
-                                stringResource(R.string.macs_demo_active_body))
-                        } else {
-                            DeliverySummaryRow(controller, state, prefs.deliveryMode, persistent, unified, unifiedSelected) {
-                                delivery = true
-                            }
+                        SettingsSection(R.string.macs_section_general) { PhoneSection(controller, prefs, demo) }
+                        if (state.macs.isNotEmpty() || state.trafficLedger.records.isNotEmpty()) {
+                            TrafficSection(controller, state, prefs)
                         }
-                    }
-                    SettingsSection(R.string.macs_section_general) { PhoneSection(controller, prefs, demo) }
-                    if (state.macs.isNotEmpty() || state.trafficLedger.records.isNotEmpty()) {
-                        TrafficSection(controller, state, prefs)
-                    }
-                    SettingsSection(R.string.macs_section_about) {
-                        AboutSection(controller, demo, state.macs.isNotEmpty()) { forget = true }
+                        SettingsSection(R.string.macs_section_about) {
+                            AboutSection(controller, demo, state.macs.isNotEmpty()) { forget = true }
+                        }
                     }
                 }
             }
@@ -327,7 +340,7 @@ private fun DeliverySetupSubScreen(
     guide: RomGuideInfo?, blocked: Boolean, initialProbeMacId: String?, onConsumedProbeMacId: () -> Unit,
     demo: Boolean, back: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         SettingsPageBar(stringResource(R.string.macs_section_delivery), back)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -340,15 +353,19 @@ private fun DeliverySetupSubScreen(
                 DeliverySetupSection(controller, state, prefs, unified, unifiedSelected, onUnifiedSelected,
                     guide, blocked, initialProbeMacId, onConsumedProbeMacId)
             }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
 }
 
 @Composable
-private fun MacDetailSubScreen(controller: AppController, mac: MacRuntimeState, transport: String, close: () -> Unit) {
+private fun MacDetailSubScreen(
+    controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, close: () -> Unit,
+) {
     val backend = controller.backend
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var alias by rememberSaveable(mac.macId, mac.aliasName) { mutableStateOf(mac.aliasName.orEmpty()) }
     val dirty = alias.trim() != mac.aliasName.orEmpty()
     var saving by remember { mutableStateOf(false) }
@@ -363,8 +380,15 @@ private fun MacDetailSubScreen(controller: AppController, mac: MacRuntimeState, 
         if (saving) return
         if (dirty) discard = true else close()
     }
+    var lastHandledPopTick by remember(mac.macId) { mutableIntStateOf(popToRootTick) }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick != lastHandledPopTick) {
+            lastHandledPopTick = popToRootTick
+            back()
+        }
+    }
     BackHandler { back() }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         SettingsPageBar(mac.displayName, ::back)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -378,6 +402,8 @@ private fun MacDetailSubScreen(controller: AppController, mac: MacRuntimeState, 
                     TonalTextField(
                         alias, { alias = it }, enabled = !saving, singleLine = true,
                         label = stringResource(R.string.macs_alias_label), placeholder = mac.name,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     )
                     if (dirty) Row(Modifier.align(Alignment.End)) {
                         TextButton(enabled = !saving, onClick = {
@@ -443,6 +469,7 @@ private fun MacDetailSubScreen(controller: AppController, mac: MacRuntimeState, 
                     Text(stringResource(R.string.macs_unpair_action), color = MaterialTheme.colorScheme.error)
                 }
             }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
     if (discard) {

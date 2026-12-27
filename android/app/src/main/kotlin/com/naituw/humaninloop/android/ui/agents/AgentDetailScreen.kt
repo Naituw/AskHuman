@@ -61,6 +61,7 @@ import com.naituw.humaninloop.android.ui.common.AskHumanMotion
 import com.naituw.humaninloop.android.ui.common.CalmTopBar
 import com.naituw.humaninloop.android.ui.common.GroupedListCard
 import com.naituw.humaninloop.android.ui.common.GroupedListDivider
+import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
@@ -143,7 +144,7 @@ fun AgentDetailScreen(
             Text(
                 stringResource(if (mac != null && mac.macId !in state.agents) R.string.agent_detail_waiting_list
                     else R.string.agent_detail_gone),
-                Modifier.padding(16.dp),
+                Modifier.navigationBarsPadding().padding(16.dp),
             )
             return@Column
         }
@@ -156,7 +157,16 @@ fun AgentDetailScreen(
             frame.field("speed") ?: info?.speed?.name?.lowercase(),
             if (info?.maxMode == true) stringResource(R.string.new_task_model) + " ↑" else null,
         ).joinToString(" · ")
-        val elapsed = frame.field("activeElapsedSecs")?.toULongOrNull() ?: agent.activeElapsedSecs
+        val baseElapsed = frame.field("activeElapsedSecs")?.toULongOrNull() ?: agent.activeElapsedSecs
+        val ticking = agent.state == "working" && mac.online && state.foreground && (!canWatch || watch?.active == true)
+        var displayedElapsed by remember(agentKey) { mutableStateOf(baseElapsed) }
+        LaunchedEffect(baseElapsed) { displayedElapsed = baseElapsed }
+        LaunchedEffect(agentKey, ticking) {
+            while (ticking) {
+                delay(1_000)
+                displayedElapsed += 1uL
+            }
+        }
         val followed = state.isFollowing(agentKey, agent)
         val edit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf { it.isNotBlank() }) }
 
@@ -179,7 +189,7 @@ fun AgentDetailScreen(
                             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(DateUtils.formatElapsedTime(elapsed.toLong()), style = MaterialTheme.typography.labelLarge)
+                                Text(DateUtils.formatElapsedTime(displayedElapsed.toLong()), style = MaterialTheme.typography.labelLarge)
                             }
                             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp))
@@ -449,72 +459,75 @@ private fun InterjectBar(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Leave room for Live Watch even with a large draft, attachments and the keyboard open.
         val limit = maxHeight * 0.6f
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(rememberScrollState(), reverseScrolling = true)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val notice = when {
-                    draft.pendingId != null || draft.withdrawing || draft.recalling -> R.string.request_waiting_mac
-                    else -> draft.delivery
-                }
-                if (notice != null) {
-                    Text(
-                        stringResource(notice), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (mac.caps.interject && (pending > 0uL || draft.recallId != null)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium)
-                        TextButton(
-                            enabled = enabled && !busy && (editable > 0uL || draft.recallId != null),
-                            onClick = draft::recall,
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(if (draft.recallId == null) R.string.action_revert else R.string.action_retry))
-                        }
-                        TextButton(enabled = enabled && !busy && editable > 0uL && draft.recallId == null, onClick = draft::withdraw) {
-                            Text(stringResource(R.string.agent_detail_withdraw))
-                        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.heightIn(max = limit).windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
+                SoftDivider()
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val notice = when {
+                        draft.pendingId != null || draft.withdrawing || draft.recalling -> R.string.request_waiting_mac
+                        else -> draft.delivery
                     }
-                }
-                when {
-                    !mac.caps.interject -> Text(stringResource(R.string.agent_detail_cannot_receive))
-                    !agent.canInterject.ok -> Text(stringResource(messageProblem(agent.canInterject.reason)))
-                    !mac.online -> Text(stringResource(R.string.mac_offline_banner))
-                    mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
-                }
-                progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
-                draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                if (draft.review) {
-                    FilledTonalButton(onClick = { showReview = true }) {
-                        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_confirm))
-                    }
-                }
-                if (overLimit) Text("$count / 20000", color = MaterialTheme.colorScheme.error)
-                if (mac.caps.interject && (agent.canInterject.ok || draft.text.isNotEmpty() || draft.files.isNotEmpty())) {
-                    AttachmentPicker(draft.files, !busy, composer = {
-                        TonalTextField(
-                            value = draft.text, onValueChange = { draft.text = it }, enabled = !busy,
-                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                            shape = RoundedCornerShape(28.dp),
-                            placeholder = stringResource(R.string.agent_detail_message_placeholder),
-                            maxLines = 4, isError = overLimit,
+                    if (notice != null) {
+                        Text(
+                            stringResource(notice), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        FilledIconButton(
-                            onClick = ::send,
-                            enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
-                                (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
-                        ) {
-                            Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.action_send), Modifier.size(20.dp))
+                    }
+                    if (mac.caps.interject && (pending > 0uL || draft.recallId != null)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium)
+                            TextButton(
+                                enabled = enabled && !busy && (editable > 0uL || draft.recallId != null),
+                                onClick = draft::recall,
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(if (draft.recallId == null) R.string.action_revert else R.string.action_retry))
+                            }
+                            TextButton(enabled = enabled && !busy && editable > 0uL && draft.recallId == null, onClick = draft::withdraw) {
+                                Text(stringResource(R.string.agent_detail_withdraw))
+                            }
                         }
-                    }) { draft.files = it }
+                    }
+                    when {
+                        !mac.caps.interject -> Text(stringResource(R.string.agent_detail_cannot_receive))
+                        !agent.canInterject.ok -> Text(stringResource(messageProblem(agent.canInterject.reason)))
+                        !mac.online -> Text(stringResource(R.string.mac_offline_banner))
+                        mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
+                    }
+                    progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
+                    draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                    if (draft.review) {
+                        FilledTonalButton(onClick = { showReview = true }) {
+                            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_confirm))
+                        }
+                    }
+                    if (overLimit) Text("$count / 20000", color = MaterialTheme.colorScheme.error)
+                    if (mac.caps.interject && (agent.canInterject.ok || draft.text.isNotEmpty() || draft.files.isNotEmpty())) {
+                        AttachmentPicker(draft.files, !busy, composer = {
+                            TonalTextField(
+                                value = draft.text, onValueChange = { draft.text = it }, enabled = !busy,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                                shape = RoundedCornerShape(28.dp),
+                                placeholder = stringResource(R.string.agent_detail_message_placeholder),
+                                maxLines = 4, isError = overLimit,
+                            )
+                            FilledIconButton(
+                                onClick = ::send,
+                                enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
+                                    (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.action_send), Modifier.size(20.dp))
+                            }
+                        }) { draft.files = it }
+                    }
                 }
             }
         }

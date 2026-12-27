@@ -7,96 +7,81 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 
 /**
- * Shared AskHuman motion tokens: silky Material 3 Emphasized / iOS-inspired push-pop transitions
- * that honor system reduced-motion settings cleanly.
+ * Shared AskHuman motion tokens: opaque iOS-caliber push-pop transitions without size-transform
+ * jitter or semi-transparent ghosting, honoring system reduced-motion settings cleanly.
  */
 object AskHumanMotion {
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
-    val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
-    val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
-    const val PushDurationMs = 300
-    const val PopDurationMs = 260
-    const val PeerSwitchDurationMs = 240
-    const val TabFadeDurationMs = 150
-    const val BarDurationMs = 220
+    const val PushDurationMs = 260
+    const val PopDurationMs = 240
+    const val PeerSwitchDurationMs = 220
+    const val TabFadeDurationMs = 130
     const val WebRevealFadeMs = 120
 
     @Composable
     fun reduceMotion(): Boolean = remember { !ValueAnimator.areAnimatorsEnabled() }
 
-    /** Quick, calm crossfade for top-level tab switches. */
+    /** Quick, calm crossfade for top-level tab switches without container size animation. */
     fun tabTransition(reduceMotion: Boolean): ContentTransform {
-        if (reduceMotion) return EnterTransition.None togetherWith ExitTransition.None
-        return fadeIn(tween(TabFadeDurationMs, easing = FastOutSlowInEasing)) togetherWith
-            fadeOut(tween(TabFadeDurationMs - 30, easing = FastOutSlowInEasing))
+        if (reduceMotion) return ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+        return ContentTransform(
+            targetContentEnter = fadeIn(tween(TabFadeDurationMs, easing = FastOutSlowInEasing)),
+            initialContentExit = fadeOut(tween(TabFadeDurationMs - 20, easing = FastOutSlowInEasing)),
+            sizeTransform = null,
+        )
     }
 
     /**
-     * Native-feeling push/pop horizontal slide with subtle outgoing parallax (-22%),
-     * matching iOS NavigationStack and Material 3 predictive back depth.
+     * Solid-sheet push/pop horizontal slide matching iOS UINavigationController:
+     * - No opacity fade on the incoming opaque sheet (zero ghosting/bleed-through).
+     * - No SizeTransform (zero vertical jump).
+     * - Explicit depth z-index so the deeper screen is always stacked on top during push and pop.
      */
-    fun pushPopTransition(forward: Boolean, reduceMotion: Boolean): ContentTransform {
+    fun pushPopTransition(forward: Boolean, reduceMotion: Boolean, targetDepth: Int = if (forward) 1 else 0): ContentTransform {
         if (reduceMotion) {
-            return fadeIn(tween(140)) togetherWith fadeOut(tween(120))
+            return ContentTransform(fadeIn(tween(120)), fadeOut(tween(100)), sizeTransform = null)
         }
         return if (forward) {
             val slideSpec = tween<IntOffset>(PushDurationMs, easing = EmphasizedDecelerate)
-            (slideInHorizontally(slideSpec) { it } + fadeIn(tween(180, easing = FastOutSlowInEasing)))
-                .togetherWith(
-                    slideOutHorizontally(slideSpec) { -(it * 0.22f).toInt() } +
-                        fadeOut(tween(200, easing = FastOutSlowInEasing)),
-                ).apply { targetContentZIndex = 1f }
+            ContentTransform(
+                targetContentEnter = slideInHorizontally(slideSpec) { it },
+                initialContentExit = slideOutHorizontally(slideSpec) { -(it * 0.24f).toInt() },
+                targetContentZIndex = maxOf(1f, targetDepth.toFloat()),
+                sizeTransform = null,
+            )
         } else {
             val slideSpec = tween<IntOffset>(PopDurationMs, easing = EmphasizedDecelerate)
-            (slideInHorizontally(slideSpec) { -(it * 0.22f).toInt() } +
-                fadeIn(tween(180, easing = FastOutSlowInEasing)))
-                .togetherWith(
-                    slideOutHorizontally(slideSpec) { it } +
-                        fadeOut(tween(180, easing = FastOutSlowInEasing)),
-                ).apply { targetContentZIndex = 0f }
+            ContentTransform(
+                targetContentEnter = slideInHorizontally(slideSpec) { -(it * 0.24f).toInt() },
+                initialContentExit = slideOutHorizontally(slideSpec) { it },
+                targetContentZIndex = if (targetDepth <= 0) -1f else targetDepth.toFloat(),
+                sizeTransform = null,
+            )
         }
     }
 
-    /** Directional slide for switching between peer requests (direction > 0 = next, < 0 = prev). */
+    /** Directional opaque slide for switching between peer requests (direction > 0 = next, < 0 = prev). */
     fun peerSwitchTransition(direction: Int, reduceMotion: Boolean): ContentTransform {
         if (reduceMotion || direction == 0) {
-            return fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+            return ContentTransform(fadeIn(tween(140)), fadeOut(tween(100)), sizeTransform = null)
         }
         val sign = if (direction > 0) 1 else -1
         val slideSpec = tween<IntOffset>(PeerSwitchDurationMs, easing = EmphasizedDecelerate)
-        return (slideInHorizontally(slideSpec) { sign * it } + fadeIn(tween(160)))
-            .togetherWith(
-                slideOutHorizontally(slideSpec) { -sign * (it * 0.28f).toInt() } + fadeOut(tween(160)),
-            )
-    }
-
-    fun bottomBarEnter(reduceMotion: Boolean): EnterTransition {
-        if (reduceMotion) return fadeIn(tween(120))
-        return slideInVertically(tween<IntOffset>(BarDurationMs, easing = EmphasizedDecelerate)) { it } +
-            expandVertically(tween<IntSize>(BarDurationMs, easing = EmphasizedDecelerate)) +
-            fadeIn(tween(160))
-    }
-
-    fun bottomBarExit(reduceMotion: Boolean): ExitTransition {
-        if (reduceMotion) return fadeOut(tween(100))
-        return slideOutVertically(tween<IntOffset>(BarDurationMs - 30, easing = EmphasizedAccelerate)) { it } +
-            shrinkVertically(tween<IntSize>(BarDurationMs - 30, easing = EmphasizedAccelerate)) +
-            fadeOut(tween(120))
+        return ContentTransform(
+            targetContentEnter = slideInHorizontally(slideSpec) { sign * it },
+            initialContentExit = slideOutHorizontally(slideSpec) { -sign * (it * 0.26f).toInt() },
+            targetContentZIndex = 1f,
+            sizeTransform = null,
+        )
     }
 }

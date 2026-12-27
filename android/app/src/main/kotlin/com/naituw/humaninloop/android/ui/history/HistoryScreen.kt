@@ -25,19 +25,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.DeepLinkTarget
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.TabRoot
 import com.naituw.humaninloop.android.ui.common.*
+import com.naituw.humaninloop.android.ui.request.AssetList
 import com.naituw.humaninloop.android.ui.request.AttachmentBrowser
 import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
 import com.naituw.humaninloop.android.ui.request.LocalPageSearch
@@ -55,15 +58,14 @@ import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.RequestKey
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.AnswerItem
-import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
 import com.naituw.humaninloop.protocol.ImageMark
 import com.naituw.humaninloop.protocol.ImageMarkGeometry
+import com.naituw.humaninloop.protocol.SessionAttachmentAnnotation
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionTitleChange
-import com.naituw.humaninloop.protocol.decodeBase64Url
 import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.store.Draft
 import com.naituw.humaninloop.store.HistoryEntry
@@ -135,6 +137,8 @@ fun HistoryScreen(
     onOpenAgent: (AgentKey) -> Unit,
     onEditSessionMark: (macId: String, agentKey: String, title: String?) -> Unit,
     isExpanded: Boolean = false,
+    popToRootTick: Int = 0,
+    compactBottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val backend = controller.backend
@@ -151,6 +155,7 @@ fun HistoryScreen(
     var clearAll by remember(backend) { mutableStateOf(false) }
     var deleteId by remember(backend) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    LaunchedEffect(popToRootTick) { if (popToRootTick > 0) selected = null }
     BackHandler(row != null) { selected = null }
 
     val reduceMotion = AskHumanMotion.reduceMotion()
@@ -165,7 +170,7 @@ fun HistoryScreen(
         HistoryDetail(controller, state, item, onOpenAgent, onEditSessionMark,
             back = { selected = null }, delete = { deleteId = item.entry.id })
     }
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
         if (isExpanded) {
             Row(Modifier.fillMaxSize()) {
@@ -183,11 +188,15 @@ fun HistoryScreen(
             AnimatedContent(
                 targetState = row, contentKey = { it?.entry?.id },
                 transitionSpec = {
-                    AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
+                    AskHumanMotion.pushPopTransition(
+                        forward = targetState != null,
+                        reduceMotion = reduceMotion,
+                        targetDepth = if (targetState != null) 1 else 0,
+                    )
                 },
                 label = "history",
             ) { current ->
-                if (current == null) list() else detail(current)
+                if (current == null) TabRoot(compactBottomBar, content = list) else detail(current)
             }
         }
     }
@@ -230,6 +239,7 @@ private fun HistoryList(
     state: EngineState, rows: List<HistoryRow>, scroll: LazyListState, query: String, selection: String?,
     search: (String) -> Unit, open: (String) -> Unit, clear: () -> Unit, delete: (String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CalmTopBar(
@@ -250,6 +260,7 @@ private fun HistoryList(
         if (state.history.isNotEmpty()) TonalSearchField(
             query, search, placeholder = stringResource(R.string.history_search_placeholder),
             modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+            onSearch = { focusManager.clearFocus() },
         )
         if (rows.isEmpty()) {
             val empty = state.history.isEmpty()
@@ -279,16 +290,27 @@ private fun HistoryListRow(item: HistoryRow, state: EngineState, picked: Boolean
     val colors = MaterialTheme.colorScheme
     val surface = if (picked) colors.primaryContainer else colors.surfaceContainerLowest
     val mark = item.key?.let { state.macs[it.macId]?.marks?.get(it.agentKey) }
+    val haptics = LocalHapticFeedback.current
     val onDelete by rememberUpdatedState(delete)
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
-        if (value == SwipeToDismissBoxValue.EndToStart) onDelete()
+        if (value == SwipeToDismissBoxValue.EndToStart) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onDelete()
+        }
         false
     })
     SwipeToDismissBox(
         state = swipe, enableDismissFromStartToEnd = false,
         backgroundContent = {
-            Box(Modifier.fillMaxSize().background(colors.error).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
-                Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete), tint = colors.onError)
+            if (swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                Box(
+                    Modifier.fillMaxSize().background(colors.error).padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete), tint = colors.onError)
+                }
+            } else {
+                Box(Modifier.fillMaxSize())
             }
         },
     ) {
@@ -398,20 +420,27 @@ private fun OptionRow(label: String, checked: Boolean) {
 }
 
 @Composable
-private fun AnswerBody(answer: AnswerItem, pictures: List<AssetRef>, backend: RemoteBackend, macId: String) {
+private fun AnswerBody(
+    answer: AnswerItem, exchange: SessionExchange?, browser: AttachmentBrowser,
+    annotations: List<SessionAttachmentAnnotation>,
+) {
     answer.text?.takeIf(String::isNotBlank)?.let {
         SoftDivider()
         FindText(it, style = MaterialTheme.typography.bodyLarge)
     }
     // Only the Mac's exchange contains downloadable asset references for replies.
-    pictures.forEach { Picture(backend, macId, it) }
+    val pictures = exchange?.qs?.getOrNull(answer.q)?.pictures.orEmpty()
+    AssetList(pictures, browser, readOnly = true, annotations = annotations)
     val missing = answer.images.size - pictures.size
     if (missing > 0) FindText(stringResource(R.string.content_image_count, missing))
     if (answer.files.isNotEmpty()) FindText(stringResource(R.string.content_file_count, answer.files.size))
 }
 
 @Composable
-private fun Responses(entry: HistoryEntry, exchange: SessionExchange?, backend: RemoteBackend) {
+private fun Responses(
+    entry: HistoryEntry, exchange: SessionExchange?, browser: AttachmentBrowser,
+    annotations: List<SessionAttachmentAnnotation>,
+) {
     val ask = entry.request.ask
     entry.request.confirm?.let { confirm ->
         ResponseCard {
@@ -433,6 +462,7 @@ private fun Responses(entry: HistoryEntry, exchange: SessionExchange?, backend: 
     val questions = ask?.takeUnless { it.isNote }?.questions.orEmpty()
     questions.forEachIndexed { index, question ->
         val answer = entry.answers.find { it.q == index }
+        val remotePictures = exchange?.qs?.getOrNull(index)?.pictures.orEmpty()
         ResponseCard {
             if (questions.size > 1) Text(
                 "${stringResource(R.string.inbox_kind_question)} ${index + 1}",
@@ -446,7 +476,10 @@ private fun Responses(entry: HistoryEntry, exchange: SessionExchange?, backend: 
                 answer.sel.filter { it !in question.options.indices }.forEach {
                     OptionRow(stringResource(R.string.history_option, it + 1), true)
                 }
-                AnswerBody(answer, exchange?.qs?.getOrNull(index)?.pictures.orEmpty(), backend, entry.macId)
+                AnswerBody(answer, exchange, browser, annotations)
+            } else if (remotePictures.isNotEmpty()) {
+                // Requests answered on another device still carry reply pictures via the Mac's session exchange.
+                AssetList(remotePictures, browser, readOnly = true, annotations = annotations)
             }
         }
     }
@@ -461,7 +494,7 @@ private fun Responses(entry: HistoryEntry, exchange: SessionExchange?, backend: 
                 style = MaterialTheme.typography.titleSmall,
             )
             if (!note) answer.sel.forEach { OptionRow(stringResource(R.string.history_option, it + 1), true) }
-            AnswerBody(answer, exchange?.qs?.getOrNull(answer.q)?.pictures.orEmpty(), backend, entry.macId)
+            AnswerBody(answer, exchange, browser, annotations)
         }
     }
     if (entry.annotations.isNotEmpty()) ResponseCard {
@@ -544,6 +577,15 @@ private fun HistoryDetail(
     val context = LocalContext.current
     val search = remember { PageSearch() }
     val owner = state.macs[entry.macId]
+    val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
+    val browser = remember(backend, request, refs) {
+        val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
+        AttachmentBrowser(
+            editor, request.copy(refs = refs), scope,
+            onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
+            editable = { false },
+        )
+    }
     var info by remember { mutableStateOf(false) }
     BackHandler(search.visible, onBack = search::close)
 
@@ -589,11 +631,31 @@ private fun HistoryDetail(
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             val message = row.message.ifBlank { exchange?.message.orEmpty() }
             val ask = request.ask
-            val files = ask?.message?.files.orEmpty()
-            val pictures = exchange?.pictures?.ifEmpty { null } ?: files.filter { it.isImage }
-            val assets = (pictures + inlineRefs.mapNotNull { it.asset }).filter { it.isImage }.distinctBy { it.assetId }
+            val (liveImages, nonImages) = ask?.message?.files.orEmpty().partition { it.isImage }
+            val inlineImages = inlineRefs.mapNotNull { it.asset }.filter { it.isImage }
+            // Exchange pictures use slot-derived IDs and cover only the first batch of attachments.
+            val pictures = exchange?.pictures.orEmpty()
+            val images = if (pictures.isEmpty()) liveImages + inlineImages else {
+                pictures + (inlineImages + liveImages).filter { image ->
+                    pictures.none { it.assetId == image.assetId || it.name == image.name }
+                }
+            }
+            val displayFiles = (images + nonImages).distinctBy { it.assetId }
+            val imageAnnotations = remember(exchange, entry.attachmentAnnotations) {
+                exchange?.attachmentAnnotations?.takeIf { it.isNotEmpty() }
+                    ?: entry.attachmentAnnotations.mapNotNull { group ->
+                        val imageGroup = group as? AttachmentAnnotationGroup.Image ?: return@mapNotNull null
+                        val attachmentTarget = imageGroup.target as? AttachmentAnnotationTarget.Attachment ?: return@mapNotNull null
+                        SessionAttachmentAnnotation(
+                            kind = "image",
+                            name = attachmentTarget.name ?: attachmentTarget.path.orEmpty(),
+                            pictureId = attachmentTarget.assetId,
+                            marks = imageGroup.marks,
+                        )
+                    }
+            }
             CompositionLocalProvider(LocalPageSearch provides search) {
-                if (message.isNotBlank() || ask?.isNote == true || files.isNotEmpty() || assets.isNotEmpty()) {
+                if (message.isNotBlank() || ask?.isNote == true || displayFiles.isNotEmpty()) {
                     RequestMessageSurface {
                         if (ask?.isNote == true) Text(
                             stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
@@ -603,27 +665,20 @@ private fun HistoryDetail(
                             if (ask?.isMarkdown == false) {
                                 SelectionContainer { FindText(message, style = MaterialTheme.typography.bodyLarge) }
                             } else {
-                                val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
-                                val browser = remember(backend, request, refs) {
-                                    val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
-                                    AttachmentBrowser(editor, request.copy(refs = refs), scope,
-                                        onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
-                                        editable = { false })
-                                }
                                 RequestMarkdown(message, browser, mac, inlineRefs, refs, readOnly = true)
-                                AttachmentDialogs(browser, mac)
                             }
                         }
-                        assets.forEach { Picture(backend, entry.macId, it) }
-                        files.filter { file -> assets.none { it.assetId == file.assetId } }.forEach { FindText(it.name) }
+                        AssetList(displayFiles, browser, readOnly = true, annotations = imageAnnotations)
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Responses(entry, exchange, backend)
+                    Responses(entry, exchange, browser, imageAnnotations)
                 }
             }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
+    AttachmentDialogs(browser, mac)
     if (info) HistoryInfoSheet(backend, row, owner, onOpenAgent, onEdit) { info = false }
 }
 
@@ -652,7 +707,8 @@ private fun HistoryInfoSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(row.heading, style = MaterialTheme.typography.titleLarge)
@@ -703,57 +759,6 @@ private fun HistoryInfoSheet(
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Picture(backend: RemoteBackend, macId: String, asset: AssetRef) = key(asset.assetId) {
-    val id = asset.assetId
-    val name = asset.name
-    val thumb = asset.thumb
-    val preview = asset.preview
-    val available = !asset.gone && !asset.tooLarge
-    var open by remember { mutableStateOf(false) }
-    val bytes = remember(thumb) { thumb?.let { runCatching { decodeBase64Url(it) }.getOrNull() } }
-    TonalCard(onClick = if (available || bytes != null) ({ open = true }) else null) {
-        Column {
-            if (bytes != null) AsyncImage(bytes, name, Modifier.fillMaxWidth().heightIn(max = 200.dp))
-            FindText(if (available) stringResource(R.string.history_view, name) else stringResource(R.string.history_unavailable, name), Modifier.padding(14.dp),
-                color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-    if (open) Dialog(onDismissRequest = { open = false }) {
-        val context = LocalContext.current
-        var original by remember { mutableStateOf(!preview) }
-        var image by remember { mutableStateOf(bytes) }
-        var error by remember { mutableStateOf<String?>(null) }
-        var loading by remember { mutableStateOf(available) }
-        LaunchedEffect(original) {
-            if (!available) return@LaunchedEffect
-            loading = true
-            error = null
-            try {
-                image = backend.fetchAsset(macId, id, if (original) null else "preview")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.message ?: context.getString(R.string.history_unavailable, name)
-            } finally {
-                loading = false
-            }
-        }
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(name, style = MaterialTheme.typography.titleMedium)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                image?.let { AsyncImage(it, name, Modifier.fillMaxWidth().weight(1f, fill = false)) }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Row {
-                    if (!original && available) TextButton(onClick = { original = true }) { Text(stringResource(R.string.attachment_original)) }
-                    TextButton(onClick = { open = false }) { Text(stringResource(R.string.action_close)) }
                 }
             }
         }

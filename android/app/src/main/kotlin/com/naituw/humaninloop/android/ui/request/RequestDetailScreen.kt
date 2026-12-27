@@ -5,6 +5,10 @@ package com.naituw.humaninloop.android.ui.request
 import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -66,6 +70,8 @@ fun RequestDetailScreen(
     val mac = state.macs[requestKey.macId]
     val (macId, requestId) = requestKey
     val preferences by controller.preferences.collectAsState()
+    val screen = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+    val fallback = screen.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
     BackHandler(enabled = active, onBack = onBack)
     key(backend, requestKey) {
         if (item == null || mac == null) {
@@ -88,7 +94,7 @@ fun RequestDetailScreen(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     title = stringResource(title),
                     subtitle = if (next != null) stringResource(R.string.request_remaining_count, pending.size) else null,
-                    modifier = modifier,
+                    modifier = fallback,
                 )
                 LaunchedEffect(outcome, active) {
                     if (!active) return@LaunchedEffect
@@ -101,7 +107,7 @@ fun RequestDetailScreen(
                 }
             } else {
                 val syncing = state.syncingRequests(macId)
-                Column(modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                Column(fallback.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     if (syncing) CircularProgressIndicator(Modifier.padding(bottom = 12.dp))
                     Text(stringResource(if (syncing) R.string.request_loading else R.string.request_no_longer_pending))
@@ -138,7 +144,7 @@ fun RequestDetailScreen(
             }
             val request = item.view
             if (request == null) {
-                Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(fallback.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextButton(onClick = onBack) { Text(stringResource(R.string.inbox_back_to_inbox)) }
                     Text(item.summary.preview, style = MaterialTheme.typography.titleMedium)
                     val loading = mac.online || state.syncingRequests(macId)
@@ -149,13 +155,13 @@ fun RequestDetailScreen(
                 }
             } else {
                 holder.SaveableStateProvider("$macId/$requestId") {
-                    Column(modifier.fillMaxSize()) {
+                    Column(screen) {
                         loadError?.let { error ->
                             CalmNoticeRow(Icons.Rounded.ErrorOutline, MaterialTheme.colorScheme.error, error,
                                 actionLabel = stringResource(R.string.action_retry), onAction = { reload++ })
                         }
-                        RequestPage(editor, request, mac, state, pending, active, onBack, onSwitchRequest, onOpenAgent, onOpenTodo,
-                            onEditSessionMark, Modifier.weight(1f))
+                        RequestPage(editor, request, mac, state, pending, item, active, onBack, onSwitchRequest,
+                            onOpenAgent, onOpenTodo, onEditSessionMark, Modifier.weight(1f))
                     }
                 }
             }
@@ -165,7 +171,8 @@ fun RequestDetailScreen(
 
 @Composable
 private fun RequestPage(
-    editor: RequestEditor, request: RequestView, mac: MacRuntimeState, state: EngineState, pending: List<InboxItem>, active: Boolean,
+    editor: RequestEditor, request: RequestView, mac: MacRuntimeState, state: EngineState,
+    pending: List<InboxItem>, currentItem: InboxItem, active: Boolean,
     onBack: () -> Unit, onSwitch: (RequestKey) -> Unit, onOpenAgent: (AgentKey) -> Unit, onOpenTodo: (String) -> Unit,
     onEdit: (String, String, String?) -> Unit, modifier: Modifier,
 ) {
@@ -177,6 +184,9 @@ private fun RequestPage(
     val history = remember(agent, mac.caps.sessionHistory) {
         if (agent != null && mac.caps.sessionHistory) EarlierExchanges(editor, agent, scope) else null
     }
+    LaunchedEffect(history, mac.online) {
+        if (!mac.online) history?.onOffline()
+    }
     val pages = state.sessionHistory[agent].orEmpty()
     var info by remember { mutableStateOf(false) }
     var annotations by remember { mutableStateOf(false) }
@@ -184,12 +194,14 @@ private fun RequestPage(
     var remove by remember { mutableStateOf(false) }
     val outbox = remember(state.outbox) { state.submissionFor(editor.key) }
     val ask = request.ask
+    val confirm = request.confirm
     val rejection = outbox?.takeIf { ask?.isNote == true && it.isNoteReplyRejection }?.failure
     // A new answer supersedes the failed outbox item. Retry would replay the old wake flag and ID.
     val enabled = (outbox == null || rejection != null) && !editor.submitting && editor.draftLoaded
     val needsWake = rejection == "needsWake"
     val canReply = rejection != "unavailable" && ask?.replyMode != "off" &&
         (needsWake || ask?.replyMode == "wake" || ask?.replyMode == "interject")
+    val hasActionBar = if (ask?.isNote == true) canReply || editor.draft.isEmpty else ask != null || confirm != null
     val canAnnotate by rememberUpdatedState(enabled && ask != null && mac.caps.annotations &&
         (if (ask.isNote) canReply else !ask.selectOnly && ask.annotatable))
     var openedTodo by remember { mutableStateOf(false) }
@@ -201,9 +213,10 @@ private fun RequestPage(
     val progress = remember(ask?.questions) { QuestionProgress(maxOf(1, ask?.questions?.size ?: 0)) }
     var settled by remember { mutableStateOf(ask == null || !ask.hasMarkdownBody) }
     val index = pending.indexOfFirst { it.key == editor.key }
-    val otherNotes = remember(pending, editor.key) {
-        val group = pending[index].noteGroup()
-        if (group == null) emptyList() else pending.filter { it.key != editor.key && it.noteGroup() == group }
+    val current = pending.getOrNull(index) ?: currentItem
+    val otherNotes = remember(pending, current) {
+        val group = current.noteGroup()
+        if (group == null) emptyList() else pending.filter { it.key != current.key && it.noteGroup() == group }
     }
     var historyHeight by remember { mutableIntStateOf(0) }
     val showReturn by remember(history) {
@@ -217,7 +230,10 @@ private fun RequestPage(
     }
     BackHandler(enabled = active && search.visible, onBack = search::close)
     CompositionLocalProvider(LocalPageSearch provides search) {
-        Column(modifier.fillMaxSize().imePadding().onPreviewKeyEvent { event ->
+        val bottomPadding = if (hasActionBar) Modifier else {
+            Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
+        }
+        Column(modifier.fillMaxSize().imePadding().then(bottomPadding).onPreviewKeyEvent { event ->
             when {
                 event.type != KeyEventType.KeyDown || !(event.isCtrlPressed || event.isMetaPressed) -> false
                 event.key == Key.F -> { search.visible = true; true }
@@ -250,13 +266,21 @@ private fun RequestPage(
                                 color = MaterialTheme.colorScheme.error)
                         }
                         if (ask != null) {
-                            RequestMessage(ask, browser, mac) { settled = true }
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (ask.isNote) NotesGroupView(browser, ask, state, enabled, canReply, needsWake, otherNotes, onSwitch)
-                                else QuestionForm(ask, browser, state, mac, enabled, progress, settled, preserveTodoSource = openedTodo)
+                            RequestMessage(ask, browser, mac, settled) { settled = true }
+                            AfterMarkdown(settled) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    if (ask.isNote) {
+                                        NotesGroupView(browser, ask, state, enabled, canReply, needsWake, otherNotes, onSwitch)
+                                    } else {
+                                        QuestionForm(ask, browser, state, mac, enabled, progress, preserveTodoSource = openedTodo)
+                                    }
+                                }
                             }
                         }
-                        request.confirm?.let { ConfirmationView(it, browser, mac, enabled) { cancel = true } }
+                        if (confirm != null) ConfirmationView(confirm, browser, mac, enabled)
                         if (search.visible && search.query.isNotBlank() && (ask?.isNote != true || canReply)) {
                             SearchableAnnotations(editor.draft)
                         }
@@ -265,7 +289,7 @@ private fun RequestPage(
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (history != null) {
-                    PullToRefreshBox(isRefreshing = false, onRefresh = ::historyAction, modifier = Modifier.fillMaxSize()) {
+                    PullToRefreshBox(isRefreshing = history.loading(pages), onRefresh = ::historyAction, modifier = Modifier.fillMaxSize()) {
                         content()
                     }
                 } else content()
@@ -279,17 +303,20 @@ private fun RequestPage(
                     }
                 }
             }
-            if (ask?.isNote == true) {
-                NoteActionBar(browser, ask, state, mac, enabled, canReply, needsWake, pending[index], otherNotes) { annotations = true }
-            } else if (ask != null) {
-                AnswerBar(ask, browser, state, mac, enabled, progress, settled) { annotations = true }
+            if (hasActionBar) {
+                if (ask?.isNote == true) {
+                    NoteActionBar(browser, ask, state, mac, enabled, canReply, needsWake, current, otherNotes) { annotations = true }
+                } else if (ask != null) {
+                    AnswerBar(ask, browser, state, mac, enabled, progress, settled) { annotations = true }
+                } else if (confirm != null) {
+                    ConfirmActionBar(confirm, browser, mac, enabled) { cancel = true }
+                }
             }
         }
         if (info) SessionInfoSheet(editor, state, mac, request, onOpenAgent, onEdit) { info = false }
         if (annotations && browser.canAnnotate) AnnotationsSheet(editor, browser, search) { annotations = false }
         AttachmentDialogs(browser, mac)
     }
-    val confirm = request.confirm
     if (cancel && confirm != null) {
         ConfirmDismissDialog(confirm, editor, enabled && mac.online) { cancel = false }
     } else if (cancel) AlertDialog(onDismissRequest = { cancel = false }, title = { Text(stringResource(R.string.request_cancel_title)) },
@@ -326,7 +353,18 @@ private fun SearchableAnnotations(draft: Draft) {
 }
 
 @Composable
-private fun RequestMessage(ask: AskView, browser: AttachmentBrowser, mac: MacRuntimeState, onSettled: () -> Unit) {
+private fun AfterMarkdown(settled: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = settled,
+        enter = fadeIn(tween(AskHumanMotion.WebRevealFadeMs)),
+        exit = ExitTransition.None,
+    ) { content() }
+}
+
+@Composable
+private fun RequestMessage(
+    ask: AskView, browser: AttachmentBrowser, mac: MacRuntimeState, settled: Boolean, onSettled: () -> Unit,
+) {
     val request = browser.request
     val messageText = ask.messageAreaText
     if (!ask.isNote && messageText.isEmpty() && ask.message.files.isEmpty()) return
@@ -337,7 +375,13 @@ private fun RequestMessage(ask: AskView, browser: AttachmentBrowser, mac: MacRun
                 request.refs, message = true, onSettled = onSettled)
             else FindText(messageText, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
         }
-        if (ask.message.files.isNotEmpty()) AssetList(ask.message.files, browser)
+        if (ask.message.files.isNotEmpty()) {
+            AfterMarkdown(settled) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssetList(ask.message.files, browser)
+                }
+            }
+        }
     }
     Spacer(Modifier.height(12.dp))
 }

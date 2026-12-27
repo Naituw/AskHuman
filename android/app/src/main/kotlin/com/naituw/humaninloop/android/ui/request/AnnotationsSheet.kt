@@ -138,7 +138,8 @@ internal fun AnnotationsSheet(
     var editing by remember { mutableStateOf<MarkdownSelection?>(null) }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(stringResource(R.string.annotations_title_count, editor.draft.annotationCount), style = MaterialTheme.typography.titleLarge)
             if (editor.draft.annotationCount == 0) {

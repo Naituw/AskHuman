@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -16,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -76,7 +79,7 @@ internal fun PairingSheet(controller: AppController, state: EngineState, onDismi
     ) {
         BackHandler(enabled = showScanner) { showScanner = false }
         Column(
-            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -103,15 +106,18 @@ internal fun PairingSheet(controller: AppController, state: EngineState, onDismi
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.action_scan_qr))
                         }
+                        val canSubmit = code.trim().startsWith(PairCode.PREFIX)
                         TonalTextField(
                             code, { code = it }, label = stringResource(R.string.action_paste_pair_code),
                             placeholder = "${PairCode.PREFIX}…", singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
-                            isError = code.isNotBlank() && !code.trim().startsWith(PairCode.PREFIX),
+                            isError = code.isNotBlank() && !canSubmit,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { if (canSubmit) submit(code) }),
                         )
                         FilledTonalButton(
                             onClick = { submit(code) },
-                            enabled = code.trim().startsWith(PairCode.PREFIX),
+                            enabled = canSubmit,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = CircleShape,
                         ) {

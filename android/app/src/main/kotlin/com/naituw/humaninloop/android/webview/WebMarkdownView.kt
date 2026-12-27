@@ -319,6 +319,17 @@ internal object WebHeights {
         heights[key(source, widthDp, fontScale)] = height
         if (heights.size > CAPACITY) heights.remove(heights.keys.first())
     }
+
+    /** Heuristic height for uncached Markdown so Chromium allocates a realistic surface before settling. */
+    fun estimateDp(source: String): Int {
+        var dp = 44
+        val lines = source.lines()
+        dp += lines.count { it.isNotBlank() } * 20
+        if ("```mermaid" in source) dp += 180
+        if ("```html" in source) dp += 150
+        if (lines.any { it.trimStart().startsWith("|") }) dp += 80
+        return dp.coerceIn(96, 420)
+    }
 }
 
 @Composable
@@ -360,7 +371,7 @@ fun WebMarkdownView(
         BoxWithConstraints(modifier.fillMaxWidth()) {
             val widthDp = maxWidth.value.roundToInt()
             var height by remember(widthDp, fontScale) {
-                mutableIntStateOf(WebHeights.get(source, widthDp, fontScale) ?: WebHeights.PLACEHOLDER_DP)
+                mutableIntStateOf(WebHeights.get(source, widthDp, fontScale) ?: WebHeights.estimateDp(source))
             }
             val frameHeight = if (animateHeight) {
                 animateDpAsState(
@@ -391,11 +402,10 @@ fun WebMarkdownView(
                             MarkdownInput(source, options, widthDp, dark, chinese, fontScale),
                             annotations, viewport, findController, callbacks,
                             height = { measured, settled ->
+                                // Resize while still transparent so Chromium rasterizes the final frame before fading in.
+                                height = measured
+                                WebHeights.put(measured, source, widthDp, fontScale)
                                 if (phase == WebPhase.Loading && settled) phase = WebPhase.Shown
-                                if (phase == WebPhase.Shown) {
-                                    height = measured
-                                    WebHeights.put(measured, source, widthDp, fontScale)
-                                }
                             },
                             fallback = { phase = WebPhase.Failed },
                         )

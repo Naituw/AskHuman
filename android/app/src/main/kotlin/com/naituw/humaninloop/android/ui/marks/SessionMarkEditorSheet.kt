@@ -282,7 +282,7 @@ private fun Editor(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.mark_editor_title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = ::requestDismiss, enabled = !busy) {

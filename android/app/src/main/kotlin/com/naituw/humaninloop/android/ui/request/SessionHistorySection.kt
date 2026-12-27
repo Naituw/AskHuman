@@ -63,6 +63,10 @@ internal class EarlierExchanges(
         requestedPage = -1
         load(pages, online)
     }
+
+    fun onOffline() {
+        requestedPage = -1
+    }
 }
 
 @Composable

@@ -95,7 +95,7 @@ fun InboxScreen(
         type = 0
         selectedMac = null
     }
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CalmTopBar(
             title = {
                 SyncTitle(
@@ -149,7 +149,6 @@ fun InboxScreen(
         }
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
-        val haptics = LocalHapticFeedback.current
         val backend = controller.backend
         var refreshing by remember { mutableStateOf(false) }
         PullToRefreshBox(isRefreshing = refreshing, modifier = Modifier.fillMaxSize(), onRefresh = {
@@ -222,7 +221,6 @@ fun InboxScreen(
                                             onReceive = {
                                                 controller.scope.launchUi(context) {
                                                     backend.receiveNotes(mac.macId, notes)
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                             },
                                             onRemove = {
@@ -311,7 +309,9 @@ private fun InboxRow(
     val canOpenMenu = agent != null || first.isNote || !mac.online
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val swipeAction by rememberUpdatedState {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (canReceive) onReceive() else if (!mac.online) removing = true
     }
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
@@ -325,10 +325,14 @@ private fun InboxRow(
             enableDismissFromStartToEnd = false,
             enableDismissFromEndToStart = canReceive || !mac.online,
             backgroundContent = {
-                Box(Modifier.fillMaxSize().background(if (canReceive) colors.primaryContainer else colors.secondaryContainer)
-                    .padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
-                    Icon(if (canReceive) Icons.Rounded.Done else Icons.Rounded.RemoveCircleOutline, null,
-                        tint = if (canReceive) colors.onPrimaryContainer else colors.onSecondaryContainer)
+                if (swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                    Box(Modifier.fillMaxSize().background(if (canReceive) colors.primaryContainer else colors.secondaryContainer)
+                        .padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
+                        Icon(if (canReceive) Icons.Rounded.Done else Icons.Rounded.RemoveCircleOutline, null,
+                            tint = if (canReceive) colors.onPrimaryContainer else colors.onSecondaryContainer)
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize())
                 }
             },
         ) {
@@ -384,6 +388,7 @@ private fun InboxRow(
             if (first.isNote && mac.online) {
                 DropdownMenuItem(text = { Text(receiveLabel) }, enabled = canReceive, onClick = {
                     menu = false
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onReceive()
                 })
             }

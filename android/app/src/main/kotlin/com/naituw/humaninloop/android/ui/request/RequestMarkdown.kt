@@ -6,6 +6,7 @@ import android.text.format.Formatter
 import android.util.LruCache
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -19,10 +20,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
@@ -52,6 +61,12 @@ internal data class Document(
 ) {
     val isImage get() = asset?.isImage ?: reply?.isImage ?: false
     val mime get() = asset?.mime ?: reply?.mime ?: if (html) "text/html" else "text/plain"
+    val isRasterImage get() = isImage && mime != "image/svg+xml"
+}
+
+private fun AssetRef.document(readOnly: Boolean, marks: List<ImageMark> = emptyList()): Document {
+    val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = assetId, name = name)
+    return Document(name, target, asset = this, marks = marks)
 }
 
 internal class AttachmentBrowser(
@@ -74,7 +89,7 @@ internal class AttachmentBrowser(
     fun open(document: Document, all: List<Document> = listOf(document)) {
         if (gallery.isNotEmpty()) parents.add(gallery to current)
         document.target?.let { known[it] = document }
-        gallery = if (document.isImage) all.filter { it.isImage } else listOf(document)
+        gallery = if (document.isRasterImage) all.filter { it.isRasterImage } else listOf(document)
         current = gallery.indexOf(document).coerceAtLeast(0)
     }
 
@@ -136,8 +151,18 @@ internal class AttachmentBrowser(
                     })
                 } else {
                     val line = action.lineStart
-                    val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = file.assetId, name = file.name)
-                    open(Document(file.name, target, asset = file, lines = line?.let { it..(action.lineEnd ?: it) }))
+                    val doc = file.document(readOnly)
+                    if (doc.isRasterImage) {
+                        val requestFiles = if (readOnly) emptyList() else request.ask?.message?.files.orEmpty()
+                        val available = (refs.mapNotNull { it.asset } + requestFiles)
+                            .filter { it.isImage && it.mime != "image/svg+xml" && !it.gone && !it.tooLarge }
+                        val allImageDocs = (available + file)
+                            .distinctBy { it.assetId }
+                            .map { if (it.assetId == file.assetId) doc else it.document(readOnly) }
+                        open(doc, allImageDocs)
+                    } else {
+                        open(doc.copy(lines = line?.let { it..(action.lineEnd ?: it) }))
+                    }
                 }
             }
         }
@@ -300,13 +325,27 @@ internal fun RequestMarkdown(
 @Composable
 internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOnly: Boolean = false,
     annotations: List<SessionAttachmentAnnotation> = emptyList()) {
-    val docs = files.map { file ->
-        val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = file.assetId, name = file.name)
-        Document(file.name, target, asset = file,
-            marks = annotations.find { it.pictureId == file.assetId }?.marks.orEmpty())
+    val (images, otherFiles) = files.partition { it.isImage && it.mime != "image/svg+xml" }
+    val imageDocs = images.map { file ->
+        file.document(readOnly, annotations.find { it.pictureId == file.assetId }?.marks.orEmpty())
     }
-    docs.forEach { doc ->
-        val file = requireNotNull(doc.asset)
+    if (imageDocs.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            imageDocs.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { doc ->
+                        val count = (doc.target?.let { browser.editor.group(it)?.count } ?: 0) + doc.marks.size
+                        AssetThumbnail(requireNotNull(doc.asset), count, Modifier.weight(1f).aspectRatio(1f)) {
+                            browser.open(doc, imageDocs)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+    otherFiles.forEach { file ->
+        val doc = file.document(readOnly)
         val n = doc.target?.let { browser.editor.group(it)?.count } ?: 0
         val subtitle = when {
             file.gone -> stringResource(R.string.attachment_unavailable)
@@ -315,7 +354,64 @@ internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOn
             else -> null
         }
         RequestAttachmentTile(doc, file.size.toLong(), subtitle, enabled = !file.gone && !file.tooLarge) {
-            browser.open(doc, docs)
+            browser.open(doc)
+        }
+    }
+}
+
+@Composable
+internal fun rememberThumbnail(thumb: String?): ByteArray? = remember(thumb) {
+    thumb?.let {
+        try {
+            decodeBase64Url(it.trimEnd('=').replace('+', '-').replace('/', '_'))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun ThumbnailImage(name: String, bytes: ByteArray?) {
+    val (part, hits, active) = nativeMatches(name)
+    LaunchedEffect(active, hits) {
+        if (active in hits.indices) part.bring.bringIntoView()
+    }
+    Box(Modifier.fillMaxSize().bringIntoViewRequester(part.bring), contentAlignment = Alignment.Center) {
+        if (bytes != null) {
+            AsyncImage(bytes, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Icon(Icons.Rounded.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f))
+        }
+        if (hits.isNotEmpty()) {
+            Text(highlightMatches(AnnotatedString(name), hits, active),
+                Modifier.background(Color.Black.copy(alpha = 0.65f)).padding(4.dp),
+                style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+internal fun AnnotationBadge(count: Int, modifier: Modifier) {
+    if (count > 0) {
+        Text(count.toString(), modifier.padding(5.dp).background(Color(0xFF7142B7), CircleShape)
+            .padding(horizontal = 7.dp, vertical = 2.dp), color = Color.White,
+            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun AssetThumbnail(file: AssetRef, count: Int, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.testTag("asset_thumb_${file.assetId}").semantics { contentDescription = file.name }) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            ThumbnailImage(file.name, rememberThumbnail(file.thumb))
+            AnnotationBadge(count, Modifier.align(Alignment.TopEnd))
+            if (file.gone || file.tooLarge) {
+                Icon(Icons.Rounded.Warning, stringResource(if (file.gone) R.string.attachment_unavailable else R.string.attachment_too_large),
+                    Modifier.align(Alignment.BottomStart).padding(5.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        .padding(4.dp).size(15.dp), tint = Color(0xFFFFCC80))
+            }
         }
     }
 }

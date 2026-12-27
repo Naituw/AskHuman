@@ -80,7 +80,7 @@ fun AgentsScreen(
     }
 
     val openTask = { resumeId = null; showTask = true }
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CalmTopBar(
             title = {
                 SyncTitle(

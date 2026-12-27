@@ -6,6 +6,10 @@ import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.*
 import com.naituw.humaninloop.transport.MqttTransportVia
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 
 /** Ready to render without a coroutine, Android context, network, or clock advance. */
 object MockScenarios {
@@ -32,13 +36,96 @@ object MockScenarios {
             <path stroke="#4963d8" stroke-width="24" d="M32 41H284"/>
             <path stroke="#16866f" stroke-width="24" d="M32 98H202"/>
         </svg>""".trimIndent().encodeToByteArray(),
+        "shot-launch" to samplePng(180, 120, 0x1D, 0x68, 0xD8, 0x66, 0xA6, 0xFF),
+        "shot-flame" to samplePng(180, 120, 0x16, 0x86, 0x6F, 0x4A, 0xDE, 0x80),
+        "shot-memory" to samplePng(180, 120, 0xB4, 0x53, 0x09, 0xFB, 0xBF, 0x24),
+        "summary-pdf" to samplePdf("Cold launch benchmark summary"),
     )
     internal val traceKey = InlineRefKey.computeRefKey("trace.csv")
     internal val trace = file("trace", "trace.csv", "text/csv")
-    private fun file(id: String, name: String, mime: String): AssetRef {
+    private fun file(id: String, name: String, mime: String, preview: Boolean = false): AssetRef {
         val bytes = files.getValue(id)
-        return AssetRef(id, name, bytes.size.toULong(), mime, mime.startsWith("image/"),
-            projectFileLinks = id == "report", sha256 = sha256Hex(bytes))
+        val isRasterImage = mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
+        return AssetRef(
+            assetId = id,
+            name = name,
+            size = bytes.size.toULong(),
+            mime = mime,
+            isImage = mime.startsWith("image/"),
+            thumb = if (isRasterImage) encodeBase64Url(bytes) else null,
+            preview = preview,
+            projectFileLinks = id == "report",
+            sha256 = sha256Hex(bytes),
+        )
+    }
+
+    // Generates a valid minimal 24-bit RGB PNG with a crisp two-tone diagonal/bar pattern for demo & E2E verification.
+    private fun samplePng(w: Int, h: Int, r1: Int, g1: Int, b1: Int, r2: Int, g2: Int, b2: Int): ByteArray {
+        val raw = ByteArrayOutputStream(h * (1 + w * 3))
+        for (y in 0 until h) {
+            raw.write(0) // filter type None
+            for (x in 0 until w) {
+                val band = ((x / 18 + y / 18) % 2 == 0) || (y in (h / 3)..(h * 2 / 3) && x in (w / 5)..(w * 4 / 5))
+                if (band) {
+                    raw.write(r1); raw.write(g1); raw.write(b1)
+                } else {
+                    raw.write(r2); raw.write(g2); raw.write(b2)
+                }
+            }
+        }
+        val compressed = ByteArrayOutputStream().also { out ->
+            DeflaterOutputStream(out).use { it.write(raw.toByteArray()) }
+        }.toByteArray()
+        val png = ByteArrayOutputStream()
+        png.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        fun chunk(type: String, data: ByteArray) {
+            val header = DataOutputStream(png)
+            header.writeInt(data.size)
+            val tag = type.toByteArray(Charsets.US_ASCII)
+            png.write(tag)
+            png.write(data)
+            val crc = CRC32().apply { update(tag); update(data) }.value
+            header.writeInt(crc.toInt())
+        }
+        val ihdr = ByteArrayOutputStream().also { out ->
+            DataOutputStream(out).apply {
+                writeInt(w); writeInt(h)
+                writeByte(8) // bit depth
+                writeByte(2) // RGB
+                writeByte(0); writeByte(0); writeByte(0)
+            }
+        }.toByteArray()
+        chunk("IHDR", ihdr)
+        chunk("IDAT", compressed)
+        chunk("IEND", ByteArray(0))
+        return png.toByteArray()
+    }
+
+    // Generates a valid minimal 1-page PDF 1.4 document decodable by Android PdfRenderer.
+    private fun samplePdf(title: String): ByteArray {
+        val safe = title.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        val stream = "BT /F1 18 Tf 48 220 Td ($safe) Tj ET\n"
+        val objects = listOf(
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 280] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+            "4 0 obj\n<< /Length ${stream.length} >>\nstream\n$stream\nendstream\nendobj\n",
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        )
+        val out = StringBuilder("%PDF-1.4\n")
+        val offsets = mutableListOf(0)
+        for (obj in objects) {
+            offsets.add(out.length)
+            out.append(obj)
+        }
+        val xref = out.length
+        out.append("xref\n0 ${offsets.size}\n")
+        out.append("0000000000 65535 f \n")
+        for (i in 1 until offsets.size) {
+            out.append(offsets[i].toString().padStart(10, '0')).append(" 00000 n \n")
+        }
+        out.append("trailer\n<< /Size ${offsets.size} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        return out.toString().toByteArray(Charsets.US_ASCII)
     }
 
     internal val project = ProjectRef(PROJECT, "SampleApp", "examples/sample")
@@ -102,7 +189,14 @@ object MockScenarios {
         val review = agent(REVIEW, "Reduce startup time", "waiting", nowMs)
         val build = agent(BUILD, "Verify offline cache", "working", nowMs)
         val preview = agent(PREVIEW, "Preview refresh", "idle", nowMs)
-        val attachments = listOf(file("report", "results.md", "text/markdown"), file("chart", "chart.svg", "image/svg+xml"))
+        val attachments = listOf(
+            file("shot-launch", "cold-launch.png", "image/png", preview = true),
+            file("shot-flame", "flamegraph.png", "image/png"),
+            file("shot-memory", "memory-trace.png", "image/png"),
+            file("report", "results.md", "text/markdown"),
+            file("summary-pdf", "summary.pdf", "application/pdf"),
+            file("chart", "chart.svg", "image/svg+xml"),
+        )
         val ask = AskView(true, MessageView(report, attachments), listOf(
             QuestionView("Which rollout should I prepare?", listOf(OptionView("Canary", true), OptionView("All users", false))),
             QuestionView("Where should I run the benchmark?", listOf(OptionView("Phone", true), OptionView("Tablet", false))),
@@ -154,7 +248,19 @@ object MockScenarios {
             TodoSyncInfo(true, "ready", 0u, nowMs.toULong(), nowMs.toULong(), emptyList())),
             mapOf(PROJECT to list), mapOf("t1" to TodoDetail("t1", true, 1u, "claimed", todo.text, todo.createdAtMs,
                 emptyList(), 0u, TodoDetailProject(PROJECT, project.name), claimedBy = "Codex")))
-        val old = item(STUDIO, "baseline", review, 3_600_000, ask.copy(message = MessageView("Record a baseline?", emptyList())))
+        val old = item(
+            STUDIO,
+            "baseline",
+            review,
+            3_600_000,
+            ask.copy(message = MessageView(
+                "Record a baseline?",
+                listOf(
+                    file("shot-launch", "cold-launch.png", "image/png", preview = true),
+                    file("shot-flame", "flamegraph.png", "image/png"),
+                ),
+            )),
+        )
         val titles = listOf(SessionTitleChange(nowMs - 7_200_000, "Benchmark launch", "agent"),
             SessionTitleChange(nowMs - 1_800_000, review.title, "user"))
         return EngineState(

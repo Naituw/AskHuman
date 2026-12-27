@@ -98,7 +98,7 @@ internal fun ChoiceRow(
 @Composable
 internal fun QuestionForm(
     ask: AskView, browser: AttachmentBrowser, state: EngineState, mac: MacRuntimeState, enabled: Boolean,
-    progress: QuestionProgress, settled: Boolean, preserveTodoSource: Boolean = false,
+    progress: QuestionProgress, preserveTodoSource: Boolean = false,
 ) {
     val editor = browser.editor
     val draft = editor.draft
@@ -113,8 +113,7 @@ internal fun QuestionForm(
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!ask.isDirectAsk) {
                     Row(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
-                        // The initial WebView placeholder can expose the last question before the message is laid out.
-                        if (settled && it.boundsInWindow().height >= minOf(headingHeight, 0.8f * it.size.height)) {
+                        if (it.boundsInWindow().height >= minOf(headingHeight, 0.8f * it.size.height)) {
                             progress.seen(index)
                         }
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -127,7 +126,7 @@ internal fun QuestionForm(
                     }
                 } else {
                     Box(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
-                        if (settled) progress.seen(index)
+                        progress.seen(index)
                     })
                 }
                 if (question.options.isNotEmpty()) Text(
@@ -167,7 +166,7 @@ internal fun QuestionForm(
                     // A long final card needs a second destination after its heading.
                     Spacer(Modifier.fillMaxWidth().height(8.dp).bringIntoViewRequester(progress.lastEnd)
                         .onGloballyPositioned {
-                            if (settled && it.boundsInWindow().height >= it.size.height) {
+                            if (it.boundsInWindow().height >= it.size.height) {
                                 progress.reviewedLast = true
                             }
                         })
@@ -210,7 +209,7 @@ internal fun AnswerBar(
     val directives = mac.caps.away && !ask.selectOnly
     var menu by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
             SoftDivider()
             editor.directive?.let { directive ->
                 InputChip(
@@ -228,7 +227,7 @@ internal fun AnswerBar(
             }
             if (reached && missing != null) TextButton(onClick = {
                 scope.launch { progress.anchors[missing].bringIntoView() }
-            }) { Text(stringResource(R.string.request_choose_option_prompt, missing + 1)) }
+            }, enabled = settled) { Text(stringResource(R.string.request_choose_option_prompt, missing + 1)) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {

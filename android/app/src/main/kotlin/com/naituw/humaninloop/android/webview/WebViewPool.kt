@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.ActionMode
+import android.view.Choreographer
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -34,7 +35,9 @@ object WebViewPool : ComponentCallbacks2 {
         if (idle != null || resetting != null || !supportsWebBridge()) return
         // Use the foreground display for construction without retaining the Activity in the pool.
         val wrapper = MutableContextWrapper(context)
-        idle = create(wrapper)
+        val page = create(wrapper)
+        page.prewarm(context.resources.displayMetrics.widthPixels)
+        idle = page
         wrapper.baseContext = context.applicationContext
     }
 
@@ -190,7 +193,9 @@ internal class MarkdownPage(
     private var finder: PageFindController? = null
     private var viewport = ImageViewport()
     private var awaitingLayout = false
+    private var urlLoaded = false
     private var settled = false
+    private var visualRequestId = 0L
     private var onHeight: ((Int, Boolean) -> Unit)? = null
     private var onFailure: (() -> Unit)? = null
     private val slop = ViewConfiguration.get(wrapper).scaledTouchSlop
@@ -213,9 +218,26 @@ internal class MarkdownPage(
             // A pooled page can still have the preceding lease's width until this layout.
             if (awaitingLayout && right > left) {
                 awaitingLayout = false
-                if (ready) drawIfNeeded() else loadUrl(APP_BASE_URL)
+                if (ready) drawIfNeeded()
+                else if (!urlLoaded) {
+                    urlLoaded = true
+                    loadUrl(APP_BASE_URL)
+                }
             }
         }
+    }
+
+    /** Loads the static Markdown shell at the display width before any request is opened. */
+    fun prewarm(widthPx: Int) {
+        if (urlLoaded || failed) return
+        val width = widthPx.coerceAtLeast(1)
+        measure(
+            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY),
+        )
+        layout(0, 0, width, 1)
+        urlLoaded = true
+        loadUrl(APP_BASE_URL)
     }
 
     private fun matchParentParams() = ViewGroup.LayoutParams(
@@ -260,12 +282,37 @@ internal class MarkdownPage(
     }
 
     private fun reportHeight(height: Int, rendered: Boolean) {
-        // Keep the watchdog armed until initial settlement so a stalled diagram cannot stay transparent.
-        if (rendered) handlerForTimeout.removeCallbacks(watchdog)
-        onHeight?.invoke(height.coerceIn(1, 20_000), rendered)
-        if (rendered && !settled) {
+        val clamped = height.coerceIn(1, 20_000)
+        if (!rendered || settled) {
+            onHeight?.invoke(clamped, rendered && settled)
+            return
+        }
+        // Apply the final height while still transparent, then wait for Chromium to rasterize the resized surface.
+        onHeight?.invoke(clamped, false)
+        val activeLease = lease
+        val activeRev = revision
+        val requestId = ++visualRequestId
+        fun finishSettle() {
+            if (lease != activeLease || revision != activeRev || failed || settled) return
+            handlerForTimeout.removeCallbacks(watchdog)
             settled = true
+            onHeight?.invoke(clamped, true)
             bridge.callbacks.onSettled()
+        }
+        // Wait one Choreographer frame so Compose applies the resized height to this WebView before requesting a visual commit.
+        Choreographer.getInstance().postFrameCallback {
+            post {
+                if (lease != activeLease || revision != activeRev || failed || settled) return@post
+                if (isAttachedToWindow) {
+                    postVisualStateCallback(requestId, object : VisualStateCallback() {
+                        override fun onComplete(id: Long) {
+                            if (id == requestId) finishSettle()
+                        }
+                    })
+                } else {
+                    finishSettle()
+                }
+            }
         }
     }
 
