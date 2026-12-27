@@ -12,9 +12,10 @@ Answer your Agent’s questions on your iPhone. Pair several computers with the 
 
 Open Settings → **Remote control** → **Multi-Device** and click **Start setup**. You can also click **Set up with an Agent** and send the copied instructions to your Agent. In a terminal or over SSH, `AskHuman channel ios --agent-guide` shows the steps for your system. `AskHuman channel mobile` is an alias for `AskHuman channel ios`.
 
-For iOS without a broker, select **Direct mode** in Settings and click **Check readiness**. Once Direct mode is selected, you can also enable the channel and check the listening port from a terminal.
+For iOS without a broker, select **Direct mode** in Settings and click **Check readiness**. From a terminal or over SSH, you can select Direct mode, enable the channel and check the listening port.
 
 ```sh
+AskHuman config set channels.ios.mode direct
 AskHuman channel enable ios
 AskHuman channel test ios
 AskHuman channel ios status

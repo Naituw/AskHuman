@@ -12,9 +12,10 @@ Agent 在电脑上提问，你在 iPhone 上回答。多台电脑可以和同一
 
 在 AskHuman 设置 → **远程控制** → **多设备互联** 点「开始设置」。也可以点「交给 Agent 配置」，把复制的文字发给你的 Agent。在终端或 SSH 会话中运行 `AskHuman channel ios --agent-guide` 可查看适用于当前系统的步骤。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。
 
-如果 iOS 设备不使用 Broker，在设置中选择「直连模式」并点「检查直连状态」。选好直连模式后，也可以在终端启用渠道并查看监听端口。
+如果 iOS 设备不使用 Broker，在设置中选择「直连模式」并点「检查直连状态」。也可以在终端或 SSH 会话中选择直连模式、启用渠道并查看监听端口。
 
 ```sh
+AskHuman config set channels.ios.mode direct
 AskHuman channel enable ios
 AskHuman channel test ios
 AskHuman channel ios status
