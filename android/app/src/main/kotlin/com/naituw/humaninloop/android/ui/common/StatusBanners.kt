@@ -42,17 +42,20 @@ fun AwayActiveBanner(controller: AppController, state: EngineState, modifier: Mo
     val awayMacIds = away.filter { it.online }.map { it.macId }
     val context = LocalContext.current
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.tertiaryContainer) {
-        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Rounded.Bedtime, null, Modifier.size(20.dp))
-            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text("Away mode active", style = MaterialTheme.typography.titleSmall)
-                Text(away.joinToString { it.displayName + if (it.online) "" else " (offline)" },
-                    style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Rounded.Bedtime, null, Modifier.size(20.dp))
+                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                    Text("Away mode active", style = MaterialTheme.typography.titleSmall)
+                    Text(away.joinToString { it.displayName + if (it.online) "" else " (offline)" },
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(enabled = awayMacIds.isNotEmpty(), onClick = {
+                    controller.scope.launchUi(context) { controller.backend.setAway(awayMacIds, enabled = false) }
+                }) { Text("End away") }
             }
-            TextButton(enabled = awayMacIds.isNotEmpty(), onClick = {
-                controller.scope.launchUi(context) { controller.backend.setAway(awayMacIds, enabled = false) }
-            }) { Text("End away") }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }

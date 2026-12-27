@@ -146,7 +146,7 @@ private fun RequestPage(
     val openTodo by rememberUpdatedState(onOpenTodo)
     val browser = remember(request) { AttachmentBrowser(editor, request, scope, { openTodo(it) }, { canAnnotate }) }
     val progress = remember(ask?.questions) { QuestionProgress(maxOf(1, ask?.questions?.size ?: 0)) }
-    var settled by remember { mutableStateOf(ask == null || !ask.isMarkdown || ask.message.text.isBlank()) }
+    var settled by remember { mutableStateOf(ask == null || !ask.hasMarkdownBody) }
     val index = pending.indexOfFirst { it.key == editor.key }
     fun historyAction() {
         if (history == null) return
@@ -184,10 +184,11 @@ private fun RequestPage(
                     if (ask != null) {
                         if (ask.isNote) Text(if (ask.awayReport) "Away report" else "Note",
                             style = MaterialTheme.typography.titleLarge)
-                        if (ask.message.text.isNotBlank()) {
-                            if (ask.isMarkdown) RequestMarkdown(ask.message.text, browser, mac, request.inlineAssets,
+                        val messageText = ask.messageAreaText
+                        if (messageText.isNotEmpty()) {
+                            if (ask.isMarkdown) RequestMarkdown(messageText, browser, mac, request.inlineAssets,
                                 request.refs, message = true, onSettled = { settled = true })
-                            else FindText(ask.message.text, style = MaterialTheme.typography.bodyLarge)
+                            else FindText(messageText, style = MaterialTheme.typography.bodyLarge)
                         }
                         AssetList(ask.message.files, browser)
                         if (ask.isNote) NotesGroupView(browser, ask, state, mac, enabled, onSwitch) { annotations = true }

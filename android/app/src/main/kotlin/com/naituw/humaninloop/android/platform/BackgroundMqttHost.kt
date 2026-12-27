@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android.platform
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
 import com.naituw.humaninloop.android.push.NotificationOutcome
@@ -23,6 +24,11 @@ object BackgroundMqttHost {
 
     internal val online = MutableStateFlow(true)
     @Volatile internal var acquireForFrame: (() -> AutoCloseable)? = null
+
+    /** Instrumentation-only hook permitting loopback plaintext TCP to local-broker during E2E tests. */
+    @VisibleForTesting
+    @Volatile
+    internal var loopbackPlaintextForTest: Boolean = false
 
     @Synchronized
     fun get(context: Context, factory: (Context) -> RemoteBackend = ::createEngine): RemoteBackend =
@@ -54,7 +60,8 @@ object BackgroundMqttHost {
         return object : MqttClient by client {
             override suspend fun connect(config: MqttConfig) {
                 online.first { it }
-                acquireForFrame?.invoke().use { client.connect(config) }
+                val effective = if (loopbackPlaintextForTest) config.copy(insecureLocal = true) else config
+                acquireForFrame?.invoke().use { client.connect(effective) }
             }
         }
     }

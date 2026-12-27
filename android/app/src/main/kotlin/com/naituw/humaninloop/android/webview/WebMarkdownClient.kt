@@ -2,6 +2,8 @@ package com.naituw.humaninloop.android.webview
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -9,7 +11,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewFeature
 import java.io.IOException
 import java.io.InputStream
 
@@ -26,6 +30,7 @@ internal data class InlineAccess(
 )
 
 @SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
 internal fun WebView.configureOffline(client: WebViewClient) {
     webViewClient = client
     settings.apply {
@@ -36,6 +41,28 @@ internal fun WebView.configureOffline(client: WebViewClient) {
         cacheMode = WebSettings.LOAD_NO_CACHE
         javaScriptCanOpenWindowsAutomatically = false
         javaScriptEnabled = true
+    }
+    applyWebDarkMode(isNightMode = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+}
+
+@Suppress("DEPRECATION")
+internal fun WebView.applyWebDarkMode(isNightMode: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        // With values-night/themes.xml setting isLightTheme=false and <meta name="color-scheme" content="light dark">,
+        // Chromium WebView evaluates prefers-color-scheme: dark directly without algorithmic inversion.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
+        }
+    } else {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+            WebSettingsCompat.setForceDarkStrategy(settings, WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY)
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            WebSettingsCompat.setForceDark(
+                settings,
+                if (isNightMode) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
+            )
+        }
     }
 }
 

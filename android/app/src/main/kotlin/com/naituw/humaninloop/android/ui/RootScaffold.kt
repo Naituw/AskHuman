@@ -1,12 +1,16 @@
 package com.naituw.humaninloop.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Computer
@@ -15,7 +19,6 @@ import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -23,6 +26,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,12 +89,29 @@ fun RootScaffold(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeTab by rememberSaveable { mutableStateOf(RootTab.INBOX) }
-    var selectedRequest by remember { mutableStateOf<RequestKey?>(null) }
-    var selectedAgent by remember { mutableStateOf<AgentKey?>(null) }
-    var initialTodoId by remember { mutableStateOf<String?>(null) }
-    var initialTodoMacId by remember { mutableStateOf<String?>(null) }
+    var selectedRequestMacId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedRequestId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAgentMacId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAgentKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var initialTodoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var initialTodoMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var openPairingOnMacs by remember { mutableStateOf(false) }
     var markEditTarget by remember { mutableStateOf<MarkEditTarget?>(null) }
+
+    val selectedRequest = if (selectedRequestMacId != null && selectedRequestId != null) {
+        RequestKey(selectedRequestMacId!!, selectedRequestId!!)
+    } else null
+    val selectedAgent = if (selectedAgentMacId != null && selectedAgentKey != null) {
+        AgentKey(selectedAgentMacId!!, selectedAgentKey!!)
+    } else null
+    fun setSelectedRequest(key: RequestKey?) {
+        selectedRequestMacId = key?.macId
+        selectedRequestId = key?.requestId
+    }
+    fun setSelectedAgent(key: AgentKey?) {
+        selectedAgentMacId = key?.macId
+        selectedAgentKey = key?.agentKey
+    }
 
     val isExpanded = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
     val unreadInboxCount = state.inbox.count { !it.locallyDismissedWhileOffline }
@@ -100,23 +121,33 @@ fun RootScaffold(
         else -> true
     }
 
+    val canNavigateBack = (!isExpanded && ((activeTab == RootTab.INBOX && selectedRequest != null) ||
+        (activeTab == RootTab.AGENTS && selectedAgent != null))) || activeTab != RootTab.INBOX
+    BackHandler(enabled = canNavigateBack) {
+        when {
+            !isExpanded && activeTab == RootTab.INBOX && selectedRequest != null -> setSelectedRequest(null)
+            !isExpanded && activeTab == RootTab.AGENTS && selectedAgent != null -> setSelectedAgent(null)
+            activeTab != RootTab.INBOX -> activeTab = RootTab.INBOX
+        }
+    }
+
     LaunchedEffect(deepLink) {
         when (val target = deepLink) {
             is DeepLinkTarget.Request -> {
-                selectedAgent = null
+                setSelectedAgent(null)
                 activeTab = RootTab.INBOX
-                selectedRequest = RequestKey(target.macId, target.requestId)
+                setSelectedRequest(RequestKey(target.macId, target.requestId))
                 controller.consumeDeepLink()
             }
             is DeepLinkTarget.Agent -> {
-                selectedRequest = null
+                setSelectedRequest(null)
                 activeTab = RootTab.AGENTS
-                selectedAgent = AgentKey(target.macId, target.agentKey)
+                setSelectedAgent(AgentKey(target.macId, target.agentKey))
                 controller.consumeDeepLink()
             }
             is DeepLinkTarget.Todo -> {
-                selectedRequest = null
-                selectedAgent = null
+                setSelectedRequest(null)
+                setSelectedAgent(null)
                 activeTab = RootTab.TODOS
                 initialTodoId = target.todoId
                 initialTodoMacId = target.macId
@@ -131,28 +162,28 @@ fun RootScaffold(
     }
 
     val openRequestFromAnywhere: (RequestKey) -> Unit = { key ->
-        selectedAgent = null
+        setSelectedAgent(null)
         activeTab = RootTab.INBOX
-        selectedRequest = key
+        setSelectedRequest(key)
     }
 
     val openAgentFromAnywhere: (AgentKey) -> Unit = { key ->
-        selectedRequest = null
+        setSelectedRequest(null)
         activeTab = RootTab.AGENTS
-        selectedAgent = key
+        setSelectedAgent(key)
     }
 
     val openTodoFromAnywhere: (String?, String) -> Unit = { macId, todoId ->
-        selectedRequest = null
-        selectedAgent = null
+        setSelectedRequest(null)
+        setSelectedAgent(null)
         activeTab = RootTab.TODOS
         initialTodoId = todoId
         initialTodoMacId = macId
     }
 
     val openPairingFromInbox: () -> Unit = {
-        selectedRequest = null
-        selectedAgent = null
+        setSelectedRequest(null)
+        setSelectedAgent(null)
         activeTab = RootTab.MACS
         openPairingOnMacs = true
     }
@@ -181,6 +212,7 @@ fun RootScaffold(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showCompactBottomBar) {
@@ -190,8 +222,8 @@ fun RootScaffold(
                             selected = activeTab == tab,
                             onClick = {
                                 if (!isExpanded) {
-                                    if (tab != RootTab.INBOX) selectedRequest = null
-                                    if (tab != RootTab.AGENTS) selectedAgent = null
+                                    if (tab != RootTab.INBOX) setSelectedRequest(null)
+                                    if (tab != RootTab.AGENTS) setSelectedAgent(null)
                                 }
                                 activeTab = tab
                             },
@@ -240,7 +272,6 @@ fun RootScaffold(
 
             Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 AwayActiveBanner(controller = controller, state = state)
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (activeTab) {
@@ -251,7 +282,7 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         selectedRequest = selectedRequest,
-                                        onOpenRequest = { selectedRequest = it },
+                                        onOpenRequest = ::setSelectedRequest,
                                         onOpenPairing = openPairingFromInbox,
                                         onOpenAgent = openAgentFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
@@ -264,8 +295,8 @@ fun RootScaffold(
                                             controller = controller,
                                             state = state,
                                             requestKey = activeReq,
-                                            onBack = { selectedRequest = null },
-                                            onSwitchRequest = { selectedRequest = it },
+                                            onBack = { setSelectedRequest(null) },
+                                            onSwitchRequest = ::setSelectedRequest,
                                             onOpenAgent = openAgentFromAnywhere,
                                             onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
                                             onEditSessionMark = openMarkEditor,
@@ -285,8 +316,8 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         requestKey = activeReq,
-                                        onBack = { selectedRequest = null },
-                                        onSwitchRequest = { selectedRequest = it },
+                                        onBack = { setSelectedRequest(null) },
+                                        onSwitchRequest = ::setSelectedRequest,
                                         onOpenAgent = openAgentFromAnywhere,
                                         onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
                                         onEditSessionMark = openMarkEditor,
@@ -296,7 +327,7 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         selectedRequest = null,
-                                        onOpenRequest = { selectedRequest = it },
+                                        onOpenRequest = ::setSelectedRequest,
                                         onOpenPairing = openPairingFromInbox,
                                         onOpenAgent = openAgentFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
@@ -312,7 +343,7 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         selectedAgent = selectedAgent,
-                                        onSelectAgent = { selectedAgent = it },
+                                        onSelectAgent = ::setSelectedAgent,
                                         onOpenRequest = openRequestFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
                                         modifier = Modifier.weight(0.42f).fillMaxHeight(),
@@ -324,7 +355,7 @@ fun RootScaffold(
                                             controller = controller,
                                             state = state,
                                             agentKey = activeAgent,
-                                            onBack = { selectedAgent = null },
+                                            onBack = { setSelectedAgent(null) },
                                             onOpenRequest = openRequestFromAnywhere,
                                             onEditSessionMark = openMarkEditor,
                                             modifier = Modifier.weight(0.58f).fillMaxHeight(),
@@ -343,7 +374,7 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         agentKey = activeAgent,
-                                        onBack = { selectedAgent = null },
+                                        onBack = { setSelectedAgent(null) },
                                         onOpenRequest = openRequestFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
                                     )
@@ -352,7 +383,7 @@ fun RootScaffold(
                                         controller = controller,
                                         state = state,
                                         selectedAgent = null,
-                                        onSelectAgent = { selectedAgent = it },
+                                        onSelectAgent = ::setSelectedAgent,
                                         onOpenRequest = openRequestFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
                                     )

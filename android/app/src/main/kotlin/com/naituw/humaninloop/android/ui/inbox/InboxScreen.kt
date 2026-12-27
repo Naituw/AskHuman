@@ -161,6 +161,11 @@ private fun InboxCard(
     var menu by remember { mutableStateOf<InboxItem?>(null) }
     var removing by remember { mutableStateOf<InboxItem?>(null) }
     val selectedCard = rows.any { it.key == selected }
+    val secondaryColor = if (selectedCard) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
         color = if (selectedCard) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
         Column(Modifier.combinedClickable(onClick = { open(first.key) }, onLongClick = { menu = first })
@@ -181,9 +186,9 @@ private fun InboxCard(
                         else -> "Question"
                     }
                     Text("${first.summary.agent.label} · $kind" + if (rows.size > 1) " (${rows.size})" else "",
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        style = MaterialTheme.typography.labelMedium, color = secondaryColor)
                 }
-                RelativeTimeText(first.summary.createdAt)
+                RelativeTimeText(first.summary.createdAt, color = secondaryColor)
                 if (agent != null || !mac.online) {
                     IconButton(onClick = { menu = first }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.MoreVert, "Request actions")

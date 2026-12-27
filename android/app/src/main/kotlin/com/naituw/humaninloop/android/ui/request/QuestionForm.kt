@@ -45,18 +45,24 @@ internal fun QuestionForm(
         val end = last.takeIf { queue && question.options.lastOrNull()?.todo == false }
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
-                    // The initial WebView placeholder can expose the last question before the message is laid out.
-                    if (settled && it.boundsInWindow().height >= minOf(headingHeight, 0.8f * it.size.height)) {
-                        progress.seen(index)
+                if (!ask.isDirectAsk) {
+                    Row(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
+                        // The initial WebView placeholder can expose the last question before the message is laid out.
+                        if (settled && it.boundsInWindow().height >= minOf(headingHeight, 0.8f * it.size.height)) {
+                            progress.seen(index)
+                        }
+                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (questions.size > 1) {
+                            Text("${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary)
+                        }
+                        FindText(question.text.ifBlank { "Your answer" }, Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium)
                     }
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (questions.size > 1) {
-                        Text("${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary)
-                    }
-                    FindText(question.text.ifBlank { "Your answer" }, Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium)
+                } else {
+                    Box(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
+                        if (settled) progress.seen(index)
+                    })
                 }
                 if (question.options.isNotEmpty()) Text(
                     (if (ask.single) "Choose one" else "Select all that apply") + if (ask.selectOnly) " · Required" else "",
@@ -77,7 +83,7 @@ internal fun QuestionForm(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (ask.single) RadioButton(checked, null, enabled = enabled)
                         else Checkbox(checked, null, enabled = enabled)
-                        FindText(option.text, Modifier.weight(1f))
+                        FindText(option.displayText(queue), Modifier.weight(1f))
                         if (option.recommended) RecommendedStar()
                     }
                 }

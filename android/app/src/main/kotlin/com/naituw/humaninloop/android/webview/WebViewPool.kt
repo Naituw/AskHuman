@@ -28,6 +28,7 @@ object WebViewPool : ComponentCallbacks2 {
     private var resetting: MarkdownPage? = null
     private val active = mutableSetOf<MarkdownPage>()
     private var nextLease = 0L
+    private var lastNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
 
     fun prewarm(context: Context) {
         if (idle != null || resetting != null || !supportsWebBridge()) return
@@ -36,6 +37,7 @@ object WebViewPool : ComponentCallbacks2 {
 
     private fun create(context: Context): MarkdownPage {
         if (application == null) {
+            lastNightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
             application = context.applicationContext.also { it.registerComponentCallbacks(this) }
         }
         return MarkdownPage(MutableContextWrapper(context)) { page ->
@@ -90,7 +92,14 @@ object WebViewPool : ComponentCallbacks2 {
         application = null
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val nightMode = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (nightMode != lastNightMode) {
+            lastNightMode = nightMode
+            // Drop any idle WebView cached under the previous light/dark theme.
+            purgeIdle()
+        }
+    }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
@@ -265,6 +274,7 @@ internal class MarkdownPage(
         annotate = if (notes.enabled || notes.allowsHtmlAnnotations) bridge::annotate else null
         input = next
         viewport = visible
+        applyWebDarkMode(next.dark)
         if (ready && drawn == next) {
             if (oldViewport != visible) evaluateJavascript("AH.imageViewport(${visible.top}, ${visible.bottom})", null)
             if (oldNotes != notes) evaluateJavascript(notes.updateScript(oldNotes), null)
