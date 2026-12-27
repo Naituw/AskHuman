@@ -319,14 +319,14 @@ impl Actor {
             .find_asset(&get.asset_id, phone_id.starts_with("mac:"))
             .cloned()
         {
-            self.count_asset_part(AssetPart::GetRequest, wire_len);
+            self.count_asset_get(AssetPart::GetRequest, wire_len);
             self.serve_asset(phone_id, &get, &source);
             return;
         }
         // Then a picture of the history a phone already fetched part of.
         let now = self.now();
         if let Some(source) = self.history_assets.get(&get.asset_id, now).cloned() {
-            self.count_asset_part(AssetPart::GetHistory, wire_len);
+            self.count_asset_get(AssetPart::GetHistory, wire_len);
             self.serve_asset(phone_id, &get, &source);
             return;
         }
@@ -334,7 +334,7 @@ impl Actor {
         // which slot to look at, and the host finds the file there (docs/specs/ios-history-pictures.md HP7).
         // Only ids of the shape the Mac gives out are worth asking about.
         if !crypto::is_valid_id(&get.asset_id) {
-            self.count_asset_part(AssetPart::GetUnresolved, wire_len);
+            self.count_asset_get(AssetPart::GetUnresolved, wire_len);
             self.send_asset_error(phone_id, &get, "notFound");
             return;
         }
@@ -347,11 +347,11 @@ impl Actor {
                 Some(source) => {
                     let now = actor.now();
                     actor.history_assets.insert(source.clone(), now);
-                    actor.count_asset_part(AssetPart::GetHistory, wire_len);
+                    actor.count_asset_get(AssetPart::GetHistory, wire_len);
                     actor.serve_asset(&phone, &get, &source);
                 }
                 None => {
-                    actor.count_asset_part(AssetPart::GetUnresolved, wire_len);
+                    actor.count_asset_get(AssetPart::GetUnresolved, wire_len);
                     actor.send_asset_error(&phone, &get, "notFound")
                 }
             },

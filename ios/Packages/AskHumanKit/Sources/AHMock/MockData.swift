@@ -39,7 +39,7 @@ public enum MockData {
                     sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
-                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
+                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok", directConnected: link == .online
             ),
             MacState(
                 id: officeMacId, name: "Office iMac", macName: "dev's iMac", alias: "Office iMac", macIcon: DeviceIcon.imac.rawValue, link: link,

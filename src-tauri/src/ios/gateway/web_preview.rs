@@ -170,7 +170,10 @@ impl Page {
     // Each record is [stream:u32, openPort:u16, size:u32, bytes...] in network order.
     // Port zero continues an existing stream. Zero payload with port zero closes it.
     fn receive(&mut self, seq: u64, mut bytes: &[u8]) -> bool {
-        if self.next != seq {
+        if seq < self.next {
+            return true;
+        }
+        if seq > self.next {
             return false;
         }
         self.next += 1;
@@ -242,6 +245,11 @@ impl Actor {
         }
     }
 
+    fn send_broker_preview(&mut self, phone: &str, head: &wire::PreviewData, bytes: &[u8]) -> bool {
+        self.sealed_blob(phone, t::PREVIEW_DATA, head.to_value(), bytes)
+            .is_some_and(|(topic, frame)| self.queue_down(topic, t::PREVIEW_DATA, frame, None))
+    }
+
     pub(super) fn page_output(
         &mut self,
         phone: &str,
@@ -256,7 +264,7 @@ impl Actor {
             return;
         }
         if page.broker {
-            if self.send_blob(phone, t::PREVIEW_DATA, head.to_value(), &bytes, None) {
+            if self.send_broker_preview(phone, &head, &bytes) {
                 let _ = done.send(Delivery::Broker);
                 return;
             }
@@ -264,7 +272,7 @@ impl Actor {
             if let Some((_, packet)) =
                 self.sealed_blob(phone, t::PREVIEW_DATA, head.to_value(), &bytes)
             {
-                let _ = done.send(Delivery::Direct(sender.clone(), packet));
+                let _ = done.send(Delivery::Direct(sender.stream_sender(), packet));
                 return;
             }
         }
@@ -294,6 +302,50 @@ impl Actor {
 mod tests {
     use super::super::testkit::Fixture;
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn broker_redelivery_is_ignored_but_a_sequence_gap_ends_the_page() {
+        use super::super::testkit::{BASE_MS, USER};
+        use crate::ios::envelope::{self, Plain, Scope};
+
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone_with(|p| p.binary = true).await;
+        let id = crypto::new_id();
+        phone
+            .send(&wire::PreviewStart {
+                id: id.clone(),
+                broker: true,
+            })
+            .await;
+        phone.recv(t::PREVIEW_READY).await;
+        let topic = wire::topic_up(USER, &fx.mac_id);
+        for seq in [0, 0, 1, 3] {
+            let keys = phone.keys.as_ref().unwrap();
+            let head = Plain::new(
+                t::PREVIEW_DATA,
+                wire::PreviewData {
+                    id: id.clone(),
+                    seq,
+                }
+                .to_value(),
+                BASE_MS,
+            );
+            let packet = envelope::seal_blob(
+                &keys.p2m,
+                Scope::Topic(&topic),
+                &phone.phone_id,
+                keys.kid,
+                &head,
+                &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+            )
+            .unwrap();
+            phone.send_raw_up(packet).await;
+            if seq != 3 {
+                assert!(!phone.gets(t::PREVIEW_END, Duration::from_millis(20)).await);
+            }
+        }
+        assert_eq!(phone.recv(t::PREVIEW_END).await.b["id"], id);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_missing_direct_link_never_becomes_a_broker_page() {

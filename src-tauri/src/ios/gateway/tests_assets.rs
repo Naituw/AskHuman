@@ -21,7 +21,11 @@ fn sha_hex(data: &[u8]) -> String {
         .collect()
 }
 
-fn deliver_with_assets(fx: &Fixture, id: &str, assets: Vec<AssetSource>) -> Arc<FakeAsk> {
+pub(super) fn deliver_with_assets(
+    fx: &Fixture,
+    id: &str,
+    assets: Vec<AssetSource>,
+) -> Arc<FakeAsk> {
     let (ask, view) = sample_ask(id);
     let sink = FakeAsk::new();
     fx.gateway.deliver(DeliverRequest {
@@ -34,7 +38,7 @@ fn deliver_with_assets(fx: &Fixture, id: &str, assets: Vec<AssetSource>) -> Arc<
     sink
 }
 
-fn asset_file(dir: &std::path::Path, name: &str, data: &[u8]) -> AssetSource {
+pub(super) fn asset_file(dir: &std::path::Path, name: &str, data: &[u8]) -> AssetSource {
     let path = dir.join(name);
     std::fs::write(&path, data).unwrap();
     AssetSource {

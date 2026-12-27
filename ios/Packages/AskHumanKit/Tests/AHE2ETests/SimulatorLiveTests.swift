@@ -281,9 +281,13 @@ final class SimulatorLiveTests: E2ECase {
             numbers["previewMsgs"] = seen.part("chunk.preview").msgs
             numbers["previewBytes"] = seen.part("chunk.preview").bytes
             XCTAssertTrue(button.contains("Original"), "the button for the original says: \(button)")
-            let direct = seen.kind("out:direct.offer").msgs > 0 && seen.chunks.msgs == 0
-            XCTAssertGreaterThan(seen.kind("in:asset.get").msgs, 0, "the preview was requested")
-            if !direct { XCTAssertGreaterThan(seen.part("chunk.preview").msgs, 0, "the preview came from the Mac") }
+            if try await directConnected() {
+                XCTAssertEqual(seen.kind("in:asset.get").msgs, 0)
+                XCTAssertEqual(seen.chunks.msgs, 0)
+            } else {
+                XCTAssertGreaterThan(seen.kind("in:asset.get").msgs, 0, "the preview was requested")
+                XCTAssertGreaterThan(seen.part("chunk.preview").msgs, 0, "the preview came from the Mac")
+            }
             XCTAssertLessThan(seen.part("chunk.preview").bytes * 8, picture.count, "a preview is a small part of the picture")
             XCTAssertEqual(seen.part("chunk.original").msgs, 0, "the phone looked at the preview: no file was sent")
             XCTAssertEqual(seen.chunks.msgs, seen.part("chunk.preview").msgs, "nothing but the preview was sent")
@@ -294,10 +298,11 @@ final class SimulatorLiveTests: E2ECase {
             let withFile = try await ledger().since(afterPreview)
             numbers["originalMsgs"] = withFile.part("chunk.original").msgs
             numbers["originalBytes"] = withFile.part("chunk.original").bytes
-            XCTAssertGreaterThan(withFile.kind("in:asset.get").msgs, 0, "the original was requested")
-            if direct {
-                XCTAssertEqual(withFile.chunks.msgs, 0, "the same direct socket carried the original")
+            if try await directConnected() {
+                XCTAssertEqual(withFile.kind("in:asset.get").msgs, 0)
+                XCTAssertEqual(withFile.chunks.msgs, 0, "the original used the direct connection")
             } else {
+                XCTAssertGreaterThan(withFile.kind("in:asset.get").msgs, 0, "the original was requested")
                 XCTAssertGreaterThanOrEqual(withFile.part("chunk.original").bytes, picture.count, "the whole file was sent")
             }
             XCTAssertLessThan(withFile.part("chunk.original").bytes, picture.count + 20_000, "and not much more than the file")
@@ -394,20 +399,23 @@ final class SimulatorLiveTests: E2ECase {
         do {
             try await pairThePhone(live, run.meeting, code: &code)
             _ = try await live.arrive("ask-document", timeout: 120)
-            let start = try await ledger()
+            var previous = try await ledger()
             let ask = try mac.ask(message + ["-q", "Fine?", "-o", "Yes"], cwd: root)
             try live.release("ask-document")
             let steps = entry == .images
-                ? [("reading", 0, 1), ("visible", 1, 1), ("opened", 1, 2)]
-                : [("reading", 0, 1), ("version", 1, 2), ("nested", 2, 3), ("reopened", 2, 3)]
+                ? [("reading", 0, 1), ("visible", 1, 0), ("opened", 0, 1)]
+                : [("reading", 0, 1), ("version", 1, 1), ("nested", 1, 1), ("reopened", 0, 0)]
             for (step, links, downloads) in steps {
                 _ = try await live.arrive(step, timeout: 100)
-                let traffic = try await ledger().since(start)
+                let total = try await ledger()
+                let direct = try await directConnected()
+                let traffic = total.since(previous)
+                previous = total
                 let queries = traffic.kind("in:asset.link.get").msgs
                 let files = traffic.kind("in:asset.get").msgs
                 print("Document step \(step): \(queries) queries, \(files) downloads")
-                XCTAssertEqual(queries, links)
-                XCTAssertEqual(files, downloads)
+                XCTAssertEqual(queries, direct ? 0 : links)
+                XCTAssertEqual(files, direct ? 0 : downloads)
                 try live.release(step)
             }
             let exit = await ask.wait(timeout: 60)
@@ -452,12 +460,18 @@ final class SimulatorLiveTests: E2ECase {
             let ask = try mac.ask(["[Open local site](http://127.0.0.1:\(page.port)/app?mode=test#anchor)", "-q", "Ready?", "-o", "Yes"])
             try live.release("ask-page")
             _ = try await live.arrive("page-closed")
+            let counts = try await ledger()
+            let direct = try await directConnected()
+            for kind in ["in:preview.start", "in:preview.end"] {
+                if direct {
+                    XCTAssertEqual(counts.kind(kind).msgs, 0)
+                } else {
+                    XCTAssertGreaterThan(counts.kind(kind).msgs, 0)
+                }
+            }
+            XCTAssertEqual(counts.kind("out:preview.data").msgs, 0)
             try live.release("page-closed")
             await assertFinishes(ask)
-            let counts = try await ledger()
-            XCTAssertGreaterThan(counts.kind("in:preview.start").msgs, 0)
-            XCTAssertGreaterThan(counts.kind("in:preview.end").msgs, 0)
-            XCTAssertEqual(counts.kind("out:preview.data").msgs, 0)
         } catch {
             runner.terminate()
             await cleanUp(result: run.result, derived: run.derived, udid: run.udid, code: code)
@@ -469,6 +483,11 @@ final class SimulatorLiveTests: E2ECase {
     }
 
     // MARK: Mac side helpers
+
+    private func directConnected() async throws -> Bool {
+        let phones = try await mac.status()["phones"] as? [[String: Any]] ?? []
+        return phones.contains { $0["direct"] as? Bool == true }
+    }
 
     /// What the Mac counted so far (`channel ios status --json`).
     private func ledger() async throws -> AttachmentTrafficE2ETests.Ledger {

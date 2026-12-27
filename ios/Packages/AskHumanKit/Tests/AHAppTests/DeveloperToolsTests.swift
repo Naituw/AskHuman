@@ -128,6 +128,13 @@ final class DeveloperToolsTests: XCTestCase {
         XCTAssertTrue(line?.contains("macs 2 (") ?? false, "the Macs are told by link: \(line ?? "")")
     }
 
+    func testDirectAndBrokerPathsInDiagnostics() async {
+        await make()
+        let summary = app.diagnosticSummary()
+        XCTAssertTrue(summary.contains("online direct ×1"), summary)
+        XCTAssertTrue(summary.contains("online broker ×1"), summary)
+    }
+
     func testTheSummaryOfTheStateHasCountsAndStatesAndNoNames() async {
         await make()
         let summary = app.diagnosticSummary()

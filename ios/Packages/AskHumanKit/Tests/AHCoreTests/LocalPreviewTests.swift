@@ -4,6 +4,21 @@ import AHProtocol
 @testable import AHCore
 
 final class LocalPreviewTests: XCTestCase {
+    func testAllowedDirectHosts() {
+        for host in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.0.1", "169.254.1.1",
+                     "100.64.0.1", "100.127.255.255", "fc00::1", "fdff::1", "fd7a:115c:a1e0::1"] {
+            XCTAssertTrue(DirectSocket.isAllowedDirectHost(host), host)
+        }
+        for host in ["127.0.0.1", "127.1.2.3", "::1"] {
+            XCTAssertFalse(DirectSocket.isAllowedDirectHost(host), host)
+            XCTAssertTrue(DirectSocket.isAllowedDirectHost(host, allowLoopback: true), host)
+        }
+        for host in ["0.0.0.0", "172.15.0.1", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.0.2.1",
+                     "224.0.0.1", "::", "fe80::1", "2001:db8::1", "ff02::1", "::ffff:127.0.0.1", "localhost"] {
+            XCTAssertFalse(DirectSocket.isAllowedDirectHost(host, allowLoopback: true), host)
+        }
+    }
+
     func testOnlyExplicitLoopbackTargetsAndPreservesURLBytes() throws {
         for host in ["127.0.0.1", "[::1]", "localhost", "LOCALHOST"] {
             let raw = "http://\(host):4173/a%20b/%2F?x=1+2%26&y=%23#section"
@@ -42,7 +57,11 @@ final class LocalPreviewTests: XCTestCase {
         var asked: [UInt16] = []
         let proxy = try LocalWebProxy(channel: channel) { port in asked.append(port); return false }
         defer { proxy.stop() }
-        let port = await withCheckedContinuation { ready in proxy.start { ready.resume(returning: $0) } }
+        let ready = expectation(description: "loopback proxy listening")
+        var listeningPort: UInt16?
+        proxy.start { listeningPort = $0; ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 5)
+        guard let port = listeningPort else { return }
         func response(_ host: String, password: String = "") async -> String {
             let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
             conn.start(queue: .global())

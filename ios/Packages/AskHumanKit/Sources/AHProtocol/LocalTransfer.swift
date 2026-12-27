@@ -1,9 +1,11 @@
 public struct DirectRequest: WireMessage {
     public static let type = "direct.request"
     public let id: String
+    public let close: Bool?
 
-    public init(id: String) {
+    public init(id: String, close: Bool? = nil) {
         self.id = id
+        self.close = close
     }
 }
 

@@ -86,10 +86,9 @@ extension PhoneEngine {
         }
         lastNetworkPath = (satisfied, interfaceFingerprint)
         if previous != nil {
-            let connected = Array(directSockets.keys)
-            for id in connected + Array(directAttempts.keys) { dropDirect(id) }
+            for id in directAttempts.keys { dropDirect(id) }
+            for (id, socket) in directSockets { onUnexpectedDirectLoss(id, socket: socket) }
             unreachable.removeAll()
-            for id in connected where macs[id]?.sync == .synced { await resumeTransfers(id) }
         }
         guard satisfied, wantsConnection() else { return }
         switch phase {
@@ -107,6 +106,7 @@ extension PhoneEngine {
         case .connecting, .refused:
             break
         case .connected:
+            for id in macs.keys { maybeAutoConnectDirect(id) }
             guard subscribed, previous != nil, previous?.fingerprint != interfaceFingerprint else { return }
             // Reuse the existing echo probe so a healthy session survives while a dead socket is replaced fast.
             if probeToken == nil {

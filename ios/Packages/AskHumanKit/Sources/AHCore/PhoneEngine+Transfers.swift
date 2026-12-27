@@ -244,12 +244,13 @@ extension PhoneEngine {
                     downloads[key] = Download(macId: macId, assetId: asset.assetId, contentHash: Self.contentHash(of: asset))
                     // The size of a preview is not known before its first chunk says it; the file's is.
                     if variant == .original { downloads[key]?.size = asset.size }
-                    if variant == .original, asset.mime == "text/html", asset.size > Wire.assetChunkBytes,
-                       macs[macId]?.takesBinary == true, macs[macId]?.caps?.htmlBlocks == true {
-                        downloads[key]?.html = HtmlDownload()
-                    }
                     Task {
                         await self.ensureDirect(macId)
+                        if directSockets[macId] == nil, key.variant == .original, asset.mime == "text/html",
+                           asset.size > Wire.assetChunkBytes, macs[macId]?.takesBinary == true,
+                           macs[macId]?.caps?.htmlBlocks == true {
+                            downloads[key]?.html = HtmlDownload()
+                        }
                         await self.requestWindow(key, from: 0)
                     }
                 }
@@ -283,7 +284,12 @@ extension PhoneEngine {
         download.windowStart = index
         downloads[key] = download
         if let html = download.html, macs[download.macId]?.caps?.htmlBlocks == true, macs[download.macId]?.takesBinary == true {
-            await send(html.request(assetId: key.assetId), to: download.macId)
+            // Promotion can retire this ticket while its broker reservation sleeps.
+            let request = html.request(assetId: key.assetId)
+            if let prepared = prepareSend(request, to: download.macId) {
+                _ = await publishPrepared(prepared) { downloads[key]?.html?.ticket == request.ticket }
+            }
+            guard downloads[key]?.html?.ticket == request.ticket else { return }
         } else {
             downloads[key]?.html = nil
             let variant = key.variant == .preview ? AssetVariant.preview.rawValue : nil
@@ -340,10 +346,14 @@ extension PhoneEngine {
         }
     }
 
-    private func restartAsOriginal(_ key: DownloadKey) async {
+    func retireHTML(_ key: DownloadKey) {
         downloads[key]?.html = nil
         downloads[key]?.retried = false
         cancelTimer(timerKey(key))
+    }
+
+    private func restartAsOriginal(_ key: DownloadKey) async {
+        retireHTML(key)
         await requestWindow(key, from: 0)
     }
 
@@ -424,7 +434,8 @@ extension PhoneEngine {
 
     func onAssetError(_ macId: String, _ error: AssetError) async {
         let original = DownloadKey(assetId: error.assetId, variant: .original)
-        if error.reason == "changed", let download = downloads[original], download.macId == macId, download.html != nil {
+        if error.reason == "changed" {
+            guard let download = downloads[original], download.macId == macId, download.html != nil else { return }
             await restartAsOriginal(original)
             return
         }
@@ -624,9 +635,16 @@ extension PhoneEngine {
         waiter.resume(throwing: BackendError.cancelled)
     }
 
-    func resumeTransfers(_ macId: String) async {
-        for (id, begin) in uploadBegins where uploadOwners[id] == macId { await send(begin, to: macId) }
-        for (id, download) in downloads where download.macId == macId {
+    func resumeTransfers(
+        _ macId: String, onlyUploads: Set<String>? = nil, onlyDownloads: Set<DownloadKey>? = nil,
+        excludingUploads: Set<String> = [], excludingDownloads: Set<DownloadKey> = []
+    ) async {
+        for id in onlyUploads ?? Set(uploadBegins.keys) {
+            guard !excludingUploads.contains(id), uploadOwners[id] == macId, let begin = uploadBegins[id] else { continue }
+            await send(begin, to: macId)
+        }
+        for id in onlyDownloads ?? Set(downloads.keys) {
+            guard !excludingDownloads.contains(id), let download = downloads[id], download.macId == macId else { continue }
             var next = download.windowStart
             while download.chunks[next] != nil { next += 1 }
             downloads[id]?.retried = false

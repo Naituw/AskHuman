@@ -2661,6 +2661,8 @@ msg!(HtmlChunk, t::HTML_CHUNK);
 #[serde(rename_all = "camelCase")]
 pub struct DirectRequest {
     pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close: bool,
 }
 msg!(DirectRequest, t::DIRECT_REQUEST);
 

@@ -75,6 +75,7 @@ extension PhoneEngine {
 
     func onAgentsSnapshot(_ macId: String, _ snapshot: AgentsSnapshot) async {
         guard var mac = macs[macId], snapshot.epoch == mac.epoch else { return }
+        if let last = mac.agentsRev, snapshot.rev < last { return }
         mac.agents = Dictionary(snapshot.agents.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
         mac.agentsRev = snapshot.rev
         macs[macId] = mac

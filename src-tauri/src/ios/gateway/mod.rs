@@ -458,6 +458,8 @@ pub struct PhoneView {
     pub state: String,
     pub online: bool,
     pub foreground: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
     pub created_at: i64,
     pub last_seen_at: i64,
     /// Push registration status (`ok`, `gone`, `error`) or `None` without a handle.
@@ -1377,7 +1379,7 @@ impl Actor {
         match cmd {
             #[cfg(test)]
             Cmd::Crash => unreachable!("handled in run"),
-            Cmd::Direct(phone, id, event) => self.on_direct(&phone, &id, event),
+            Cmd::Direct(phone, id, event) => self.on_direct(&phone, &id, event).await,
             Cmd::PageOutput(phone, head, bytes, done) => {
                 self.page_output(&phone, head, bytes, done)
             }
@@ -1512,6 +1514,9 @@ impl Actor {
                     .into(),
                     online: rt.is_some_and(|r| r.online),
                     foreground: rt.is_some_and(|r| r.foreground),
+                    direct: rt
+                        .and_then(|r| r.direct.as_ref())
+                        .is_some_and(local_transfer::Direct::is_connected),
                     created_at: p.created_at,
                     last_seen_at: p.last_seen_at,
                     push: p.push.as_ref().map(|reg| reg.status.clone()),
@@ -1848,34 +1853,43 @@ impl Actor {
             return;
         };
         self.count_message(true, &plain.t, payload.len());
-        let now = self.now();
         if plain.t != "traffic.usage" {
             self.announce_traffic();
         }
-        if (plain.ts - now).abs() > CLOCK_SKEW_MS {
+        if self.accept_up(&phone_id, &plain, state) {
+            self.dispatch(&phone_id, plain, blob, payload.len(), true)
+                .await;
+        }
+    }
+
+    fn accept_up(&mut self, phone_id: &str, plain: &Plain, state: PhoneState) -> bool {
+        let now = self.now();
+        if plain.ts.abs_diff(now) > CLOCK_SKEW_MS as u64 {
             self.send_error(
-                &phone_id,
+                phone_id,
                 &plain.i,
                 "clock_skew",
                 Some("check the clocks of the Mac and the phone"),
             );
-            return;
+            return false;
         }
-        let fresh = self
-            .rt
-            .entry(phone_id.clone())
-            .or_default()
-            .dedup
-            .insert(&plain.i, now);
-        if !fresh {
-            return;
+        // Preview pages enforce their own sequence, so streams cannot fill the session dedup table.
+        if plain.t != t::PREVIEW_DATA
+            && !self
+                .rt
+                .entry(phone_id.to_owned())
+                .or_default()
+                .dedup
+                .insert(&plain.i, now)
+        {
+            return false;
         }
         // A phone that is still completing its pairing may only say `pair.done`.
         if state == PhoneState::PendingConfirm && plain.t != t::PAIR_DONE {
-            return;
+            return false;
         }
-        self.touch_phone(&phone_id, now);
-        self.dispatch(&phone_id, plain, blob, payload.len()).await;
+        self.touch_phone(phone_id, now);
+        true
     }
 
     fn touch_phone(&mut self, phone_id: &str, now: i64) {
@@ -1893,6 +1907,7 @@ impl Actor {
         plain: Plain,
         blob: Option<Vec<u8>>,
         wire_len: usize,
+        broker: bool,
     ) {
         macro_rules! body {
             ($ty:ty) => {
@@ -1969,13 +1984,13 @@ impl Actor {
             t::PREVIEW_END => self.close_page(phone_id, body!(wire::PreviewEnd)),
             t::PREVIEW_DATA => {
                 if let Some(data) = blob {
-                    self.page_input(phone_id, body!(wire::PreviewData), &data, true)
+                    self.page_input(phone_id, body!(wire::PreviewData), &data, broker)
                 }
             }
             t::ASSET_GET => match serde_json::from_value::<wire::AssetGet>(plain.b.clone()) {
                 Ok(get) => self.on_asset_get(phone_id, get, wire_len),
                 Err(_) => {
-                    self.count_asset_part(AssetPart::GetUnresolved, wire_len);
+                    self.count_asset_get(AssetPart::GetUnresolved, wire_len);
                     self.send_error(phone_id, &plain.i, "bad_request", None);
                 }
             },
@@ -2158,7 +2173,7 @@ impl Actor {
         let Some((topic, bytes)) = self.seal_downlink(phone_id, msg_type, body) else {
             return false;
         };
-        self.queue_down(topic, msg_type, bytes, part)
+        self.route_down(phone_id, topic, msg_type, bytes, part)
     }
 
     /// Whether what goes to this phone is sealed in the binary envelope: it said in its last `hello` that it opens it, this
@@ -2184,15 +2199,39 @@ impl Actor {
         let Some((topic, frame)) = self.sealed_blob(phone_id, msg_type, head, bytes) else {
             return false;
         };
-        if msg_type == t::ASSET_CHUNK {
-            if let Some(sender) = self.direct_sender(phone_id) {
-                return match sender.try_send(frame) {
-                    Ok(()) => true,
-                    Err(e) => self.queue_down(topic, msg_type, e.into_inner(), part),
-                };
+        self.route_down(phone_id, topic, msg_type, frame, part)
+    }
+
+    fn route_down(
+        &mut self,
+        phone_id: &str,
+        topic: String,
+        msg_type: &str,
+        bytes: Vec<u8>,
+        part: Option<AssetPart>,
+    ) -> bool {
+        let Some(sender) = self.direct_sender(phone_id).filter(|_| {
+            !matches!(
+                msg_type,
+                t::DIRECT_OFFER | t::HELLO_ACK | t::UNPAIRED | t::HTML_CHUNK
+            ) && self.mac_receiver(phone_id).is_none()
+        }) else {
+            return self.queue_down(topic, msg_type, bytes, part);
+        };
+        if bytes.len() > wire::MAX_ENVELOPE_BYTES {
+            return false;
+        }
+        let sent = match msg_type {
+            t::ASSET_CHUNK => sender.try_send_bulk(bytes),
+            _ => sender.try_send_high(bytes),
+        };
+        match sent {
+            Ok(()) => true,
+            Err(err) => {
+                self.drop_direct_link(phone_id);
+                self.queue_down(topic, msg_type, err.into_inner(), part)
             }
         }
-        self.queue_down(topic, msg_type, frame, part)
     }
 
     fn sealed_blob(
@@ -2316,6 +2355,8 @@ impl Actor {
         }
         let caps = self.host.caps();
         if let Some(rt) = self.rt.get_mut(phone_id) {
+            rt.direct = None;
+            rt.page = None;
             rt.hello_at = Some(now);
             rt.traffic_sync = hello.traffic_usage && caps.traffic_usage;
             rt.lean_watch = hello.lean_watch;
@@ -2527,6 +2568,7 @@ impl Actor {
             return false;
         }
         // Tell the phone first (best effort), while the keys still exist.
+        self.drop_direct_link(phone_id);
         self.send(phone_id, &wire::Unpaired {});
         self.outbox.flush().await;
         self.remove_phone(phone_id)

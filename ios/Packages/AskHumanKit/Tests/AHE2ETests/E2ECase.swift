@@ -78,9 +78,8 @@ class E2ECase: XCTestCase {
 
     /// Exercise broker traffic accounting even when both ends run on the same machine.
     func pairForBrokerTraffic() async throws {
+        await phone.engine.useBrokerOnly()
         try await pair()
-        let id = try unwrap(await phone.state().macs.first?.id)
-        await phone.engine.markUnreachable(id)
     }
 
     func pair() async throws {
@@ -90,5 +89,5 @@ class E2ECase: XCTestCase {
 }
 
 private extension PhoneEngine {
-    func markUnreachable(_ id: String) { unreachable.insert(id) }
+    func useBrokerOnly() { autoDirect = false }
 }

@@ -147,12 +147,13 @@ final class TransferTests: XCTestCase {
         h.mac.caps.localTransfer = true
         await h.pair()
         let id = h.mac.macId
+        await eventually("auto-connect after sync") { h.mac.count(DirectRequest.type) == 1 }
         await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "wifi")
         let data = Data("attachment".utf8)
         let file = asset(size: data.count)
         h.mac.register(asset: file.assetId, data: data)
         let download = Task { try await h.engine.download(macId: id, asset: file) { _ in } }
-        await eventually("attempt direct") { h.mac.count(DirectRequest.type) == 1 }
+        await eventually("download joins auto-connect") { await h.engine.directAttempts[id]?.waiters.count == 2 }
         await h.advance(until: { h.mac.count(AssetGet.type) == 1 }, limit: 6)
         let url = try await download.value
         XCTAssertEqual(try Data(contentsOf: url), data)
@@ -162,10 +163,9 @@ final class TransferTests: XCTestCase {
         XCTAssertFalse(noPath)
         XCTAssertEqual(h.mac.count(DirectRequest.type), 1)
         await h.engine.handleNetworkPathChanged(satisfied: true, interfaceFingerprint: "vpn")
-        let attempt = Task { await h.engine.ensureDirect(id) }
         await eventually("try on the new interface") { h.mac.count(DirectRequest.type) == 2 }
         await h.pass(seconds: 5)
-        let result = await attempt.value
+        let result = await h.engine.ensureDirect(id)
         XCTAssertFalse(result)
     }
 
@@ -173,8 +173,11 @@ final class TransferTests: XCTestCase {
         let h = Harness()
         h.mac.caps.localTransfer = true
         await h.pair()
+        await eventually("auto-connect after sync") { h.mac.count(DirectRequest.type) == 1 }
+        await h.pass(seconds: 5)
+        await eventually("failed path remembered") { await h.engine.unreachable.contains(h.mac.macId) }
         let page = Task { try await h.engine.openLocalPreview(macId: h.mac.macId, broker: false) }
-        await eventually("attempt direct") { h.mac.count(DirectRequest.type) == 1 }
+        await eventually("explicit retry") { h.mac.count(DirectRequest.type) == 2 }
         await h.pass(seconds: 5)
         do {
             _ = try await page.value

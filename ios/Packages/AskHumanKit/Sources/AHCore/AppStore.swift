@@ -409,9 +409,11 @@ public final class AppStore {
         Diagnostics.note("state", counts)
     }
 
-    /// The Macs by link, as ` (online ×2, offline ×1)`; empty when there are none.
+    /// The Macs by link, as ` (online direct ×2, offline ×1)`; empty when there are none.
     static func diagnosticLinks(of macs: [MacState]) -> String {
-        let links = Dictionary(grouping: macs, by: \.link).map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
+        let links = Dictionary(grouping: macs) { mac in
+            mac.link == .online ? (mac.directConnected ? "online direct" : "online broker") : String(describing: mac.link)
+        }.map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
         return links.isEmpty ? "" : " (\(links))"
     }
 

@@ -44,6 +44,8 @@ extension PhoneEngine {
 
     func sendHello(_ macId: String, attempt: Int) async {
         guard var mac = macs[macId] else { return }
+        closeLinks(macId)
+        mac.sessionSeq &+= 1
         let nonce = Bytes.newMsgId()
         mac.sync = .helloSent(nonce: nonce, attempt: attempt)
         mac.helloNonces.append(nonce)

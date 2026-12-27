@@ -41,6 +41,12 @@ struct MacDetailScreen: View {
                             if mac.isUpdating { Text("Updating…") } else if mac.update == "pending" { Text("Update pending") } else { Text(mac.link.title) }
                         }
                     }
+                    if mac.link == .online {
+                        LabeledContent("Connection") {
+                            Text(mac.directConnected ? "Direct" : "Via broker")
+                        }
+                        .accessibilityIdentifier("mac-connection-path")
+                    }
                     if let seen = mac.lastSeenAt {
                         LabeledContent("Last seen") { Text("\(Text(seen, style: .relative)) ago") }
                     }

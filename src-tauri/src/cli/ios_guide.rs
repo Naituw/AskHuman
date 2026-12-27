@@ -1539,6 +1539,7 @@ mod tests {
                 state: "active".into(),
                 online: true,
                 foreground: false,
+                direct: false,
                 created_at: 0,
                 last_seen_at: 0,
                 push: Some("ok".into()),

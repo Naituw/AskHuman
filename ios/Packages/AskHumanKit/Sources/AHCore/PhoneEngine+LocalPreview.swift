@@ -81,8 +81,12 @@ extension PhoneEngine {
     func receivePage(_ macId: String, _ head: Plain, _ data: Data?, broker: Bool, length: Int) {
         guard let page = pages[macId], let batch = try? head.body(as: PreviewData.self),
               page.id == batch.id else { return }
-        guard page.broker == broker, page.ready, page.received == batch.seq, let data,
-              case .enqueued = page.output.yield(.data(data)) else {
+        guard page.broker == broker, page.ready, let data else {
+            Task { await stopPage(macId, id: page.id) }
+            return
+        }
+        if batch.seq < page.received { return }
+        guard batch.seq == page.received, case .enqueued = page.output.yield(.data(data)) else {
             Task { await stopPage(macId, id: page.id) }
             return
         }
@@ -99,13 +103,12 @@ extension PhoneEngine {
             sender: mac.record.phoneId, kid: mac.record.kid, head: head, bytes: data) else { return false }
         pages[macId]?.sent += 1
         if !page.broker {
-            guard let socket = directSockets[macId] else { return false }
-            do { try await socket.send(frame); return true }
-            catch { socket.connection.cancel(); return false }
+            return await sendDirectOrDrop(macId, frame: frame, priority: .bulk, sessionSeq: mac.sessionSeq) == .sent
         }
         let wait = bucket.take(now: clock.now().timeIntervalSince1970)
         if wait > 0 { try? await clock.sleep(seconds: wait) }
-        guard pages[macId]?.id == id, await publishPayload(topic: topic, payload: frame, retain: false) else { return false }
+        guard pages[macId]?.id == id, liveSession(macId, mac.sessionSeq),
+              await publishPayload(topic: topic, payload: frame, retain: false) else { return false }
         pageUsage(macId, id: id, count: frame.count)
         return true
     }

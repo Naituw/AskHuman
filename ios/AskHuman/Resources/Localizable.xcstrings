@@ -2449,6 +2449,16 @@
         }
       }
     },
+    "Connection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接方式"
+          }
+        }
+      }
+    },
     "Connection interrupted. Retrying…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2931,6 +2941,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "钉钉"
+          }
+        }
+      }
+    },
+    "Direct" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连"
           }
         }
       }
@@ -9497,6 +9517,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版本"
+          }
+        }
+      }
+    },
+    "Via broker" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "经 Broker"
           }
         }
       }

@@ -57,7 +57,7 @@ final class BinaryTransportE2ETests: E2ECase {
         _ = await phone.engine.ensureDirect(id)
         let download = try unwrap(await phone.engine.directSockets[id])
         let url = try await phone.engine.download(macId: id, asset: asset) { progress in
-            if progress > 0 && progress < 1 { download.connection.cancel() }
+            if progress > 0 && progress < 1 { download.close() }
         }
         XCTAssertEqual(try Data(contentsOf: url), payload)
         let after = try await breakdown()
@@ -69,7 +69,7 @@ final class BinaryTransportE2ETests: E2ECase {
         let reply = try await phone.engine.upload(macId: id, requestId: item.requestId,
             source: UploadSource(name: "resume-reply.bin", mime: "application/octet-stream", data: payload, isImage: false)
         ) { progress in
-            if progress > 0 && progress < 1 { upload.connection.cancel() }
+            if progress > 0 && progress < 1 { upload.close() }
         }
         let up = grew("in:upload.chunk", from: after, to: try await breakdown())
         XCTAssertGreaterThan(up.msgs, 0)

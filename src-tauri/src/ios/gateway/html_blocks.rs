@@ -92,7 +92,10 @@ fn prepare(path: &Path, ranges: &[wire::HtmlRange]) -> Result<Window, &'static s
 
 impl Actor {
     pub(super) fn on_html_get(&mut self, phone: &str, get: wire::HtmlGet, wire_len: usize) {
-        if !self.phone_takes_binary(phone) || self.mac_receiver(phone).is_some() {
+        if self.direct_sender(phone).is_some()
+            || !self.phone_takes_binary(phone)
+            || self.mac_receiver(phone).is_some()
+        {
             return;
         }
         let error = |actor: &mut Self, phone: &str, reason: &str| {
@@ -114,7 +117,7 @@ impl Actor {
             return error(self, phone, "invalid");
         }
         let path = source.path.clone();
-        self.count_asset_part(AssetPart::GetRequest, wire_len);
+        self.count_asset_get(AssetPart::GetRequest, wire_len);
         let phone = phone.to_owned();
         let ranges = get.ranges;
         self.spawn_then(
@@ -124,7 +127,8 @@ impl Actor {
                     .unwrap()
             },
             move |actor, result| {
-                if !actor.phone_takes_binary(&phone)
+                if actor.direct_sender(&phone).is_some()
+                    || !actor.phone_takes_binary(&phone)
                     || actor.requests.find_asset(&get.asset_id, false).is_none()
                 {
                     return;

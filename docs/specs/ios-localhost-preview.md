@@ -12,6 +12,16 @@
 - 用户需要在外网调试正在运行的应用、接口和热更新。网页直连失败后可以主动选用已配置的 broker。每次预览单独确认，顶部只显示累计用量，不设硬上限。关闭后授权失效。
 - 先允许当前链接中的端口。若页面访问同一 Mac 的另一回环端口，先询问用户，仅对当前预览有效。第一版不增加私网地址设置，自动尝试 Mac 提供的地址。
 
+## 2026-12-27 升级：通用全流量直连通道（Phase 1）
+
+在基于 `main`（`e0115cc7`）重整 `feat/ios-localhost-preview` 后，将直连能力从“仅附件/网页分块”升级为与后续独立「直连模式（免 Broker）」共用的通用全流量加密直连通道：
+
+- **全流量承载与边界**：直连建立后，除 `presence`、推送投递链路、`hello`/`hello.ack`、`direct.request`/`direct.offer`、`unpaired` 与用户按次授权走 broker 的 `preview.data` 外，其余所有上下行业务信封（提问、回答、批量留言、Watch、会话历史、待办、附件、直连网页流等）均经加密 TCP 直连传输，绕过 MQTT 令牌桶且完全不计入 broker 流量账本与 `AssetPart`。大 HTML 附件在直连下改走原始文件分块（`asset.get`/`asset.chunk`），仅走 broker 时启用内容块差异压缩（`asset.html.get`），并在直连建起后同步切换在途下载。
+- **双栈单端口与竞速**：Mac 侧单端口双栈监听 `[::]:0`（`IPV6_V6ONLY = 0`，回退 `0.0.0.0:0`），候选地址覆盖 IPv4 私网、链路本地、CGNAT（`100.64.0.0/10`）及 IPv6 ULA（`fc00::/7`）；iOS 侧校验允许地址并并发竞速，双向 16 字节 AEAD 证明握手。
+- **优先队列、心跳与快速回切**：Mac 侧 `DirectSender` 使用三级有界优先队列（`high` 256 / `bulk` 256 / `stream` 16，`biased` 抢占），消除原 16 帧静默溢出到 broker 的问题；iOS 侧 `DirectSocket` 使用两级串行写队列（`high` / `bulk`）。长度 `0x0000_0000` 作为零开销传输心跳（写空闲 10 秒发送，分片读空闲 25 秒超时与写卡死看门狗）。`preview.data` 依赖认证 `page.id` 与单调序号防重放（兼容 broker QoS 1 重复投递），避免耗尽 8,192 条会话去重表。
+- **自动建连、状态可见与确定性恢复**：前台完成 `inbox.snapshot` 同步、切回前台或系统网络路径变化后自动后台试连；断线或切网时通过带链接 ID 的 `direct.request`（`close: true`）先通知 Mac 拆除旧链接，再统一恢复在途拉取、提交重放与状态流同步，且按 `sessionSeq` 防止会话重置后的误回发。`MacDetailScreen` 在线时展示「直连 / 经 Broker」，`AppStore.diagnosticSummary()` 与 `channel ios status --json`（`PhoneView.direct`）同步暴露实况。
+- **验证结果**：三轮独立高档位评审收口后，Rust `ios::` 全量 754 项单测与 `cargo clippy --all-targets -- -D warnings` 均通过；AskHumanKit SwiftPM 完整测试套件（含真 TCP 单测与 887 项 `AHAppTests`）、仓库不变量、公开卫生及 3/3 本地化校验全通；真 Mac 守护进程 + 本地 Broker E2E 通过 `BinaryTransportE2ETests`（3/3，直连附件计费 0 字节）、`LocalPreviewE2ETests`（1/1）、`TrafficReductionE2ETests`（2/2）、`E2ETests`（19/19）、`SessionHistoryE2ETests`（5/5）、`TodoE2ETests`（10/10）；iOS 18.5 模拟器通过 `SimulatorLiveTests/testLocalPreviewFromMessage`。
+
 ## 2026-12-14 实现与验收
 
 本次验收使用安装到独立工作树的 AskHuman v0.20.1。在临时目录复制并逐字节比对安装程序，使用独立的测试主目录、本机 Aedes broker 和测试服务。没有向日常 broker 发送测试内容，未改动真机。下文的流量对照、性能数字和 Iroh 实验是选型时的原型记录。
