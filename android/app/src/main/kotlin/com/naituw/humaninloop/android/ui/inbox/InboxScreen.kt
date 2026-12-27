@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -18,7 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
@@ -61,51 +65,43 @@ fun InboxScreen(
     onEditSessionMark: (macId: String, agentKey: String, currentTitle: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (state.macs.isEmpty()) {
-        Column(modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Rounded.Devices, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(16.dp))
-            Text("Connect your first Mac", style = MaterialTheme.typography.titleLarge)
-            Text("Answer agent requests from your phone.", Modifier.padding(vertical = 10.dp),
-                style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = onOpenPairing) { Text("Add Mac") }
-            TextButton(onClick = { controller.setDemoMode(true) }) { Text("Preview with sample data") }
-        }
-        return
-    }
-    var type by rememberSaveable { mutableIntStateOf(0) }
-    var selectedMac by rememberSaveable { mutableStateOf<String?>(null) }
-    val macId = selectedMac?.takeIf { it in state.macs }
-    val groups = remember(state.inbox, type, macId) {
-        state.visibleRequests().filter {
-            (macId == null || it.macId == macId) && when (type) {
-                1 -> it.summary.kind == "ask" && !it.isNote
-                2 -> it.summary.kind == "confirm"
-                else -> true
-            }
-        }.groupBy { it.macId to it.summary.project.key }
-    }
-    val context = LocalContext.current
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Inbox", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text("Inbox", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             ConnectionStatusChip(state.connection)
         }
+        if (state.macs.isEmpty()) {
+            InboxWelcome(onOpenPairing, onPreview = { controller.setDemoMode(true) })
+            return@Column
+        }
+        var type by rememberSaveable { mutableIntStateOf(0) }
+        var selectedMac by rememberSaveable { mutableStateOf<String?>(null) }
+        val macId = selectedMac?.takeIf { it in state.macs }
+        val groups = remember(state.inbox, type, macId) {
+            state.visibleRequests().filter {
+                (macId == null || it.macId == macId) && when (type) {
+                    1 -> it.summary.kind == "ask" && !it.isNote
+                    2 -> it.summary.kind == "confirm"
+                    else -> true
+                }
+            }.groupBy { it.macId to it.summary.project.key }
+        }
+        val context = LocalContext.current
         TrafficReminderBanner(state.trafficReminder)
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("All", "Questions", "Confirmations").forEachIndexed { index, title ->
-                FilterChip(selected = type == index, onClick = { type = index }, label = { Text(title) })
+                TonalPillChip(selected = type == index, onClick = { type = index }, label = title,
+                    modifier = Modifier.semantics { selected = type == index })
             }
             if (state.macs.size > 1) {
-                VerticalDivider(Modifier.height(22.dp))
+                Spacer(Modifier.width(4.dp))
                 state.macs.values.forEach { mac ->
-                    FilterChip(selected = macId == mac.macId,
+                    TonalPillChip(selected = macId == mac.macId,
                         onClick = { selectedMac = mac.macId.takeUnless { it == macId } },
-                        leadingIcon = { Icon(deviceIconVector(mac.icon), null, Modifier.size(16.dp)) },
-                        label = { Text(mac.displayName) })
+                        modifier = Modifier.semantics { selected = macId == mac.macId },
+                        leadingIcon = deviceIconVector(mac.icon), label = mac.displayName)
                 }
             }
         }
@@ -114,19 +110,19 @@ fun InboxScreen(
                 Text(if (type == 0 && macId == null) "All caught up" else "No matching requests",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            return@Column
         }
-        LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
             groups.forEach { (group, requests) ->
                 val mac = state.macs[group.first] ?: return@forEach
                 item {
-                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(deviceIconVector(mac.icon), null, Modifier.size(18.dp))
-                        Text("${mac.displayName}  ·  ${requests.first().summary.project.name}", Modifier.weight(1f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        if (!mac.online) Text("Offline", style = MaterialTheme.typography.labelMedium)
-                    }
+                    SectionHeaderRow(
+                        title = "${mac.displayName} · ${requests.first().summary.project.name}",
+                        modifier = Modifier.padding(top = 8.dp),
+                        leadingIcon = deviceIconVector(mac.icon),
+                        badge = if (mac.online) null else "Offline",
+                    )
                 }
                 requests.groupBy { it.noteGroup() ?: it.key }.values.forEach { rows ->
                     val first = rows.first()
@@ -149,6 +145,35 @@ fun InboxScreen(
 }
 
 @Composable
+private fun InboxWelcome(onOpenPairing: () -> Unit, onPreview: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        TonalSectionCard(modifier = Modifier.widthIn(max = 420.dp), contentPadding = 24.dp) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                SessionAvatarWithMark(agentKind = "askhuman", size = 64.dp, showLabel = false)
+                Spacer(Modifier.height(20.dp))
+                Text("Connect your first Mac", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Text("Answer agent requests from your phone.", Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = CircleShape) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Mac", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = onPreview) { Text("Preview with sample data") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun InboxCard(
     rows: List<InboxItem>, mac: MacRuntimeState, selected: RequestKey?, canReceive: Boolean,
     open: (RequestKey) -> Unit, openAgent: (AgentKey) -> Unit,
@@ -161,22 +186,24 @@ private fun InboxCard(
     var menu by remember { mutableStateOf<InboxItem?>(null) }
     var removing by remember { mutableStateOf<InboxItem?>(null) }
     val selectedCard = rows.any { it.key == selected }
+    val cardColor = if (selectedCard) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerLowest
     val secondaryColor = if (selectedCard) {
         MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
-        color = if (selectedCard) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+    TonalCard(selected = selectedCard, containerColor = cardColor) {
         Column(Modifier.combinedClickable(onClick = { open(first.key) }, onLongClick = { menu = first })
-            .padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SessionAvatarWithMark(first.summary.agent.kind, mark, showLabel = false)
-                Column(Modifier.weight(1f)) {
+            .padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SessionAvatarWithMark(first.summary.agent.kind, mark, size = 44.dp, showLabel = false,
+                    cutoutColor = cardColor)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(title ?: first.summary.agent.label, Modifier.weight(1f, fill = false),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        SessionMarkLabel(mark)
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        SessionMarkLabel(mark, Modifier.widthIn(max = 96.dp))
                     }
                     val kind = when {
                         first.isNote && rows.all { it.view?.ask?.awayReport == true } -> "Away report"
@@ -185,23 +212,28 @@ private fun InboxCard(
                         first.summary.escalated -> "Escalated question"
                         else -> "Question"
                     }
-                    Text("${first.summary.agent.label} · $kind" + if (rows.size > 1) " (${rows.size})" else "",
-                        style = MaterialTheme.typography.labelMedium, color = secondaryColor)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${first.summary.agent.label} · $kind" + if (rows.size > 1) " (${rows.size})" else "",
+                            Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = secondaryColor)
+                        if (rows.size == 1) RelativeTimeText(first.summary.createdAt, color = secondaryColor)
+                    }
                 }
-                RelativeTimeText(first.summary.createdAt, color = secondaryColor)
                 if (agent != null || !mac.online) {
-                    IconButton(onClick = { menu = first }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.MoreVert, "Request actions")
+                    IconButton(onClick = { menu = first }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.MoreVert, "Request actions", tint = secondaryColor)
                     }
                 }
             }
-            rows.forEach { item ->
+            Spacer(Modifier.height(10.dp))
+            rows.forEachIndexed { index, item ->
+                if (index > 0) SoftDivider()
                 val summary = item.summary
                 val preview = remember(summary) { PreviewLine.make(summary.preview) }
-                Row(Modifier.fillMaxWidth().then(if (rows.size == 1) Modifier else Modifier.combinedClickable(
-                    onClick = { open(item.key) }, onLongClick = { menu = item },
-                )).padding(top = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                val rowModifier = if (rows.size == 1) Modifier else Modifier
+                    .combinedClickable(onClick = { open(item.key) }, onLongClick = { menu = item })
+                    .heightIn(min = 48.dp).padding(vertical = 10.dp)
+                Row(rowModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.unread) Box(Modifier.size(8.dp).semantics { contentDescription = "Unread" }
                         .background(MaterialTheme.colorScheme.primary, CircleShape))
                     if (item.hasDraft) Icon(Icons.Rounded.Edit, "Draft", Modifier.size(16.dp),
@@ -211,11 +243,18 @@ private fun InboxCard(
                     }
                     Text(preview.ifBlank { "View request" }, Modifier.weight(1f), maxLines = 2,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                    if (rows.size > 1) RelativeTimeText(summary.createdAt)
+                    if (rows.size > 1) RelativeTimeText(summary.createdAt, color = secondaryColor)
                 }
             }
             if (first.isNote) {
-                TextButton(onClick = onReceive, enabled = canReceive, modifier = Modifier.align(Alignment.End)) {
+                FilledTonalButton(onClick = onReceive, enabled = canReceive, shape = CircleShape,
+                    modifier = Modifier.align(Alignment.End).padding(top = 6.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (selectedCard) MaterialTheme.colorScheme.surfaceContainerLowest
+                            else MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = if (selectedCard) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSecondaryContainer,
+                    )) {
                     Text(if (rows.size > 1) "All received" else "Received")
                 }
             }

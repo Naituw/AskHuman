@@ -2,17 +2,28 @@ package com.naituw.humaninloop.android.ui.request
 
 import android.content.Intent
 import android.net.Uri
+import android.text.format.Formatter
 import android.util.LruCache
 import android.widget.Toast
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.webview.*
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.markdown.*
@@ -277,18 +288,61 @@ internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOn
     }
     docs.forEach { doc ->
         val file = requireNotNull(doc.asset)
-        OutlinedButton(onClick = { browser.open(doc, docs) }, modifier = Modifier.fillMaxWidth(),
-            enabled = !file.gone && !file.tooLarge) {
-            Icon(if (file.isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            FindText(doc.name, Modifier.weight(1f))
-            val n = doc.target?.let { browser.editor.group(it)?.count } ?: 0
-            Text(when {
-                file.gone -> "Unavailable"
-                file.tooLarge -> "Too large"
-                n > 0 -> "$n marks"
-                else -> "${(file.size + 1023uL) / 1024uL} KiB"
-            }, style = MaterialTheme.typography.labelSmall)
+        val n = doc.target?.let { browser.editor.group(it)?.count } ?: 0
+        val subtitle = when {
+            file.gone -> "Unavailable"
+            file.tooLarge -> "Too large"
+            n > 0 -> "$n marks"
+            else -> null
+        }
+        RequestAttachmentTile(doc, file.size.toLong(), subtitle, enabled = !file.gone && !file.tooLarge) {
+            browser.open(doc, docs)
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun RequestAttachmentTile(
+    doc: Document, bytes: Long, subtitle: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val ext = doc.name.substringAfterLast('.', "").lowercase()
+    val (icon, accent) = when {
+        doc.isImage -> Icons.Rounded.Image to colors.tertiary
+        doc.mime == "application/pdf" || ext == "pdf" -> Icons.Rounded.PictureAsPdf to colors.error
+        doc.mime == "text/markdown" || ext in listOf("md", "markdown", "mdown") -> Icons.AutoMirrored.Rounded.Article to colors.primary
+        doc.mime.startsWith("text/x-") || ext in listOf("html", "htm", "css", "xml", "json", "js", "ts", "kt",
+            "swift", "java", "py", "rs", "go", "sh", "diff", "patch") -> {
+            val green = if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+            Icons.Rounded.Code to green
+        }
+        else -> Icons.AutoMirrored.Rounded.InsertDriveFile to colors.secondary
+    }
+    val size = Formatter.formatShortFileSize(LocalContext.current, bytes)
+    val (part, hits, active) = nativeMatches(doc.name)
+    if (enabled && hits.isEmpty()) {
+        TonalAttachmentTile(icon, doc.name, subtitle, trailing = size, onClick = onClick, modifier = modifier, accent = accent)
+        return
+    }
+    // The standard tile always opens on tap and truncates its title. Show the full name for search matches.
+    LaunchedEffect(active, hits) {
+        if (active in hits.indices) part.bring.bringIntoView()
+    }
+    Surface(onClick = onClick, enabled = enabled, modifier = modifier.fillMaxWidth().bringIntoViewRequester(part.bring),
+        shape = RoundedCornerShape(16.dp), color = colors.surfaceContainerLow,
+        contentColor = if (enabled) colors.onSurface else colors.onSurfaceVariant) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = if (enabled) accent else colors.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text(highlightMatches(AnnotatedString(doc.name), hits, active), style = MaterialTheme.typography.bodyMedium)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall)
+            }
+            Surface(shape = CircleShape, color = colors.surfaceContainerHigh) {
+                Text(size, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
         }
     }
 }

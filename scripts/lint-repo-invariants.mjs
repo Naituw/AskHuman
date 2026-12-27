@@ -420,6 +420,7 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
       ["android-web-markdown-sync", () => syncMobileWeb(root).map(error => `${error}. Run node scripts/sync-mobile-web.mjs`)],
       ["android-session-mark-vocab", () => checkVocabKotlin(root)],
       ["android-mark-icons", () => checkMarkIcons(root, path.join(root, "scripts/gen-mark-icons-android.mjs"))],
+      ["android-agent-logos", () => checkMarkIcons(root, path.join(root, "scripts/gen-agent-logos-android.mjs"))],
     );
   }
   if (includeCargoTree) {

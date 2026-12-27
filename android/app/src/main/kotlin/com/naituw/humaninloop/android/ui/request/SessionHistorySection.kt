@@ -1,14 +1,18 @@
 package com.naituw.humaninloop.android.ui.request
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.ui.common.RelativeTimeText
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.*
@@ -58,10 +62,11 @@ internal fun SessionHistorySection(
     earlier: EarlierExchanges, pages: List<SessionHistory>, browser: AttachmentBrowser, mac: MacRuntimeState,
 ) {
     if (!earlier.expanded) {
-        TextButton(onClick = { if (pages.isEmpty()) earlier.load(pages, mac.online) else earlier.expanded = true },
-            modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(onClick = { if (pages.isEmpty()) earlier.load(pages, mac.online) else earlier.expanded = true },
+            modifier = Modifier.fillMaxWidth(), shape = CircleShape) {
             Icon(Icons.Rounded.History, null, Modifier.size(18.dp))
-            Text("  Earlier exchanges")
+            Spacer(Modifier.width(8.dp))
+            Text("Earlier exchanges")
         }
         return
     }
@@ -75,7 +80,7 @@ internal fun SessionHistorySection(
             TextButton({ earlier.retry(pages, mac.online) }) { Text("Retry") }
         }
     } else if (pages.lastOrNull()?.more == true) {
-        OutlinedButton(onClick = { earlier.load(pages, mac.online) }, modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(onClick = { earlier.load(pages, mac.online) }, modifier = Modifier.fillMaxWidth()) {
             Text("Load older")
         }
     } else if (pages.firstOrNull()?.items?.isEmpty() == true) {
@@ -85,25 +90,27 @@ internal fun SessionHistorySection(
     exchanges.forEach { item ->
         key(item.id) { ExchangeCard(item, browser, mac) }
     }
-    HorizontalDivider()
+    SoftDivider()
 }
 
 @Composable
 private fun ExchangeCard(item: SessionExchange, browser: AttachmentBrowser, mac: MacRuntimeState) {
     var expanded by remember { mutableStateOf(false) }
-    OutlinedCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    TonalCard(onClick = { expanded = !expanded }) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(when {
                     item.awayReport -> "Away report"
                     item.isNote -> "Note"
                     else -> item.channel
-                }, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 RelativeTimeText(item.at)
                 Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "Toggle exchange")
             }
-            if (!expanded) Text(PreviewLine.make(item.message), maxLines = 2)
+            if (!expanded) Text(PreviewLine.make(item.message), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             else {
+                SoftDivider()
                 if (item.markdown) RequestMarkdown(item.message, browser, mac, item.inlineAssets, item.refs, readOnly = true)
                 else FindText(item.message)
                 AssetList(item.pictures, browser, true, item.attachmentAnnotations)

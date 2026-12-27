@@ -1,12 +1,15 @@
 package com.naituw.humaninloop.android.ui.request
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.ui.common.RelativeTimeText
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.inbox.*
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.markdown.PreviewLine
@@ -32,19 +35,28 @@ internal fun NotesGroupView(
     var consent by remember { mutableStateOf(false) }
     if (reply || answered) {
         val answer = draft.answer(0)
-        ReplyInput(answer.text, "Reply to this note", enabled, {
-            if (it.codePointCount(0, it.length) <= MAX_ANSWER_TEXT_CHARS) editor.answer(0, answer.copy(text = it))
-        })
-        ReplyAttachments(0, browser, state, enabled)
-        Text(when {
-            wake -> "Replying starts a new turn in this session."
-            reply -> "Your message will join the agent’s current turn."
-            else -> "Replies are unavailable. Your draft is saved."
-        }, style = MaterialTheme.typography.bodySmall)
+        TonalCard {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReplyInput(answer.text, "Reply to this note", enabled, {
+                    if (it.codePointCount(0, it.length) <= MAX_ANSWER_TEXT_CHARS) editor.answer(0, answer.copy(text = it))
+                })
+                ReplyAttachments(0, browser, state, enabled)
+                Text(when {
+                    wake -> "Replying starts a new turn in this session."
+                    reply -> "Your message will join the agent’s current turn."
+                    else -> "Replies are unavailable. Your draft is saved."
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically) {
-        if (browser.canAnnotate) TextButton(onClick = onAnnotations) { Text("Annotations (${draft.annotationCount})") }
+        if (browser.canAnnotate) {
+            FilledTonalButton(onClick = onAnnotations, modifier = Modifier.weight(1f, fill = false), shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                Text("Annotations (${draft.annotationCount})")
+            }
+        }
         if (answered) {
             Button(onClick = { consent = true }, enabled = reply && ready) { Text(if (wake) "Wake & reply" else "Reply") }
         } else {
@@ -54,17 +66,17 @@ internal fun NotesGroupView(
         }
     }
     if (others.isNotEmpty()) {
-        HorizontalDivider()
+        SoftDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Other notes · ${others.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { editor.submit { receiveNotes(key.macId, others + current) } },
+            FilledTonalButton(onClick = { editor.submit { receiveNotes(key.macId, others + current) } }, shape = CircleShape,
                 enabled = ready && !answered && others.none { it.hasDraft || state.submissionFor(it.key) != null }) {
                 Text("All received")
             }
         }
         others.forEach { row ->
-            OutlinedCard(onClick = { onSwitch(row.key) }) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TonalCard(onClick = { onSwitch(row.key) }) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FindText(PreviewLine.make(row.summary.preview), Modifier.weight(1f))
                     RelativeTimeText(row.summary.createdAt)
                 }

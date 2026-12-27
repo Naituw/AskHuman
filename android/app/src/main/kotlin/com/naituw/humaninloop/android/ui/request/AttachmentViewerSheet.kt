@@ -8,6 +8,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
@@ -26,6 +29,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.naituw.humaninloop.android.platform.MediaAsset
 import com.naituw.humaninloop.android.platform.MediaHelper
+import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.common.TonalPillChip
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.android.webview.HtmlAnnotatorView
 import com.naituw.humaninloop.engine.MacRuntimeState
@@ -68,6 +73,17 @@ private suspend fun readDocument(doc: Document, browser: AttachmentBrowser, prev
 }
 
 @Composable
+internal fun AttachmentToolChip(selected: Boolean, onClick: () -> Unit, label: String, enabled: Boolean = true) {
+    val modifier = Modifier.semantics { this.selected = selected }
+    if (enabled) {
+        TonalPillChip(selected, onClick, label, modifier)
+    } else {
+        FilledTonalButton(onClick = onClick, enabled = false, modifier = modifier, shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) { Text(label) }
+    }
+}
+
+@Composable
 internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeState) {
     val doc = browser.gallery[browser.current]
     val context = LocalContext.current
@@ -104,7 +120,8 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
                 val editor = browser.editor.takeIf { browser.canAnnotate && doc.target != null }
                 CompositionLocalProvider(LocalPageSearch provides search) {
                     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large)
+                            .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = ::close) { Icon(Icons.Rounded.Close, "Close attachment") }
                             Text(doc.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -137,21 +154,24 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
                                     }
                                 }
                                 if (variants) {
-                                    FilterChip(preview, { preview = true }, { Text("Preview") })
-                                    FilterChip(!preview, { preview = false }, { Text("Original") })
+                                    AttachmentToolChip(preview, { preview = true }, "Preview")
+                                    AttachmentToolChip(!preview, { preview = false }, "Original")
                                 }
                             }
                         }
                         val body = Modifier.weight(1f).fillMaxWidth()
                         when {
                             error != null -> {
-                                Text(error.orEmpty())
-                                TextButton(onClick = { retry++ }) { Text("Retry") }
+                                Text(error.orEmpty(), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+                                FilledTonalButton(onClick = { retry++ }) { Text("Retry") }
                             }
                             data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                             doc.isImage && doc.mime != "image/svg+xml" -> ImageAnnotations(doc, data.media.bytes,
                                 editor?.takeIf { mac.caps.attachmentAnnotations }, body)
-                            data.text == null -> Text("No preview available. Save or share this file to open it in another app.")
+                            data.text == null -> TonalCard(Modifier.padding(top = 12.dp)) {
+                                Text("No preview available. Save or share this file to open it in another app.",
+                                    Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
+                            }
                             else -> TextPreview(doc, data, browser, mac, editor, search, body)
                         }
                     }
@@ -193,10 +213,10 @@ private fun TextPreview(
     Column(modifier) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (rich) {
-                FilterChip(rendered, { rendered = true }, { Text("Rendered") })
-                FilterChip(!rendered, { rendered = false }, { Text("Source") })
+                AttachmentToolChip(rendered, { rendered = true }, "Rendered")
+                AttachmentToolChip(!rendered, { rendered = false }, "Source")
             }
-            if (!rendered) FilterChip(wrap, { wrap = !wrap }, { Text("Wrap lines") })
+            if (!rendered) AttachmentToolChip(wrap, { wrap = !wrap }, "Wrap lines")
         }
         val body = Modifier.fillMaxWidth().weight(1f)
         when {
@@ -204,8 +224,10 @@ private fun TextPreview(
                 target, search, body, wrap)
             svg -> HtmlAnnotatorView(markup, body)
             html -> HtmlAnnotations(doc, text, editor?.takeIf { mac.caps.htmlAnnotations }, body)
-            else -> Column(body.verticalScroll(rememberScrollState())) {
-                RequestMarkdown(markup, browser, mac, parent = doc, readOnly = editor == null)
+            else -> TonalCard(body) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    RequestMarkdown(markup, browser, mac, parent = doc, readOnly = editor == null)
+                }
             }
         }
     }
@@ -276,7 +298,7 @@ private fun SourcePreview(
     Column(modifier) {
         if (editor != null && target != null && !selection.collapsed) {
             val quote = text.substring(selection.min, selection.max)
-            TextButton(onClick = {
+            FilledTonalButton(onClick = {
                 pending = TextAttachmentEntry(quote, "", TextAnnotationViewMode.RAW,
                     lineStart = lineOf(selection.min) + 1, lineEnd = lineOf(selection.max - 1) + 1,
                     start = selection.min, end = selection.max)

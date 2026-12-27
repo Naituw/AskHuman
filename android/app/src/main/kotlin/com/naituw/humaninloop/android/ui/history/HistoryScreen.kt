@@ -1,12 +1,13 @@
 package com.naituw.humaninloop.android.ui.history
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,8 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -37,6 +40,14 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.DeepLinkTarget
+import com.naituw.humaninloop.android.ui.common.RelativeTimeText
+import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
+import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
+import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.common.TonalPillChip
+import com.naituw.humaninloop.android.ui.common.TonalSearchField
+import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.webview.PageFindController
 import com.naituw.humaninloop.android.webview.WebMarkdownCallbacks
 import com.naituw.humaninloop.android.webview.WebMarkdownOptions
@@ -51,6 +62,7 @@ import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.decodeBase64Url
 import com.naituw.humaninloop.store.HistoryEntry
+import com.naituw.humaninloop.store.HistoryOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -124,39 +136,43 @@ fun HistoryScreen(
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (row == null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("History", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = { confirm = true }, enabled = state.history.isNotEmpty() || state.titleTimelines.isNotEmpty()) {
-                    Text("Clear all", color = MaterialTheme.colorScheme.error)
+            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("History", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(
+                    onClick = { confirm = true },
+                    enabled = state.history.isNotEmpty() || state.titleTimelines.isNotEmpty(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Clear all")
                 }
             }
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Messages, titles or former titles") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Clear search") }
-                },
-            )
-            Text("On this phone · Up to 500 entries from the last 90 days", Modifier.padding(vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall)
-            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+            TonalSearchField(query, { query = it }, placeholder = "Messages, titles or former titles")
+            Text("On this phone · Up to 500 entries from the last 90 days", Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (rows.isEmpty()) item { Text(if (filter.isBlank()) "No history yet." else "No matching requests.") }
                 items(rows, key = { it.entry.id }) { item ->
-                    Column(Modifier.fillMaxWidth().clickable { selected = item.entry.id }.padding(vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(item.heading, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        item.former?.let {
-                            Text(if (chinese) "曾用名：$it" else "Former title: $it",
-                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    TonalCard(onClick = { selected = item.entry.id }) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HistoryIdentity(item, state)
+                            item.former?.let {
+                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                                    Text(if (chinese) "曾用名：$it" else "Former title: $it",
+                                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
+                            if (preview.isNotBlank()) {
+                                Text(preview, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            HistoryOutcomeRow(item.entry, relative = true)
                         }
-                        Text(item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() },
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(item.summary, style = MaterialTheme.typography.bodySmall)
-                        Text(date(item.entry.finishedAtMs), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    HorizontalDivider()
                 }
             }
         } else key(row.entry.id) {
@@ -187,6 +203,50 @@ fun HistoryScreen(
             },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun HistoryIdentity(item: HistoryRow, state: EngineState) {
+    val mark = item.key?.let { state.macs[it.macId]?.marks?.get(it.agentKey) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        SessionAvatarWithMark(item.entry.request.agent.kind, mark, size = 42.dp, showLabel = false)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(item.heading, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            SessionMarkLabel(mark)
+            Text(
+                listOfNotNull(item.entry.request.project.name, item.entry.macName, item.entry.by).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HistoryOutcomeRow(entry: HistoryEntry, relative: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val tint = when (entry.outcome) {
+        HistoryOutcome.ANSWERED -> if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+        HistoryOutcome.ANSWERED_ELSEWHERE -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f), contentColor = tint) {
+            Text(
+                entry.outcome.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercaseChar() },
+                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        if (relative) RelativeTimeText(entry.finishedAtMs, Modifier.padding(vertical = 4.dp))
+        else Text(date(entry.finishedAtMs), Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant)
     }
 }
 
@@ -251,6 +311,18 @@ private fun HistoryEntry.responses() = buildAnnotatedString {
 }
 
 @Composable
+private fun HistoryContentCard(onContentTop: (Float) -> Unit, content: @Composable () -> Unit) {
+    val inset = 14.dp
+    val insetPx = with(LocalDensity.current) { inset.roundToPx() }
+    // Find results are relative to the content, while the scroll state uses the outer column.
+    TonalSectionCard(
+        modifier = Modifier.onGloballyPositioned { onContentTop(it.positionInParent().y + insetPx) },
+        contentPadding = inset,
+    ) { content() }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun HistoryDetail(
     controller: AppController, state: EngineState, row: HistoryRow, onOpenAgent: (AgentKey) -> Unit,
     onEdit: (String, String, String?) -> Unit, back: () -> Unit, delete: () -> Unit,
@@ -306,19 +378,18 @@ private fun HistoryDetail(
         }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Text(row.heading, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2,
-            overflow = TextOverflow.Ellipsis)
+        Text("History", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
         IconButton(onClick = { if (find) closeFind() else find = true }) {
             Icon(if (find) Icons.Default.Close else Icons.Default.Search, if (find) "Close find" else "Find in page")
         }
         IconButton(onClick = delete) { Icon(Icons.Default.Delete, "Delete entry") }
     }
     if (find) {
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Find in page") }, singleLine = true)
+        TonalSearchField(query, { query = it }, placeholder = "Find in page")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(sensitive, { sensitive = !sensitive }, label = { Text("Match case") })
+            TonalPillChip(sensitive, { sensitive = !sensitive }, "Match case", Modifier.semantics { selected = sensitive })
             Text("${index + 1} / $total", Modifier.weight(1f).padding(start = 8.dp))
             IconButton(onClick = { jump(if (index <= 0) total - 1 else index - 1) }, enabled = total > 0) {
                 Icon(Icons.Default.ArrowUpward, "Previous match")
@@ -329,48 +400,52 @@ private fun HistoryDetail(
         }
     }
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("${row.summary}\n${date(entry.finishedAtMs)}", style = MaterialTheme.typography.bodySmall)
-        row.key?.let { key ->
-            Row {
-                TextButton(onClick = { info = true }) { Text("Session info") }
-                TextButton(onClick = { onOpenAgent(key) }) { Text("Open agent") }
+        TonalSectionCard(contentPadding = 14.dp) {
+            HistoryIdentity(row, state)
+            HistoryOutcomeRow(entry, relative = false)
+            row.key?.let { key ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { info = true }) { Text("Session info") }
+                    FilledTonalButton(onClick = { onOpenAgent(key) }) { Text("Open agent") }
+                }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (request.truncated) Text("Only part of this request was saved.", style = MaterialTheme.typography.bodySmall)
-        WebMarkdownView(
-            source = row.message.ifBlank { exchange?.message.orEmpty() },
-            modifier = Modifier.onGloballyPositioned { webTop = it.positionInParent().y },
-            options = WebMarkdownOptions(inlineRefs = inlineRefs,
-                todoRefs = request.refs.filter { it.kind == "todo" }.associate { it.id to it.state }),
-            findController = finder,
-            callbacks = WebMarkdownCallbacks(
-                onFind = { result ->
-                    if (query.isNotBlank()) {
-                        (result["total"] as? JsonPrimitive)?.intOrNull?.let { webCount = it }
-                        val top = ((result["rect"] as? JsonObject)?.get("top") as? JsonPrimitive)?.floatOrNull
-                        if (top != null && index in 0 until webCount) {
-                            scope.launch { scroll.animateScrollTo((webTop + (top - 28) * density).toInt().coerceAtLeast(0)) }
+        val message = row.message.ifBlank { exchange?.message.orEmpty() }
+        if (message.isNotBlank()) HistoryContentCard({ webTop = it }) {
+            WebMarkdownView(
+                source = message,
+                options = WebMarkdownOptions(inlineRefs = inlineRefs,
+                    todoRefs = request.refs.filter { it.kind == "todo" }.associate { it.id to it.state }),
+                findController = finder,
+                callbacks = WebMarkdownCallbacks(
+                    onFind = { result ->
+                        if (query.isNotBlank()) {
+                            (result["total"] as? JsonPrimitive)?.intOrNull?.let { webCount = it }
+                            val top = ((result["rect"] as? JsonObject)?.get("top") as? JsonPrimitive)?.floatOrNull
+                            if (top != null && index in 0 until webCount) {
+                                scope.launch { scroll.animateScrollTo((webTop + (top - 28) * density).toInt().coerceAtLeast(0)) }
+                            }
                         }
-                    }
-                },
-                onLink = { link ->
-                    when (link) {
-                        is LinkAction.ExternalWeb -> runCatching { uri.openUri(link.url) }.onFailure { error = it.message }
-                        is LinkAction.TodoRef -> controller.postDeepLink(DeepLinkTarget.Todo(link.id, entry.macId))
-                        else -> error = "This link is unavailable in local history."
-                    }
-                },
-            ),
-        )
-        if (responses.isNotEmpty()) {
-            HorizontalDivider()
+                    },
+                    onLink = { link ->
+                        when (link) {
+                            is LinkAction.ExternalWeb -> runCatching { uri.openUri(link.url) }.onFailure { error = it.message }
+                            is LinkAction.TodoRef -> controller.postDeepLink(DeepLinkTarget.Todo(link.id, entry.macId))
+                            else -> error = "This link is unavailable in local history."
+                        }
+                    },
+                ),
+            )
+        }
+        if (responses.isNotEmpty()) HistoryContentCard({ nativeTop = it }) {
             val selected = matches.getOrNull(index - webCount)
             val highlighted = if (selected == null) responses else AnnotatedString.Builder(responses).apply {
                 addStyle(SpanStyle(background = MaterialTheme.colorScheme.tertiaryContainer,
                     color = MaterialTheme.colorScheme.onTertiaryContainer), selected.first, selected.last + 1)
             }.toAnnotatedString()
-            SelectionContainer(Modifier.onGloballyPositioned { nativeTop = it.positionInParent().y }) {
+            SelectionContainer {
                 Text(highlighted, onTextLayout = { layout = it })
             }
         }
@@ -388,7 +463,7 @@ private fun HistoryDetail(
         if (exchange == null && hasPictures && key != null && owner?.online == true &&
             owner.caps.sessionHistory && owner.caps.historyPictures) {
             val cursor = pages.lastOrNull()?.takeIf { it.more }?.items?.lastOrNull()?.id
-            OutlinedButton(onClick = {
+            FilledTonalButton(onClick = {
                 scope.launch {
                     try {
                         error = null
@@ -450,9 +525,12 @@ private fun Picture(
 ) = key(id) {
     var open by remember { mutableStateOf(false) }
     val bytes = remember(thumb) { thumb?.let { runCatching { decodeBase64Url(it) }.getOrNull() } }
-    OutlinedCard(onClick = { open = true }, enabled = available || bytes != null, modifier = Modifier.fillMaxWidth()) {
-        if (bytes != null) AsyncImage(bytes, name, Modifier.fillMaxWidth().heightIn(max = 200.dp))
-        Text(if (available) "View $name" else "$name · Unavailable", Modifier.padding(12.dp))
+    TonalCard(onClick = if (available || bytes != null) ({ open = true }) else null) {
+        Column {
+            if (bytes != null) AsyncImage(bytes, name, Modifier.fillMaxWidth().heightIn(max = 200.dp))
+            Text(if (available) "View $name" else "$name · Unavailable", Modifier.padding(14.dp),
+                color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if (open) Dialog(onDismissRequest = { open = false }) {
         var original by remember { mutableStateOf(!preview) }

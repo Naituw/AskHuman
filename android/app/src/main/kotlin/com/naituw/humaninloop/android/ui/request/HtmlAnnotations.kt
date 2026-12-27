@@ -38,7 +38,7 @@ internal fun HtmlAnnotations(document: Document, source: String, editor: Request
         if (editor != null && target != null) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HtmlAnnotationTool.entries.forEach { item ->
-                    FilterChip(tool == item, { tool = item }, label = { Text(item.name.lowercase().replaceFirstChar { it.uppercase() }) })
+                    AttachmentToolChip(tool == item, { tool = item }, item.name.lowercase().replaceFirstChar { it.uppercase() })
                 }
                 TextButton(onClick = { active = if (entries.isEmpty()) null else (active ?: 0) % entries.size + 1 },
                     enabled = entries.isNotEmpty()) { Text("Marks (${entries.size})") }

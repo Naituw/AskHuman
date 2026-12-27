@@ -173,7 +173,7 @@ private fun RequestPage(
             if (outbox != null) SubmissionBanner(outbox, editor, mac.online)
             if (!mac.online) OfflineAction(editor.controller, editor.key, onBack)
             val content: @Composable () -> Unit = {
-                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 14.dp, vertical = 10.dp),
+                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (history != null) SessionHistorySection(history, pages, browser, mac)
                     if (request.escalated) {
@@ -182,15 +182,21 @@ private fun RequestPage(
                     }
                     if (request.truncated) Text("This request was shortened by the Mac.", color = MaterialTheme.colorScheme.error)
                     if (ask != null) {
-                        if (ask.isNote) Text(if (ask.awayReport) "Away report" else "Note",
-                            style = MaterialTheme.typography.titleLarge)
                         val messageText = ask.messageAreaText
-                        if (messageText.isNotEmpty()) {
-                            if (ask.isMarkdown) RequestMarkdown(messageText, browser, mac, request.inlineAssets,
-                                request.refs, message = true, onSettled = { settled = true })
-                            else FindText(messageText, style = MaterialTheme.typography.bodyLarge)
+                        if (ask.isNote || messageText.isNotEmpty() || ask.message.files.isNotEmpty()) {
+                            TonalCard {
+                                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (ask.isNote) Text(if (ask.awayReport) "Away report" else "Note",
+                                        style = MaterialTheme.typography.titleLarge)
+                                    if (messageText.isNotEmpty()) {
+                                        if (ask.isMarkdown) RequestMarkdown(messageText, browser, mac, request.inlineAssets,
+                                            request.refs, message = true, onSettled = { settled = true })
+                                        else FindText(messageText, style = MaterialTheme.typography.bodyLarge)
+                                    }
+                                    AssetList(ask.message.files, browser)
+                                }
+                            }
                         }
-                        AssetList(ask.message.files, browser)
                         if (ask.isNote) NotesGroupView(browser, ask, state, mac, enabled, onSwitch) { annotations = true }
                         else QuestionForm(ask, browser, state, mac, enabled, progress, settled)
                     }
@@ -248,18 +254,20 @@ private fun RequestHeader(
     var menu by remember { mutableStateOf(false) }
     val mark = mac.marks[request.agentKey]
     val title = state.agents[mac.macId]?.get(request.agentKey)?.title ?: request.sessionTitle ?: request.project.name
-    Surface(tonalElevation = 2.dp) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            Row(Modifier.weight(1f).clickable(onClick = info), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                SessionAvatarWithMark(request.agent.kind, mark, size = 32.dp, showLabel = false)
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${mac.displayName} · ${request.agent.label}", style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.weight(1f).clickable(onClick = info).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SessionAvatarWithMark(request.agent.kind, mark, size = 36.dp, showLabel = false,
+                    cutoutColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${mac.displayName} · ${request.agent.label}", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(Icons.Rounded.ExpandMore, "Session info", Modifier.size(18.dp))
+                Icon(Icons.Rounded.ExpandMore, "Session info", Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton({ prev?.let(onSwitch) }, Modifier.size(38.dp), enabled = prev != null) {
                 Icon(Icons.Rounded.ChevronLeft, "Previous request")

@@ -1,22 +1,33 @@
 package com.naituw.humaninloop.android.ui.macs
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.platform.DirectUpdateInfo
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.common.TonalChoiceMenu
+import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.common.TonalTextField
+import com.naituw.humaninloop.android.ui.common.deviceIconVector
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.protocol.DeviceIcon
@@ -41,60 +52,11 @@ internal suspend fun reportErrors(onError: (String) -> Unit, action: suspend () 
 }
 
 @Composable
-internal fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
-        }
-    }
-}
-
-@Composable
 internal fun PreferenceSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked, change)
     }
-}
-
-@Composable
-internal fun <T> ChoiceMenu(
-    label: String, selected: String, choices: List<T>, display: (T) -> String,
-    icon: ((T) -> ImageVector)? = null, onSelect: (T) -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { menu = true }) {
-            Text("$label · $selected", Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-        }
-        DropdownMenu(menu, onDismissRequest = { menu = false }) {
-            choices.forEach { choice ->
-                DropdownMenuItem(
-                    text = { Text(display(choice)) },
-                    leadingIcon = if (icon == null) null else ({ Icon(icon(choice), null) }),
-                    onClick = { menu = false; onSelect(choice) },
-                )
-            }
-        }
-    }
-}
-
-private fun deviceVector(icon: DeviceIcon?): ImageVector = when (icon) {
-    DeviceIcon.MACBOOK -> Icons.Default.LaptopMac
-    DeviceIcon.MAC_MINI -> Icons.Default.Memory
-    DeviceIcon.MAC_STUDIO -> Icons.Default.Storage
-    DeviceIcon.IMAC -> Icons.Default.DesktopMac
-    DeviceIcon.MAC_PRO -> Icons.Default.Dns
-    DeviceIcon.PC -> Icons.Default.DesktopWindows
-    DeviceIcon.SERVER -> Icons.Default.Lan
-    DeviceIcon.CLOUD -> Icons.Default.Cloud
-    DeviceIcon.IPHONE -> Icons.Default.PhoneIphone
-    DeviceIcon.IPAD -> Icons.Default.TabletMac
-    DeviceIcon.ANDROID_PHONE -> Icons.Default.PhoneAndroid
-    DeviceIcon.ANDROID_TABLET -> Icons.Default.TabletAndroid
-    null -> Icons.Default.Computer
 }
 
 private val MacRuntimeState.presence: String get() = when {
@@ -112,6 +74,42 @@ private fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean): 
         persistent && mode == DeliveryMode.BG_MQTT && bgMqttSupported -> "Background MQTT"
         mode == DeliveryMode.FCM || (persistent && mode == DeliveryMode.HYBRID) -> fcm
         else -> "Foreground only"
+    }
+}
+
+@Composable
+private fun MacIdentity(
+    mac: MacRuntimeState, name: String, transport: String,
+    modifier: Modifier = Modifier, trailing: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val green = if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).background(
+                if (mac.online) colors.primaryContainer else colors.surfaceContainerHigh,
+                RoundedCornerShape(14.dp),
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(deviceIconVector(mac.icon), mac.icon, tint = if (mac.online) colors.primary else colors.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(8.dp).background(if (mac.online) green else AskHumanColors.MutedSlate, CircleShape))
+                Text("${mac.presence} · ${mac.pendingCount} pending", style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
+            Surface(shape = CircleShape, color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
+                Text(transport, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        trailing()
     }
 }
 
@@ -139,32 +137,32 @@ fun MacsSettingsScreen(
     }
     val persistent = controller.capabilities.supportsPersistentMqtt
     Column(
-        modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Macs", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Button(onClick = { pairing = true }) { Text("Add Mac") }
+            Text("Macs", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = { pairing = true }, shape = CircleShape) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add Mac")
+            }
         }
         failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (state.macs.isEmpty()) Text("Pair a Mac to receive questions and manage sessions on this device.")
         state.macs.values.forEach { mac ->
-            OutlinedCard(onClick = { selected = mac.macId }, modifier = Modifier.fillMaxWidth()) {
-                ListItem(
-                    leadingContent = { Icon(deviceVector(DeviceIcon.normalize(mac.icon)), mac.icon, Modifier.size(32.dp)) },
-                    headlineContent = { Text(mac.displayName, style = MaterialTheme.typography.titleMedium) },
-                    supportingContent = {
-                        Text("${mac.presence} · ${mac.pendingCount} pending\n${mac.transport(state.deliveryMode, persistent)}")
-                    },
-                    trailingContent = { Icon(Icons.Default.ChevronRight, "Mac details") },
-                )
+            TonalCard(onClick = { selected = mac.macId }) {
+                MacIdentity(mac, mac.displayName, mac.transport(state.deliveryMode, persistent), Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.ChevronRight, "Mac details", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         if (state.macs.isNotEmpty()) {
             TextButton(onClick = { forget = true }) { Text("Forget all Macs", color = MaterialTheme.colorScheme.error) }
         }
         if (demo) {
-            SettingsCard("Demo mode") {
+            TonalSectionCard("Demo mode") {
                 Text("Sample data is active. Leave demo mode to set up delivery on this phone.")
                 PreferenceSwitch("Demo mode", true, controller::setDemoMode)
             }
@@ -213,34 +211,34 @@ private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport:
         error = null
         scope.launch { reportErrors({ error = it }, action) }
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(deviceVector(DeviceIcon.normalize(mac.icon)), mac.icon, Modifier.size(32.dp))
-                Text(mac.name, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleLarge)
+            MacIdentity(mac, mac.name, transport) {
                 TextButton(onClick = close) { Text("Done") }
             }
-            Text("${mac.presence} · ${mac.pendingCount} pending")
             Text("Epoch · ${mac.epoch ?: "Unknown"}", style = MaterialTheme.typography.bodySmall)
-            Text(transport, color = MaterialTheme.colorScheme.primary)
             mac.pushState?.let { Text("Push · ${it.status}", style = MaterialTheme.typography.bodySmall) }
             if (!mac.caps.pushProbe) Text("Update AskHuman on this Mac for FCM verification.")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Alias on this phone") }, placeholder = { Text(mac.name) })
-            TextButton(enabled = alias.trim() != mac.aliasName.orEmpty(), onClick = {
+            TonalTextField(alias, { alias = it }, singleLine = true, label = "Alias on this phone", placeholder = mac.name)
+            FilledTonalButton(enabled = alias.trim() != mac.aliasName.orEmpty(), onClick = {
                 run { backend.setMacAlias(mac.macId, alias.trim().ifBlank { null }) }
             }) { Text("Save alias") }
-            ChoiceMenu("Device icon", mac.icon ?: "Default", listOf(null) + DeviceIcon.entries,
-                { it?.id ?: "Use Mac default" }, ::deviceVector) {
+            TonalChoiceMenu("Device icon", mac.icon ?: "Default", listOf(null) + DeviceIcon.entries,
+                { it?.id ?: "Use Mac default" }, { if (it == null) Icons.Rounded.Computer else deviceIconVector(it) }) {
                 run { backend.setMacIcon(mac.macId, it?.id) }
             }
-            HorizontalDivider()
+            SoftDivider()
             val active = mac.slot?.active == true
             Text(if (active) "Question channel · Active on this phone" else "Question channel · Inactive")
             if (mac.slot?.autoActivation == true) Text("Automatic activation enabled", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(enabled = mac.online && !active, onClick = { run { backend.takeSlot(mac.macId) } }) {
+            FilledTonalButton(enabled = mac.online && !active, onClick = { run { backend.takeSlot(mac.macId) } }) {
                 Text("Take over question channel")
             }
             TextButton(onClick = { unpair = true }) { Text("Unpair Mac", color = MaterialTheme.colorScheme.error) }
@@ -269,7 +267,7 @@ private fun TrafficSection(controller: AppController, state: EngineState, prefs:
     val month = YearMonth.now(ZoneOffset.UTC).toString()
     val ledger = state.trafficLedger
     val records = ledger.records.filter { it.month == month }
-    SettingsCard("Monthly traffic · $month UTC") {
+    TonalSectionCard("Monthly traffic · $month UTC") {
         Text(records.usage(), style = MaterialTheme.typography.titleSmall)
         records.groupBy { it.deviceKind to it.macId }.forEach { (key, items) ->
             val (kind, id) = key
@@ -278,12 +276,14 @@ private fun TrafficSection(controller: AppController, state: EngineState, prefs:
                 kind == "phone" -> items.first().macName ?: "Phone"
                 else -> state.macs[id]?.displayName ?: items.first().macName ?: id
             }
-            Text(name, style = MaterialTheme.typography.labelLarge)
-            Text(items.usage(), style = MaterialTheme.typography.bodySmall)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(name, style = MaterialTheme.typography.labelLarge)
+                Text(items.usage(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (records.any { it.uncertain }) Text("Some records are estimates.")
         fun label(step: TrafficReminderStep) = if (step == TrafficReminderStep.OFF) "Off" else "${step.gb} GB"
-        ChoiceMenu("Remind every", label(prefs.trafficReminderStep), TrafficReminderStep.entries, ::label) { step ->
+        TonalChoiceMenu("Remind every", label(prefs.trafficReminderStep), TrafficReminderStep.entries, ::label) { step ->
             controller.updatePreferences { it.copy(trafficReminderStep = step) }
         }
     }
@@ -292,13 +292,12 @@ private fun TrafficSection(controller: AppController, state: EngineState, prefs:
 @Composable
 private fun PhoneSection(controller: AppController, prefs: UserPreferences) {
     var name by remember(prefs.phoneName) { mutableStateOf(prefs.phoneName) }
-    SettingsCard("This device") {
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("Phone display name") }, placeholder = { Text("Android") })
-        TextButton(enabled = name.trim() != prefs.phoneName,
+    TonalSectionCard("This device") {
+        TonalTextField(name, { name = it }, singleLine = true, label = "Phone display name", placeholder = "Android")
+        FilledTonalButton(enabled = name.trim() != prefs.phoneName,
             onClick = { controller.updatePreferences { it.copy(phoneName = name.trim()) } }) { Text("Save name") }
-        ChoiceMenu("Icon", prefs.phoneIcon ?: DeviceIcon.ANDROID_PHONE.id,
-            listOf(DeviceIcon.ANDROID_PHONE, DeviceIcon.ANDROID_TABLET), { it.id }, ::deviceVector) { icon ->
+        TonalChoiceMenu("Icon", prefs.phoneIcon ?: DeviceIcon.ANDROID_PHONE.id,
+            listOf(DeviceIcon.ANDROID_PHONE, DeviceIcon.ANDROID_TABLET), { it.id }, { deviceIconVector(it) }) { icon ->
             controller.updatePreferences { it.copy(phoneIcon = icon.id) }
         }
         PreferenceSwitch("Auto-advance after answering", prefs.autoAdvance) { enabled ->
@@ -315,8 +314,8 @@ private fun UpdateSection(controller: AppController) {
     var busy by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<DirectUpdateInfo?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    SettingsCard("AskHuman ${BuildConfig.VERSION_NAME}") {
-        OutlinedButton(enabled = !busy, onClick = {
+    TonalSectionCard("AskHuman ${BuildConfig.VERSION_NAME}") {
+        FilledTonalButton(enabled = !busy, onClick = {
             busy = true
             status = null
             scope.launch {

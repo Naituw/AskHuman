@@ -1,13 +1,16 @@
 package com.naituw.humaninloop.android.ui.marks
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,9 +21,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
-import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
+import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
+import com.naituw.humaninloop.android.ui.common.TonalTextField
+import com.naituw.humaninloop.android.ui.common.markColor
+import com.naituw.humaninloop.android.ui.common.markIconResource
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.SessionMarkValidator
@@ -33,45 +41,22 @@ import com.naituw.humaninloop.protocol.SessionTitleLayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val markIcons = mapOf(
-    "bolt" to R.drawable.ic_mark_bolt,
-    "book" to R.drawable.ic_mark_book,
-    "bookmark" to R.drawable.ic_mark_bookmark,
-    "bug" to R.drawable.ic_mark_bug,
-    "chart" to R.drawable.ic_mark_chart,
-    "chat" to R.drawable.ic_mark_chat,
-    "circle" to R.drawable.ic_mark_circle,
-    "code" to R.drawable.ic_mark_code,
-    "diamond" to R.drawable.ic_mark_diamond,
-    "fire" to R.drawable.ic_mark_fire,
-    "flag" to R.drawable.ic_mark_flag,
-    "flask" to R.drawable.ic_mark_flask,
-    "gear" to R.drawable.ic_mark_gear,
-    "globe" to R.drawable.ic_mark_globe,
-    "heart" to R.drawable.ic_mark_heart,
-    "moon" to R.drawable.ic_mark_moon,
-    "phone" to R.drawable.ic_mark_phone,
-    "rocket" to R.drawable.ic_mark_rocket,
-    "shield" to R.drawable.ic_mark_shield,
-    "square" to R.drawable.ic_mark_square,
-    "star" to R.drawable.ic_mark_star,
-    "terminal" to R.drawable.ic_mark_terminal,
-    "triangle" to R.drawable.ic_mark_triangle,
-    "wrench" to R.drawable.ic_mark_wrench,
-)
-
 private fun MarkEntry.view() = MarkView(glyph, color, label)
-private fun markColor(id: String) = Color(0xFF000000.toInt() or SessionMarkVocab.colorHex.getValue(id))
 
 @Composable
-private fun MarkSymbol(mark: MarkView) {
-    val icon = markIcons[mark.glyph.removePrefix("i:")]
-    val color = markColor(mark.color)
+private fun MarkSymbol(mark: MarkView, color: Color = markColor(mark.color)) {
+    val icon = markIconResource(mark.glyph)
     if (icon != null) {
         Icon(painterResource(icon), mark.glyph.removePrefix("i:"), Modifier.size(22.dp), tint = color)
     } else {
         Text(mark.glyph, color = color, style = MaterialTheme.typography.titleLarge)
     }
+}
+
+@Composable
+private fun FieldHint(text: String, isError: Boolean) {
+    Text(text, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,7 +76,12 @@ fun SessionMarkEditorSheet(
         mac.syncDeferred -> "Waiting for ${mac.displayName} to finish syncing."
         else -> null
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
         key(macId, agentKey) {
             Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -103,7 +93,11 @@ fun SessionMarkEditorSheet(
                     marks.values.sortedByDescending { it.updatedAtMs }.groupingBy { it.view() }
                         .eachCount().entries.sortedByDescending { it.value }.take(12).map { it.key }
                 }
-                Editor(controller, macId, agentKey, initialTitle.orEmpty(), marks[agentKey]?.view(), common, disabled)
+                val agentKind = state.agents[macId]?.get(agentKey)?.kind
+                    ?: state.inbox.firstOrNull { it.macId == macId && it.view?.agentKey == agentKey }?.summary?.agent?.kind
+                    ?: state.history.firstOrNull { it.macId == macId && it.request.agentKey == agentKey }?.request?.agent?.kind
+                    ?: "AskHuman"
+                Editor(controller, macId, agentKey, agentKind, initialTitle.orEmpty(), marks[agentKey]?.view(), common, disabled)
             }
         }
     }
@@ -114,6 +108,7 @@ private fun ColumnScope.Editor(
     controller: AppController,
     macId: String,
     agentKey: String,
+    agentKind: String,
     initialTitle: String,
     initialMark: MarkView?,
     common: List<MarkView>,
@@ -199,14 +194,11 @@ private fun ColumnScope.Editor(
         Modifier.weight(1f, fill = false).verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedTextField(
-            title, { title = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-            label = { Text("Session title") }, isError = invalidTitle,
-            supportingText = {
-                Text(if (invalidTitle) "Enter 1–$SESSION_TITLE_MAX_CHARS characters."
-                    else "Renaming pins this title. The agent will skip automatic renaming.")
-            },
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TonalTextField(title, { title = it }, enabled = !busy, singleLine = true, label = "Session title", isError = invalidTitle)
+            FieldHint(if (invalidTitle) "Enter 1–$SESSION_TITLE_MAX_CHARS characters."
+                else "Renaming pins this title. The agent will skip automatic renaming.", invalidTitle)
+        }
         layers?.let { results ->
             Text("Pinned · $savedTitle", style = MaterialTheme.typography.titleSmall)
             results.forEach { layer ->
@@ -224,73 +216,86 @@ private fun ColumnScope.Editor(
             Text("Common marks", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 common.forEach { mark ->
-                    FilterChip(
-                        selected = normalized == mark, onClick = { setMark(mark) }, enabled = !busy,
-                        label = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                MarkSymbol(mark)
-                                if (mark.label.isNotEmpty()) Text(mark.label)
-                            }
-                        },
-                    )
+                    val selected = normalized == mark
+                    Surface(
+                        selected = selected, onClick = { setMark(mark) }, enabled = !busy,
+                        shape = CircleShape,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            MarkSymbol(mark)
+                            if (mark.label.isNotEmpty()) Text(mark.label, style = MaterialTheme.typography.labelLarge)
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }
-        OutlinedTextField(
-            if (icon) "" else glyph, { glyph = it }, Modifier.fillMaxWidth(), enabled = !busy,
-            singleLine = true, label = { Text("One character or choose an icon") },
-            isError = glyphInvalid, supportingText = {
-                if (glyphInvalid) Text("Use one visible character, without emoji or combining marks.")
-            },
-        )
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TonalTextField(
+                if (icon) "" else glyph, { glyph = it }, enabled = !busy, singleLine = true,
+                label = "One character or choose an icon", isError = glyphInvalid,
+            )
+            if (glyphInvalid) FieldHint("Use one visible character, without emoji or combining marks.", true)
+        }
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SessionMarkVocab.icons.chunked(6).forEach { row ->
-                Row(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     row.forEach { id ->
                         val selected = glyph == "i:$id"
                         Box(
                             Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.small)
-                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .background(if (selected) markColor(color) else MaterialTheme.colorScheme.surfaceContainer)
                                 .selectable(selected, enabled = !busy, role = Role.RadioButton, onClick = { glyph = "i:$id" }),
                             contentAlignment = Alignment.Center,
-                        ) { MarkSymbol(MarkView("i:$id", color)) }
+                        ) { MarkSymbol(MarkView("i:$id", color), if (selected) Color.White else markColor(color)) }
                     }
                 }
             }
         }
         Text("Color · $color", style = MaterialTheme.typography.titleSmall)
-        SessionMarkVocab.colors.chunked(5).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                row.forEach { id ->
-                    Box(
-                        Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = id }
-                            .selectable(color == id, enabled = !busy, role = Role.RadioButton, onClick = { color = id })
-                            .padding(4.dp).then(if (color == id) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
-                            .padding(5.dp).background(markColor(id), CircleShape),
-                    )
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SessionMarkVocab.colors.chunked(5).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                    row.forEach { id ->
+                        val selected = color == id
+                        val tint = markColor(id)
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = id }
+                                .background(tint.copy(alpha = if (selected) 0.22f else 0.09f))
+                                .selectable(selected, enabled = !busy, role = Role.RadioButton, onClick = { color = id })
+                                .padding(if (selected) 5.dp else 9.dp).background(tint, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White)
+                        }
+                    }
                 }
             }
         }
-        OutlinedTextField(
-            label, { label = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-            label = { Text("Short label (optional)") }, isError = labelInvalid,
-            supportingText = { Text("Up to ${SessionMarkVocab.maxLabelChars} characters, without emoji.") },
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TonalTextField(label, { label = it }, enabled = !busy, singleLine = true,
+                label = "Short label (optional)", isError = labelInvalid)
+            FieldHint("Up to ${SessionMarkVocab.maxLabelChars} characters, without emoji.", labelInvalid)
+        }
         TextButton(onClick = { setMark(null) }, enabled = !busy && (glyph.isNotEmpty() || label.isNotEmpty())) {
             Text("Clear mark")
         }
     }
     errors.values.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            if (normalized != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MarkSymbol(normalized)
-                    Text(normalized.label, maxLines = 1)
-                }
-            } else if (markChanged && !glyphInvalid) Text("Remove mark")
-            else if (markSaved) Text("Mark cleared")
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        val preview = normalized?.let { MarkEntry(agentKey, it.glyph, it.color, updatedAtMs = 0uL, label = it.label) }
+        SessionAvatarWithMark(agentKind, preview, size = 42.dp, showLabel = false)
+        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(name.ifBlank { agentKind }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            if (preview != null) SessionMarkLabel(preview)
+            else if (markChanged && !glyphInvalid) Text("Remove mark", style = MaterialTheme.typography.bodySmall)
+            else if (markSaved) Text("Mark cleared", style = MaterialTheme.typography.bodySmall)
         }
         TextButton(enabled = !busy && (dirty || errors.isNotEmpty()), onClick = {
             title = savedTitle
@@ -298,6 +303,7 @@ private fun ColumnScope.Editor(
             errors.clear()
         }) { Text("Revert") }
         Button(
+            shape = CircleShape,
             enabled = !busy && !invalidTitle && !glyphInvalid && !labelInvalid && (titleChanged || markChanged),
             onClick = {
                 if (titleChanged) {

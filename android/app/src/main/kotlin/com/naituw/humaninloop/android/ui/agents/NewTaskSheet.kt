@@ -9,9 +9,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -20,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -28,6 +32,13 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.platform.BiometricAuthHelper
+import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.common.TonalTextField
+import com.naituw.humaninloop.android.ui.common.deviceIconVector
+import com.naituw.humaninloop.android.ui.common.markColor
+import com.naituw.humaninloop.android.ui.common.markIconResource
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
@@ -116,18 +127,19 @@ fun NewTaskSheet(
 
     ModalBottomSheet(
         onDismissRequest = { if (!submitting) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
             confirmValueChange = { it != SheetValue.Hidden || !submitting },
         ),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("New Task", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(enabled = !submitting, onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close") }
+                Text("New Task", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                FilledTonalIconButton(enabled = !submitting, onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close") }
             }
             val form = rememberSaveableStateHolder()
             val task = prepared
@@ -149,26 +161,35 @@ fun NewTaskSheet(
                         Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PickerRow("Mac", mac?.displayName ?: "Choose a Mac", state.macs.values.map {
-                            Choice(it.macId, it.displayName, when {
-                                !it.online -> "Offline"
-                                !it.caps.newTask -> "Update required"
-                                else -> "Online"
-                            }, enabled = it.online && it.caps.newTask)
-                        }) { macId = it }
-                        when {
-                            mac == null -> Text("Connect to a Mac that supports new tasks.")
-                            !online -> Text("Reconnect to this Mac to continue.")
-                            options == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                            !options.enabled -> Text(options.blocked ?: "Enable agent tasks in the Mac’s remote control settings.")
-                        }
-                        if (online && (options == null || !options.enabled || error != null)) {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    error = null
-                                    agentAction({ error = it }) { backend.loadTaskOptions(mac.macId) }
-                                }
-                            }) { Text("Reload task options") }
+                        TonalSectionCard(contentPadding = 16.dp) {
+                            PickerRow(
+                                "Mac", mac?.displayName ?: "Choose a Mac",
+                                choices = state.macs.values.map { target ->
+                                    val status = when {
+                                        !target.online -> "Offline"
+                                        !target.caps.newTask -> "Update required"
+                                        else -> "Online"
+                                    }
+                                    Choice(target.macId, target.displayName, status, enabled = target.online && target.caps.newTask) {
+                                        Icon(deviceIconVector(target.icon), null, Modifier.size(32.dp), MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                selectedId = mac?.macId,
+                            ) { macId = it }
+                            when {
+                                mac == null -> Text("Connect to a Mac that supports new tasks.")
+                                !online -> Text("Reconnect to this Mac to continue.")
+                                options == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                                !options.enabled -> Text(options.blocked ?: "Enable agent tasks in the Mac’s remote control settings.")
+                            }
+                            if (online && (options == null || !options.enabled || error != null)) {
+                                FilledTonalButton(onClick = {
+                                    scope.launch {
+                                        error = null
+                                        agentAction({ error = it }) { backend.loadTaskOptions(mac.macId) }
+                                    }
+                                }) { Text("Reload task options") }
+                            }
                         }
                         if (mac != null && options?.enabled == true) {
                             TaskForm(backend, state, mac, options, online) { draft, files -> launchTask(mac, draft, files) }
@@ -212,7 +233,7 @@ private fun TaskProgress(
         (stage in listOf("sending", "accepted", "launching", "launched") && (timedOut || disconnected || error != null))
     val failed = stage == "failed" && !unknown
     val active = !unknown && !failed && stage !in listOf("unmatched", "watching")
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    TonalSectionCard(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(
             when {
                 unknown -> "Launch outcome unknown"
@@ -227,7 +248,10 @@ private fun TaskProgress(
             style = MaterialTheme.typography.titleMedium,
         )
         if (active || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(listOfNotNull(task.agentKind, task.model, status?.launchTarget).joinToString(" · "))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SessionAvatarWithMark(agentKind = task.agentKind, size = 32.dp, showLabel = false)
+            Text(listOfNotNull(task.agentKind, task.model, status?.launchTarget).joinToString(" · "))
+        }
         if (task.text.isNotEmpty()) Text(task.text, maxLines = 4, overflow = TextOverflow.Ellipsis)
         (error ?: status?.reason)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         when {
@@ -303,101 +327,131 @@ private fun TaskForm(
         }
     }
 
-    PickerRow("Workspace", workspace?.label ?: "Choose a workspace", options.workspaces.map {
-        Choice(it.id, it.label, it.subtitle)
-    }, searchable = true) { workspaceId = it }
-    if (options.workspaces.isEmpty()) Text("No workspaces available on this Mac.")
-    PickerRow("Agent", agent?.let { "${it.label} · ${it.subtitle}" } ?: "Choose an agent", options.agents.map {
-        val readiness = if (it.ready) "Ready" else it.reason ?: "Unavailable"
-        Choice(it.kind, it.label, listOf(it.subtitle, readiness).filter(String::isNotBlank).joinToString(" · "), it.ready)
-    }) { kind = it }
-    if (agent == null) {
-        Text("No ready agent selected. Check the agent installation on the Mac.")
-        return
-    }
-    if (agent.markPreset == true) InitialMarkRow(mark) { mark = it }
-    if (models.isNotEmpty()) {
-        val defaultLabel = agent.defaultModel?.label?.let { "Default · $it" } ?: "Agent default"
+    TonalSectionCard(contentPadding = 16.dp) {
+        PickerRow("Workspace", workspace?.label ?: "Choose a workspace", options.workspaces.map {
+            Choice(it.id, it.label, it.subtitle)
+        }, searchable = true) { workspaceId = it }
+        if (options.workspaces.isEmpty()) Text("No workspaces available on this Mac.")
+        SoftDivider()
         PickerRow(
-            "Model", model?.label ?: defaultLabel,
-            listOf(Choice("", defaultLabel)) + models.map { Choice(it.id, it.label, it.note.orEmpty()) },
-            searchable = true,
-        ) { modelId = it }
-    }
-    if (efforts.isNotEmpty()) {
-        val defaultLabel = defaultEffort?.let { "Default · $it" } ?: "Agent default"
-        PickerRow(
-            "Reasoning effort", effort.takeIf { it in efforts } ?: defaultLabel,
-            listOf(Choice("", defaultLabel)) + efforts.map { Choice(it, it) },
-        ) { effort = it }
-    }
-    if (speedControl) {
-        TaskSwitch("Fast", if (fastSupported) "Uses more quota." else "Choose a model that supports Fast.",
-            fast && fastSupported, fastSupported) { fast = it }
-    }
-    if (maxControl) {
-        TaskSwitch("Allow Max", if (maxRequired) "Required for this model." else "May use more quota.",
-            allowMax, true) { allowMax = it }
-    }
-
-    HorizontalDivider()
-    Text("Permission mode · Required", style = MaterialTheme.typography.titleSmall)
-    val selectable = options.permissionMode == "ask" && agent.permissionSelectable
-    val autoOnly = options.permissionMode == "yolo"
-    PermissionRow("Ask", if (selectable) "Ask before taking action." else "Use the agent’s permission settings.",
-        permission == "default", !autoOnly) { permission = "default" }
-    PermissionRow("Auto", "Run commands and change files without asking.",
-        permission == "yolo", selectable || autoOnly) { permission = "yolo" }
-
-    HorizontalDivider()
-    if (workspace != null) {
-        PickerRow(
-            "Existing todo", todo?.text ?: "None",
-            listOf(Choice("", "None")) + taskTodos?.todos.orEmpty().map {
-                Choice(it.id, it.text, if (it.attachments > 0uL) "${it.attachments} attachments" else "")
-            }, searchable = true,
-        ) { todoId = it }
-        if (todoId.isNotEmpty() && todo == null) {
-            Text("Selected todo unavailable. Choose another todo or None.", color = MaterialTheme.colorScheme.error)
+            "Agent", agent?.let { "${it.label} · ${it.subtitle}" } ?: "Choose an agent",
+            choices = options.agents.map { option ->
+                val readiness = if (option.ready) "Ready" else option.reason ?: "Unavailable"
+                val detail = listOf(option.subtitle, readiness).filter(String::isNotBlank).joinToString(" · ")
+                Choice(option.kind, option.label, detail, enabled = option.ready) {
+                    SessionAvatarWithMark(
+                        agentKind = option.kind,
+                        size = 32.dp,
+                        showLabel = false,
+                        cutoutColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    )
+                }
+            },
+            selectedId = agent?.kind,
+        ) { kind = it }
+        if (agent == null) {
+            Text("No ready agent selected. Check the agent installation on the Mac.")
+            return@TonalSectionCard
+        }
+        if (agent.markPreset == true) InitialMarkRow(mark) { mark = it }
+        if (models.isNotEmpty()) {
+            SoftDivider()
+            val defaultLabel = agent.defaultModel?.label?.let { "Default · $it" } ?: "Agent default"
+            PickerRow(
+                "Model", model?.label ?: defaultLabel,
+                listOf(Choice("", defaultLabel)) + models.map { Choice(it.id, it.label, it.note.orEmpty()) },
+                searchable = true,
+            ) { modelId = it }
+        }
+        if (efforts.isNotEmpty()) {
+            val defaultLabel = defaultEffort?.let { "Default · $it" } ?: "Agent default"
+            PickerRow(
+                "Reasoning effort", effort.takeIf { it in efforts } ?: defaultLabel,
+                listOf(Choice("", defaultLabel)) + efforts.map { Choice(it, it) },
+            ) { effort = it }
+        }
+        if (speedControl) {
+            TaskSwitch("Fast", if (fastSupported) "Uses more quota." else "Choose a model that supports Fast.",
+                fast && fastSupported, fastSupported) { fast = it }
+        }
+        if (maxControl) {
+            TaskSwitch("Allow Max", if (maxRequired) "Required for this model." else "May use more quota.",
+                allowMax, true) { allowMax = it }
         }
     }
+    if (agent == null) return
+
+    TonalSectionCard(title = "Permission mode · Required", contentPadding = 16.dp) {
+        val selectable = options.permissionMode == "ask" && agent.permissionSelectable
+        val autoOnly = options.permissionMode == "yolo"
+        PermissionRow("Ask", if (selectable) "Ask before taking action." else "Use the agent’s permission settings.",
+            permission == "default", !autoOnly) { permission = "default" }
+        PermissionRow("Auto", "Run commands and change files without asking.",
+            permission == "yolo", selectable || autoOnly) { permission = "yolo" }
+    }
+
     val trimmed = prompt.text.trim()
     val count = trimmed.codePointCount(0, trimmed.length)
-    val skillReady = workspace != null && mac.caps.taskSkills
-    if (skillReady || skills.isNotEmpty()) {
-        SkillPicker(availableSkills, skills, catalog?.status) { skills = it }
-        if (!skillsValid) Text("Remove unavailable skills before starting.", color = MaterialTheme.colorScheme.error)
-    }
-    loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (online && workspace != null && (taskTodos == null || loadError != null || (skillReady && catalog?.status != "ok"))) {
-        TextButton(onClick = { loadError = null; reload++ }) {
-            Text(if (skillReady) "Reload todos and skills" else "Reload todos")
+    TonalSectionCard(contentPadding = 16.dp) {
+        if (workspace != null) {
+            PickerRow(
+                "Existing todo", todo?.text ?: "None",
+                listOf(Choice("", "None")) + taskTodos?.todos.orEmpty().map {
+                    Choice(it.id, it.text, if (it.attachments > 0uL) "${it.attachments} attachments" else "")
+                }, searchable = true,
+            ) { todoId = it }
+            if (todoId.isNotEmpty() && todo == null) {
+                Text("Selected todo unavailable. Choose another todo or None.", color = MaterialTheme.colorScheme.error)
+            }
         }
-    }
-    OutlinedTextField(
-        value = prompt,
-        onValueChange = { prompt = it },
-        label = { Text(if (todo != null) "Additional instructions" else "Task prompt") },
-        placeholder = { Text(if (skillReady) "Describe the task or type / for skills" else "Describe the task") },
-        supportingText = { Text("$count / 3000") },
-        isError = count > 3000,
-        minLines = 4, maxLines = 9, modifier = Modifier.fillMaxWidth(),
-    )
-    if (skillReady && skills.size < MAX_TASK_SKILLS) {
-        SlashSuggestions(prompt, availableSkills, skills) { name, updated ->
-            skills = ArrayList(skills + name)
-            prompt = updated
+        val skillReady = workspace != null && mac.caps.taskSkills
+        if (skillReady || skills.isNotEmpty()) {
+            SkillPicker(availableSkills, skills, catalog?.status) { skills = it }
+            if (!skillsValid) Text("Remove unavailable skills before starting.", color = MaterialTheme.colorScheme.error)
         }
-    }
+        loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (online && workspace != null && (taskTodos == null || loadError != null || (skillReady && catalog?.status != "ok"))) {
+            FilledTonalButton(onClick = { loadError = null; reload++ }) {
+                Text(if (skillReady) "Reload todos and skills" else "Reload todos")
+            }
+        }
+        // Slash suggestions need the cursor position and IME composition from TextFieldValue.
+        TextField(
+            value = prompt,
+            onValueChange = { prompt = it },
+            label = { Text(if (todo != null) "Additional instructions" else "Task prompt") },
+            placeholder = { Text(if (skillReady) "Describe the task or type / for skills" else "Describe the task") },
+            supportingText = { Text("$count / 3000") },
+            isError = count > 3000,
+            shape = RoundedCornerShape(16.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                errorContainerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                errorIndicatorColor = Color.Transparent,
+            ),
+            minLines = 4, maxLines = 9, modifier = Modifier.fillMaxWidth(),
+        )
+        if (skillReady && skills.size < MAX_TASK_SKILLS) {
+            SlashSuggestions(prompt, availableSkills, skills) { name, updated ->
+                skills = ArrayList(skills + name)
+                prompt = updated
+            }
+        }
 
-    if (options.attachmentsSupported == true || files.isNotEmpty()) {
-        AttachmentPicker(files, enabled = true) { files = it }
+        if (options.attachmentsSupported == true || files.isNotEmpty()) {
+            AttachmentPicker(files, enabled = true) { files = it }
+        }
     }
     val ready = online && workspace != null && permission != null && skillsValid && count <= 3000 &&
         (trimmed.isNotEmpty() || todo != null) && (todoId.isEmpty() || todo != null) &&
         (!maxRequired || allowMax) && (files.isEmpty() || options.attachmentsSupported == true)
     Button(
-        enabled = ready, modifier = Modifier.fillMaxWidth(),
+        enabled = ready,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = CircleShape,
         onClick = {
             val task = TaskCreate(
                 clientMsgId = randomMsgId(),
@@ -451,7 +505,13 @@ private fun PermissionRow(title: String, hint: String, selected: Boolean, enable
     }
 }
 
-private data class Choice(val id: String, val label: String, val detail: String = "", val enabled: Boolean = true) {
+private data class Choice(
+    val id: String,
+    val label: String,
+    val detail: String = "",
+    val enabled: Boolean = true,
+    val leading: (@Composable () -> Unit)? = null,
+) {
     fun matches(query: String) = label.contains(query, true) || detail.contains(query, true) || id.contains(query, true)
 }
 
@@ -461,18 +521,21 @@ private fun PickerRow(
     value: String,
     choices: List<Choice>,
     searchable: Boolean = false,
+    selectedId: String? = null,
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(enabled = choices.isNotEmpty()) { expanded = true }.heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (selectedId != null) choices.firstOrNull { it.id == selectedId }?.leading?.invoke()
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Outlined.ArrowDropDown, "Choose $title")
+        Icon(Icons.Rounded.KeyboardArrowDown, "Choose $title", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (expanded) {
         ChoiceDialog(title, choices, searchable, onDismiss = { expanded = false }) {
@@ -495,12 +558,13 @@ private fun ChoiceDialog(
     val results = choices.filter { it.matches(query.trim()) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (searchable) OutlinedTextField(
-                    query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Search") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                if (searchable) TonalTextField(
+                    query, { query = it }, singleLine = true,
+                    label = "Search", leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 )
                 if (results.isEmpty()) Text("No matches")
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
@@ -513,10 +577,13 @@ private fun ChoiceDialog(
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (selected != null) Checkbox(checked, onCheckedChange = null, enabled = enabled)
-                            Column {
+                            choice.leading?.invoke()
+                            Column(Modifier.weight(1f)) {
                                 Text(choice.label, style = MaterialTheme.typography.titleSmall,
                                     color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (choice.detail.isNotBlank()) Text(choice.detail, style = MaterialTheme.typography.bodySmall)
+                                if (choice.detail.isNotBlank()) {
+                                    Text(choice.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
@@ -543,7 +610,7 @@ private fun SkillPicker(
     var expanded by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Skills · ${selected.size}/$MAX_TASK_SKILLS", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        TextButton(enabled = options.isNotEmpty(), onClick = { expanded = true }) {
+        FilledTonalButton(enabled = options.isNotEmpty(), onClick = { expanded = true }) {
             Text(when {
                 status == null -> "Loading…"
                 status != "ok" -> "Unavailable"
@@ -556,6 +623,7 @@ private fun SkillPicker(
         selected.forEach { name ->
             InputChip(
                 selected = true, onClick = { onChange(ArrayList(selected - name)) }, label = { Text("/$name") },
+                shape = CircleShape, border = null,
                 trailingIcon = { Icon(Icons.Outlined.Close, "Remove $name", Modifier.size(16.dp)) },
             )
         }
@@ -598,8 +666,19 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     ) {
         Text("Initial session mark", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         if (mark != null) {
-            MarkBadge(mark)
-            if (mark.label.isNotEmpty()) Text(mark.label, style = MaterialTheme.typography.labelMedium)
+            val tint = markColor(mark.color)
+            Surface(shape = CircleShape, color = tint.copy(alpha = 0.14f), contentColor = tint) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val icon = markIconResource(mark.glyph)
+                    if (icon != null) Icon(painterResource(icon), mark.glyph.removePrefix("i:"), Modifier.size(16.dp))
+                    else Text(mark.glyph, style = MaterialTheme.typography.labelLarge)
+                    if (mark.label.isNotEmpty()) Text(mark.label, style = MaterialTheme.typography.labelMedium)
+                }
+            }
         } else Text("None")
         Icon(Icons.Outlined.Edit, "Edit initial mark", Modifier.size(18.dp))
     }
@@ -610,6 +689,7 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     val normalized = SessionMarkValidator.normalize(MarkView(glyph, color, label))
     AlertDialog(
         onDismissRequest = { expanded = false },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         title = { Text("Initial session mark") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -627,18 +707,19 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
                 Text("Icon or character", style = MaterialTheme.typography.titleSmall)
                 FlowRow {
                     SessionMarkVocab.icons.forEach { icon ->
-                        IconToggleButton(checked = glyph == "i:$icon", onCheckedChange = { glyph = "i:$icon" }) {
-                            Icon(markIcon(icon), icon)
+                        val resource = markIconResource("i:$icon") ?: return@forEach
+                        FilledTonalIconToggleButton(checked = glyph == "i:$icon", onCheckedChange = { glyph = "i:$icon" }) {
+                            Icon(painterResource(resource), icon, Modifier.size(20.dp))
                         }
                     }
                 }
-                OutlinedTextField(
+                TonalTextField(
                     glyph.takeUnless { it.startsWith("i:") }.orEmpty(), { glyph = it },
-                    label = { Text("Single character") }, singleLine = true,
+                    label = "Single character", singleLine = true,
                     isError = SessionMarkValidator.normalizeGlyph(glyph) == null,
                 )
-                OutlinedTextField(
-                    label, { label = it }, label = { Text("Label (up to ${SessionMarkVocab.maxLabelChars} characters)") },
+                TonalTextField(
+                    label, { label = it }, label = "Label (up to ${SessionMarkVocab.maxLabelChars} characters)",
                     isError = SessionMarkValidator.normalizeLabel(label) == null, singleLine = true,
                 )
                 if (normalized == null) Text("Choose a valid icon or character and a short label without emoji.",

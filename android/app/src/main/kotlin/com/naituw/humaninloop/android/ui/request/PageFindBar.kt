@@ -2,9 +2,11 @@
 
 package com.naituw.humaninloop.android.ui.request
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.webview.PageFindController
 import com.naituw.humaninloop.android.webview.int
 import com.naituw.humaninloop.markdown.FindMatcher
@@ -86,7 +89,7 @@ internal fun highlightMatches(value: AnnotatedString, hits: List<IntRange>, acti
 }
 
 @Composable
-private fun nativeMatches(text: String): Triple<FindSection, List<IntRange>, Int> {
+internal fun nativeMatches(text: String): Triple<FindSection, List<IntRange>, Int> {
     val search = LocalPageSearch.current
     val section = rememberFindSection(search)
     val hits = remember(text, search?.query, search?.matchCase) {
@@ -114,7 +117,7 @@ internal fun FindText(
 
 @Composable
 internal fun ReplyInput(
-    value: String, label: String, enabled: Boolean, onValue: (String) -> Unit, placeholder: String = "",
+    value: String, placeholder: String, enabled: Boolean, onValue: (String) -> Unit, label: String? = null,
 ) {
     val (part, hits, active) = nativeMatches(value)
     LaunchedEffect(active, hits) {
@@ -123,9 +126,8 @@ internal fun ReplyInput(
     val transform = remember(hits, active) {
         VisualTransformation { TransformedText(highlightMatches(it, hits, active), OffsetMapping.Identity) }
     }
-    OutlinedTextField(value, onValue, Modifier.fillMaxWidth().bringIntoViewRequester(part.bring),
-        enabled = enabled, minLines = 2, label = { Text(label) }, placeholder = { Text(placeholder) },
-        visualTransformation = transform)
+    TonalTextField(value, onValue, Modifier.bringIntoViewRequester(part.bring), enabled = enabled,
+        minLines = 2, label = label, placeholder = placeholder, visualTransformation = transform)
 }
 
 internal class WebSearch(val controller: PageFindController, val modifier: Modifier, val onResult: (JsonObject) -> Unit)
@@ -168,10 +170,11 @@ internal fun PageFindBar(search: PageSearch) {
     if (!search.visible) return
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(search.query, { search.search(it) }, Modifier.weight(1f).focusRequester(focus),
-            singleLine = true, placeholder = { Text("Find") })
+        TonalTextField(search.query, { search.search(it) }, Modifier.weight(1f).focusRequester(focus),
+            singleLine = true, placeholder = "Find", shape = CircleShape)
         Text("${if (search.total == 0) 0 else search.current + 1} / ${search.total}",
             Modifier.padding(horizontal = 5.dp), style = MaterialTheme.typography.labelMedium)
         IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(38.dp)) {

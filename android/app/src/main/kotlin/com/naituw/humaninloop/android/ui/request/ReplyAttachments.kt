@@ -6,8 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -59,8 +59,10 @@ internal fun ReplyAttachments(
         if (allowed) takePhoto() else browser.notice("Camera access is required to take a photo.")
     }
     Box {
-        TextButton(onClick = { menu = true }, enabled = enabled && editor.hasRoom && editor.preparing == 0) {
-            Icon(Icons.Rounded.AttachFile, null, Modifier.size(17.dp))
+        FilledTonalButton(onClick = { menu = true }, enabled = enabled && editor.hasRoom && editor.preparing == 0,
+            shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+            Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
             Text("Attach · ${editor.attachments.size}/$MAX_REPLY_ATTACHMENTS")
         }
         DropdownMenu(menu, { menu = false }) {
@@ -86,26 +88,31 @@ internal fun ReplyAttachments(
     attached.forEachIndexed { i, file ->
         val upload = state.uploads[file.id]
         val failed = upload == null || upload.status == "error"
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (file.isImage) Icons.Rounded.Image else Icons.Rounded.Description, null, Modifier.size(20.dp))
-            Column(Modifier.weight(1f).clickable { browser.open(docs[i], docs) }.padding(8.dp)) {
-                FindText(file.name)
-                when {
-                    upload?.complete == true -> Text("Uploaded", style = MaterialTheme.typography.labelSmall)
-                    failed -> Text(upload?.reason ?: if (editor.preparing > 0) "Preparing" else "Upload required",
-                        style = MaterialTheme.typography.labelSmall)
-                    else -> LinearProgressIndicator(
-                        progress = { upload.nextIndex.toFloat() / upload.begin.chunks.toFloat() },
-                        modifier = Modifier.fillMaxWidth())
+        val status = when {
+            upload?.complete == true -> "Uploaded"
+            failed && editor.preparing > 0 -> upload?.reason ?: "Preparing"
+            else -> null
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                RequestAttachmentTile(docs[i], file.size.toLong(), status, Modifier.weight(1f)) {
+                    browser.open(docs[i], docs)
+                }
+                IconButton({ editor.remove(index, file) }, enabled = enabled) {
+                    Icon(Icons.Rounded.Close, "Cancel upload and remove ${file.name}")
                 }
             }
             if (failed && editor.preparing == 0) {
-                TextButton({ editor.retry(index, file) }, enabled = enabled && state.macs[editor.key.macId]?.online == true) {
-                    Text("Retry")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(upload?.reason ?: "Upload required", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    TextButton({ editor.retry(index, file) }, enabled = enabled && state.macs[editor.key.macId]?.online == true) {
+                        Text("Retry")
+                    }
                 }
-            }
-            IconButton({ editor.remove(index, file) }, enabled = enabled) {
-                Icon(Icons.Rounded.Close, "Cancel upload and remove ${file.name}")
+            } else if (!failed && !upload.complete) {
+                LinearProgressIndicator(progress = { upload.nextIndex.toFloat() / upload.begin.chunks.toFloat() },
+                    modifier = Modifier.fillMaxWidth())
             }
         }
     }

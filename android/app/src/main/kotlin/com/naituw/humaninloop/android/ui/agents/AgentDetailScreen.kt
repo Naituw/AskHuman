@@ -8,12 +8,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -28,6 +36,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.platform.MediaHelper
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalPillChip
+import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
@@ -93,9 +105,15 @@ fun AgentDetailScreen(
     }
 
     Column(modifier.fillMaxSize().imePadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-            Text("Session", style = MaterialTheme.typography.titleLarge)
+        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Row(
+                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
+                Text("Session", style = MaterialTheme.typography.titleLarge)
+            }
         }
         if (mac == null || agent == null) {
             Text(
@@ -123,37 +141,37 @@ fun AgentDetailScreen(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                ElevatedCard {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AgentIdentity(mac, agent, false, Modifier.weight(1f).clickable(onClick = edit))
-                            IconButton(onClick = edit) { Icon(Icons.Outlined.Edit, "Edit session mark and title") }
-                        }
-                        val phase = agent.state.replaceFirstChar { it.uppercase() }
-                        Text("$phase · ${elapsed.durationLabel()} active · ${agent.turnSteps} steps",
-                            color = phaseColor(agent.state), style = MaterialTheme.typography.labelLarge)
-                        if (model.isNotBlank()) Text(model, style = MaterialTheme.typography.bodyMedium)
-                        AgentBadges(agent)
-                        RequestChip(mac.macId, agent, onOpenRequest)
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.Notifications, null, Modifier.size(20.dp))
-                            Text("Follow completion", Modifier.weight(1f))
-                            Switch(checked = followed, enabled = mac.online, onCheckedChange = { on ->
-                                scope.launch {
-                                    actionError = null
-                                    agentAction({ actionError = it }) { backend.setFollow(mac.macId, agent.key, on) }
-                                }
-                            })
-                        }
-                        if (mac.caps.away) SessionAway(mac, agent) { mode ->
+                TonalSectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AgentIdentity(mac, agent, false, Modifier.weight(1f).clickable(onClick = edit))
+                        FilledTonalIconButton(onClick = edit) { Icon(Icons.Outlined.Edit, "Edit session mark and title") }
+                    }
+                    val phase = agent.state.replaceFirstChar { it.uppercase() }
+                    Text("$phase · ${elapsed.durationLabel()} active · ${agent.turnSteps} steps",
+                        color = phaseColor(agent.state), style = MaterialTheme.typography.labelLarge)
+                    if (model.isNotBlank()) {
+                        Text(model, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    AgentBadges(agent)
+                    RequestChip(mac.macId, agent, onOpenRequest)
+                    SoftDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.Notifications, null, Modifier.size(20.dp))
+                        Text("Follow completion", Modifier.weight(1f))
+                        Switch(checked = followed, enabled = mac.online, onCheckedChange = { on ->
                             scope.launch {
                                 actionError = null
-                                agentAction({ actionError = it }) { backend.setSessionAway(mac.macId, agent.key, mode) }
+                                agentAction({ actionError = it }) { backend.setFollow(mac.macId, agent.key, on) }
                             }
-                        }
-                        actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        })
                     }
+                    if (mac.caps.away) SessionAway(mac, agent) { mode ->
+                        scope.launch {
+                            actionError = null
+                            agentAction({ actionError = it }) { backend.setSessionAway(mac.macId, agent.key, mode) }
+                        }
+                    }
+                    actionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 LiveWatchPanel(watch, frame, agent, when {
                     !mac.online -> "Mac offline"
@@ -181,7 +199,11 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("AskHuman for this session", Modifier.weight(1f))
         Box {
-            TextButton(enabled = mac.online, onClick = { expanded = true }) {
+            FilledTonalButton(
+                enabled = mac.online,
+                onClick = { expanded = true },
+                contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
+            ) {
                 Text(modes[current] ?: current)
                 Icon(Icons.Outlined.ArrowDropDown, null)
             }
@@ -208,46 +230,74 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
     val text = latest.field("text") ?: frame.field("text")
     val steps = frame.objects("steps")
     val todos = frame.objects("todos")
-    ElevatedCard {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Live Watch", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (frame != null) TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "Collapse" else "Expand")
-                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+    TonalSectionCard(
+        title = "Live Watch",
+        trailing = {
+            if (frame != null) {
+                TonalPillChip(
+                    selected = expanded,
+                    onClick = { expanded = !expanded },
+                    label = if (expanded) "Collapse" else "Expand",
+                    leadingIcon = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                )
+            }
+        },
+    ) {
+        when {
+            notice != null -> Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            watch?.active != true -> Text("Connecting to Mac…")
+            frame == null -> Text("Waiting for live output…")
+        }
+        if (text != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+                        Text(
+                            if (latest.field("kind") == "thinking") "Thinking" else "Output",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    SelectionContainer {
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = if (expanded) Int.MAX_VALUE else 5,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (latest.field("truncated") == "true") {
+                        Text("Excerpt from Mac", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-            when {
-                notice != null -> Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                watch?.active != true -> Text("Connecting to Mac…")
-                frame == null -> Text("Waiting for live output…")
+        }
+        agent.currentTool?.let { AgentPill(Icons.Rounded.Terminal, it, MaterialTheme.colorScheme.primary) }
+        if (steps.isNotEmpty()) {
+            Text("Tool activity", style = MaterialTheme.typography.titleSmall)
+            val omitted = (frame.field("stepsOmitted")?.toIntOrNull() ?: 0) + if (expanded) 0 else (steps.size - 3).coerceAtLeast(0)
+            if (omitted > 0) Text("$omitted earlier steps", style = MaterialTheme.typography.bodySmall)
+            for (step in if (expanded) steps else steps.takeLast(3)) {
+                val name = step.field("name") ?: step.field("kind")?.replaceFirstChar { it.uppercase() } ?: "Tool"
+                WatchRow(step.field("state") ?: "done", listOfNotNull(name, step.field("object")).joinToString(" · "), expanded)
             }
-            if (text != null) {
-                Text(if (latest.field("kind") == "thinking") "Thinking" else "Output",
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                SelectionContainer {
-                    Text(text, maxLines = if (expanded) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis)
-                }
-                if (latest.field("truncated") == "true") Text("Excerpt from Mac", style = MaterialTheme.typography.bodySmall)
+        }
+        if (todos.isNotEmpty()) {
+            val done = todos.count { it.field("state") == "completed" }
+            Text("Agent TODOs · $done/${todos.size}", style = MaterialTheme.typography.titleSmall)
+            for (todo in if (expanded) todos else todos.take(3)) {
+                WatchRow(todo.field("state") ?: "pending", todo.field("content") ?: continue, expanded)
             }
-            agent.currentTool?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-            if (steps.isNotEmpty()) {
-                Text("Tool activity", style = MaterialTheme.typography.titleSmall)
-                val omitted = (frame.field("stepsOmitted")?.toIntOrNull() ?: 0) + if (expanded) 0 else (steps.size - 3).coerceAtLeast(0)
-                if (omitted > 0) Text("$omitted earlier steps", style = MaterialTheme.typography.bodySmall)
-                for (step in if (expanded) steps else steps.takeLast(3)) {
-                    val name = step.field("name") ?: step.field("kind")?.replaceFirstChar { it.uppercase() } ?: "Tool"
-                    WatchRow(step.field("state") ?: "done", listOfNotNull(name, step.field("object")).joinToString(" · "), expanded)
-                }
-            }
-            if (todos.isNotEmpty()) {
-                val done = todos.count { it.field("state") == "completed" }
-                Text("Agent TODOs · $done/${todos.size}", style = MaterialTheme.typography.titleSmall)
-                for (todo in if (expanded) todos else todos.take(3)) {
-                    WatchRow(todo.field("state") ?: "pending", todo.field("content") ?: continue, expanded)
-                }
-                if (!expanded && todos.size > 3) Text("${todos.size - 3} more", style = MaterialTheme.typography.bodySmall)
-            }
+            if (!expanded && todos.size > 3) Text("${todos.size - 3} more", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -409,64 +459,66 @@ private fun SteerComposer(backend: RemoteBackend, state: EngineState, mac: MacRu
         }
     }
 
-    ElevatedCard {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (agent.state == "working") "Steer agent" else "Continue session", style = MaterialTheme.typography.titleMedium)
-            when {
-                review -> AgentPill(Icons.Outlined.ErrorOutline, "Delivery uncertain", MaterialTheme.colorScheme.error)
-                pendingId != null -> AgentPill(Icons.Outlined.Schedule, "Sending")
-                delivery == "delivered" -> AgentPill(Icons.Outlined.Check, "Delivered")
-                delivery == "read" -> AgentPill(Icons.Outlined.DoneAll, "Read")
-                delivery == "recalled" -> AgentPill(Icons.AutoMirrored.Outlined.Undo, "Recalled text · Reattach files if needed")
-                delivery == "withdrawn" -> AgentPill(Icons.Outlined.Delete, "Withdrawn")
-            }
-            if (mac.caps.interject && (pending > 0uL || recallId != null)) {
-                AgentPill(Icons.Outlined.Schedule, "Queued · $pending")
-                Row {
-                    TextButton(enabled = enabled && !busy && (editable > 0uL || recallId != null), onClick = { recall() }) {
-                        Text(if (recallId == null) "Recall and edit" else "Retry recall")
-                    }
-                    TextButton(enabled = enabled && !busy && editable > 0uL && recallId == null, onClick = {
-                        working = true
-                        error = null
-                        scope.launch {
-                            agentAction({ error = it }) {
-                                val old = backend.state.value.interjects[key]
-                                backend.clearInterject(mac.macId, agent.key)
-                                val result = withTimeoutOrNull(8_000) {
-                                    backend.state.first { it.interjects[key] != old || it.interjects[key]?.pending == 0uL }
-                                }
-                                if (result == null) error = "Withdrawal not confirmed."
-                                else delivery = "withdrawn"
-                            }
-                            working = false
-                        }
-                    }) { Text("Withdraw") }
+    TonalSectionCard(title = if (agent.state == "working") "Steer agent" else "Continue session") {
+        when {
+            review -> AgentPill(Icons.Outlined.ErrorOutline, "Delivery uncertain", MaterialTheme.colorScheme.error)
+            pendingId != null -> AgentPill(Icons.Outlined.Schedule, "Sending")
+            delivery == "delivered" -> AgentPill(Icons.Outlined.Check, "Delivered")
+            delivery == "read" -> AgentPill(Icons.Outlined.DoneAll, "Read")
+            delivery == "recalled" -> AgentPill(Icons.AutoMirrored.Outlined.Undo, "Recalled text · Reattach files if needed")
+            delivery == "withdrawn" -> AgentPill(Icons.Outlined.Delete, "Withdrawn")
+        }
+        if (mac.caps.interject && (pending > 0uL || recallId != null)) {
+            AgentPill(Icons.Outlined.Schedule, "Queued · $pending")
+            Row {
+                TextButton(enabled = enabled && !busy && (editable > 0uL || recallId != null), onClick = { recall() }) {
+                    Text(if (recallId == null) "Recall and edit" else "Retry recall")
                 }
+                TextButton(enabled = enabled && !busy && editable > 0uL && recallId == null, onClick = {
+                    working = true
+                    error = null
+                    scope.launch {
+                        agentAction({ error = it }) {
+                            val old = backend.state.value.interjects[key]
+                            backend.clearInterject(mac.macId, agent.key)
+                            val result = withTimeoutOrNull(8_000) {
+                                backend.state.first { it.interjects[key] != old || it.interjects[key]?.pending == 0uL }
+                            }
+                            if (result == null) error = "Withdrawal not confirmed."
+                            else delivery = "withdrawn"
+                        }
+                        working = false
+                    }
+                }) { Text("Withdraw") }
             }
-            when {
-                !mac.caps.interject -> Text("This Mac does not support steering.")
-                !agent.canInterject.ok -> Text(messageProblem(agent.canInterject.reason))
-                !enabled -> Text("Reconnect to the Mac to send a message.")
-            }
-            if (mac.caps.interject && (agent.canInterject.ok || text.isNotEmpty() || files.isNotEmpty())) {
-                OutlinedTextField(
-                    text, { text = it }, Modifier.fillMaxWidth(), enabled = !busy,
-                    label = { Text("Message") }, minLines = 2, maxLines = 8, isError = overLimit,
-                )
-                if (overLimit) Text("Use up to 20,000 characters.", color = MaterialTheme.colorScheme.error)
-                AttachmentPicker(files, !busy) { files = it }
-            }
-            progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (review) {
-                Button(onClick = { showReview = true }) { Text("Review delivery") }
-            } else if (mac.caps.interject && agent.canInterject.ok) {
-                Button(
-                    onClick = { send() },
-                    enabled = available && !busy && recallId == null && !overLimit && (trimmed.isNotEmpty() || files.isNotEmpty()),
-                    modifier = Modifier.align(Alignment.End),
-                ) { Text("Send") }
+        }
+        when {
+            !mac.caps.interject -> Text("This Mac does not support steering.")
+            !agent.canInterject.ok -> Text(messageProblem(agent.canInterject.reason))
+            !enabled -> Text("Reconnect to the Mac to send a message.")
+        }
+        if (mac.caps.interject && (agent.canInterject.ok || text.isNotEmpty() || files.isNotEmpty())) {
+            TonalTextField(
+                value = text, onValueChange = { text = it }, enabled = !busy,
+                label = "Message", minLines = 2, maxLines = 8, isError = overLimit,
+            )
+            if (overLimit) Text("Use up to 20,000 characters.", color = MaterialTheme.colorScheme.error)
+            AttachmentPicker(files, !busy) { files = it }
+        }
+        progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (review) {
+            Button(onClick = { showReview = true }) { Text("Review delivery") }
+        } else if (mac.caps.interject && agent.canInterject.ok) {
+            Button(
+                onClick = { send() },
+                enabled = available && !busy && recallId == null && !overLimit && (trimmed.isNotEmpty() || files.isNotEmpty()),
+                modifier = Modifier.align(Alignment.End),
+                shape = CircleShape,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Send")
             }
         }
     }
@@ -510,15 +562,27 @@ internal fun AttachmentPicker(files: List<Uri>, enabled: Boolean, onChange: (Arr
                 }?.let { value = it }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton(enabled = enabled, onClick = { onChange(ArrayList(files - uri)); error = null }) {
-                Icon(Icons.Outlined.Close, "Remove $name")
+        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+                Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(enabled = enabled, onClick = { onChange(ArrayList(files - uri)); error = null }) {
+                    Icon(Icons.Outlined.Close, "Remove $name")
+                }
             }
         }
     }
-    TextButton(enabled = enabled && files.size < MAX_REPLY_ATTACHMENTS, onClick = { picker.launch(arrayOf("*/*")) }) {
+    FilledTonalButton(
+        enabled = enabled && files.size < MAX_REPLY_ATTACHMENTS,
+        onClick = { picker.launch(arrayOf("*/*")) },
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    ) {
         Icon(Icons.Outlined.AttachFile, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
         Text("Attach · ${files.size}/$MAX_REPLY_ATTACHMENTS · 10 MiB each")
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

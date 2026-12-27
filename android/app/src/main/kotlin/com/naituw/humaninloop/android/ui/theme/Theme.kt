@@ -2,7 +2,9 @@ package com.naituw.humaninloop.android.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -14,78 +16,154 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Semantic colors aligned with AskHuman desktop and iOS attention/status hierarchy.
+// Semantic status and brand colors harmonized for Material 3 Expressive light and dark surfaces.
 object AskHumanColors {
     val AttentionOrange = Color(0xFFD97706)
-    val SuccessGreen = Color(0xFF2A8549)
-    val DangerRed = Color(0xFFDD313D)
-    val AccentBlue = Color(0xFF1E75D8)
+    val AttentionOrangeDark = Color(0xFFF59E0B)
+    val SuccessGreen = Color(0xFF1F8A4C)
+    val SuccessGreenDark = Color(0xFF4ADE80)
+    val DangerRed = Color(0xFFD92D3A)
+    val AccentBlue = Color(0xFF1D68D8)
     val AwayIndigo = Color(0xFF5B5FC7)
-    val MutedSlate = Color(0xFF6A7787)
+    val MutedSlate = Color(0xFF64748B)
 }
 
+// Curated Material 3 Expressive tonal hierarchy: soft tinted canvas + borderless elevated container tiers.
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF1E75D8),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD9E9FF),
-    onPrimaryContainer = Color(0xFF002045),
-    secondary = Color(0xFF4E5E73),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD8E4F3),
-    onSecondaryContainer = Color(0xFF132234),
+    primary = Color(0xFF1D68D8),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDCEAFF),
+    onPrimaryContainer = Color(0xFF072B61),
+    secondary = Color(0xFF4A5D78),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE1E8F4),
+    onSecondaryContainer = Color(0xFF14243A),
     tertiary = Color(0xFF5B5FC7),
-    onTertiary = Color.White,
-    background = Color(0xFFF7F8FA),
-    onBackground = Color(0xFF181C22),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF181C22),
-    surfaceVariant = Color(0xFFECEFF4),
-    onSurfaceVariant = Color(0xFF4A5564),
-    outline = Color(0xFFD0D7E2),
-    error = Color(0xFFDD313D),
-    onError = Color.White,
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFE6E7FF),
+    onTertiaryContainer = Color(0xFF1B1E6E),
+    background = Color(0xFFF2F4F8),
+    onBackground = Color(0xFF131820),
+    surface = Color(0xFFF2F4F8),
+    onSurface = Color(0xFF131820),
+    surfaceVariant = Color(0xFFE5EAF2),
+    onSurfaceVariant = Color(0xFF525E70),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7F9FC),
+    surfaceContainer = Color(0xFFECEFF6),
+    surfaceContainerHigh = Color(0xFFE4E9F2),
+    surfaceContainerHighest = Color(0xFFDCE2EE),
+    outline = Color(0xFFB8C2D2),
+    outlineVariant = Color(0xFFD9E0EB),
+    error = Color(0xFFD92D3A),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF7A0D18),
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFF8EC0FF),
-    onPrimary = Color(0xFF003166),
-    primaryContainer = Color(0xFF0C488D),
-    onPrimaryContainer = Color(0xFFD9E9FF),
-    secondary = Color(0xFFB7C7DC),
-    onSecondary = Color(0xFF233245),
-    secondaryContainer = Color(0xFF39485C),
-    onSecondaryContainer = Color(0xFFD8E4F3),
-    tertiary = Color(0xFFBDC0FF),
-    onTertiary = Color(0xFF21247A),
-    background = Color(0xFF111418),
-    onBackground = Color(0xFFE6EBF2),
-    surface = Color(0xFF181C22),
-    onSurface = Color(0xFFE6EBF2),
-    surfaceVariant = Color(0xFF232933),
-    onSurfaceVariant = Color(0xFFA7B2C2),
-    outline = Color(0xFF374150),
-    error = Color(0xFFFF898E),
+    primary = Color(0xFF8AB8FF),
+    onPrimary = Color(0xFF002E69),
+    primaryContainer = Color(0xFF153B74),
+    onPrimaryContainer = Color(0xFFDCEAFF),
+    secondary = Color(0xFFB6C6DD),
+    onSecondary = Color(0xFF203044),
+    secondaryContainer = Color(0xFF233044),
+    onSecondaryContainer = Color(0xFFDCE6F7),
+    tertiary = Color(0xFFC1C3FF),
+    onTertiary = Color(0xFF22257A),
+    tertiaryContainer = Color(0xFF2D317A),
+    onTertiaryContainer = Color(0xFFE6E7FF),
+    background = Color(0xFF0E1117),
+    onBackground = Color(0xFFE8EDF5),
+    surface = Color(0xFF0E1117),
+    onSurface = Color(0xFFE8EDF5),
+    surfaceVariant = Color(0xFF1E2531),
+    onSurfaceVariant = Color(0xFF9BA7BA),
+    surfaceContainerLowest = Color(0xFF161B24),
+    surfaceContainerLow = Color(0xFF131820),
+    surfaceContainer = Color(0xFF1B212C),
+    surfaceContainerHigh = Color(0xFF232B38),
+    surfaceContainerHighest = Color(0xFF2C3545),
+    outline = Color(0xFF424E63),
+    outlineVariant = Color(0xFF273040),
+    error = Color(0xFFFF8A90),
     onError = Color(0xFF680010),
+    errorContainer = Color(0xFF5A1620),
+    onErrorContainer = Color(0xFFFFDAD9),
+)
+
+private val AskHumanShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 private val AskHumanTypography = Typography(
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Default),
+    headlineSmall = TextStyle(
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.3).sp,
+    ),
+    titleLarge = TextStyle(
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp,
+    ),
+    titleMedium = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    titleSmall = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodySmall = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    labelLarge = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium,
+        fontFamily = FontFamily.Default,
+    ),
 )
 
 @Composable
 fun AskHumanTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = when {
@@ -100,6 +178,7 @@ fun AskHumanTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = AskHumanTypography,
+        shapes = AskHumanShapes,
         content = content,
     )
 }

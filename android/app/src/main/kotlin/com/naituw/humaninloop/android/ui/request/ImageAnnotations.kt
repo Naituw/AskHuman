@@ -123,7 +123,7 @@ internal fun ImageAnnotations(document: Document, bytes: ByteArray, editor: Requ
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ImageTool.entries.forEach { t ->
-                    FilterChip(tool == t, { tool = t }, { Text(t.name) }, enabled = room || t == ImageTool.Zoom)
+                    AttachmentToolChip(tool == t, { tool = t }, t.name, enabled = room || t == ImageTool.Zoom)
                 }
                 IconButton(onClick = {
                     editor.update(AttachmentAnnotationGroup.Image(target, marks.dropLast(1)))

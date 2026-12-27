@@ -13,8 +13,8 @@ object MockScenarios {
     const val LAPTOP = "bbbbbbbbbbbbbbbbbbbbbbbbba"
     const val PROJECT = "sample"
     const val REVIEW = "codex:review"
-    const val BUILD = "codex:build"
-    const val PREVIEW = "agent:preview"
+    const val BUILD = "claude:build"
+    const val PREVIEW = "cursor:preview"
 
     val caps = Caps(
         true, true, true, bgMqttPush = true, pushProbe = true, trafficUsage = true, taskSkills = true,
@@ -44,8 +44,16 @@ object MockScenarios {
     internal val project = ProjectRef(PROJECT, "SampleApp", "examples/sample")
     internal val options = TaskOptions(
         true, "ask", listOf(WorkspaceOption(PROJECT, "SampleApp", "Mobile workspace", true, 0)),
-        listOf(AgentOption("codex", "Codex", true, "Terminal", true,
-            models = listOf(ModelOption("default", "Default", efforts = listOf("medium", "high"))), markPreset = true)),
+        listOf(
+            AgentOption("codex", "Codex", true, "Terminal", true,
+                models = listOf(ModelOption("default", "Default", efforts = listOf("medium", "high"))), markPreset = true),
+            AgentOption("claude", "Claude Code", true, "Terminal", true,
+                models = listOf(ModelOption("sonnet", "Sonnet", efforts = listOf("medium", "high"))), markPreset = true),
+            AgentOption("cursor", "Cursor", true, "Editor", true,
+                models = listOf(ModelOption("auto", "Auto")), markPreset = true),
+            AgentOption("antigravity", "Antigravity", true, "Editor", true,
+                models = listOf(ModelOption("default", "Default")), markPreset = true),
+        ),
         attachmentsSupported = true,
     )
     private val report = """
@@ -68,14 +76,27 @@ object MockScenarios {
         ```
     """.trimIndent()
 
-    internal fun agent(key: String, name: String, status: String, now: Long) = AgentView(
-        key, key.substringBefore(':'), if (key.startsWith("codex:")) "Codex" else "Terminal",
-        key.substringAfter(':'), name, project, status, now - 900_000, now - 12_000, 436u, 19u,
-        CanInterject(status != "waiting"), key == BUILD,
-        currentTool = if (status == "working") "Running unit tests" else null,
-        waitingRequestId = if (key == REVIEW) "review" else null,
-        waitingPreview = if (key == REVIEW) "Choose the rollout strategy" else null,
-    )
+    internal fun agent(key: String, name: String, status: String, now: Long): AgentView {
+        val kind = key.substringBefore(':')
+        val kindLabel = when (kind) {
+            "codex" -> "Codex"
+            "claude" -> "Claude"
+            "cursor" -> "Cursor"
+            "antigravity" -> "Antigravity"
+            "grok" -> "Grok"
+            "dsh" -> "DeepSeek"
+            "pi" -> "Pi"
+            else -> "Terminal"
+        }
+        return AgentView(
+            key, kind, kindLabel,
+            key.substringAfter(':'), name, project, status, now - 900_000, now - 12_000, 436u, 19u,
+            CanInterject(status != "waiting"), key == BUILD,
+            currentTool = if (status == "working") "Running unit tests" else null,
+            waitingRequestId = if (key == REVIEW) "review" else null,
+            waitingPreview = if (key == REVIEW) "Choose the rollout strategy" else null,
+        )
+    }
 
     fun demo(nowMs: Long = System.currentTimeMillis()): EngineState {
         val review = agent(REVIEW, "Reduce startup time", "waiting", nowMs)

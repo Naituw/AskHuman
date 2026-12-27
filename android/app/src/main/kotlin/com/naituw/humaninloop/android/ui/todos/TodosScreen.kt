@@ -1,25 +1,32 @@
 package com.naituw.humaninloop.android.ui.todos
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.common.TonalSearchField
+import com.naituw.humaninloop.android.ui.common.TonalTextField
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoSource
@@ -140,7 +147,10 @@ fun TodosScreen(
         }
     }
 
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier.fillMaxSize().padding(start = 16.dp, top = 8.dp, end = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (project != null || todo != null) {
                 IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -149,7 +159,7 @@ fun TodosScreen(
                 todo != null -> "Todo"
                 project != null -> list?.name ?: selected.projects?.projects?.find { it.id == project }?.name.orEmpty()
                 else -> "Todos"
-            }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             IconButton(onClick = {
                 error = null
                 scope.launch {
@@ -161,13 +171,15 @@ fun TodosScreen(
                         }
                     }
                 }
-            }) { Icon(Icons.Default.Refresh, "Refresh") }
+            }) { Icon(Icons.Rounded.Refresh, "Refresh") }
         }
         var menu by remember { mutableStateOf(false) }
         Box {
-            OutlinedButton(enabled = !saving, onClick = { menu = true }) {
-                Text(if (cloud) "iCloud (Mac-proxied)" else mac?.displayName ?: "Choose Mac")
-                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            FilledTonalButton(enabled = !saving, onClick = { menu = true }, shape = CircleShape) {
+                Text(if (cloud) "iCloud (Mac-proxied)" else mac?.displayName ?: "Choose Mac",
+                    Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 fun choose(next: TodoSource) {
@@ -192,7 +204,8 @@ fun TodosScreen(
         }
         if (cloud) {
             Text(if (mac == null) "Automatic failover · Waiting for an online Mac with iCloud sync"
-                else "Via ${mac.displayName} · Automatic failover enabled", style = MaterialTheme.typography.bodySmall)
+                else "Via ${mac.displayName} · Automatic failover enabled", Modifier.padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!available) {
             val reason = when {
@@ -238,7 +251,7 @@ private fun Projects(
     catalog: TodoProjects?, cloud: Boolean, search: String, onSearch: (String) -> Unit,
     available: Boolean, select: (String) -> Unit,
 ) {
-    OutlinedTextField(search, onSearch, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search projects") })
+    TonalSearchField(search, onSearch, placeholder = "Search projects")
     if (catalog == null) {
         if (available) Text("Loading projects…")
         return
@@ -255,34 +268,61 @@ private fun Projects(
         (if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly") &&
             listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(search.trim(), ignoreCase = true) }
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         if (rows.isEmpty()) item { Text(if (search.isBlank()) "No projects available." else "No matching projects.") }
         items(rows, key = { it.id }) { row ->
-            ListItem(
-                modifier = Modifier.clickable { select(row.id) },
-                headlineContent = { Text(row.name) },
-                supportingContent = {
+            TonalCard(onClick = { select(row.id) }) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(row.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        when (row.scope) {
+                            "cloudOnly" -> BadgeText("iCloud only", MaterialTheme.colorScheme.primary)
+                            "synced", "shared" -> BadgeText("Synced", successTint())
+                            else -> BadgeText("Local")
+                        }
+                    }
                     Text(listOfNotNull(row.hint, "${row.pending} active", "${row.history} completed",
-                        row.macs.takeIf { it.isNotEmpty() }?.joinToString()).joinToString(" · "))
-                },
-                trailingContent = {
-                    BadgeText(when (row.scope) {
-                        "cloudOnly" -> "iCloud only"
-                        "synced", "shared" -> "Synced"
-                        else -> "Local"
-                    })
-                },
-            )
-            HorizontalDivider()
+                        row.macs.takeIf { it.isNotEmpty() }?.joinToString()).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         if (catalog.truncated) item { Text("The Mac returned a partial project list.") }
     }
 }
 
 @Composable
-private fun BadgeText(text: String) {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
-        Text(text, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+private fun successTint() = if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+
+@Composable
+private fun BadgeText(text: String, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Surface(color = tint.copy(alpha = 0.12f), contentColor = tint, shape = CircleShape) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PendingTodoSummary(item: TodoItem, modifier: Modifier) {
+    Column(modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(item.text, style = MaterialTheme.typography.bodyLarge)
+        if (item.claimedBy != null || item.waiting) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item.claimedBy?.let { BadgeText("Claimed by $it", MaterialTheme.colorScheme.primary) }
+                if (item.waiting) {
+                    val orange = if (isSystemInDarkTheme()) AskHumanColors.AttentionOrangeDark else AskHumanColors.AttentionOrange
+                    BadgeText("Waiting for you", orange)
+                }
+            }
+        }
+        val metadata = listOfNotNull(
+            "Reminder only".takeIf { item.reminderOnly || item.auto },
+            "${item.thread} replies".takeIf { item.thread > 0uL },
+            "${item.att} files".takeIf { item.att > 0uL },
+        )
+        if (metadata.isNotEmpty()) {
+            Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -291,7 +331,7 @@ private fun ProjectView(
     list: ProjectTodos, completed: Boolean, setCompleted: (Boolean) -> Unit, enabled: Boolean,
     open: (String) -> Unit, edit: (Edit) -> Unit, change: Change,
 ) {
-    TabRow(selectedTabIndex = if (completed) 1 else 0) {
+    TabRow(selectedTabIndex = if (completed) 1 else 0, divider = { SoftDivider() }) {
         Tab(!completed, onClick = { setCompleted(false) }, text = { Text("Active (${list.pendingTotal})") })
         Tab(completed, onClick = { setCompleted(true) }, text = { Text("Completed (${list.historyTotal})") })
     }
@@ -305,62 +345,59 @@ private fun ProjectView(
         change { reorderTodos(list.id, ids) }
     }
     key(list.id, completed) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (completed) {
                 if (list.history.isEmpty()) item { Text("No completed todos.") }
                 items(list.history, key = { it.id }) { done ->
-                    ListItem(
-                        modifier = Modifier.clickable { open(done.id) },
-                        headlineContent = { Text(done.text) },
-                        supportingContent = { Text(listOfNotNull(date(done.doneAtMs), done.doneBy, done.doneOn).joinToString(" · ")) },
-                        trailingContent = {
-                            TextButton(enabled = enabled, onClick = { change { restoreTodo(list.id, done.id) } }) {
-                                Text("Restore")
+                    TonalCard(onClick = { open(done.id) }) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(done.text, style = MaterialTheme.typography.bodyLarge)
+                            Text(listOfNotNull(date(done.doneAtMs), done.doneBy, done.doneOn).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                BadgeText("Done", successTint())
+                                FilledTonalButton(enabled = enabled, onClick = { change { restoreTodo(list.id, done.id) } }) {
+                                    Text("Restore")
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             } else {
                 if (!full) item { Text("Partial queue · Reordering needs the complete list.") }
                 if (list.pending.isEmpty()) item { Text("No active todos.") }
                 itemsIndexed(list.pending, key = { _, item -> item.id }) { index, item ->
-                    OutlinedCard(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(false, { change { completeTodo(list.id, item.id) } }, enabled = enabled)
-                            Column(Modifier.weight(1f).clickable { open(item.id) }.padding(vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(item.text)
-                                item.claimedBy?.let { BadgeText("Claimed by $it") }
-                                val metadata = listOfNotNull(
-                                    "Reminder only".takeIf { item.reminderOnly || item.auto },
-                                    "Waiting for you".takeIf { item.waiting },
-                                    "${item.thread} replies".takeIf { item.thread > 0uL },
-                                    "${item.att} files".takeIf { item.att > 0uL },
-                                )
-                                if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                            }
-                            Box {
-                                var menu by remember { mutableStateOf(false) }
-                                IconButton(enabled = enabled, onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Todo actions") }
-                                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; edit(Edit.Write(item)) })
-                                    if (item.claimedBy != null) {
-                                        DropdownMenuItem(text = { Text("Release claim") }, onClick = {
-                                            menu = false
-                                            change { releaseTodoClaim(list.id, item.id) }
-                                        })
+                    TonalCard(onClick = { open(item.id) }) {
+                        Column(Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp, bottom = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(false, { change { completeTodo(list.id, item.id) } }, enabled = enabled)
+                                PendingTodoSummary(item, Modifier.weight(1f))
+                                Box {
+                                    var menu by remember { mutableStateOf(false) }
+                                    IconButton(enabled = enabled, onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Todo actions") }
+                                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; edit(Edit.Write(item)) })
+                                        if (item.claimedBy != null) {
+                                            DropdownMenuItem(text = { Text("Release claim") }, onClick = {
+                                                menu = false
+                                                change { releaseTodoClaim(list.id, item.id) }
+                                            })
+                                        }
+                                        DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; edit(Edit.Delete(item)) })
                                     }
-                                    DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; edit(Edit.Delete(item)) })
                                 }
                             }
-                        }
-                        Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { open(item.id) }, modifier = Modifier.weight(1f)) { Text("View thread") }
-                            IconButton(enabled = enabled && full && index > 0, onClick = { move(index, index - 1) }) {
-                                Icon(Icons.Default.ArrowUpward, "Move up")
-                            }
-                            IconButton(enabled = enabled && full && index < list.pending.lastIndex, onClick = { move(index, index + 1) }) {
-                                Icon(Icons.Default.ArrowDownward, "Move down")
+                            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilledTonalButton(onClick = { open(item.id) }, modifier = Modifier.weight(1f)) {
+                                    Text("View thread")
+                                }
+                                IconButton(enabled = enabled && full && index > 0, onClick = { move(index, index - 1) }) {
+                                    Icon(Icons.Default.ArrowUpward, "Move up")
+                                }
+                                IconButton(enabled = enabled && full && index < list.pending.lastIndex, onClick = { move(index, index + 1) }) {
+                                    Icon(Icons.Default.ArrowDownward, "Move down")
+                                }
                             }
                         }
                     }
@@ -372,6 +409,7 @@ private fun ProjectView(
 
 private fun date(ms: ULong) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms.toLong()))
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Unit, change: Change) {
     if (detail == null || !detail.found) {
@@ -379,21 +417,35 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Un
         return
     }
     val project = detail.project
+    val done = detail.doneAtMs != 0uL || detail.state == "done"
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Text(listOfNotNull(project?.name, detail.state, date(detail.createdAtMs)).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall)
-            Text(detail.text, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
-            if (detail.reminderOnly) BadgeText("Reminder only")
-            detail.claimedBy?.let { who ->
-                BadgeText("Claimed by $who")
-                if (project != null) TextButton(enabled = enabled,
-                    onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) { Text("Release claim") }
+            TonalCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(listOfNotNull(project?.name, date(detail.createdAtMs)).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(detail.text, style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (done) BadgeText("Done", successTint())
+                        else if (detail.state != "claimed" || detail.claimedBy == null) {
+                            BadgeText(detail.state.replaceFirstChar { it.uppercaseChar() })
+                        }
+                        if (detail.reminderOnly) BadgeText("Reminder only")
+                        detail.claimedBy?.let { BadgeText("Claimed by $it", MaterialTheme.colorScheme.primary) }
+                    }
+                    if (detail.claimedBy != null && project != null) {
+                        FilledTonalButton(enabled = enabled, onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) {
+                            Text("Release claim")
+                        }
+                    }
+                }
             }
+        }
+        item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Thread · ${detail.threadTotal}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (detail.doneAtMs == 0uL && detail.state != "done") {
-                    Button(enabled = enabled && project != null, onClick = { edit(Edit.Note(detail.todoId)) }) { Text("Add note") }
+                if (!done) {
+                    FilledTonalButton(enabled = enabled && project != null, onClick = { edit(Edit.Note(detail.todoId)) }) { Text("Add note") }
                 }
             }
         }
@@ -404,15 +456,15 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Un
 
 @Composable
 private fun ThreadEntry(entry: TodoThreadEntry) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    TonalCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(listOf(entry.by ?: if (entry.human) "You" else "Agent", entry.kind, date(entry.atMs)).joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium)
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(entry.text)
             entry.files.forEach { Text("${it.name} · ${it.size} bytes") }
             entry.options.forEach { Text(if (it.recommended) "★ ${it.text}" else "• ${it.text}") }
             entry.answer?.let { answer ->
-                HorizontalDivider()
+                SoftDivider()
                 Text(listOfNotNull(answer.by, date(answer.atMs)).joinToString(" · "), style = MaterialTheme.typography.labelMedium)
                 answer.selected.forEach { Text(it) }
                 answer.text?.let { Text(it) }
@@ -439,12 +491,15 @@ private fun EditDialog(
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() }, title = { Text(title) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (edit is Edit.Delete) Text(edit.item.text, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                else OutlinedTextField(
-                    text, { text = it }, enabled = !saving, minLines = 2, maxLines = 6,
-                    isError = count > TODO_TEXT_MAX_CHARS, supportingText = { Text("$count / $TODO_TEXT_MAX_CHARS") },
-                )
+                else {
+                    val tooLong = count > TODO_TEXT_MAX_CHARS
+                    TonalTextField(text, { text = it }, enabled = !saving, minLines = 2, maxLines = 6, isError = tooLong)
+                    Text("$count / $TODO_TEXT_MAX_CHARS", Modifier.align(Alignment.End),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (tooLong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (edit is Edit.Write) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Reminder only", Modifier.weight(1f))
@@ -456,8 +511,14 @@ private fun EditDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled && (deletion || count in 1..TODO_TEXT_MAX_CHARS),
-                onClick = { onSave(text, auto) }) { Text(if (deletion) "Delete" else "Save") }
+            FilledTonalButton(
+                enabled = enabled && (deletion || count in 1..TODO_TEXT_MAX_CHARS),
+                onClick = { onSave(text, auto) },
+                colors = if (deletion) ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) else ButtonDefaults.filledTonalButtonColors(),
+            ) { Text(if (deletion) "Delete" else "Save") }
         },
         dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") } },
     )

@@ -11,7 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.webview.MarkdownSelection
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.DraftAnnotation
@@ -25,8 +28,8 @@ internal fun NoteDialog(
     AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (quote.isNotEmpty()) Text(quote, maxLines = 5, style = MaterialTheme.typography.bodyMedium)
-            OutlinedTextField(text, { if (it.codePointCount(0, it.length) <= MAX_NOTE_CHARS) text = it },
-                Modifier.fillMaxWidth(), minLines = 2, maxLines = 7, label = { Text(if (required) "Note" else "Note (optional)") })
+            TonalTextField(text, { if (it.codePointCount(0, it.length) <= MAX_NOTE_CHARS) text = it },
+                minLines = 2, maxLines = 7, label = if (required) "Note" else "Note (optional)")
             if (delete != null) TextButton(onClick = delete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = {
@@ -107,16 +110,18 @@ internal fun AnnotationRows(group: AttachmentAnnotationGroup, editor: RequestEdi
 
 @Composable
 private fun AnnotationRow(quote: String, note: String, edit: () -> Unit, jump: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text(quote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3)
-            if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium)
+    TonalCard {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(quote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(onClick = jump) { Icon(Icons.Rounded.MyLocation, "Jump to source") }
+            IconButton(onClick = edit) { Icon(Icons.Rounded.Edit, "Edit annotation") }
         }
-        IconButton(onClick = jump) { Icon(Icons.Rounded.MyLocation, "Jump to source") }
-        IconButton(onClick = edit) { Icon(Icons.Rounded.Edit, "Edit annotation") }
     }
-    HorizontalDivider()
 }
 
 @Composable
@@ -124,12 +129,17 @@ internal fun AnnotationsSheet(
     editor: RequestEditor, browser: AttachmentBrowser, search: PageSearch, dismiss: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<MarkdownSelection?>(null) }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp)) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Annotations · ${editor.draft.annotationCount}", style = MaterialTheme.typography.titleLarge)
             if (editor.draft.annotationCount == 0) {
-                Text("Select a passage in the message and choose Add Annotation, or open an attachment to mark it up.",
-                    Modifier.padding(vertical = 18.dp))
+                TonalCard {
+                    Text("Select a passage in the message and choose Add Annotation, or open an attachment to mark it up.",
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             editor.draft.annotations.forEach { note ->
                 AnnotationRow(note.quote, note.note, { editing = note.anchor() }) {

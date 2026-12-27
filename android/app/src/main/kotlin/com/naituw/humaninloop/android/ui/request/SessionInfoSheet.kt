@@ -44,52 +44,57 @@ internal fun SessionInfoSheet(
     fun edit() {
         if (key != null) { dismiss(); onEdit(mac.macId, key, title) }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 SessionAvatarWithMark(request.agent.kind, mark, Modifier.clickable(enabled = key != null) { edit() },
-                    size = 48.dp, showLabel = false)
-                Column(Modifier.weight(1f)) {
+                    size = 52.dp, showLabel = false, cutoutColor = MaterialTheme.colorScheme.surface)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(title ?: request.agent.label, style = MaterialTheme.typography.titleLarge)
                     SessionMarkLabel(mark)
                 }
             }
-            HorizontalDivider()
-            InfoLine("Mac", mac.displayName)
-            InfoLine("Agent", request.agent.label)
-            InfoLine("Project", request.project.name)
-            meta?.workspace?.let { InfoLine("Workspace", it, true) }
-            meta?.model?.let { InfoLine("Model", it) }
-            meta?.reasoning?.let { InfoLine("Reasoning", it) }
-            meta?.speed?.let { InfoLine("Speed", it.name.lowercase()) }
-            meta?.maxMode?.let { InfoLine("Max mode", if (it) "On" else "Off") }
-            meta?.context?.let {
-                InfoLine("Context", "${it.usedTokens} / ${it.windowTokens} · ${it.remainingPercent}% left" +
-                    if (it.estimated) " (estimate)" else "")
+            TonalSectionCard {
+                InfoLine("Mac", mac.displayName)
+                InfoLine("Agent", request.agent.label)
+                InfoLine("Project", request.project.name)
+                meta?.workspace?.let { InfoLine("Workspace", it, true) }
+                meta?.model?.let { InfoLine("Model", it) }
+                meta?.reasoning?.let { InfoLine("Reasoning", it) }
+                meta?.speed?.let { InfoLine("Speed", it.name.lowercase()) }
+                meta?.maxMode?.let { InfoLine("Max mode", if (it) "On" else "Off") }
+                meta?.context?.let {
+                    InfoLine("Context", "${it.usedTokens} / ${it.windowTokens} · ${it.remainingPercent}% left" +
+                        if (it.estimated) " (estimate)" else "")
+                }
+                InfoLine("Source", request.source)
+                InfoLine("Created", DateUtils.formatDateTime(context, request.createdAt,
+                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME))
+                InfoLine("Request ID", request.id, true)
+                if (key != null) {
+                    InfoLine("Agent key", key, true)
+                    InfoLine("Session ID", live?.sessionId ?: key.substringAfter(':'), true)
+                }
             }
-            InfoLine("Source", request.source)
-            InfoLine("Created", DateUtils.formatDateTime(context, request.createdAt,
-                DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME))
-            InfoLine("Request ID", request.id, true)
             if (key != null) {
-                InfoLine("Agent key", key, true)
-                InfoLine("Session ID", live?.sessionId ?: key.substringAfter(':'), true)
                 if (timeline.size > 1) {
-                    HorizontalDivider()
-                    Text("Title history", style = MaterialTheme.typography.titleMedium)
-                    timeline.sortedByDescending { it.t }.forEachIndexed { i, item ->
-                        Column {
-                            Text(item.title, style = MaterialTheme.typography.bodyLarge)
-                            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(item.t))
-                            Text((if (i == 0) "Current · " else "") + "$date · ${item.src}",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TonalSectionCard(title = "Title history") {
+                        timeline.sortedByDescending { it.t }.forEachIndexed { i, item ->
+                            Column {
+                                Text(item.title, style = MaterialTheme.typography.bodyLarge)
+                                val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(item.t))
+                                Text((if (i == 0) "Current · " else "") + "$date · ${item.src}",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
                 if (live != null) Button(onClick = { dismiss(); onOpenAgent(AgentKey(mac.macId, key)) },
                     modifier = Modifier.fillMaxWidth()) { Text("View Agent") }
-                OutlinedButton(onClick = ::edit, modifier = Modifier.fillMaxWidth()) { Text("Edit mark & title…") }
+                FilledTonalButton(onClick = ::edit, modifier = Modifier.fillMaxWidth()) { Text("Edit mark & title…") }
             }
         }
     }

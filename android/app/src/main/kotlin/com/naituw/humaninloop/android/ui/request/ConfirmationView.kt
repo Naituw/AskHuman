@@ -2,6 +2,8 @@ package com.naituw.humaninloop.android.ui.request
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -10,10 +12,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.MacRuntimeState
+import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmView
+
+private val ConfirmChoiceView.isDanger get() = role == "deny" || role == "danger" || role == "destructive"
 
 @Composable
 internal fun RecommendedStar() {
@@ -26,7 +34,8 @@ internal fun ConfirmationView(
 ) {
     val editor = browser.editor
     val answer = editor.draft.answer(0)
-    val selected = answer.selected.firstOrNull()?.takeIf { index -> confirm.choices.any { it.wireIndex == index } }
+    val selectedChoice = confirm.choices.firstOrNull { it.wireIndex == answer.selected.firstOrNull() }
+    val selected = selectedChoice?.wireIndex
     val field = confirm.input?.takeIf { input ->
         val indices = input.visibleWhenIndices
         if (!indices.isNullOrEmpty()) selected in indices
@@ -34,48 +43,58 @@ internal fun ConfirmationView(
     }
     val input = if (field == null) null else answer.text.trim().ifEmpty { null }
     val key = editor.key
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    TonalCard {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(if (browser.request.popupKind == "stop") Icons.Rounded.StopCircle else Icons.Rounded.Shield,
                     null, tint = MaterialTheme.colorScheme.primary)
                 FindText(confirm.title, style = MaterialTheme.typography.titleLarge)
             }
             confirm.context.forEach { item ->
-                FindText(item.label, style = MaterialTheme.typography.labelMedium)
-                FindText(item.value, style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = if (item.kind == "code") FontFamily.Monospace else FontFamily.Default))
+                FindText(item.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (item.kind == "code") {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        FindText(item.value, Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    }
+                } else FindText(item.value)
             }
             if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
             if (confirm.detail.bodyMd.isNotBlank()) RequestMarkdown(confirm.detail.bodyMd, browser, mac, readOnly = true)
-            HorizontalDivider()
+            SoftDivider()
             confirm.choices.forEachIndexed { index, choice ->
                 val checked = choice.wireIndex == selected
-                Row(Modifier.fillMaxWidth().selectable(checked, enabled, Role.RadioButton) {
+                ChoiceRow(checked, Modifier.selectable(checked, enabled, Role.RadioButton) {
                     editor.answer(0, answer.copy(selected = listOf(choice.wireIndex)))
-                }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    RadioButton(checked, null, enabled = enabled)
-                    Column(Modifier.weight(1f)) {
+                }, danger = choice.isDanger) {
+                    RadioButton(checked, null, enabled = enabled, colors = RadioButtonDefaults.colors(
+                        selectedColor = if (choice.isDanger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         FindText("${index + 1}. ${choice.label}", style = MaterialTheme.typography.titleMedium)
                         if (choice.description.isNotBlank()) FindText(choice.description,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            color = LocalContentColor.current.copy(alpha = 0.8f))
                     }
                     if (choice.recommended) RecommendedStar()
                 }
             }
-            if (field != null) ReplyInput(answer.text, field.label + if (field.required) " *" else "", enabled,
+            if (field != null) ReplyInput(answer.text, field.placeholder, enabled,
                 onValue = {
                     if (it.codePointCount(0, it.length) <= field.maxChars) editor.answer(0, answer.copy(text = it))
-                }, placeholder = field.placeholder)
+                }, label = field.label + if (field.required) " *" else "")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 if (confirm.dismissIndex != null) {
-                    TextButton(onClick = { editor.submit { submitConfirm(key.macId, key.requestId, dismiss = true) } },
-                        enabled = enabled && mac.online) { Text("Dismiss") }
+                    FilledTonalButton(onClick = { editor.submit { submitConfirm(key.macId, key.requestId, dismiss = true) } },
+                        shape = CircleShape, enabled = enabled && mac.online) { Text("Dismiss") }
                 }
                 Button(onClick = { editor.submit { submitConfirm(key.macId, key.requestId, selected, input = input) } },
+                    shape = CircleShape,
+                    colors = if (selectedChoice?.isDanger == true) ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ) else ButtonDefaults.buttonColors(),
                     enabled = enabled && mac.online && selected != null && (field?.required != true || input != null)) {
-                    Text(confirm.submitLabel.ifBlank { "Confirm" })
+                    Text(confirm.submitLabel.ifBlank { "Confirm" }, fontWeight = FontWeight.Bold)
                 }
             }
         }

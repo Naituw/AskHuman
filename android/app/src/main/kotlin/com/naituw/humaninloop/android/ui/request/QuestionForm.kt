@@ -6,8 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,7 +18,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.protocol.*
 import kotlinx.coroutines.launch
@@ -27,6 +32,33 @@ internal class QuestionProgress(count: Int) {
     var reached by mutableIntStateOf(-1)
         private set
     fun seen(index: Int) { reached = maxOf(reached, index) }
+}
+
+@Composable
+internal fun ChoiceRow(
+    checked: Boolean, modifier: Modifier, danger: Boolean = false, content: @Composable RowScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            !checked -> colors.surfaceContainerLow
+            danger -> colors.errorContainer
+            else -> colors.primaryContainer.copy(alpha = 0.45f)
+        },
+        contentColor = when {
+            !checked -> colors.onSurface
+            danger -> colors.onErrorContainer
+            else -> colors.onPrimaryContainer
+        },
+    ) {
+        Row(
+            modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -43,8 +75,8 @@ internal fun QuestionForm(
         val queue = (ask.whatsNext || ask.todoQueue) && index == 0
         val last = question.options.lastIndex
         val end = last.takeIf { queue && question.options.lastOrNull()?.todo == false }
-        OutlinedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TonalCard {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!ask.isDirectAsk) {
                     Row(Modifier.fillMaxWidth().bringIntoViewRequester(progress.anchors[index]).onGloballyPositioned {
                         // The initial WebView placeholder can expose the last question before the message is laid out.
@@ -66,10 +98,10 @@ internal fun QuestionForm(
                 }
                 if (question.options.isNotEmpty()) Text(
                     (if (ask.single) "Choose one" else "Select all that apply") + if (ask.selectOnly) " · Required" else "",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 question.options.forEachIndexed { optionIndex, option ->
                     val checked = optionIndex in answer.selected
-                    Row(Modifier.fillMaxWidth().toggleable(checked, enabled,
+                    ChoiceRow(checked, Modifier.toggleable(checked, enabled,
                         if (ask.single) Role.RadioButton else Role.Checkbox) {
                         val picks = when {
                             checked -> answer.selected - optionIndex
@@ -79,8 +111,7 @@ internal fun QuestionForm(
                         val clearTodos = queue && !checked && (ask.single || end == optionIndex)
                         editor.answer(index, answer.copy(selected = picks), clearTodos)
                         progress.seen(index)
-                    }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    }) {
                         if (ask.single) RadioButton(checked, null, enabled = enabled)
                         else Checkbox(checked, null, enabled = enabled)
                         FindText(option.displayText(queue), Modifier.weight(1f))
@@ -119,32 +150,39 @@ internal fun AnswerBar(
     val canFill = (0..last).any { draft.canFill(it, last) }
     val directives = mac.caps.away && !ask.selectOnly
     var menu by remember { mutableStateOf(false) }
-    Surface(tonalElevation = 3.dp) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column(Modifier.fillMaxWidth()) {
+            SoftDivider()
             editor.directive?.let { directive ->
-                InputChip(selected = true, onClick = { editor.directive = null }, label = {
-                    Text(when {
-                        directive.kind == "mute" -> "Stop using AskHuman · this session"
-                        directive.scope == "session" -> "Away mode · this session"
-                        else -> "Away mode · ${mac.displayName}"
-                    })
-                }, trailingIcon = { Icon(Icons.Rounded.Close, "Remove directive", Modifier.size(16.dp)) })
+                InputChip(
+                    selected = true, onClick = { editor.directive = null }, shape = CircleShape, border = null,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    label = {
+                        Text(when {
+                            directive.kind == "mute" -> "Stop using AskHuman · this session"
+                            directive.scope == "session" -> "Away mode · this session"
+                            else -> "Away mode · ${mac.displayName}"
+                        })
+                    },
+                    trailingIcon = { Icon(Icons.Rounded.Close, "Remove directive", Modifier.size(16.dp)) },
+                )
             }
             if (reached && missing != null) TextButton(onClick = {
                 scope.launch { progress.anchors[missing].bringIntoView() }
             }) { Text("Choose an option for question ${missing + 1}") }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
                 if (browser.canAnnotate) {
-                    TextButton(onClick = onAnnotations, enabled = enabled, modifier = Modifier.weight(1f, fill = false)) {
-                        Icon(Icons.AutoMirrored.Rounded.Comment, null, Modifier.size(18.dp))
-                        Text(" Annotations (${draft.annotationCount})", maxLines = 1)
+                    FilledTonalButton(onClick = onAnnotations, enabled = enabled, modifier = Modifier.weight(1f, fill = false),
+                        shape = CircleShape, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text("Annotations (${draft.annotationCount})", textAlign = TextAlign.Center)
                     }
                 }
                 if (!browser.canAnnotate) Spacer(Modifier.weight(1f))
                 if (presets.isNotEmpty() || directives) {
                     Box {
-                        IconButton(onClick = { menu = true }, enabled = enabled) {
+                        FilledTonalIconButton(onClick = { menu = true }, enabled = enabled) {
                             Icon(Icons.Rounded.Bolt, "Quick replies")
                         }
                         DropdownMenu(menu, { menu = false }) {
@@ -165,7 +203,7 @@ internal fun AnswerBar(
                                 }
                             }
                             if (presets.isNotEmpty()) {
-                                if (directives) HorizontalDivider()
+                                if (directives) SoftDivider()
                                 Text("Send for unanswered questions", Modifier.padding(12.dp),
                                     style = MaterialTheme.typography.labelSmall)
                                 presets.forEach { reply ->
@@ -183,11 +221,15 @@ internal fun AnswerBar(
                             progress.anchors[next].bringIntoView()
                             progress.seen(next)
                         }
-                    }, enabled = settled) {
-                        Text("Next question")
+                    }, enabled = settled, shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Next question", fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    Button(onClick = { editor.send(ask) }, enabled = ready && missing == null) { Text("Send") }
+                    Button(onClick = { editor.send(ask) }, enabled = ready && missing == null, shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
+                        Text("Send", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
