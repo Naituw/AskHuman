@@ -82,7 +82,16 @@ data class CachedPushRegistration(
     val handle: String,
     val expiresAtSec: Long,
     val verifiedByMac: Map<String, Long> = emptyMap(),
+    val verifiedExpiryByMac: Map<String, Long> = emptyMap(),
 ) {
+    fun matchesFcmToken(environment: String, digest: String, nowSec: Long): Boolean =
+        provider == "fcm" && env == environment && tokenDigest == digest && expiresAtSec > nowSec
+
+    fun expiresAtForMac(macId: String): Long = verifiedExpiryByMac[macId] ?: expiresAtSec
+
+    fun isMacVerifiedLive(macId: String, nowSec: Long): Boolean =
+        macId in verifiedByMac && expiresAtForMac(macId) > nowSec
+
     override fun toString() = "CachedPushRegistration(…)"
 }
 
@@ -93,6 +102,7 @@ data class PendingProbeAck(
     val regGeneration: Long,
     val receivedAtMs: Long,
     val wasBackgroundLocked: Boolean,
+    val deadlineMs: Long? = null,
 ) {
     fun toWire() = PushProbeAck(probeNonce, regGeneration.toULong())
 

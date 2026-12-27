@@ -48,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
@@ -95,8 +97,9 @@ fun RootScaffold(
     var selectedRequestId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAgentMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAgentKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var initialTodoId by rememberSaveable { mutableStateOf<String?>(null) }
-    var initialTodoMacId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTodoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTodoMacId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingProbeMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var openPairingOnMacs by remember { mutableStateOf(false) }
     var markEditTarget by remember { mutableStateOf<MarkEditTarget?>(null) }
 
@@ -151,8 +154,15 @@ fun RootScaffold(
                 setSelectedRequest(null)
                 setSelectedAgent(null)
                 activeTab = RootTab.TODOS
-                initialTodoId = target.todoId
-                initialTodoMacId = target.macId
+                pendingTodoId = target.todoId
+                pendingTodoMacId = target.macId
+                controller.consumeDeepLink()
+            }
+            is DeepLinkTarget.DeliveryProbe -> {
+                setSelectedRequest(null)
+                setSelectedAgent(null)
+                activeTab = RootTab.MACS
+                pendingProbeMacId = target.macId
                 controller.consumeDeepLink()
             }
             null -> Unit
@@ -179,8 +189,8 @@ fun RootScaffold(
         setSelectedRequest(null)
         setSelectedAgent(null)
         activeTab = RootTab.TODOS
-        initialTodoId = todoId
-        initialTodoMacId = macId
+        pendingTodoId = todoId
+        pendingTodoMacId = macId
     }
 
     val openPairingFromInbox: () -> Unit = {
@@ -190,17 +200,27 @@ fun RootScaffold(
         openPairingOnMacs = true
     }
 
-    LaunchedEffect(controller) {
+    val openActionLabel = stringResource(R.string.action_open)
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(controller, openActionLabel) {
         controller.events.collect { event ->
             when (event) {
-                is EngineEvent.Error -> snackbarHostState.showSnackbar(event.reason)
+                is EngineEvent.Error -> {
+                    // Note reply rejections are surfaced inline with dedicated localized controls.
+                    if (event.reason != "needsWake" && event.reason != "unavailable") {
+                        snackbarHostState.showSnackbar(event.reason)
+                    }
+                }
+                is EngineEvent.RequestArrived -> {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
                 is EngineEvent.Follow -> {
                     val macName = state.macs[event.macId]?.displayName ?: event.macId
                     val label = event.event.title.ifBlank { event.event.agentKey }
                     val msg = "$macName · $label (${event.event.kind})"
                     val result = snackbarHostState.showSnackbar(
                         message = msg,
-                        actionLabel = "Open",
+                        actionLabel = openActionLabel,
                         duration = SnackbarDuration.Long,
                     )
                     if (result == SnackbarResult.ActionPerformed) {
@@ -386,7 +406,7 @@ fun RootScaffold(
                                         )
                                     } else {
                                         EmptyDetailPlaceholder(
-                                            text = "Select an Agent session to inspect live output or send a message.",
+                                            text = stringResource(R.string.agent_detail_select_placeholder),
                                             modifier = Modifier.weight(0.58f).fillMaxHeight(),
                                         )
                                     }
@@ -418,8 +438,13 @@ fun RootScaffold(
                         RootTab.TODOS -> TodosScreen(
                             controller = controller,
                             state = state,
-                            initialTodoId = initialTodoId,
-                            initialTodoMacId = initialTodoMacId,
+                            initialTodoId = pendingTodoId,
+                            initialTodoMacId = pendingTodoMacId,
+                            onConsumedInitialTodo = {
+                                pendingTodoId = null
+                                pendingTodoMacId = null
+                            },
+                            isExpanded = isExpanded,
                         )
 
                         RootTab.HISTORY -> HistoryScreen(
@@ -427,6 +452,7 @@ fun RootScaffold(
                             state = state,
                             onOpenAgent = openAgentFromAnywhere,
                             onEditSessionMark = openMarkEditor,
+                            isExpanded = isExpanded,
                         )
 
                         RootTab.MACS -> MacsSettingsScreen(
@@ -434,6 +460,8 @@ fun RootScaffold(
                             state = state,
                             initialOpenPairing = openPairingOnMacs,
                             onConsumedOpenPairing = { openPairingOnMacs = false },
+                            initialProbeMacId = pendingProbeMacId,
+                            onConsumedProbeMacId = { pendingProbeMacId = null },
                         )
                     }
                 }

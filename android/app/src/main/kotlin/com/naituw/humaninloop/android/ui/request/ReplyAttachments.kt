@@ -16,8 +16,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
@@ -35,7 +37,7 @@ internal fun ReplyAttachments(
     fun provider(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     fun attach(uris: List<Uri>) {
         val available = MAX_REPLY_ATTACHMENTS - editor.attachments.size - editor.preparing
-        if (uris.size > available) browser.notice("Up to five attachments per reply. Extra files were skipped.")
+        if (uris.size > available) browser.notice(R.string.attachment_limit)
         uris.take(available.coerceAtLeast(0)).forEach { editor.attach(index, it) }
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::attach)
@@ -56,27 +58,27 @@ internal fun ReplyAttachments(
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) takePhoto() else browser.notice("Camera access is required to take a photo.")
+        if (allowed) takePhoto() else browser.notice(R.string.attachment_camera_permission)
     }
     Box {
         FilledTonalButton(onClick = { menu = true }, enabled = enabled && editor.hasRoom && editor.preparing == 0,
             shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
             Icon(Icons.Rounded.AttachFile, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Attach · ${editor.attachments.size}/$MAX_REPLY_ATTACHMENTS")
+            Text(stringResource(R.string.request_attach_count, editor.attachments.size, MAX_REPLY_ATTACHMENTS))
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null) }, onClick = {
+            DropdownMenuItem(text = { Text(stringResource(R.string.attachment_camera)) }, leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null) }, onClick = {
                 menu = false
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePhoto()
                 else permission.launch(Manifest.permission.CAMERA)
             })
-            DropdownMenuItem(text = { Text("Photos and videos") }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
+            DropdownMenuItem(text = { Text(stringResource(R.string.attachment_photos_videos)) }, leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null) },
                 onClick = {
                     menu = false
                     photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                 })
-            DropdownMenuItem(text = { Text("Files · up to 10 MiB each") }, leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+            DropdownMenuItem(text = { Text(stringResource(R.string.attachment_files)) }, leadingIcon = { Icon(Icons.Rounded.Folder, null) },
                 onClick = { menu = false; files.launch(arrayOf("*/*")) })
         }
     }
@@ -89,8 +91,8 @@ internal fun ReplyAttachments(
         val upload = state.uploads[file.id]
         val failed = upload == null || upload.status == "error"
         val status = when {
-            upload?.complete == true -> "Uploaded"
-            failed && editor.preparing > 0 -> upload?.reason ?: "Preparing"
+            upload?.complete == true -> stringResource(R.string.attachment_uploaded)
+            failed && editor.preparing > 0 -> upload?.reason ?: stringResource(R.string.attachment_preparing)
             else -> null
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -99,15 +101,15 @@ internal fun ReplyAttachments(
                     browser.open(docs[i], docs)
                 }
                 IconButton({ editor.remove(index, file) }, enabled = enabled) {
-                    Icon(Icons.Rounded.Close, "Cancel upload and remove ${file.name}")
+                    Icon(Icons.Rounded.Close, stringResource(R.string.attachment_remove_upload, file.name))
                 }
             }
             if (failed && editor.preparing == 0) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(upload?.reason ?: "Upload required", Modifier.weight(1f),
+                    Text(upload?.reason ?: stringResource(R.string.attachment_upload_required), Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     TextButton({ editor.retry(index, file) }, enabled = enabled && state.macs[editor.key.macId]?.online == true) {
-                        Text("Retry")
+                        Text(stringResource(R.string.action_retry))
                     }
                 }
             } else if (!failed && !upload.complete) {

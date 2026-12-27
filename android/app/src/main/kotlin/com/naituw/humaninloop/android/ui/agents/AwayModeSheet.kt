@@ -12,15 +12,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalSectionCard
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.ui.common.deviceIconVector
 import com.naituw.humaninloop.engine.EngineState
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun EngineState.awayMacIds() = macs.values
     .filter { it.online && it.caps.away && it.away?.global != null }
@@ -34,11 +41,12 @@ fun AwayModeSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var excluded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val eligible = state.macs.values.filter { it.online && it.caps.away }.map { it.macId }
+    var selectedMacIds by rememberSaveable { mutableStateOf<Set<String>>(eligible.toSet()) }
     var instruction by rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Int?>(null) }
     var submitting by remember { mutableStateOf(false) }
-    val selected = state.macs.values.filter { it.online && it.caps.away && it.macId !in excluded }.map { it.macId }
+    val selected = eligible.filter { it in selectedMacIds }
     val awayMacs = state.awayMacIds()
 
     fun submit(start: Boolean) {
@@ -46,18 +54,31 @@ fun AwayModeSheet(
         error = null
         scope.launch {
             agentAction({ error = it }) {
-                if (start) controller.backend.setAway(selected, true, instruction)
-                else controller.backend.setAway(awayMacs, false)
-                onDismiss()
+                val ids = if (start) selected else awayMacs
+                val backend = controller.backend
+                val note = instruction.trim().takeIf { start && it.isNotEmpty() }
+                backend.setAway(ids, start, note)
+                val confirmed = withTimeoutOrNull(8_000) {
+                    backend.state.first { snapshot ->
+                        ids.all { id ->
+                            val away = snapshot.macs[id]?.away ?: return@all false
+                            if (start) away.global != null && away.global?.note == note else away.global == null
+                        }
+                    }
+                }
+                if (confirmed != null) onDismiss() else error = R.string.error_action_failed
             }
             submitting = false
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!submitting) onDismiss() },
         containerColor = MaterialTheme.colorScheme.surface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || !submitting },
+        ),
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -67,15 +88,15 @@ fun AwayModeSheet(
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
                     Icon(Icons.Rounded.DarkMode, null, Modifier.padding(10.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer)
                 }
-                Text("Away Mode", style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.away_sheet_title), style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                "Selected Macs will ask agents to use their best judgment and continue. Escalated questions can still reach you.",
+                stringResource(R.string.away_sheet_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TonalSectionCard {
-                if (state.macs.isEmpty()) Text("Pair a Mac to use Away Mode.")
+                if (eligible.isEmpty()) Text(stringResource(R.string.away_sheet_no_macs))
                 state.macs.values.forEachIndexed { index, mac ->
                     if (index > 0) SoftDivider()
                     val enabled = mac.online && mac.caps.away
@@ -83,7 +104,9 @@ fun AwayModeSheet(
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                             value = checked, enabled = enabled && !submitting, role = Role.Checkbox,
-                        ) { select -> excluded = if (select) excluded - mac.macId else excluded + mac.macId },
+                        ) { select ->
+                            selectedMacIds = if (select) selectedMacIds + mac.macId else selectedMacIds - mac.macId
+                        },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -94,12 +117,12 @@ fun AwayModeSheet(
                         Column(Modifier.weight(1f)) {
                             Text(mac.displayName, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                when {
-                                    !mac.online -> "Offline"
-                                    !mac.caps.away -> "Update required"
-                                    mac.away?.global != null -> "Away"
-                                    else -> "Online"
-                                },
+                                stringResource(when {
+                                    !mac.online -> R.string.status_offline
+                                    !mac.caps.away -> R.string.status_connection_blocked
+                                    mac.away?.global != null -> R.string.agent_detail_mode_away
+                                    else -> R.string.status_online
+                                }),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -111,7 +134,7 @@ fun AwayModeSheet(
                         value = instruction,
                         onValueChange = { if (it.codePointCount(0, it.length) <= 500) instruction = it },
                         enabled = !submitting,
-                        label = "Auto-reply instructions (optional)",
+                        label = stringResource(R.string.away_sheet_instructions),
                         minLines = 3, maxLines = 6,
                     )
                     Text(
@@ -121,21 +144,27 @@ fun AwayModeSheet(
                     )
                 }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let {
+                Text(stringResource(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error)
+            }
             Button(
                 onClick = { submit(true) },
                 enabled = selected.isNotEmpty() && !submitting,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = CircleShape,
             ) {
-                Text("Start Away")
+                Text(stringResource(R.string.away_sheet_start))
             }
             if (awayMacs.isNotEmpty()) {
                 FilledTonalButton(onClick = { submit(false) }, enabled = !submitting, modifier = Modifier.fillMaxWidth()) {
-                    Text("End All Away")
+                    Text(stringResource(R.string.agents_end_all_away))
                 }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !submitting, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.action_cancel))
+            }
         }
     }
 }

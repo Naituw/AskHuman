@@ -2,6 +2,8 @@ package com.naituw.humaninloop.android.ui.request
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -12,12 +14,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
@@ -27,6 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.MediaAsset
 import com.naituw.humaninloop.android.platform.MediaHelper
 import com.naituw.humaninloop.android.ui.common.TonalCard
@@ -38,6 +48,7 @@ import com.naituw.humaninloop.markdown.FindMatcher
 import com.naituw.humaninloop.protocol.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class Preview(val media: MediaAsset, val text: String? = null, val kind: PreviewLimits.Kind? = null,
@@ -46,7 +57,7 @@ private data class Preview(val media: MediaAsset, val text: String? = null, val 
 private suspend fun readDocument(doc: Document, browser: AttachmentBrowser, preview: Boolean): Preview {
     val editor = browser.editor
     val bytes = when {
-        doc.asset != null -> editor.backend.fetchAsset(editor.key.macId, doc.asset.assetId, if (preview) "preview" else null)
+        doc.asset != null -> editor.backend.fetchAsset(editor.key.macId, doc.asset.assetId, variant = if (preview) "preview" else null)
         doc.reply != null -> editor.localBytes(doc.reply)
         else -> doc.source.orEmpty().encodeToByteArray()
     }
@@ -83,6 +94,29 @@ internal fun AttachmentToolChip(selected: Boolean, onClick: () -> Unit, label: S
     }
 }
 
+private enum class Export { SAVE, SHARE }
+
+@Composable
+private fun ViewerSystemBars() {
+    val window = (LocalView.current.parent as DialogWindowProvider).window
+    val dark = isSystemInDarkTheme()
+    LaunchedEffect(window, dark) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.isNavigationBarContrastEnforced = false
+        // Android 15 makes these bars transparent for edge-to-edge windows.
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.isStatusBarContrastEnforced = false
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
+
 @Composable
 internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeState) {
     val doc = browser.gallery[browser.current]
@@ -97,11 +131,17 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
             browser.editor.controller.scope.launchUi(context) { media.save(asset, uri) }
         }
     }
-    fun close() { browser.gallery = emptyList() }
-    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            key(doc) {
-                val search = remember { PageSearch() }
+    val search = remember(doc, browser.depth) { PageSearch() }
+    fun back() {
+        if (search.visible) search.close() else browser.back()
+    }
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+    )) {
+        ViewerSystemBars()
+        BackHandler(onBack = ::back)
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
+            key(doc, browser.depth) {
                 val variants = doc.asset?.preview == true && mac.caps.assetPreview && doc.isImage
                 var preview by remember { mutableStateOf(variants) }
                 var retry by remember { mutableIntStateOf(0) }
@@ -113,49 +153,87 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
-                        error = e.message ?: "Could not load attachment"
+                        error = e.message ?: context.getString(R.string.error_action_failed)
+                    }
+                }
+                val exportScope = rememberCoroutineScope()
+                var exporting by remember { mutableStateOf(false) }
+                var failedExport by remember(preview) { mutableStateOf<Export?>(null) }
+                fun export(action: Export, displayed: MediaAsset) {
+                    failedExport = null
+                    exporting = true
+                    exportScope.launch {
+                        try {
+                            val original = if (preview) readDocument(doc, browser, preview = false).media else displayed
+                            when (action) {
+                                Export.SAVE -> {
+                                    saving = original
+                                    saver.launch(media.createDocumentIntent(original))
+                                }
+                                Export.SHARE -> context.startActivity(
+                                    Intent.createChooser(media.shareIntent(original), context.getString(R.string.action_share)))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            failedExport = action
+                        } finally {
+                            exporting = false
+                        }
                     }
                 }
                 val data = content
                 val editor = browser.editor.takeIf { browser.canAnnotate && doc.target != null }
-                CompositionLocalProvider(LocalPageSearch provides search) {
+                CompositionLocalProvider(LocalPageSearch provides search, LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
                     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Row(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large)
                             .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = ::close) { Icon(Icons.Rounded.Close, "Close attachment") }
+                            IconButton(onClick = ::back) {
+                                if (browser.depth > 0 && !search.visible) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back))
+                                } else Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+                            }
                             Text(doc.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (data?.text != null) IconButton(onClick = { search.visible = true }) {
-                                Icon(Icons.Rounded.Search, "Find in page")
+                                Icon(Icons.Rounded.Search, stringResource(R.string.action_find))
                             }
                             if (data != null) {
-                                IconButton(onClick = {
-                                    saving = data.media
-                                    saver.launch(media.createDocumentIntent(data.media))
-                                }) { Icon(Icons.Rounded.Download, "Save") }
-                                IconButton(onClick = {
-                                    browser.scope.launchUi(context) {
-                                        context.startActivity(Intent.createChooser(media.shareIntent(data.media), "Share"))
-                                    }
-                                }) { Icon(Icons.Rounded.Share, "Share") }
+                                IconButton({ export(Export.SAVE, data.media) }, enabled = !exporting) {
+                                    Icon(Icons.Rounded.Download, stringResource(R.string.action_save))
+                                }
+                                IconButton({ export(Export.SHARE, data.media) }, enabled = !exporting) {
+                                    Icon(Icons.Rounded.Share, stringResource(R.string.action_share))
+                                }
                             }
                         }
                         PageFindBar(search)
+                        if (exporting && preview) {
+                            Text(stringResource(R.string.attachment_download_original), Modifier.padding(vertical = 8.dp))
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        failedExport?.let { action ->
+                            if (data != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.error_action_failed), Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.error)
+                                TextButton({ export(action, data.media) }) { Text(stringResource(R.string.action_retry)) }
+                            }
+                        }
                         if (variants || browser.gallery.size > 1) {
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (browser.gallery.size > 1) {
                                     IconButton({ browser.current-- }, enabled = browser.current > 0) {
-                                        Icon(Icons.Rounded.ChevronLeft, "Previous picture")
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, stringResource(R.string.attachment_previous))
                                     }
                                     Text("${browser.current + 1} / ${browser.gallery.size}")
                                     IconButton({ browser.current++ }, enabled = browser.current < browser.gallery.lastIndex) {
-                                        Icon(Icons.Rounded.ChevronRight, "Next picture")
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, stringResource(R.string.attachment_next))
                                     }
                                 }
                                 if (variants) {
-                                    AttachmentToolChip(preview, { preview = true }, "Preview")
-                                    AttachmentToolChip(!preview, { preview = false }, "Original")
+                                    AttachmentToolChip(preview, { preview = true }, stringResource(R.string.attachment_preview), !exporting)
+                                    AttachmentToolChip(!preview, { preview = false }, stringResource(R.string.attachment_original), !exporting)
                                 }
                             }
                         }
@@ -163,13 +241,16 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
                         when {
                             error != null -> {
                                 Text(error.orEmpty(), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-                                FilledTonalButton(onClick = { retry++ }) { Text("Retry") }
+                                FilledTonalButton(onClick = { retry++ }) { Text(stringResource(R.string.action_retry)) }
                             }
-                            data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            data == null -> {
+                                Text(stringResource(R.string.attachment_loading), Modifier.padding(vertical = 8.dp))
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
                             doc.isImage && doc.mime != "image/svg+xml" -> ImageAnnotations(doc, data.media.bytes,
                                 editor?.takeIf { mac.caps.attachmentAnnotations }, body)
                             data.text == null -> TonalCard(Modifier.padding(top = 12.dp)) {
-                                Text("No preview available. Save or share this file to open it in another app.",
+                                Text(stringResource(R.string.attachment_no_preview),
                                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
                             }
                             else -> TextPreview(doc, data, browser, mac, editor, search, body)
@@ -213,10 +294,10 @@ private fun TextPreview(
     Column(modifier) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (rich) {
-                AttachmentToolChip(rendered, { rendered = true }, "Rendered")
-                AttachmentToolChip(!rendered, { rendered = false }, "Source")
+                AttachmentToolChip(rendered, { rendered = true }, stringResource(R.string.attachment_rendered))
+                AttachmentToolChip(!rendered, { rendered = false }, stringResource(R.string.attachment_source))
             }
-            if (!rendered) AttachmentToolChip(wrap, { wrap = !wrap }, "Wrap lines")
+            if (!rendered) AttachmentToolChip(wrap, { wrap = !wrap }, stringResource(R.string.attachment_wrap_lines))
         }
         val body = Modifier.fillMaxWidth().weight(1f)
         when {
@@ -304,7 +385,7 @@ private fun SourcePreview(
                     start = selection.min, end = selection.max)
             }, enabled = quote.isNotBlank() && quote.codePointCount(0, quote.length) <= MAX_QUOTE_CHARS &&
                 (editor.group(target)?.count ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET &&
-                editor.draft.annotationCount < MAX_TOTAL_ANNOTATIONS) { Text("Add annotation") }
+                editor.draft.annotationCount < MAX_TOTAL_ANNOTATIONS) { Text(stringResource(R.string.action_add_annotation)) }
         }
         Box(Modifier.weight(1f).verticalScroll(scroll).then(width)) {
             BasicTextField(TextFieldValue(display, selection), { selection = it.selection },

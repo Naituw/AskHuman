@@ -17,10 +17,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.ConnectionState
 import com.naituw.humaninloop.engine.EngineState
@@ -36,7 +38,7 @@ internal fun CoroutineScope.launchUi(context: Context, action: suspend () -> Uni
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        Toast.makeText(context, error.message ?: "Action failed", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, error.message ?: context.getString(R.string.error_action_failed), Toast.LENGTH_LONG).show()
     }
 }
 
@@ -46,6 +48,7 @@ fun AwayActiveBanner(controller: AppController, state: EngineState, modifier: Mo
     if (away.isEmpty()) return
     val awayMacIds = away.filter { it.online }.map { it.macId }
     val context = LocalContext.current
+    val offlineSuffix = " (${stringResource(R.string.status_offline)})"
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(16.dp),
@@ -59,11 +62,11 @@ fun AwayActiveBanner(controller: AppController, state: EngineState, modifier: Mo
         ) {
             Icon(Icons.Rounded.Bedtime, null, Modifier.size(20.dp))
             Column(Modifier.weight(1f)) {
-                Text("Away mode active", style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.away_banner_active), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    away.joinToString { it.displayName + if (it.online) "" else " (offline)" },
+                    away.joinToString { it.displayName + if (it.online) "" else offlineSuffix },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f),
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
                 )
             }
             FilledTonalButton(
@@ -73,7 +76,12 @@ fun AwayActiveBanner(controller: AppController, state: EngineState, modifier: Mo
                 },
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) { Text("End away", style = MaterialTheme.typography.labelMedium) }
+            ) {
+                Text(
+                    text = stringResource(if (away.size > 1) R.string.action_end_all_away else R.string.action_end_away),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
     }
 }
@@ -95,13 +103,17 @@ fun TrafficReminderBanner(reminder: TrafficReminder?, modifier: Modifier = Modif
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(Icons.Rounded.DataUsage, null, Modifier.size(20.dp))
-            val status = if (reminder.reached) "reached" else "is approaching"
             Text(
-                "Monthly traffic $status ${reminder.gigabytes} GB",
-                Modifier.weight(1f),
+                text = stringResource(
+                    if (reminder.reached) R.string.traffic_reminder_reached else R.string.traffic_reminder_approaching,
+                    reminder.gigabytes,
+                ),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            IconButton(onClick = { closed = true }) { Icon(Icons.Rounded.Close, "Dismiss reminder") }
+            IconButton(onClick = { closed = true }) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.dismiss_reminder))
+            }
         }
     }
 }
@@ -110,26 +122,27 @@ fun TrafficReminderBanner(reminder: TrafficReminder?, modifier: Modifier = Modif
 fun ConnectionStatusChip(connection: ConnectionState, modifier: Modifier = Modifier) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
-    val green = if (dark) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+    val greenFg = AskHumanColors.successForeground(dark)
+    val greenBg = if (dark) Color(0xFF133322) else Color(0xFFDCFCE7)
     val (dotColor, bgColor, fgColor, label) = when (connection) {
-        is ConnectionState.Connected -> StatusColors(green, green.copy(alpha = 0.14f), green, "Connected")
+        is ConnectionState.Connected -> StatusColors(greenFg, greenBg, greenFg, stringResource(R.string.status_connected))
         is ConnectionState.Connecting -> StatusColors(
             colors.primary,
-            colors.primaryContainer.copy(alpha = 0.7f),
+            colors.primaryContainer.copy(alpha = 0.78f),
             colors.onPrimaryContainer,
-            "Connecting",
+            stringResource(R.string.status_connecting),
         )
         is ConnectionState.Error -> StatusColors(
             colors.error,
             colors.errorContainer,
             colors.onErrorContainer,
-            "Connection error",
+            stringResource(R.string.status_connection_error),
         )
         ConnectionState.Disconnected -> StatusColors(
             colors.onSurfaceVariant,
             colors.surfaceContainerHigh,
             colors.onSurfaceVariant,
-            "Offline",
+            stringResource(R.string.status_offline),
         )
     }
     Surface(modifier, shape = CircleShape, color = bgColor, contentColor = fgColor) {

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.text.format.Formatter
 import android.util.LruCache
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -19,13 +20,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.webview.*
 import com.naituw.humaninloop.engine.MacRuntimeState
+import com.naituw.humaninloop.engine.messageAreaText
 import com.naituw.humaninloop.markdown.*
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.DraftAttachment
@@ -57,7 +61,10 @@ internal class AttachmentBrowser(
     val onOpenTodo: (String) -> Unit,
     private val editable: () -> Boolean,
 ) {
+    private val parents = mutableStateListOf<Pair<List<Document>, Int>>()
+    val depth get() = parents.size
     var gallery by mutableStateOf(emptyList<Document>())
+        private set
     var current by mutableIntStateOf(0)
     var external by mutableStateOf<String?>(null)
     val canAnnotate get() = editable()
@@ -65,9 +72,16 @@ internal class AttachmentBrowser(
     private val macId get() = editor.key.macId
 
     fun open(document: Document, all: List<Document> = listOf(document)) {
+        if (gallery.isNotEmpty()) parents.add(gallery to current)
         document.target?.let { known[it] = document }
         gallery = if (document.isImage) all.filter { it.isImage } else listOf(document)
         current = gallery.indexOf(document).coerceAtLeast(0)
+    }
+
+    fun back() {
+        val parent = parents.removeLastOrNull()
+        gallery = parent?.first.orEmpty()
+        current = parent?.second ?: 0
     }
 
     fun jump(group: AttachmentAnnotationGroup, index: Int) {
@@ -80,27 +94,31 @@ internal class AttachmentBrowser(
             }
             is AttachmentAnnotationTarget.ReplyImage -> editor.attachments.find { it.localName == target.imageId }
                 ?.let { Document(it.name, target, reply = it) }
-            is AttachmentAnnotationTarget.InlineHtml -> NativeMarkdown.parse(request.ask?.message?.text.orEmpty())
+            is AttachmentAnnotationTarget.InlineHtml -> NativeMarkdown.parse(request.ask?.messageAreaText.orEmpty())
                 .filterIsInstance<MarkdownBlock.Code>().filter {
                     it.directive == FenceDirective.HTML_AUTO || it.directive == FenceDirective.HTML_MANUAL
-                }.getOrNull(target.blockIndex)?.let { Document(target.label ?: "HTML", target, source = it.text, html = true) }
+                }.getOrNull(target.blockIndex)?.let {
+                    val name = target.label ?: editor.context.getString(R.string.history_html_block, target.blockIndex + 1)
+                    Document(name, target, source = it.text, html = true)
+                }
             is AttachmentAnnotationTarget.LinkedFile -> null
         }
-        if (doc == null) notice("Open the original attachment to view this annotation.")
-        else open(doc.copy(jumpIndex = index))
+        if (doc == null) notice(R.string.annotation_open_original)
+        else open(doc.copy(jumpIndex = index, selection = null, elementTool = false))
     }
 
-    fun notice(text: String) = Toast.makeText(editor.context, text, Toast.LENGTH_SHORT).show()
+    fun notice(@StringRes text: Int) = Toast.makeText(editor.context, text, Toast.LENGTH_SHORT).show()
 
     fun link(action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean) {
         when (action) {
             is LinkAction.TodoRef -> {
+                parents.clear()
                 gallery = emptyList()
                 onOpenTodo(action.id)
             }
             is LinkAction.ExternalWeb -> external = action.url
-            is LinkAction.Localhost -> notice("This address refers to the Mac's local server.")
-            is LinkAction.Rejected -> notice(action.reason)
+            is LinkAction.Localhost -> notice(R.string.attachment_localhost)
+            is LinkAction.Rejected -> notice(R.string.attachment_invalid_link)
             is LinkAction.LocalFile -> scope.launchUi(editor.context) {
                 val ref = refs.find { action.refKey in it.refKeys }
                 val parentId = parent?.asset?.assetId
@@ -109,11 +127,12 @@ internal class AttachmentBrowser(
                     readOnly -> ref?.asset
                     else -> editor.backend.fetchInlineAssetLink(macId, request.id, action.refKey)
                 }
+                if (parent != null && gallery.getOrNull(current) != parent) return@launchUi
                 if (file == null) {
                     notice(when (ref?.status) {
-                        InlineAssetStatus.DIRECTORY -> "This link points to a folder."
-                        InlineAssetStatus.TOO_LARGE -> "File exceeds 10 MiB."
-                        else -> "File unavailable on the Mac."
+                        InlineAssetStatus.DIRECTORY -> R.string.attachment_folder
+                        InlineAssetStatus.TOO_LARGE -> R.string.attachment_too_large
+                        else -> R.string.attachment_unavailable
                     })
                 } else {
                     val line = action.lineStart
@@ -130,16 +149,16 @@ internal fun AttachmentDialogs(browser: AttachmentBrowser, mac: MacRuntimeState)
     if (browser.gallery.isNotEmpty()) AttachmentViewerSheet(browser, mac)
     browser.external?.let { url ->
         val context = LocalContext.current
-        AlertDialog(onDismissRequest = { browser.external = null }, title = { Text("Open in browser?") },
+        AlertDialog(onDismissRequest = { browser.external = null }, title = { Text(stringResource(R.string.attachment_open_browser)) },
             text = { Text(url) }, dismissButton = {
-                TextButton(onClick = { browser.external = null }) { Text("Cancel") }
+                TextButton(onClick = { browser.external = null }) { Text(stringResource(R.string.action_cancel)) }
             }, confirmButton = {
                 TextButton(onClick = {
                     browser.external = null
                     browser.scope.launchUi(context) {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
                     }
-                }) { Text("Open") }
+                }) { Text(stringResource(R.string.action_open)) }
             })
     }
 }
@@ -200,7 +219,7 @@ private class InlineImages(private val refs: List<InlineAssetRef>) : InlineAsset
 @Composable
 internal fun RequestMarkdown(
     source: String, browser: AttachmentBrowser, mac: MacRuntimeState,
-    inline: List<InlineAssetRef> = emptyList(), refs: List<RefView> = emptyList(),
+    inlineAssets: List<InlineAssetRef> = emptyList(), refs: List<RefView> = emptyList(),
     message: Boolean = false, parent: Document? = null, readOnly: Boolean = false,
     onSettled: () -> Unit = {},
 ) {
@@ -209,8 +228,8 @@ internal fun RequestMarkdown(
     val target = parent?.target
     val attachment = parent != null
     val links = attachment && mac.caps.attachmentLinks && parent?.asset != null
-    val assets = remember(inline, source, links) {
-        if (links && parent?.asset?.projectFileLinks == true) documentRefs(source) else inline
+    val assets = remember(inlineAssets, source, links) {
+        if (links && parent?.asset?.projectFileLinks == true) documentRefs(source) else inlineAssets
     }
     val images = remember(assets) { InlineImages(assets) }
     val options = remember(assets, refs, links, parent) {
@@ -254,7 +273,7 @@ internal fun RequestMarkdown(
             onExpand = { body ->
                 val html = body["kind"].string() == "html"
                 val block = body["blockIndex"].int()
-                val name = body["title"].string() ?: "Preview"
+                val name = body["title"].string() ?: editor.context.getString(R.string.attachment_preview)
                 val htmlTarget = if (message && html && block != null) AttachmentAnnotationTarget.InlineHtml(block) else null
                 body["text"].string()?.let {
                     browser.open(Document(name, htmlTarget, source = it, html = html, selection = body["selection"] as? JsonObject,
@@ -290,9 +309,9 @@ internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOn
         val file = requireNotNull(doc.asset)
         val n = doc.target?.let { browser.editor.group(it)?.count } ?: 0
         val subtitle = when {
-            file.gone -> "Unavailable"
-            file.tooLarge -> "Too large"
-            n > 0 -> "$n marks"
+            file.gone -> stringResource(R.string.attachment_unavailable)
+            file.tooLarge -> stringResource(R.string.attachment_too_large)
+            n > 0 -> stringResource(R.string.request_annotations_count, n)
             else -> null
         }
         RequestAttachmentTile(doc, file.size.toLong(), subtitle, enabled = !file.gone && !file.tooLarge) {
@@ -314,7 +333,7 @@ internal fun RequestAttachmentTile(
         doc.mime == "text/markdown" || ext in listOf("md", "markdown", "mdown") -> Icons.AutoMirrored.Rounded.Article to colors.primary
         doc.mime.startsWith("text/x-") || ext in listOf("html", "htm", "css", "xml", "json", "js", "ts", "kt",
             "swift", "java", "py", "rs", "go", "sh", "diff", "patch") -> {
-            val green = if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+            val green = AskHumanColors.successForeground(isSystemInDarkTheme())
             Icons.Rounded.Code to green
         }
         else -> Icons.AutoMirrored.Rounded.InsertDriveFile to colors.secondary

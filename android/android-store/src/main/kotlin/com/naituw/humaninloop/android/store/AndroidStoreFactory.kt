@@ -12,6 +12,17 @@ class AndroidStores internal constructor(val vault: Vault, val localStore: Local
 object AndroidStoreFactory {
     private var stores: AndroidStores? = null
 
+    /** Only called after the user explicitly opts to replace an unreadable vault. */
+    @Synchronized
+    fun resetCorruptedVault(context: Context) {
+        if (stores == null) {
+            resetVault(context)
+            File(context.filesDir, "store").deleteRecursively()
+            File(context.cacheDir, "attachments").deleteRecursively()
+            File(context.cacheDir, "camera").deleteRecursively()
+        }
+    }
+
     @Synchronized
     fun create(context: Context): AndroidStores {
         stores?.let { return it }

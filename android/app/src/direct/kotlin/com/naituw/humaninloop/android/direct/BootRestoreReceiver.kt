@@ -14,10 +14,15 @@ class BootRestoreReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val prefs = AndroidStoreFactory.create(context).localStore.preferences
-                if (prefs.bootRestoreEnabled && prefs.deliveryMode in PersistentMqttService.persistentModes) {
+                val stores = AndroidStoreFactory.create(context)
+                val prefs = stores.localStore.preferences
+                if (prefs.bootRestoreEnabled && prefs.deliveryMode in PersistentMqttService.persistentModes &&
+                    stores.vault.pairings.isNotEmpty()
+                ) {
                     PersistentMqttService.start(context)
                 }
+            } catch (_: Exception) {
+                // Leave recovery of unavailable storage to the foreground controller.
             } finally {
                 pending.finish()
             }

@@ -102,11 +102,16 @@ fun nextVia(config: MqttConfig, current: MqttTransportVia): MqttTransportVia = w
 }
 
 /** The connection owner schedules retries only while online. A permanent refusal latches until reconfiguration. */
-class ReconnectPolicy(private val random: Random = Random.Default) {
+class ReconnectPolicy(
+    private val random: Random = Random.Default,
+    private val nanoTime: () -> Long = System::nanoTime,
+) {
+    private var connectedAt: Long? = null
     private var baseMillis = 1_000L
     private var halted = false
 
     fun nextDelayMillis(isPermanentAuthOrQuotaFailure: Boolean = false): Long? {
+        onDisconnected()
         if (isPermanentAuthOrQuotaFailure) halted = true
         if (halted) return null
         val delay = (baseMillis * random.nextDouble(0.8, 1.2)).toLong().coerceIn(1_000L, 120_000L)
@@ -115,12 +120,19 @@ class ReconnectPolicy(private val random: Random = Random.Default) {
     }
 
     fun onConnected() {
-        baseMillis = 1_000L
+        connectedAt = nanoTime()
+    }
+
+    fun onDisconnected() {
+        val since = connectedAt ?: return
+        connectedAt = null
+        if (nanoTime() - since >= TimeUnit.SECONDS.toNanos(30)) baseMillis = 1_000L
     }
 
     fun onConfigChanged() {
         halted = false
-        onConnected()
+        connectedAt = null
+        baseMillis = 1_000L
     }
 }
 

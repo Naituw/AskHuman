@@ -18,11 +18,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.webview.PageFindController
 import com.naituw.humaninloop.android.webview.int
@@ -170,22 +172,31 @@ internal fun PageFindBar(search: PageSearch) {
     if (!search.visible) return
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        TonalTextField(search.query, { search.search(it) }, Modifier.weight(1f).focusRequester(focus),
-            singleLine = true, placeholder = "Find", shape = CircleShape)
-        Text("${if (search.total == 0) 0 else search.current + 1} / ${search.total}",
-            Modifier.padding(horizontal = 5.dp), style = MaterialTheme.typography.labelMedium)
-        IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(38.dp)) {
-            Icon(Icons.Rounded.TextFields, "Match case")
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .padding(horizontal = 12.dp, vertical = 4.dp)) {
+        TonalTextField(search.query, { search.search(it) }, Modifier.focusRequester(focus),
+            singleLine = true, placeholder = stringResource(R.string.find_placeholder), shape = CircleShape,
+            trailingIcon = {
+                IconButton(search::close, Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+                }
+            })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val count = when {
+                search.query.isEmpty() -> ""
+                search.total == 0 -> stringResource(R.string.find_no_matches)
+                else -> "${search.current + 1} / ${search.total}"
+            }
+            Text(count, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelMedium)
+            IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.TextFields, stringResource(R.string.find_match_case))
+            }
+            IconButton({ search.step(-1) }, Modifier.size(48.dp), enabled = search.total > 0) {
+                Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.find_previous))
+            }
+            IconButton({ search.step(1) }, Modifier.size(48.dp), enabled = search.total > 0) {
+                Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.find_next))
+            }
         }
-        IconButton({ search.step(-1) }, Modifier.size(36.dp), enabled = search.total > 0) {
-            Icon(Icons.Rounded.KeyboardArrowUp, "Previous match")
-        }
-        IconButton({ search.step(1) }, Modifier.size(36.dp), enabled = search.total > 0) {
-            Icon(Icons.Rounded.KeyboardArrowDown, "Next match")
-        }
-        IconButton(search::close, Modifier.size(36.dp)) { Icon(Icons.Rounded.Close, "Close find") }
     }
 }

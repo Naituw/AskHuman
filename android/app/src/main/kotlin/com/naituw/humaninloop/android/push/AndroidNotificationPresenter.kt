@@ -13,6 +13,7 @@ import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.BackgroundMqttHost
 import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.android.store.AndroidStores
+import com.naituw.humaninloop.android.store.VaultCorruptedException
 import com.naituw.humaninloop.android.store.VaultLockedException
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.protocol.PushDeliver
@@ -25,7 +26,6 @@ import com.naituw.humaninloop.store.LocalStore
 import com.naituw.humaninloop.store.PendingProbeAck
 import com.naituw.humaninloop.store.PushDecryptor
 import com.naituw.humaninloop.store.PushDecryptor.Failure
-import com.naituw.humaninloop.store.PushDisposition
 import com.naituw.humaninloop.store.PushResult
 import com.naituw.humaninloop.store.Vault
 import kotlinx.coroutines.CoroutineScope
@@ -101,6 +101,8 @@ internal inline fun withNotificationVault(
 } catch (_: VaultLockedException) {
     onLocked()
     NotificationOutcome.LOCKED
+} catch (_: VaultCorruptedException) {
+    NotificationOutcome.INVALID
 }
 
 internal data class TrayRequest(val id: Int, val macId: String, val requestId: String)
@@ -153,15 +155,8 @@ class AndroidNotificationPresenter(
 
     fun onNotificationEvent(event: EngineEvent): NotificationOutcome = when (event) {
         is EngineEvent.NotificationReceived -> receive { stores ->
-            // FCM may have finished while MQTT waited for the tray lock. PhoneEngine commits its own receipt.
-            val disposition = stores.localStore.checkPush(
-                event.macId, event.payload, event.deliver.collapseId, System.currentTimeMillis(),
-            )
-            if (disposition == PushDisposition.ACCEPTED) {
-                present(stores, DecryptedPush(event.macId, event.payload))
-            } else {
-                NotificationOutcome.DUPLICATE_OR_TOMBSTONED
-            }
+            // PhoneEngine holds trayLock from inspection through the receipt commit.
+            present(stores, DecryptedPush(event.macId, event.payload))
         }
         is EngineEvent.NotificationCancelled -> synchronized(trayLock) {
             manager.cancel(notificationId(event.macId, event.requestId))
@@ -234,15 +229,19 @@ class AndroidNotificationPresenter(
             .commit())
     }
 
-    fun probeResult(macId: String): ProbeResult? =
-        probes.getString("result.$macId", null)?.let(ProbeResult::valueOf)
+    fun probeResult(macId: String, regGeneration: ULong?): ProbeResult? {
+        val expected = regGeneration?.toLong() ?: return null
+        if (probes.getLong("generation.$macId", -1L) != expected) return null
+        return probes.getString("result.$macId", null)?.let(ProbeResult::valueOf)
+    }
 
     private fun handleProbe(stores: AndroidStores, push: DecryptedPush): NotificationOutcome {
         val macId = push.macId
         val nonce = requireNotNull(push.probeNonce)
         val now = System.currentTimeMillis()
+        val started = probes.getLong("started.$macId", 0)
         if (probes.getString("nonce.$macId", null) != sha256Hex(nonce.encodeToByteArray()) ||
-            now - probes.getLong("started.$macId", 0) !in 0L..300_000L
+            now - started !in 0L..300_000L
         ) return NotificationOutcome.INVALID
 
         val locked = app.getSystemService(KeyguardManager::class.java)!!.isDeviceLocked
@@ -263,7 +262,7 @@ class AndroidNotificationPresenter(
             probes.edit().putString("result.$macId", ProbeResult.BLOCKED.name).apply()
             return outcome
         }
-        val ack = PendingProbeAck(macId, nonce, probes.getLong("generation.$macId", 0), now, true)
+        val ack = PendingProbeAck(macId, nonce, probes.getLong("generation.$macId", 0), now, true, started + 60_000)
         stores.vault.savePendingProbeAck(ack)
         probes.edit().remove("nonce.$macId").putString("result.$macId", ProbeResult.POSTED.name).apply()
         BackgroundMqttHost.instance?.let { engine ->
@@ -337,7 +336,7 @@ class AndroidNotificationPresenter(
         const val EXTRA_AGENT_KEY = "agentKey"
         const val EXTRA_KIND = "kind"
         private const val FALLBACK_ID = -1
-        private val trayLock = Any()
+        internal val trayLock = Any()
 
         internal fun canVerifyProbe(isForeground: Boolean, isDeviceLocked: Boolean): Boolean =
             !isForeground && isDeviceLocked

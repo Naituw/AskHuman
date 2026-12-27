@@ -20,17 +20,22 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.protocol.*
-import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class ImageTool { Zoom, Box, Arrow, Pin }
+private enum class ImageTool(val label: Int) {
+    Zoom(R.string.annotation_zoom), Box(R.string.annotation_box),
+    Arrow(R.string.annotation_arrow), Pin(R.string.annotation_pin),
+}
 
 private fun geometry(tool: ImageTool, a: Offset, b: Offset): ImageMarkGeometry? {
     val x = a.x.toDouble()
@@ -123,18 +128,18 @@ internal fun ImageAnnotations(document: Document, bytes: ByteArray, editor: Requ
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ImageTool.entries.forEach { t ->
-                    AttachmentToolChip(tool == t, { tool = t }, t.name, enabled = room || t == ImageTool.Zoom)
+                    AttachmentToolChip(tool == t, { tool = t }, stringResource(t.label), enabled = room || t == ImageTool.Zoom)
                 }
                 IconButton(onClick = {
                     editor.update(AttachmentAnnotationGroup.Image(target, marks.dropLast(1)))
                     selected = null
-                }, enabled = marks.isNotEmpty()) { Icon(Icons.AutoMirrored.Rounded.Undo, "Undo last mark") }
+                }, enabled = marks.isNotEmpty()) { Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.action_revert)) }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
             val bitmap = image
             if (bitmap == null) {
-                if (failed) Text("No image preview. Save or share the file to open it.") else CircularProgressIndicator()
+                if (failed) Text(stringResource(R.string.attachment_no_preview)) else CircularProgressIndicator()
             } else {
                 Canvas(Modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height)
                     .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y)
@@ -175,7 +180,7 @@ internal fun ImageAnnotations(document: Document, bytes: ByteArray, editor: Requ
         }
     }
     pending?.let { shape ->
-        NoteDialog("Mark #${marks.size + 1}", "", "", false, { pending = null }) { note ->
+        NoteDialog(stringResource(R.string.annotation_mark_number, marks.size + 1), "", "", false, { pending = null }) { note ->
             if (target != null) editor?.update(AttachmentAnnotationGroup.Image(target,
                 marks + ImageMark(marks.size + 1, shape, note.ifEmpty { null })))
             pending = null

@@ -93,7 +93,7 @@ class TransportPolicyTest {
                 assertTrue(delay in maxOf(1000L, base * 800L)..minOf(120000L, base * 1200L))
                 if (base == 4) delays.add(delay)
             }
-            policy.onConnected()
+            policy.onConfigChanged()
         }
         assertTrue(delays.size > 1)
         assertNull(policy.nextDelayMillis(isPermanentAuthOrQuotaFailure = true))
@@ -101,6 +101,21 @@ class TransportPolicyTest {
         policy.onConnected()
         assertNull(policy.nextDelayMillis())
         policy.onConfigChanged()
+        assertTrue(requireNotNull(policy.nextDelayMillis()) in 1000L..1200L)
+    }
+
+    @Test
+    fun shortConnectionsPreserveFailureBackoffUntilAStableSession() {
+        var now = 0L
+        val policy = ReconnectPolicy(Random(7)) { now }
+        assertTrue(requireNotNull(policy.nextDelayMillis()) in 1000L..1200L)
+        for (base in listOf(2, 4, 8)) {
+            policy.onConnected()
+            now += 29_999_000_000L
+            assertTrue(requireNotNull(policy.nextDelayMillis()) in base * 800L..base * 1200L)
+        }
+        policy.onConnected()
+        now += 30_000_000_000L
         assertTrue(requireNotNull(policy.nextDelayMillis()) in 1000L..1200L)
     }
 

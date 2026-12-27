@@ -5,6 +5,8 @@ import com.naituw.humaninloop.protocol.TrafficUsage
 import com.naituw.humaninloop.store.TrafficLedger
 import com.naituw.humaninloop.store.TrafficReminder
 import com.naituw.humaninloop.transport.MqttTraffic
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneOffset
@@ -18,11 +20,26 @@ internal fun PhoneEngine.updateTrafficReminder() {
     current = current.copy(trafficReminder = TrafficReminder.due(bytes, store.preferences.trafficReminderStep))
 }
 
-private fun PhoneEngine.saveTraffic(ledger: TrafficLedger) {
+private fun PhoneEngine.updateTraffic(ledger: TrafficLedger, bytes: Long = 0) {
     if (ledger == current.trafficLedger) return
-    store.saveTrafficLedger(ledger)
     current = current.copy(trafficLedger = ledger)
     updateTrafficReminder()
+    unflushedBytes += bytes
+    if (trafficCheckpoint == null) {
+        trafficCheckpoint = scope.launch {
+            delay(15_000)
+            post { flushTraffic() }
+        }
+    }
+    if (unflushedBytes >= 256 * 1024) flushTraffic()
+}
+
+internal fun PhoneEngine.flushTraffic() {
+    val checkpoint = trafficCheckpoint ?: return
+    checkpoint.cancel()
+    trafficCheckpoint = null
+    store.saveTrafficLedger(current.trafficLedger)
+    unflushedBytes = 0
 }
 
 internal fun PhoneEngine.recordTraffic(host: String, delta: MqttTraffic) {
@@ -38,12 +55,13 @@ internal fun PhoneEngine.recordTraffic(host: String, delta: MqttTraffic) {
         (old?.msgsIn ?: 0uL) + delta.msgsIn.toULong(), (old?.msgsOut ?: 0uL) + delta.msgsOut.toULong(),
         now, deviceKind = "phone", recordedFrom = old?.recordedFrom ?: now, macName = phoneName,
     )
-    saveTraffic(ledger.merge(listOf(own), broker, month).copy(localPhoneId = vault.phoneId))
+    updateTraffic(ledger.merge(listOf(own), broker, month).copy(localPhoneId = vault.phoneId),
+        delta.bytesIn + delta.bytesOut)
 }
 
 internal suspend fun PhoneEngine.mergeTraffic(id: String, usage: TrafficUsage) {
     val ledger = current.trafficLedger.merge(usage.records, broker!!.host.brokerId(), month())
-    saveTraffic(ledger.copy(syncedAt = ledger.syncedAt + (id to nowMs())))
+    updateTraffic(ledger.copy(syncedAt = ledger.syncedAt + (id to nowMs())))
     if (usage.want) sendTraffic(id, want = false)
 }
 

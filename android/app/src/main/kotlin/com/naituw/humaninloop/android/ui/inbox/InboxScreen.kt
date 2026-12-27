@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.naituw.humaninloop.android.ui.inbox
 
@@ -13,11 +13,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -26,16 +30,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.OutboxItem
+import kotlinx.coroutines.delay
 
 internal val InboxItem.isNote get() = view?.ask?.isNote == true
 
 internal fun InboxItem.noteGroup() = if (!isNote) null else view?.agentKey?.let {
     Triple(macId, summary.project.key, it)
+}
+
+internal fun EngineState.syncingRequests(macId: String?) = macs.values.any {
+    (macId == null || it.macId == macId) && !it.fullSynced && (it.online || connection == ConnectionState.Connecting)
 }
 
 internal fun EngineState.visibleRequests() = inbox.filterNot { it.locallyDismissedWhileOffline }
@@ -49,6 +59,11 @@ internal fun EngineState.submissionFor(key: RequestKey): OutboxItem? = outbox.fi
         else -> false
     }
 }
+
+internal val OutboxItem.isNoteReplyRejection get() = failure == "needsWake" || failure == "unavailable"
+
+internal fun EngineState.canReceiveNote(item: InboxItem) =
+    !item.hasDraft && submissionFor(item.key)?.isNoteReplyRejection != false
 
 internal suspend fun RemoteBackend.receiveNotes(macId: String, items: List<InboxItem>) {
     items.map { it.requestId }.chunked(MAX_NOTE_ACK_BATCH).forEach { ackNotesBatch(macId, it) }
@@ -68,7 +83,7 @@ fun InboxScreen(
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Inbox", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            Text(stringResource(R.string.tab_inbox), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
             ConnectionStatusChip(state.connection)
         }
         if (state.macs.isEmpty()) {
@@ -91,8 +106,9 @@ fun InboxScreen(
         TrafficReminderBanner(state.trafficReminder)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("All", "Questions", "Confirmations").forEachIndexed { index, title ->
-                TonalPillChip(selected = type == index, onClick = { type = index }, label = title,
+            val filters = listOf(R.string.inbox_filter_all, R.string.inbox_filter_questions, R.string.inbox_filter_confirmations)
+            filters.forEachIndexed { index, title ->
+                TonalPillChip(selected = type == index, onClick = { type = index }, label = stringResource(title),
                     modifier = Modifier.semantics { selected = type == index })
             }
             if (state.macs.size > 1) {
@@ -105,38 +121,68 @@ fun InboxScreen(
                 }
             }
         }
-        if (groups.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (type == 0 && macId == null) "All caught up" else "No matching requests",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            return@Column
-        }
-        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            groups.forEach { (group, requests) ->
-                val mac = state.macs[group.first] ?: return@forEach
-                item {
-                    SectionHeaderRow(
-                        title = "${mac.displayName} · ${requests.first().summary.project.name}",
-                        modifier = Modifier.padding(top = 8.dp),
-                        leadingIcon = deviceIconVector(mac.icon),
-                        badge = if (mac.online) null else "Offline",
-                    )
+        val scope = rememberCoroutineScope()
+        val haptics = LocalHapticFeedback.current
+        var refreshing by remember { mutableStateOf(false) }
+        PullToRefreshBox(isRefreshing = refreshing, modifier = Modifier.fillMaxSize(), onRefresh = {
+            refreshing = true
+            scope.launchUi(context) {
+                try {
+                    controller.backend.reconnect()
+                    delay(600)
+                } finally {
+                    refreshing = false
                 }
-                requests.groupBy { it.noteGroup() ?: it.key }.values.forEach { rows ->
-                    val first = rows.first()
-                    item(key = "${first.macId}/${first.requestId}") {
-                        val ready = mac.online && rows.none { it.hasDraft || state.submissionFor(it.key) != null }
-                        InboxCard(rows, mac, selectedRequest, ready, onOpenRequest, onOpenAgent, onEditSessionMark,
-                            onReceive = {
-                                controller.scope.launchUi(context) { controller.backend.receiveNotes(mac.macId, rows) }
-                            },
-                            onRemove = { item ->
-                                controller.scope.launchUi(context) {
-                                    controller.backend.dismissOfflineRequest(mac.macId, item.requestId)
-                                }
-                            })
+            }
+        }) {
+            if (groups.isEmpty()) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                    when {
+                        state.syncingRequests(macId) -> {
+                            CircularProgressIndicator(Modifier.size(28.dp))
+                            Text(stringResource(R.string.inbox_loading))
+                        }
+                        type != 0 || macId != null -> Text(stringResource(R.string.history_no_matches))
+                        else -> {
+                            Text(stringResource(R.string.inbox_empty_title), style = MaterialTheme.typography.titleLarge)
+                            Text(stringResource(R.string.inbox_empty_body), textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                return@PullToRefreshBox
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                groups.forEach { (group, requests) ->
+                    val mac = state.macs[group.first] ?: return@forEach
+                    item {
+                        SectionHeaderRow(
+                            title = "${mac.displayName} · ${requests.first().summary.project.name}",
+                            modifier = Modifier.padding(top = 8.dp),
+                            leadingIcon = deviceIconVector(mac.icon),
+                            badge = if (mac.online) null else stringResource(R.string.status_offline),
+                        )
+                    }
+                    requests.groupBy { it.noteGroup() ?: it.key }.values.forEach { rows ->
+                        val first = rows.first()
+                        item(key = "${first.macId}/${first.requestId}") {
+                            val ready = mac.online && rows.all(state::canReceiveNote)
+                            InboxCard(rows, mac, selectedRequest, ready, onOpenRequest, onOpenAgent, onEditSessionMark,
+                                onReceive = {
+                                    controller.scope.launchUi(context) {
+                                        controller.backend.receiveNotes(mac.macId, rows)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                                onRemove = { item ->
+                                    controller.scope.launchUi(context) {
+                                        controller.backend.dismissOfflineRequest(mac.macId, item.requestId)
+                                    }
+                                })
+                        }
                     }
                 }
             }
@@ -155,8 +201,8 @@ private fun InboxWelcome(onOpenPairing: () -> Unit, onPreview: () -> Unit) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 SessionAvatarWithMark(agentKind = "askhuman", size = 64.dp, showLabel = false)
                 Spacer(Modifier.height(20.dp))
-                Text("Connect your first Mac", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                Text("Answer agent requests from your phone.", Modifier.padding(top = 6.dp),
+                Text(stringResource(R.string.onboarding_title), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Text(stringResource(R.string.onboarding_body), Modifier.padding(top = 6.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center)
                 Spacer(Modifier.height(24.dp))
@@ -164,10 +210,10 @@ private fun InboxWelcome(onOpenPairing: () -> Unit, onPreview: () -> Unit) {
                     shape = CircleShape) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Add Mac", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.action_pair_mac), fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onPreview) { Text("Preview with sample data") }
+                TextButton(onClick = onPreview) { Text(stringResource(R.string.demo_mode_button)) }
             }
         }
     }
@@ -206,11 +252,11 @@ private fun InboxCard(
                         SessionMarkLabel(mark, Modifier.widthIn(max = 96.dp))
                     }
                     val kind = when {
-                        first.isNote && rows.all { it.view?.ask?.awayReport == true } -> "Away report"
-                        first.isNote -> "Notes"
-                        first.summary.kind == "confirm" -> "Confirmation"
-                        first.summary.escalated -> "Escalated question"
-                        else -> "Question"
+                        first.isNote && rows.all { it.view?.ask?.awayReport == true } -> stringResource(R.string.inbox_kind_away_report)
+                        first.isNote -> stringResource(R.string.inbox_kind_notes)
+                        first.summary.kind == "confirm" -> stringResource(R.string.inbox_kind_confirmation)
+                        first.summary.escalated -> stringResource(R.string.inbox_kind_escalated)
+                        else -> stringResource(R.string.inbox_kind_question)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${first.summary.agent.label} · $kind" + if (rows.size > 1) " (${rows.size})" else "",
@@ -219,8 +265,8 @@ private fun InboxCard(
                     }
                 }
                 if (agent != null || !mac.online) {
-                    IconButton(onClick = { menu = first }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.MoreVert, "Request actions", tint = secondaryColor)
+                    IconButton(onClick = { menu = first }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.MoreVert, stringResource(R.string.inbox_request_actions), tint = secondaryColor)
                     }
                 }
             }
@@ -234,14 +280,17 @@ private fun InboxCard(
                     .heightIn(min = 48.dp).padding(vertical = 10.dp)
                 Row(rowModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.unread) Box(Modifier.size(8.dp).semantics { contentDescription = "Unread" }
-                        .background(MaterialTheme.colorScheme.primary, CircleShape))
-                    if (item.hasDraft) Icon(Icons.Rounded.Edit, "Draft", Modifier.size(16.dp),
+                    if (item.unread) {
+                        val unread = stringResource(R.string.inbox_unread)
+                        Box(Modifier.size(8.dp).semantics { contentDescription = unread }
+                            .background(MaterialTheme.colorScheme.primary, CircleShape))
+                    }
+                    if (item.hasDraft) Icon(Icons.Rounded.Edit, stringResource(R.string.inbox_draft), Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.primary)
                     if (rows.size > 1 && item.view?.ask?.awayReport == true) {
-                        Icon(Icons.Rounded.Bedtime, "Away report", Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Bedtime, stringResource(R.string.inbox_kind_away_report), Modifier.size(16.dp))
                     }
-                    Text(preview.ifBlank { "View request" }, Modifier.weight(1f), maxLines = 2,
+                    Text(preview.ifBlank { stringResource(R.string.inbox_view_request) }, Modifier.weight(1f), maxLines = 2,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     if (rows.size > 1) RelativeTimeText(summary.createdAt, color = secondaryColor)
                 }
@@ -255,21 +304,21 @@ private fun InboxCard(
                         contentColor = if (selectedCard) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSecondaryContainer,
                     )) {
-                    Text(if (rows.size > 1) "All received" else "Received")
+                    Text(stringResource(if (rows.size > 1) R.string.action_all_received else R.string.action_received))
                 }
             }
             DropdownMenu(expanded = menu != null, onDismissRequest = { menu = null }) {
                 if (agent != null) {
-                    DropdownMenuItem(text = { Text("Edit mark & title…") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.inbox_edit_mark)) }, onClick = {
                         menu = null
                         edit(mac.macId, agent, title)
                     })
-                    DropdownMenuItem(text = { Text("View Agent") }, onClick = {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.session_info_view_agent)) }, onClick = {
                         menu = null
                         openAgent(AgentKey(mac.macId, agent))
                     })
                 }
-                if (!mac.online) DropdownMenuItem(text = { Text("Temporarily remove") }, onClick = {
+                if (!mac.online) DropdownMenuItem(text = { Text(stringResource(R.string.inbox_temp_remove)) }, onClick = {
                     removing = menu
                     menu = null
                 })
@@ -283,8 +332,8 @@ private fun InboxCard(
 
 @Composable
 internal fun RemoveOfflineDialog(onDismiss: () -> Unit, onRemove: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Temporarily remove?") },
-        text = { Text("This hides the request on this phone only. Your draft stays here and the agent keeps waiting. Pending requests return when the Mac reconnects.") },
-        confirmButton = { TextButton(onClick = onRemove) { Text("Temporarily remove") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Back") } })
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.inbox_temp_remove_title)) },
+        text = { Text(stringResource(R.string.inbox_temp_remove_body)) },
+        confirmButton = { TextButton(onClick = onRemove) { Text(stringResource(R.string.inbox_temp_remove)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_back)) } })
 }

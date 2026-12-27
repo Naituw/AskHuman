@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.VisibleForTesting
 import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
+import com.naituw.humaninloop.android.push.FcmPushTransport
 import com.naituw.humaninloop.android.push.NotificationOutcome
 import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.EngineEvent
@@ -15,6 +16,7 @@ import com.naituw.humaninloop.transport.MqttTraffic
 import com.naituw.humaninloop.transport.RealMqttClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import java.io.File
 
 /** Both the UI and the connection service use this process-wide owner, including on a cold boot. */
 object BackgroundMqttHost {
@@ -42,7 +44,14 @@ object BackgroundMqttHost {
             mqttFactory = ::mqttClient,
             appVersion = BuildConfig.VERSION_NAME,
             onProbeStarted = presenter::expectProbe,
-            onNotificationEvent = { event -> deliverNotification(event, presenter::onNotificationEvent) },
+            onPushDisabled = FcmPushTransport(app)::disable,
+            notificationLock = AndroidNotificationPresenter.trayLock,
+            onNotificationEvent = { event ->
+                if (event is EngineEvent.MacUnpaired) {
+                    for (dir in listOf("attachments", "camera")) File(app.cacheDir, dir).deleteRecursively()
+                }
+                deliverNotification(event, presenter::onNotificationEvent)
+            },
         )
     }
 

@@ -56,6 +56,7 @@ interface RemoteBackend {
 
     suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
+        force: Boolean = false, targetMacId: String? = null,
     )
     suspend fun unregisterPush(macId: String? = null)
     suspend fun startFcmProbe(macId: String, delaySecs: Int = 12): String
@@ -69,7 +70,7 @@ interface RemoteBackend {
         macId: String, agentKey: String, text: String, files: List<String> = emptyList(),
         expectedRevision: ULong? = null, clientMsgId: String = randomMsgId(),
     ): String
-    suspend fun clearInterject(macId: String, agentKey: String)
+    suspend fun clearInterject(macId: String, agentKey: String): String
     suspend fun queryInterject(
         macId: String, agentKey: String, editable: Boolean = false, take: Boolean = false, clientMsgId: String? = null,
     )
@@ -86,6 +87,7 @@ interface RemoteBackend {
     suspend fun loadTodoDetail(todoId: String)
     suspend fun addTodo(projectId: String, text: String, auto: Boolean = false): String
     suspend fun updateTodo(projectId: String, todoId: String, text: String, auto: Boolean? = null): String
+    suspend fun setTodoReminderOnly(projectId: String, todoId: String, on: Boolean): String
     suspend fun completeTodo(projectId: String, todoId: String): String
     suspend fun deleteTodo(projectId: String, todoId: String): String
     suspend fun restoreTodo(projectId: String, todoId: String): String
@@ -95,8 +97,8 @@ interface RemoteBackend {
 
     suspend fun fetchSessionHistory(macId: String, agentKey: String, beforeId: String? = null)
     suspend fun fetchSessionTitleHistory(macId: String, agentKey: String)
-    suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?)
-    suspend fun editSessionTitle(macId: String, agentKey: String, title: String)
+    suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?): String
+    suspend fun editSessionTitle(macId: String, agentKey: String, title: String): String
     suspend fun deleteLocalHistory(id: String)
     suspend fun clearLocalHistory()
 }
@@ -155,8 +157,11 @@ abstract class BackendOperations : RemoteBackend {
         return clientMsgId
     }
 
-    override suspend fun clearInterject(macId: String, agentKey: String) =
-        submit(macId, InterjectClear(randomMsgId(), agentKey))
+    override suspend fun clearInterject(macId: String, agentKey: String): String {
+        val id = randomMsgId()
+        submit(macId, InterjectClear(id, agentKey))
+        return id
+    }
 
     override suspend fun queryInterject(
         macId: String, agentKey: String, editable: Boolean, take: Boolean, clientMsgId: String?,
@@ -184,15 +189,19 @@ abstract class BackendOperations : RemoteBackend {
         submit(macId, AwaySessionSet(randomMsgId(), session, mode))
     }
 
-    override suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?) {
+    override suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?): String {
         val normalized = mark?.let { requireNotNull(SessionMarkValidator.normalize(it)) { "Invalid session mark" } }
-        submit(macId, SessionEdit(randomMsgId(), agentKey, SessionEditOp.SET_MARK, mark = normalized))
+        val id = randomMsgId()
+        submit(macId, SessionEdit(id, agentKey, SessionEditOp.SET_MARK, mark = normalized))
+        return id
     }
 
-    override suspend fun editSessionTitle(macId: String, agentKey: String, title: String) {
+    override suspend fun editSessionTitle(macId: String, agentKey: String, title: String): String {
         val name = title.trim()
         require(name.codePointCount(0, name.length) in 1..SESSION_TITLE_MAX_CHARS)
-        submit(macId, SessionEdit(randomMsgId(), agentKey, SessionEditOp.SET_TITLE, title = name))
+        val id = randomMsgId()
+        submit(macId, SessionEdit(id, agentKey, SessionEditOp.SET_TITLE, title = name))
+        return id
     }
 
     override suspend fun loadTodoList(projectId: String) = todo(TodoListGet(projectId))
@@ -201,6 +210,8 @@ abstract class BackendOperations : RemoteBackend {
         change(projectId, "add", text = text, auto = auto)
     override suspend fun updateTodo(projectId: String, todoId: String, text: String, auto: Boolean?) =
         change(projectId, "edit", todoId, text, auto)
+    override suspend fun setTodoReminderOnly(projectId: String, todoId: String, on: Boolean) =
+        change(projectId, "remind", todoId, on = on)
     override suspend fun completeTodo(projectId: String, todoId: String) = change(projectId, "complete", todoId)
     override suspend fun deleteTodo(projectId: String, todoId: String) = change(projectId, "remove", todoId)
     override suspend fun restoreTodo(projectId: String, todoId: String) = change(projectId, "restore", todoId)
@@ -210,11 +221,11 @@ abstract class BackendOperations : RemoteBackend {
 
     private suspend fun change(
         project: String, op: String, id: String? = null, text: String? = null,
-        auto: Boolean? = null, order: List<String>? = null,
+        auto: Boolean? = null, order: List<String>? = null, on: Boolean? = null,
     ): String {
         val value = text?.trim()
         require(value == null || value.codePointCount(0, value.length) in 1..TODO_TEXT_MAX_CHARS)
-        val operation = TodoOperation(randomMsgId(), project, op, id, value, auto, order)
+        val operation = TodoOperation(randomMsgId(), project, op, id, value, auto, order, on = on)
         todo(operation)
         return operation.clientMsgId
     }

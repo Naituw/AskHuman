@@ -161,6 +161,7 @@ sealed interface EngineEvent {
     data class RequestFinished(val entry: HistoryEntry) : EngineEvent
     data class PairingFinished(val macId: String) : EngineEvent
     data class Follow(val macId: String, val event: FollowEvent) : EngineEvent
+    data class InterjectConsumed(val macId: String, val agentKey: String) : EngineEvent
     data class InterjectResult(val macId: String, val ack: InterjectAck) : EngineEvent
     data class SessionEdited(val macId: String, val result: SessionEditResult) : EngineEvent
     data class TodoResult(val macId: String, val ack: TodoAck) : EngineEvent

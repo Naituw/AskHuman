@@ -2,12 +2,10 @@ package com.naituw.humaninloop.android.push
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import com.naituw.humaninloop.android.store.VaultLockedException
 import com.naituw.humaninloop.protocol.Envelope
 import com.naituw.humaninloop.protocol.WireCodec
 import com.naituw.humaninloop.store.DeliveryMode
 import kotlinx.coroutines.runBlocking
-import java.io.IOException
 
 /** Transport hints are unauthenticated. Only the inner PushPlain determines the action and preview. */
 class EncryptedPush(
@@ -51,14 +49,8 @@ class AskHumanFirebaseMessagingService : FirebaseMessagingService() {
         try {
             val transport = FcmPushTransport(this)
             runBlocking { transport.onNewToken(token) }
-        } catch (_: VaultLockedException) {
-            // The next explicit registration can retrieve the current token after unlock.
-        } catch (_: IOException) {
-            // Keep the previous handle until a successful refresh.
-        } catch (_: IllegalArgumentException) {
-            // Invalid relay URL or response. Do not log the token or response body.
-        } catch (_: IllegalStateException) {
-            // There is no paired broker yet.
+        } catch (_: Exception) {
+            // The transport persisted pendingTokenRefresh. Never log the token or relay response.
         }
     }
 }

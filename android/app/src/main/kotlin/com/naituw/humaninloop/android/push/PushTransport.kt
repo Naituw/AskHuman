@@ -9,6 +9,7 @@ data class PushHealth(
     val quietEnabled: Boolean,
     val relay: RelayHealth? = null,
     val batteryExempt: Boolean? = null,
+    val expiringSoon: Boolean = false,
 )
 
 interface PushTransport {

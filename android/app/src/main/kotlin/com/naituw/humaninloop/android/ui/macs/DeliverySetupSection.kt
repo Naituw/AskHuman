@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,14 +28,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.RomFamily
 import com.naituw.humaninloop.android.platform.RomGuideInfo
 import com.naituw.humaninloop.android.platform.openSettings
@@ -67,16 +71,17 @@ private fun readHealth(context: Context, controller: AppController) = DeliveryHe
     controller.capabilities.isIgnoringBatteryOptimizations(context),
 )
 
+@Composable
 private fun connectionLabel(state: ConnectionState) = when (state) {
-    ConnectionState.Disconnected -> "Disconnected"
-    ConnectionState.Connecting -> "Connecting…"
-    is ConnectionState.Connected -> "Connected · ${state.via}"
-    is ConnectionState.Error -> "Connection error · ${state.reason}"
+    ConnectionState.Disconnected -> stringResource(R.string.status_offline)
+    ConnectionState.Connecting -> stringResource(R.string.status_connecting)
+    is ConnectionState.Connected -> "${stringResource(R.string.status_connected)} · ${state.via}"
+    is ConnectionState.Error -> "${stringResource(R.string.status_connection_error)} · ${state.reason}"
 }
 
 // The receivers persist results outside EngineState. Observe changes and read through the transport APIs.
 @Composable
-private fun transportRevision(name: String): Int {
+internal fun transportRevision(name: String): Int {
     val context = LocalContext.current
     var version by remember { mutableIntStateOf(0) }
     DisposableEffect(context, name) {
@@ -90,13 +95,24 @@ private fun transportRevision(name: String): Int {
 }
 
 @Composable
-internal fun DeliverySetupSection(controller: AppController, state: EngineState, prefs: UserPreferences) {
+internal fun DeliverySetupSection(
+    controller: AppController,
+    state: EngineState,
+    prefs: UserPreferences,
+    unified: UnifiedPushTransport,
+    unifiedSelected: Boolean,
+    onUnifiedSelected: (Boolean) -> Unit,
+    guide: RomGuideInfo?,
+    blocked: Boolean,
+    initialProbeMacId: String?,
+    onConsumedProbeMacId: () -> Unit,
+) {
     val context = LocalContext.current
     val capabilities = controller.capabilities
     val direct = capabilities.supportsPersistentMqtt
     val scope = rememberCoroutineScope()
-    val unified = remember { UnifiedPushTransport(context) }
-    var unifiedSelected by rememberSaveable { mutableStateOf(unified.distributorPackage != null) }
+    var linkedProbe by rememberSaveable { mutableStateOf<String?>(null) }
+    val probeTarget = initialProbeMacId ?: linkedProbe
     var health by remember { mutableStateOf(readHealth(context, controller)) }
     var error by remember { mutableStateOf<String?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -104,17 +120,26 @@ internal fun DeliverySetupSection(controller: AppController, state: EngineState,
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { health = readHealth(context, controller) }
     val mode = prefs.deliveryMode
-    val persistent = direct && mode.persistent
-    val guide = if (direct) capabilities.romKeepaliveSteps(context) else null
-    val unsupported = guide?.family == RomFamily.HARMONY_NEXT
-    val degraded = !health.permission || !health.urgent || !health.quiet || !health.exempt ||
-        state.connection !is ConnectionState.Connected || (persistent && unsupported)
+    val persistent = direct && mode.persistent && !unifiedSelected
+    val systemReady = health.permission && health.urgent && health.quiet && health.exempt
+    val mqttAvailable = direct && !blocked && guide?.supported != false
+    var unifiedHealth by remember { mutableStateOf<PushHealth?>(null) }
+    var distributors by remember { mutableStateOf<List<String>>(emptyList()) }
+    val unifiedRevision = transportRevision("unified-push")
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(unifiedSelected, unifiedRevision, refresh) {
+        if (unifiedSelected) reportErrors(context, { error = it }) {
+            distributors = withContext(Dispatchers.IO) { unified.distributors() }
+            unifiedHealth = withContext(Dispatchers.IO) { unified.health() }
+        }
+    }
     fun choose(next: DeliveryMode?) {
         error = null
         scope.launch {
-            reportErrors({ error = it }) {
+            reportErrors(context, { error = it }) {
                 if (next != null && unified.distributorPackage != null) unified.disable()
-                unifiedSelected = next == null
+                linkedProbe = null
+                onUnifiedSelected(next == null)
                 // UnifiedPush owns its distributor. MQTT sync stays foreground-only in that mode.
                 val target = next ?: DeliveryMode.FOREGROUND_ONLY
                 if (mode != target) controller.updatePreferences { it.copy(deliveryMode = target) }
@@ -122,37 +147,65 @@ internal fun DeliverySetupSection(controller: AppController, state: EngineState,
         }
     }
 
-    TonalSectionCard("Push and background delivery") {
+    TonalSectionCard(stringResource(R.string.delivery_title)) {
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (direct) ModeOption("Background Direct MQTT", "Recommended for Mainland China",
+            if (direct) ModeOption(stringResource(R.string.delivery_bg_mqtt), stringResource(R.string.delivery_bg_mqtt_desc),
                 !unifiedSelected && mode == DeliveryMode.BG_MQTT) { choose(DeliveryMode.BG_MQTT) }
-            ModeOption("Google FCM", "Overseas / Google Play services",
+            ModeOption(stringResource(R.string.delivery_fcm), stringResource(R.string.delivery_fcm_desc),
                 !unifiedSelected && mode == DeliveryMode.FCM) { choose(DeliveryMode.FCM) }
-            if (direct) ModeOption("Hybrid", "MQTT + FCM fallback",
+            if (direct) ModeOption(stringResource(R.string.delivery_hybrid), stringResource(R.string.delivery_hybrid_desc),
                 !unifiedSelected && mode == DeliveryMode.HYBRID) { choose(DeliveryMode.HYBRID) }
-            ModeOption("UnifiedPush (M3)", "Use an installed distributor", unifiedSelected) { choose(null) }
-            ModeOption("Foreground only", "Sync while the app is open",
+            ModeOption(stringResource(R.string.delivery_unifiedpush), stringResource(R.string.delivery_unifiedpush_desc), unifiedSelected) { choose(null) }
+            ModeOption(stringResource(R.string.delivery_foreground_only), stringResource(R.string.delivery_foreground_only_desc),
                 !unifiedSelected && mode == DeliveryMode.FOREGROUND_ONLY) { choose(DeliveryMode.FOREGROUND_ONLY) }
         }
         if (persistent) {
             SoftDivider()
-            TonalChoiceMenu("Keepalive", "${prefs.bgKeepAliveSecs}s", listOf(60, 120, 240), { "${it}s" }) { seconds ->
+            fun interval(seconds: Int) = context.getString(R.string.delivery_seconds, seconds)
+            TonalChoiceMenu(stringResource(R.string.delivery_keepalive), interval(prefs.bgKeepAliveSecs),
+                listOf(60, 120, 240), ::interval) { seconds ->
                 controller.updatePreferences { it.copy(bgKeepAliveSecs = seconds) }
             }
-            Text("The new interval takes effect on the next connection.", style = MaterialTheme.typography.bodySmall)
-            PreferenceSwitch("Restore after reboot and unlock", prefs.bootRestoreEnabled) { enabled ->
+            Text(stringResource(R.string.delivery_keepalive_hint), style = MaterialTheme.typography.bodySmall)
+            PreferenceSwitch(stringResource(R.string.delivery_boot_restore), prefs.bootRestoreEnabled) { enabled ->
                 controller.updatePreferences { it.copy(bootRestoreEnabled = enabled) }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
-    TonalSectionCard("Delivery health") {
+    TonalSectionCard(stringResource(R.string.delivery_health_title)) {
         val colors = MaterialTheme.colorScheme
-        val green = if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+        val green = AskHumanColors.successForeground(isSystemInDarkTheme())
+        Text(stringResource(R.string.delivery_transport_title), style = MaterialTheme.typography.titleSmall)
+        if (unifiedSelected) {
+            HealthRow(stringResource(R.string.delivery_transport_unifiedpush), stringResource(when {
+                unified.distributorPackage == null -> R.string.delivery_not_registered
+                unifiedHealth?.available == false -> R.string.delivery_unified_unavailable
+                unifiedHealth?.registered == true -> R.string.delivery_unified_registered
+                else -> R.string.delivery_unified_waiting
+            }))
+        } else if (state.macs.isEmpty()) {
+            Text(stringResource(R.string.macs_empty_body))
+        } else {
+            state.macs.values.forEach { mac ->
+                HealthRow(mac.displayName, mac.transport(mode, mqttAvailable, unified = false))
+            }
+        }
+        HealthRow(stringResource(R.string.delivery_health_connection), connectionLabel(state.connection))
+        if (persistent && blocked) {
+            Text(stringResource(R.string.delivery_health_fgs_blocked), color = colors.error)
+        }
+        if (persistent || state.connection !is ConnectionState.Connected) {
+            FilledTonalButton(onClick = {
+                if (persistent) capabilities.reconnectPersistentMqtt(context)
+                else scope.launch { reportErrors(context, { error = it }) { controller.backend.reconnect() } }
+            }) { Text(stringResource(R.string.action_reconnect)) }
+        }
+        SoftDivider()
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = if (degraded) colors.errorContainer else AskHumanColors.SuccessGreen.copy(alpha = 0.14f),
-            contentColor = if (degraded) colors.onErrorContainer else colors.onSurface,
+            color = if (!systemReady) colors.errorContainer else green.copy(alpha = 0.12f),
+            contentColor = if (!systemReady) colors.onErrorContainer else colors.onSurface,
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(14.dp),
@@ -160,53 +213,50 @@ internal fun DeliverySetupSection(controller: AppController, state: EngineState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    if (degraded) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
+                    if (!systemReady) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
                     contentDescription = null,
-                    tint = if (degraded) colors.error else green,
+                    tint = if (!systemReady) colors.error else green,
                 )
-                Text(if (degraded) "Degraded" else "System checks passed", style = MaterialTheme.typography.titleSmall)
+                Text(if (!systemReady) stringResource(R.string.delivery_health_degraded) else stringResource(R.string.delivery_health_passed), style = MaterialTheme.typography.titleSmall)
             }
         }
-        HealthRow("Connection", connectionLabel(state.connection))
-        HealthRow("Notification permission", when {
-            Build.VERSION.SDK_INT < 33 -> "No runtime permission required"
-            health.permission -> "Granted"
-            else -> "Denied"
+        HealthRow(stringResource(R.string.delivery_health_notif_perm), when {
+            Build.VERSION.SDK_INT < 33 -> stringResource(R.string.delivery_health_not_required)
+            health.permission -> stringResource(R.string.delivery_health_granted)
+            else -> stringResource(R.string.delivery_health_denied)
         })
-        HealthRow("Urgent", if (health.urgent) "On" else "Off")
-        HealthRow("Quiet", if (health.quiet) "On" else "Off")
+        HealthRow(stringResource(R.string.delivery_health_urgent), if (health.urgent) stringResource(R.string.delivery_health_on) else stringResource(R.string.delivery_health_off))
+        HealthRow(stringResource(R.string.delivery_health_quiet), if (health.quiet) stringResource(R.string.delivery_health_on) else stringResource(R.string.delivery_health_off))
         if (!health.permission || !health.urgent || !health.quiet) {
-            Text("Notifications are disabled for some or all alerts. You may miss reminders.", color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.delivery_health_notif_warn), color = MaterialTheme.colorScheme.error)
             if (Build.VERSION.SDK_INT >= 33 && !health.permission) {
-                Button(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
+                Button(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text(stringResource(R.string.delivery_health_allow_notif)) }
             }
             FilledTonalButton(onClick = {
                 openSettings(context, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-            }) { Text("Notification settings") }
+            }) { Text(stringResource(R.string.delivery_health_notif_settings)) }
         }
         SoftDivider()
-        HealthRow("Battery optimization", if (health.exempt) "Exempt" else "Restricted")
+        HealthRow(stringResource(R.string.delivery_health_battery), if (health.exempt) stringResource(R.string.delivery_health_exempt) else stringResource(R.string.delivery_health_restricted))
         if (!health.exempt) {
-            Text("Alerts may be delayed when the screen is locked.", color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.delivery_health_battery_warn), color = MaterialTheme.colorScheme.error)
             FilledTonalButton(onClick = {
                 if (persistent) capabilities.requestBatteryOptimizationExemption(context)
                 else openSettings(context, Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
-            }) { Text(if (persistent) "Allow unrestricted battery use" else "Battery settings") }
-        }
-        if (persistent || state.connection !is ConnectionState.Connected) {
-            FilledTonalButton(onClick = {
-                if (persistent) capabilities.reconnectPersistentMqtt(context)
-                else scope.launch { reportErrors({ error = it }) { controller.backend.reconnect() } }
-            }) { Text("Reconnect") }
+            }) { Text(if (persistent) stringResource(R.string.delivery_health_allow_battery) else stringResource(R.string.delivery_health_battery_settings)) }
         }
     }
     if (guide != null) RomWizard(guide, prefs.romWizardCompleted) { completed ->
         controller.updatePreferences { it.copy(romWizardCompleted = completed) }
     }
     if (unifiedSelected) {
-        UnifiedPushSection(unified) { choose(DeliveryMode.FOREGROUND_ONLY) }
-    } else if (mode == DeliveryMode.FCM || (direct && mode == DeliveryMode.HYBRID)) {
-        ProbeVerifier(controller, state, health, ::choose)
+        UnifiedPushSection(unified, distributors, { refresh++ }) { choose(DeliveryMode.FOREGROUND_ONLY) }
+    }
+    if (probeTarget != null || (!unifiedSelected && mode.fcm)) {
+        ProbeVerifier(controller, state, health, probeTarget, initialProbeMacId != null, onRevealed = {
+            linkedProbe = probeTarget
+            onConsumedProbeMacId()
+        }, clearHighlight = { linkedProbe = null }, choose = ::choose)
     }
 }
 
@@ -242,85 +292,74 @@ private fun ModeOption(title: String, detail: String, selected: Boolean, select:
 @Composable
 private fun RomWizard(guide: RomGuideInfo, completed: Boolean, change: (Boolean) -> Unit) {
     val context = LocalContext.current
-    val zh = LocalConfiguration.current.locales[0].language == "zh"
     val name = when (guide.family) {
-        RomFamily.XIAOMI -> "HyperOS / MIUI"
-        RomFamily.HUAWEI -> "EMUI / HarmonyOS 4"
-        RomFamily.HARMONY_NEXT -> "HarmonyOS NEXT"
-        RomFamily.COLOR_OS -> "ColorOS"
-        RomFamily.ORIGIN_OS -> "OriginOS"
-        RomFamily.MAGIC_OS -> "MagicOS"
+        RomFamily.XIAOMI -> stringResource(R.string.delivery_rom_xiaomi)
+        RomFamily.HUAWEI -> stringResource(R.string.delivery_rom_huawei)
+        RomFamily.HARMONY_NEXT -> stringResource(R.string.delivery_rom_harmony_next)
+        RomFamily.COLOR_OS -> stringResource(R.string.delivery_rom_color)
+        RomFamily.ORIGIN_OS -> stringResource(R.string.delivery_rom_origin)
+        RomFamily.MAGIC_OS -> stringResource(R.string.delivery_rom_magic)
     }
-    TonalSectionCard(if (zh) "$name 后台保活向导" else "$name background setup") {
+    TonalSectionCard(stringResource(R.string.delivery_rom_title, name)) {
         if (guide.family == RomFamily.HARMONY_NEXT || !guide.supported) {
             Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
                 Text(guide.steps.joinToString("\n"), Modifier.fillMaxWidth().padding(12.dp))
             }
         } else {
             guide.steps.forEachIndexed { i, step -> Text("${i + 1}. $step") }
-            Text(if (zh) "厂商设置需手动核对，请以锁屏实测为准。" else "Check vendor settings manually and confirm delivery on the lock screen.",
+            Text(stringResource(R.string.delivery_rom_hint),
                 style = MaterialTheme.typography.bodySmall)
             FilledTonalButton(onClick = { openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
-                Text(if (zh) "电池设置" else "Battery settings")
+                Text(stringResource(R.string.delivery_health_battery_settings))
             }
             FilledTonalButton(onClick = {
                 openSettings(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-            }) { Text(if (zh) "应用设置" else "App settings") }
-            PreferenceSwitch(if (zh) "我已完成锁屏测试" else "I completed a lock-screen test", completed, change)
+            }) { Text(stringResource(R.string.delivery_rom_app_settings)) }
+            PreferenceSwitch(stringResource(R.string.delivery_rom_tested), completed, change)
         }
     }
 }
 
 @Composable
-private fun UnifiedPushSection(transport: UnifiedPushTransport, unregister: () -> Unit) {
+private fun UnifiedPushSection(
+    transport: UnifiedPushTransport, distributors: List<String>, onRefresh: () -> Unit, unregister: () -> Unit,
+) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val revision = transportRevision("unified-push")
-    var refresh by remember { mutableIntStateOf(0) }
-    var distributors by remember { mutableStateOf<List<String>>(emptyList()) }
-    var health by remember { mutableStateOf<PushHealth?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf(transport.distributorPackage) }
-    LaunchedEffect(revision, refresh) {
-        reportErrors({ error = it }) {
-            distributors = withContext(Dispatchers.IO) { transport.distributors() }
-            health = withContext(Dispatchers.IO) { transport.health() }
-            if (selected == null) selected = distributors.firstOrNull()
-        }
-    }
-    TonalSectionCard("UnifiedPush (M3)") {
-        Text("The distributor provides a private endpoint. Configure your own sender to deliver to it. The public relay does not forward to this address.")
-        if (distributors.isEmpty()) Text("No distributor found. Install a UnifiedPush distributor and refresh.")
+    var selected by remember(distributors) { mutableStateOf(transport.distributorPackage ?: distributors.firstOrNull()) }
+    TonalSectionCard(stringResource(R.string.delivery_unifiedpush)) {
+        Text(stringResource(R.string.delivery_unified_hint))
+        if (distributors.isEmpty()) Text(stringResource(R.string.delivery_unified_missing))
         else {
-            TonalChoiceMenu("Distributor", selected.orEmpty(), distributors, { it }) { selected = it }
+            TonalChoiceMenu(stringResource(R.string.delivery_unified_distributor), selected.orEmpty(), distributors, { it }) { selected = it }
             Button(enabled = selected in distributors, onClick = {
                 val target = selected ?: return@Button
                 scope.launch {
                     error = null
-                    reportErrors({ error = it }) {
+                    reportErrors(context, { error = it }) {
                         transport.register(target)
-                        refresh++
+                        onRefresh()
                     }
                 }
-            }) { Text("Register distributor") }
+            }) { Text(stringResource(R.string.delivery_unified_register)) }
         }
         val current = transport.distributorPackage
         if (current != null) {
             Text(current)
-            Text(when {
-                health?.available == false -> "Distributor unavailable"
-                health?.registered == true -> "Endpoint registered"
-                else -> "Waiting for an endpoint…"
-            })
-            TextButton(onClick = unregister) { Text("Unregister") }
+            TextButton(onClick = unregister) { Text(stringResource(R.string.delivery_unified_remove)) }
         }
-        TextButton(onClick = { refresh++ }) { Text("Refresh distributors") }
+        TextButton(onClick = onRefresh) { Text(stringResource(R.string.delivery_unified_refresh)) }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ProbeVerifier(
-    controller: AppController, state: EngineState, health: DeliveryHealth, choose: (DeliveryMode?) -> Unit,
+    controller: AppController, state: EngineState, health: DeliveryHealth,
+    probeTarget: String?, reveal: Boolean, onRevealed: () -> Unit, clearHighlight: () -> Unit,
+    choose: (DeliveryMode?) -> Unit,
 ) {
     val context = LocalContext.current
     val direct = controller.capabilities.supportsPersistentMqtt
@@ -328,14 +367,25 @@ private fun ProbeVerifier(
     val scope = rememberCoroutineScope()
     val devices = state.macs.values.toList()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val mac = state.macs[selected]?.takeIf { it.caps.pushProbe } ?: devices.firstOrNull { it.online && it.caps.pushProbe }
-        ?: devices.firstOrNull { it.caps.pushProbe }
-    val id = mac?.macId
+    val mac = if (probeTarget != null) state.macs[probeTarget] else {
+        state.macs[selected]?.takeIf { it.caps.pushProbe } ?: devices.firstOrNull { it.online && it.caps.pushProbe }
+            ?: devices.firstOrNull { it.caps.pushProbe }
+    }
+    val id = probeTarget ?: mac?.macId
+    val resultAnchor = remember { BringIntoViewRequester() }
+    var placed by remember { mutableStateOf(false) }
+    LaunchedEffect(reveal, placed, id) {
+        if (reveal && placed) {
+            selected = id
+            resultAnchor.bringIntoView()
+            onRevealed()
+        }
+    }
     val push = mac?.pushState
     val phase = mac?.probeStatus
     val revision = transportRevision("push-probes")
-    val result = remember(revision, id, phase) {
-        if (id != null && phase != null) controller.notificationPresenter.probeResult(id) else null
+    val result = remember(revision, id, phase, push?.regGeneration) {
+        id?.let { controller.notificationPresenter.probeResult(it, push?.regGeneration) }
     }
     var busy by remember { mutableStateOf(false) }
     var failure by remember(id) { mutableStateOf<String?>(null) }
@@ -347,8 +397,8 @@ private fun ProbeVerifier(
     val canRegister = mac?.online == true && mac.caps.pushProbe && state.deliveryMode.fcm && health.urgent
     val shown = result == ProbeResult.POSTED
     // A generation can already be verified when the user starts a new test.
-    val verified = phase == "verified" && push?.verified == true && hasGeneration && shown
-    val received = result != null || phase == "received"
+    val verified = push?.verified == true && hasGeneration && (phase == "verified" || phase == null)
+    val received = result != null || phase == "received" || verified
     val failed = phase == "timeout" || phase == "failed" || push?.status == "gone" ||
         result == ProbeResult.BLOCKED || result == ProbeResult.REJECTED_NOT_LOCKED || failure != null || gms == false
     val testing = phase in setOf("scheduled", "sent", "accepted", "received") && !failed
@@ -358,9 +408,11 @@ private fun ProbeVerifier(
             "accepted" -> accepted = true
         }
     }
-    LaunchedEffect(transport) {
-        reportErrors({ failure = it }) {
+    var expiringSoon by remember { mutableStateOf(false) }
+    LaunchedEffect(transport, push?.regGeneration) {
+        reportErrors(context, { failure = it }) {
             gms = withContext(Dispatchers.IO) { transport.isAvailable() }
+            expiringSoon = withContext(Dispatchers.IO) { transport.health().expiringSoon }
         }
     }
     fun perform(action: suspend () -> Unit) {
@@ -368,42 +420,51 @@ private fun ProbeVerifier(
         busy = true
         scope.launch {
             try {
-                reportErrors({ failure = it }, action)
+                reportErrors(context, { failure = it }, action)
             } finally {
                 busy = false
             }
         }
     }
 
-    TonalSectionCard("Verify FCM delivery") {
-        Text("1. Check this phone and select a Mac", style = MaterialTheme.typography.titleSmall)
+    TonalSectionCard(stringResource(R.string.delivery_probe_title)) {
+        Text(stringResource(R.string.delivery_probe_check), style = MaterialTheme.typography.titleSmall)
         Text(when {
-            gms == null -> "Checking Google Play services…"
-            gms == false -> "Google Play services or Firebase configuration unavailable."
-            !health.urgent -> "Allow notifications and enable the urgent channel first."
-            else -> "Google Play services and urgent notifications available."
+            gms == null -> stringResource(R.string.delivery_probe_checking)
+            gms == false -> stringResource(R.string.delivery_probe_no_gms)
+            !health.urgent -> stringResource(R.string.delivery_probe_allow)
+            else -> stringResource(R.string.delivery_probe_ready)
         })
-        if (devices.isEmpty()) Text("Pair a Mac to run a test.")
+        if (devices.isEmpty()) Text(stringResource(R.string.delivery_probe_pair))
         devices.filterNot { it.caps.pushProbe }.forEach {
-            Text("${it.displayName} · Mac needs update to verify FCM.", color = MaterialTheme.colorScheme.error)
+            Text(stringResource(R.string.delivery_probe_update_mac, it.displayName), color = MaterialTheme.colorScheme.error)
         }
         val capable = devices.filter { it.caps.pushProbe }
         if (capable.isNotEmpty()) {
-            fun name(device: MacRuntimeState) = device.displayName + if (device.online) "" else " · Offline"
-            TonalChoiceMenu("Test Mac", mac?.let(::name) ?: "Select", capable, ::name) { selected = it.macId }
+            fun name(device: MacRuntimeState) = if (device.online) device.displayName
+                else "${device.displayName} · ${context.getString(R.string.status_offline)}"
+            TonalChoiceMenu(stringResource(R.string.delivery_probe_mac), mac?.let(::name) ?: stringResource(R.string.todos_choose_mac),
+                capable, ::name) {
+                selected = it.macId
+                clearHighlight()
+            }
         }
         SoftDivider()
-        Text("2. Register with the relay", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.delivery_probe_register), style = MaterialTheme.typography.titleSmall)
         Button(enabled = canRegister && !busy && !testing, onClick = {
             selected = id
             perform {
-                transport.register()
+                transport.register(targetMacId = id)
                 gms = true
                 registered = true
+                expiringSoon = false
             }
-        }) { Text(if (registered || hasGeneration) "Refresh registration" else "Register FCM token") }
-        if (registered && !hasGeneration) Text("Waiting for the Mac to confirm registration…")
-        Text("3. Schedule a test", style = MaterialTheme.typography.titleSmall)
+        }) { Text(if (registered || hasGeneration) stringResource(R.string.delivery_probe_refresh) else stringResource(R.string.delivery_probe_token)) }
+        if (expiringSoon) {
+            Text(stringResource(R.string.delivery_probe_expiring), color = MaterialTheme.colorScheme.error)
+        }
+        if (registered && !hasGeneration) Text(stringResource(R.string.delivery_probe_wait))
+        Text(stringResource(R.string.delivery_probe_schedule), style = MaterialTheme.typography.titleSmall)
         Button(
             enabled = canRegister && hasGeneration && !busy && !testing && gms == true,
             onClick = {
@@ -413,37 +474,48 @@ private fun ProbeVerifier(
                     controller.backend.startFcmProbe(id, delaySecs = 12)
                 }
             },
-        ) { Text(if (failed) "Retry lock-screen test" else "Send test in 12 seconds") }
+        ) { Text(if (failed) stringResource(R.string.delivery_probe_retry) else stringResource(R.string.delivery_probe_send)) }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text("4. Leave the app and lock the screen immediately.", style = MaterialTheme.typography.titleSmall,
+        Text(stringResource(R.string.delivery_probe_lock), style = MaterialTheme.typography.titleSmall,
             color = if (testing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-        Text("Keep the phone locked until the alert arrives. Tap it or reopen AskHuman to confirm receipt with the Mac.")
-        Text("5. Delivery progress", style = MaterialTheme.typography.titleSmall)
-        ProbeStage("Registered", registered || hasGeneration, push?.status == "gone")
-        ProbeStage("Relay Accepted", accepted || phase == "accepted" || verified ||
+        Text(stringResource(R.string.delivery_probe_lock_hint))
+        Text(stringResource(R.string.delivery_probe_progress), style = MaterialTheme.typography.titleSmall)
+        ProbeStage(stringResource(R.string.delivery_probe_registered), registered || hasGeneration, push?.status == "gone")
+        ProbeStage(stringResource(R.string.delivery_probe_accepted), accepted || phase == "accepted" || verified ||
             (phase == "received" && push?.probeStatus == "accepted"), phase == "failed")
-        ProbeStage("Device Received", received, phase == "timeout" && !received)
-        ProbeStage("Notification Shown", shown, result == ProbeResult.BLOCKED || result == ProbeResult.REJECTED_NOT_LOCKED)
+        ProbeStage(stringResource(R.string.delivery_probe_received), received, phase == "timeout" && !received)
+        ProbeStage(stringResource(R.string.delivery_probe_shown), shown || verified, result == ProbeResult.BLOCKED || result == ProbeResult.REJECTED_NOT_LOCKED)
         SoftDivider()
-        Text("6. Verification result", style = MaterialTheme.typography.titleSmall)
-        Text(when {
-            result == ProbeResult.REJECTED_NOT_LOCKED -> "Received while unlocked or in the foreground. Lock the phone and retry."
-            result == ProbeResult.BLOCKED -> "Received, but Android blocked the notification. Check notification settings."
-            phase == "timeout" -> "FCM unverified after 60 seconds. This network may block Google push."
-            phase == "failed" || push?.status == "gone" -> "FCM unverified. Registration or relay delivery failed."
-            verified -> "FCM verified by ${mac?.displayName}."
-            shown -> "Notification posted. Waiting for Mac confirmation."
-            testing -> "Test running · Up to 60 seconds"
-            else -> "FCM unverified. Registration alone does not confirm delivery."
-        }, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            Modifier.fillMaxWidth().bringIntoViewRequester(resultAnchor).onPlaced { placed = true },
+            shape = MaterialTheme.shapes.medium,
+            color = if (probeTarget != null) colors.primaryContainer else colors.surfaceContainerLow,
+            contentColor = if (probeTarget != null) colors.onPrimaryContainer else colors.onSurface,
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(listOfNotNull(stringResource(R.string.delivery_probe_result), mac?.displayName).joinToString(" · "),
+                    style = MaterialTheme.typography.titleSmall)
+                Text(when {
+                    result == ProbeResult.REJECTED_NOT_LOCKED -> stringResource(R.string.delivery_probe_unlocked)
+                    result == ProbeResult.BLOCKED -> stringResource(R.string.delivery_probe_blocked)
+                    phase == "timeout" -> stringResource(R.string.delivery_probe_timeout)
+                    phase == "failed" || push?.status == "gone" -> stringResource(R.string.delivery_probe_failed)
+                    verified -> stringResource(R.string.delivery_probe_verified, mac?.displayName.orEmpty())
+                    shown -> stringResource(R.string.delivery_probe_posted)
+                    testing -> stringResource(R.string.delivery_probe_running)
+                    else -> stringResource(R.string.delivery_probe_unverified)
+                }, color = if (failed) MaterialTheme.colorScheme.error else LocalContentColor.current)
+            }
+        }
         failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (failed) {
             if (direct) {
-                Text("For reliable delivery on this network, switch to persistent MQTT.")
-                Button(onClick = { choose(DeliveryMode.BG_MQTT) }) { Text("Use background MQTT") }
+                Text(stringResource(R.string.delivery_probe_mqtt_hint))
+                Button(onClick = { choose(DeliveryMode.BG_MQTT) }) { Text(stringResource(R.string.delivery_probe_use_mqtt)) }
             } else {
-                Text("Check Google Play services, mobile data and VPN routing. Retry on another network or use foreground sync.")
-                FilledTonalButton(onClick = { choose(DeliveryMode.FOREGROUND_ONLY) }) { Text("Use foreground only") }
+                Text(stringResource(R.string.delivery_probe_network_hint))
+                FilledTonalButton(onClick = { choose(DeliveryMode.FOREGROUND_ONLY) }) { Text(stringResource(R.string.delivery_probe_use_foreground)) }
             }
         }
         TextButton(enabled = !busy, onClick = {
@@ -451,13 +523,13 @@ private fun ProbeVerifier(
                 gms = withContext(Dispatchers.IO) { transport.isAvailable() }
                 diagnostics = transport.health()
             }
-        }) { Text("Run network diagnostics") }
+        }) { Text(stringResource(R.string.delivery_probe_diagnostics)) }
         diagnostics?.let { status ->
             Text(when {
-                status.relay == null -> "Relay unreachable or unconfigured."
-                !status.available -> "FCM unavailable on this device or relay."
-                !status.registered -> "Relay reachable. Register this phone."
-                else -> "Relay reachable and token registered."
+                status.relay == null -> stringResource(R.string.delivery_probe_no_relay)
+                !status.available -> stringResource(R.string.delivery_probe_unavailable)
+                !status.registered -> stringResource(R.string.delivery_probe_need_token)
+                else -> stringResource(R.string.delivery_probe_reachable)
             })
         }
     }
@@ -468,9 +540,9 @@ private fun ProbeStage(label: String, complete: Boolean, failed: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Text(when {
-            failed -> "Failed"
-            complete -> "Confirmed"
-            else -> "Pending"
+            failed -> stringResource(R.string.status_failed)
+            complete -> stringResource(R.string.delivery_probe_confirmed)
+            else -> stringResource(R.string.delivery_probe_pending)
         }, color = when {
             failed -> MaterialTheme.colorScheme.error
             complete -> MaterialTheme.colorScheme.primary

@@ -146,7 +146,7 @@ internal suspend fun PhoneEngine.removeMac(id: String, notifyPeer: Boolean, forg
     if (notifyPeer) send(id, Unpair)
     peerOffline(id)
     failTransfers(id)
-    probeTimers.remove(id)?.cancel()
+    stopProbe(id)
     pushDisabled.remove(id)
     clearPendingUnregister(id)
     unregisterPackets.values.removeAll { it == id }

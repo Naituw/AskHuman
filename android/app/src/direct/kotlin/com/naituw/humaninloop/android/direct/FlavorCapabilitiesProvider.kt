@@ -15,7 +15,9 @@ object FlavorCapabilitiesProvider {
 object DirectFlavorCapabilities : FlavorCapabilities {
     override val supportsPersistentMqtt = true
     override val supportsDirectUpdater = true
-    override fun startPersistentMqtt(context: Context) = PersistentMqttService.start(context, enable = true)
+    override fun startPersistentMqtt(context: Context) = PersistentMqttService.start(context)
+
+    override fun wasPersistentMqttStartBlocked(context: Context) = PersistentMqttService.wasStartBlocked(context)
 
     override fun stopPersistentMqtt(context: Context) = PersistentMqttService.stop(context)
 

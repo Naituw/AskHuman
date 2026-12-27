@@ -6,7 +6,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.webview.*
 import com.naituw.humaninloop.protocol.*
 import kotlinx.serialization.SerializationException
@@ -33,21 +35,33 @@ internal fun HtmlAnnotations(document: Document, source: String, editor: Request
     var viewport by remember { mutableStateOf(group?.viewport) }
     var active by remember { mutableStateOf(document.jumpIndex?.plus(1)) }
     var tool by remember { mutableStateOf(if (document.elementTool) HtmlAnnotationTool.ELEMENT else HtmlAnnotationTool.BROWSE) }
+    var focusRequest by remember { mutableIntStateOf(0) }
+    val annotations = HtmlAnnotationState(tool, readonly = editor == null || target == null, entries = entries,
+        activeNumber = active, totalCount = editor?.draft?.annotationCount ?: 0, focusRequest = focusRequest)
     val find = rememberWebSearch()
     Column(modifier) {
         if (editor != null && target != null) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HtmlAnnotationTool.entries.forEach { item ->
-                    AttachmentToolChip(tool == item, { tool = item }, item.name.lowercase().replaceFirstChar { it.uppercase() })
+                    val label = when (item) {
+                        HtmlAnnotationTool.BROWSE -> R.string.annotation_browse
+                        HtmlAnnotationTool.ELEMENT -> R.string.annotation_element
+                        HtmlAnnotationTool.AREA -> R.string.annotation_area
+                        HtmlAnnotationTool.TEXT -> R.string.annotation_text
+                    }
+                    val selectedTool = if (annotations.canPick) tool else HtmlAnnotationTool.BROWSE
+                    AttachmentToolChip(selectedTool == item, { tool = item }, stringResource(label),
+                        enabled = annotations.canPick || item == HtmlAnnotationTool.BROWSE)
                 }
-                TextButton(onClick = { active = if (entries.isEmpty()) null else (active ?: 0) % entries.size + 1 },
-                    enabled = entries.isNotEmpty()) { Text("Marks (${entries.size})") }
+                TextButton(onClick = {
+                    active = (active ?: 0) % entries.size + 1
+                    focusRequest++
+                }, enabled = entries.isNotEmpty()) { Text(stringResource(R.string.request_annotations_count, entries.size)) }
             }
         }
         HtmlAnnotatorView(
             source, Modifier.weight(1f).fillMaxWidth().then(find.modifier),
-            annotations = HtmlAnnotationState(tool, readonly = editor == null || target == null, entries = entries,
-                activeNumber = active, totalCount = editor?.draft?.annotationCount ?: 0),
+            annotations = annotations,
             initialSelection = document.selection, findController = find.controller,
         ) { event ->
             when (event["type"].string()) {
@@ -71,7 +85,7 @@ internal fun HtmlAnnotations(document: Document, source: String, editor: Request
         active = picked.number.takeIf { it <= items.size }
         tool = HtmlAnnotationTool.BROWSE
     }
-    NoteDialog("HTML annotation #${picked.number}", picked.summary(), picked.note.orEmpty(),
+    NoteDialog(stringResource(R.string.annotation_html_number, picked.number), picked.summary(), picked.note.orEmpty(),
         picked is HtmlAnnotationEntry.Text, { selected = null },
         delete = if (picked in entries) ({ commit(entries - picked) }) else null) { note ->
         val updated = picked.withNote(note = note.ifEmpty { null })

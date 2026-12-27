@@ -17,10 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.engine.*
@@ -29,6 +31,8 @@ import kotlinx.coroutines.launch
 
 internal class QuestionProgress(count: Int) {
     val anchors = List(count) { BringIntoViewRequester() }
+    val lastEnd = BringIntoViewRequester()
+    var reviewedLast by mutableStateOf(false)
     var reached by mutableIntStateOf(-1)
         private set
     fun seen(index: Int) { reached = maxOf(reached, index) }
@@ -69,7 +73,7 @@ internal fun QuestionForm(
     val editor = browser.editor
     val draft = editor.draft
     val headingHeight = with(LocalDensity.current) { 36.dp.toPx() }
-    val questions = ask.questions.ifEmpty { listOf(QuestionView("Your answer", emptyList())) }
+    val questions = ask.questions.ifEmpty { listOf(QuestionView(stringResource(R.string.request_your_answer), emptyList())) }
     questions.forEachIndexed { index, question ->
         val answer = draft.answer(index)
         val queue = (ask.whatsNext || ask.todoQueue) && index == 0
@@ -88,7 +92,7 @@ internal fun QuestionForm(
                             Text("${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary)
                         }
-                        FindText(question.text.ifBlank { "Your answer" }, Modifier.weight(1f),
+                        FindText(question.text.ifBlank { stringResource(R.string.request_your_answer) }, Modifier.weight(1f),
                             style = MaterialTheme.typography.titleMedium)
                     }
                 } else {
@@ -97,7 +101,8 @@ internal fun QuestionForm(
                     })
                 }
                 if (question.options.isNotEmpty()) Text(
-                    (if (ask.single) "Choose one" else "Select all that apply") + if (ask.selectOnly) " · Required" else "",
+                    stringResource(if (ask.single) R.string.request_choose_one else R.string.request_select_all) +
+                        if (ask.selectOnly) stringResource(R.string.request_required_suffix) else "",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 question.options.forEachIndexed { optionIndex, option ->
                     val checked = optionIndex in answer.selected
@@ -119,7 +124,8 @@ internal fun QuestionForm(
                     }
                 }
                 if (!ask.selectOnly) {
-                    ReplyInput(answer.text, if (question.options.isEmpty()) "Your answer" else "Additional details",
+                    ReplyInput(answer.text, stringResource(if (question.options.isEmpty()) R.string.request_your_answer
+                        else R.string.request_additional_details),
                         enabled, onValue = { value ->
                             if (value.codePointCount(0, value.length) <= MAX_ANSWER_TEXT_CHARS) {
                                 editor.answer(index, answer.copy(text = value))
@@ -127,6 +133,15 @@ internal fun QuestionForm(
                             }
                         })
                     ReplyAttachments(index, browser, state, enabled)
+                }
+                if (questions.size > 1 && index == questions.lastIndex) {
+                    // A long final card needs a second destination after its heading.
+                    Spacer(Modifier.fillMaxWidth().height(8.dp).bringIntoViewRequester(progress.lastEnd)
+                        .onGloballyPositioned {
+                            if (settled && it.boundsInWindow().height >= it.size.height) {
+                                progress.reviewedLast = true
+                            }
+                        })
                 }
             }
         }
@@ -144,7 +159,7 @@ internal fun AnswerBar(
     val draft = editor.draft
     val last = progress.anchors.lastIndex
     val missing = if (ask.selectOnly) ask.questions.indices.firstOrNull { draft.answer(it).selected.isEmpty() } else null
-    val reached = last == 0 || progress.reached >= last || !draft.canFill(last, last)
+    val reached = last == 0 || progress.reviewedLast || !draft.answer(last).isEmpty
     val ready = enabled && mac.online && editor.ready(state)
     val presets = ask.quickReplies.takeUnless { ask.selectOnly || ask.whatsNext }.orEmpty()
     val canFill = (0..last).any { draft.canFill(it, last) }
@@ -159,44 +174,44 @@ internal fun AnswerBar(
                     modifier = Modifier.padding(horizontal = 12.dp),
                     label = {
                         Text(when {
-                            directive.kind == "mute" -> "Stop using AskHuman · this session"
-                            directive.scope == "session" -> "Away mode · this session"
-                            else -> "Away mode · ${mac.displayName}"
+                            directive.kind == "mute" -> stringResource(R.string.request_directive_mute_chip)
+                            directive.scope == "session" -> stringResource(R.string.request_directive_away_session)
+                            else -> stringResource(R.string.request_directive_away_mac_chip, mac.displayName)
                         })
                     },
-                    trailingIcon = { Icon(Icons.Rounded.Close, "Remove directive", Modifier.size(16.dp)) },
+                    trailingIcon = { Icon(Icons.Rounded.Close, stringResource(R.string.request_remove_directive), Modifier.size(16.dp)) },
                 )
             }
             if (reached && missing != null) TextButton(onClick = {
                 scope.launch { progress.anchors[missing].bringIntoView() }
-            }) { Text("Choose an option for question ${missing + 1}") }
+            }) { Text(stringResource(R.string.request_choose_option_prompt, missing + 1)) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
                 if (browser.canAnnotate) {
                     FilledTonalButton(onClick = onAnnotations, enabled = enabled, modifier = Modifier.weight(1f, fill = false),
                         shape = CircleShape, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                        Text("Annotations (${draft.annotationCount})", textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.request_annotations_count, draft.annotationCount), textAlign = TextAlign.Center)
                     }
                 }
                 if (!browser.canAnnotate) Spacer(Modifier.weight(1f))
                 if (presets.isNotEmpty() || directives) {
                     Box {
                         FilledTonalIconButton(onClick = { menu = true }, enabled = enabled) {
-                            Icon(Icons.Rounded.Bolt, "Quick replies")
+                            Icon(Icons.Rounded.Bolt, stringResource(R.string.request_quick_replies))
                         }
                         DropdownMenu(menu, { menu = false }) {
                             if (directives) {
-                                DropdownMenuItem(text = { Text("Away mode · this Mac") }, onClick = {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.request_directive_away_mac)) }, onClick = {
                                     editor.directive = AnswerDirective("away", "global")
                                     menu = false
                                 })
                                 if (browser.request.agentKey != null) {
-                                    DropdownMenuItem(text = { Text("Away mode · this session") }, onClick = {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.request_directive_away_session)) }, onClick = {
                                         editor.directive = AnswerDirective("away", "session")
                                         menu = false
                                     })
-                                    DropdownMenuItem(text = { Text("Stop using AskHuman") }, onClick = {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.request_directive_mute_session)) }, onClick = {
                                         editor.directive = AnswerDirective("mute", "session")
                                         menu = false
                                     })
@@ -204,7 +219,7 @@ internal fun AnswerBar(
                             }
                             if (presets.isNotEmpty()) {
                                 if (directives) SoftDivider()
-                                Text("Send for unanswered questions", Modifier.padding(12.dp),
+                                Text(stringResource(R.string.request_send_unanswered), Modifier.padding(12.dp),
                                     style = MaterialTheme.typography.labelSmall)
                                 presets.forEach { reply ->
                                     DropdownMenuItem(text = { Text(reply) }, enabled = reached && ready && canFill,
@@ -216,19 +231,16 @@ internal fun AnswerBar(
                 }
                 if (!reached) {
                     Button(onClick = {
-                        val next = (progress.reached + 1).coerceAtMost(last)
-                        scope.launch {
-                            progress.anchors[next].bringIntoView()
-                            progress.seen(next)
-                        }
+                        val next = progress.anchors.getOrNull(progress.reached + 1) ?: progress.lastEnd
+                        scope.launch { next.bringIntoView() }
                     }, enabled = settled, shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text("Next question", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.action_next_question), fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Button(onClick = { editor.send(ask) }, enabled = ready && missing == null, shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
-                        Text("Send", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.action_send), fontWeight = FontWeight.Bold)
                     }
                 }
             }

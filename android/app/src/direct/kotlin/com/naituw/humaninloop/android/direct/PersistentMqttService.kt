@@ -21,10 +21,10 @@ import com.naituw.humaninloop.android.platform.BackgroundMqttHost
 import com.naituw.humaninloop.android.platform.FlavorCapabilitiesProvider
 import com.naituw.humaninloop.android.push.NotificationChannels
 import com.naituw.humaninloop.android.push.mainActivityIntent
-import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.ConnectionState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.store.DeliveryMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,11 +74,27 @@ class PersistentMqttService : Service() {
             }
         } catch (error: IllegalStateException) {
             if (Build.VERSION.SDK_INT < 31 || error !is ForegroundServiceStartNotAllowedException) throw error
+            synchronized(lifecycleLock) {
+                startPending = false
+                running = false
+                stopRequested = false
+            }
             recordStartBlocked(this, true)
             stopSelf()
             return START_NOT_STICKY
         }
         recordStartBlocked(this, false)
+        val shouldStopImmediately = synchronized(lifecycleLock) {
+            startPending = false
+            running = true
+            val pendingStop = stopRequested
+            stopRequested = false
+            pendingStop
+        }
+        if (shouldStopImmediately) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             stop(this)
             return START_NOT_STICKY
@@ -90,17 +106,25 @@ class PersistentMqttService : Service() {
             BackgroundMqttHost.acquireForFrame = ::acquireForFrame
             connectivity.registerDefaultNetworkCallback(networks, Handler(mainLooper))
             scope.launch {
-                val engine = withContext(Dispatchers.IO) { BackgroundMqttHost.get(applicationContext) }
-                backend = engine
-                engine.start()
-                val mode = engine.state.value.deliveryMode
-                if (intent?.action == ACTION_ENABLE && mode !in persistentModes) {
-                    engine.setDeliveryMode(if (mode == DeliveryMode.FCM) DeliveryMode.HYBRID else DeliveryMode.BG_MQTT)
+                val engine = try {
+                    withContext(Dispatchers.IO) {
+                        BackgroundMqttHost.get(applicationContext).also { it.start() }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    stopSelf()
+                    return@launch
                 }
+                if (engine.state.value.macs.isEmpty()) {
+                    stopSelf()
+                    return@launch
+                }
+                backend = engine
                 if (intent?.action == ACTION_RECONNECT) reconnect(manual = true)
-                engine.state.map { Triple(it.connection, it.deliveryMode, it.foreground) }
-                    .distinctUntilChanged().collect { (state, delivery, _) ->
-                        if (delivery !in persistentModes) {
+                engine.state.map { it.connection to (it.deliveryMode in persistentModes && it.macs.isNotEmpty()) }
+                    .distinctUntilChanged().collect { (state, shouldRun) ->
+                        if (!shouldRun) {
                             stopSelf()
                         } else {
                             connection = state
@@ -123,6 +147,11 @@ class PersistentMqttService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(lifecycleLock) {
+            running = false
+            startPending = false
+            stopRequested = false
+        }
         scope.cancel()
         if (started) {
             connectivity.unregisterNetworkCallback(networks)
@@ -156,49 +185,64 @@ class PersistentMqttService : Service() {
 
     private fun statusNotification(): Notification {
         val state = when {
-            (connection as? ConnectionState.Error)?.permanent == true -> "Connection blocked"
-            !BackgroundMqttHost.online.value -> "Offline"
-            connection is ConnectionState.Connected -> "Connected"
-            else -> "Reconnecting"
+            (connection as? ConnectionState.Error)?.permanent == true -> getString(R.string.status_connection_blocked)
+            !BackgroundMqttHost.online.value -> getString(R.string.status_offline)
+            connection is ConnectionState.Connected -> getString(R.string.status_connected)
+            else -> getString(R.string.status_reconnecting)
         }
         val warnings = buildList {
             if (!FlavorCapabilitiesProvider.capabilities.isIgnoringBatteryOptimizations(this@PersistentMqttService)) {
-                add("Lock-screen delivery may be delayed")
+                add(getString(R.string.fgs_warn_battery))
             }
             if (!NotificationChannels.canPost(this@PersistentMqttService, NotificationChannels.URGENT) ||
                 !NotificationChannels.canPost(this@PersistentMqttService, NotificationChannels.QUIET)
-            ) add("Request notifications disabled")
+            ) add(getString(R.string.fgs_warn_notifications))
         }
+        val title = if (warnings.isEmpty()) R.string.fgs_title_normal else R.string.fgs_title_degraded
         val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
         return Notification.Builder(this, NotificationChannels.CONNECTION)
             .setSmallIcon(R.drawable.ic_mark_chat)
-            .setContentTitle(if (warnings.isEmpty()) "AskHuman · $state" else "AskHuman · Degraded · $state")
-            .setContentText(warnings.joinToString(" · ").ifEmpty { "Background MQTT" })
+            .setContentTitle(getString(title, state))
+            .setContentText(warnings.joinToString(" · ").ifEmpty { getString(R.string.fgs_text_default) })
             .setContentIntent(PendingIntent.getActivity(this, ID, mainActivityIntent(this), PENDING_FLAGS))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(action("Reconnect", serviceAction(ACTION_RECONNECT)))
-            .addAction(action("Stop", serviceAction(ACTION_STOP)))
-            .addAction(action("Settings", PendingIntent.getActivity(this, 0, settings, PENDING_FLAGS)))
+            .addAction(action(getString(R.string.action_reconnect), serviceAction(ACTION_RECONNECT)))
+            .addAction(action(getString(R.string.action_stop), serviceAction(ACTION_STOP)))
+            .addAction(action(getString(R.string.action_settings), PendingIntent.getActivity(this, 0, settings, PENDING_FLAGS)))
             .build()
     }
 
     companion object {
         private const val ID = -2
-        private const val ACTION_ENABLE = "askhuman.mqtt.ENABLE"
         private const val ACTION_RECONNECT = "askhuman.mqtt.RECONNECT"
         private const val ACTION_STOP = "askhuman.mqtt.STOP"
         private const val PENDING_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         internal val persistentModes = setOf(DeliveryMode.BG_MQTT, DeliveryMode.HYBRID)
 
-        fun start(context: Context, enable: Boolean = false, reconnect: Boolean = false) {
+        private val lifecycleLock = Any()
+        private var startPending = false
+        private var stopRequested = false
+        private var running = false
+
+        fun start(context: Context, reconnect: Boolean = false) {
+            if (BackgroundMqttHost.instance?.state?.value?.macs?.isEmpty() == true) {
+                return
+            }
             val intent = Intent(context, PersistentMqttService::class.java)
-            if (enable) intent.action = ACTION_ENABLE
             if (reconnect) intent.action = ACTION_RECONNECT
+            synchronized(lifecycleLock) {
+                startPending = true
+                stopRequested = false
+            }
             try {
                 context.startForegroundService(intent)
             } catch (error: IllegalStateException) {
+                synchronized(lifecycleLock) {
+                    startPending = false
+                    stopRequested = false
+                }
                 if (Build.VERSION.SDK_INT < 31 || error !is ForegroundServiceStartNotAllowedException) throw error
                 recordStartBlocked(context, true)
             }
@@ -207,22 +251,30 @@ class PersistentMqttService : Service() {
         fun stop(context: Context) {
             val app = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
-                val engine = BackgroundMqttHost.instance
-                if (engine == null) {
-                    val store = AndroidStoreFactory.create(app).localStore
-                    val prefs = store.preferences
-                    if (prefs.deliveryMode in persistentModes) {
-                        store.preferences = prefs.copy(deliveryMode = DeliveryMode.FOREGROUND_ONLY)
-                    }
-                } else {
+                try {
+                    val engine = BackgroundMqttHost.get(app)
+                    engine.start()
                     val state = engine.state.value
                     if (state.deliveryMode in persistentModes) {
                         val verified = state.deliveryMode == DeliveryMode.HYBRID && state.macs.isNotEmpty() &&
                             state.macs.values.all { it.pushState?.verified == true }
                         engine.setDeliveryMode(if (verified) DeliveryMode.FCM else DeliveryMode.FOREGROUND_ONLY)
                     }
+                } catch (_: Exception) {
+                    // Even a cold notification action with unavailable storage must stop the service.
+                } finally {
+                    val shouldStopService = synchronized(lifecycleLock) {
+                        if (startPending) {
+                            stopRequested = true
+                            false
+                        } else {
+                            running
+                        }
+                    }
+                    if (shouldStopService) {
+                        app.stopService(Intent(app, PersistentMqttService::class.java))
+                    }
                 }
-                app.stopService(Intent(app, PersistentMqttService::class.java))
             }
         }
 

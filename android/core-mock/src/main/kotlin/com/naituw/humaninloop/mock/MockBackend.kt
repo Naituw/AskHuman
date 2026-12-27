@@ -205,7 +205,11 @@ class MockBackend(
                 data = data.copy(interjects = data.interjects + (key to pending))
                 signals.emit(EngineEvent.InterjectResult(macId, InterjectAck(message.clientMsgId, message.agentKey, "queued", 1u)))
             }
-            is InterjectClear -> data = data.copy(interjects = data.interjects - AgentKey(macId, message.agentKey))
+            is InterjectClear -> {
+                val key = AgentKey(macId, message.agentKey)
+                val cleared = InterjectState(message.agentKey, 0u, clientMsgId = message.clientMsgId)
+                data = data.copy(interjects = data.interjects + (key to cleared))
+            }
             is InterjectQuery -> {
                 val key = AgentKey(macId, message.agentKey)
                 val value = data.interjects[key] ?: InterjectState(message.agentKey, 0u)
@@ -288,8 +292,9 @@ class MockBackend(
 
     override suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
+        force: Boolean, targetMacId: String?,
     ) {
-        for (id in data.macs.keys) mac(id) {
+        for (id in data.macs.keys.filter { targetMacId == null || it == targetMacId }) mac(id) {
             it.copy(pushState = PushState("ok", provider, false, (it.pushState?.regGeneration ?: 0uL) + 1u))
         }
     }
@@ -384,7 +389,7 @@ private fun TodoState.withDetail(id: String): TodoState {
     }
     val detail = TodoDetail(id, true, list.rev, state, item?.text ?: done!!.text,
         item?.createdAtMs ?: done!!.createdAtMs, thread, thread.size.toULong(), TodoDetailProject(list.id, list.name),
-        claimedBy = item?.claimedBy, doneAtMs = done?.doneAtMs ?: 0uL)
+        claimedBy = item?.claimedBy, reminderOnly = item?.reminderOnly == true, doneAtMs = done?.doneAtMs ?: 0uL)
     return copy(details = details + (id to detail))
 }
 
@@ -412,6 +417,7 @@ private fun applyTodo(state: TodoState, op: TodoOperation, now: ULong): TodoStat
             history = history.filterNot { it.id == id }
             details = details - id
         }
+        "remind" -> pending = pending.map { if (it.id == id) it.copy(reminderOnly = op.on == true) else it }
         "release" -> pending = pending.map { if (it.id == id) it.copy(claimedBy = null) else it }
         "reorder" -> pending = pending.sortedBy { op.order!!.indexOf(it.id) }
         "note" -> {

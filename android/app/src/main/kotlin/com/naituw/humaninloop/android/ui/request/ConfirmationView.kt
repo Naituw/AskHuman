@@ -1,5 +1,7 @@
 package com.naituw.humaninloop.android.ui.request
 
+import android.text.format.DateUtils
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -8,29 +10,74 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmView
+import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.util.Date
 
 private val ConfirmChoiceView.isDanger get() = role == "deny" || role == "danger" || role == "destructive"
 
 @Composable
 internal fun RecommendedStar() {
-    Icon(Icons.Rounded.Star, "Recommended", Modifier.size(18.dp), tint = AskHumanColors.AttentionOrange)
+    Icon(Icons.Rounded.Star, stringResource(R.string.request_recommended), Modifier.size(18.dp),
+        tint = AskHumanColors.attentionForeground(isSystemInDarkTheme()))
+}
+
+@Composable
+private fun ExpiryLabel(expiresAt: Long) {
+    val remaining by produceState(expiresAt - System.currentTimeMillis(), expiresAt) {
+        while (value > 0) {
+            delay((value - 1) % 1000 + 1)
+            value = expiresAt - System.currentTimeMillis()
+        }
+    }
+    val expired = remaining <= 0
+    Text(
+        if (expired) stringResource(R.string.confirm_expired)
+        else stringResource(R.string.confirm_expires_in, DateUtils.formatElapsedTime((remaining + 999) / 1000)),
+        style = MaterialTheme.typography.labelLarge,
+        color = if (expired) MaterialTheme.colorScheme.error else AskHumanColors.attentionForeground(isSystemInDarkTheme()),
+    )
+}
+
+@Composable
+internal fun ConfirmDismissDialog(confirm: ConfirmView, editor: RequestEditor, enabled: Boolean, close: () -> Unit) {
+    val index = confirm.dismissIndex ?: return
+    val dismiss = stringResource(R.string.action_dismiss)
+    // The Mac can omit variants, so the wire index can differ from the displayed position.
+    val label = confirm.choices.find { it.wireIndex == index }?.label?.ifBlank { dismiss } ?: dismiss
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(stringResource(R.string.confirm_dismiss_title)) },
+        text = { Text(stringResource(R.string.confirm_dismiss_body, label)) },
+        dismissButton = { TextButton(close) { Text(stringResource(R.string.request_keep)) } },
+        confirmButton = {
+            TextButton(onClick = {
+                close()
+                editor.submit { submitConfirm(editor.key.macId, editor.key.requestId, dismiss = true) }
+            }, enabled = enabled) { Text(dismiss, color = MaterialTheme.colorScheme.error) }
+        },
+    )
 }
 
 @Composable
 internal fun ConfirmationView(
-    confirm: ConfirmView, browser: AttachmentBrowser, mac: MacRuntimeState, enabled: Boolean,
+    confirm: ConfirmView, browser: AttachmentBrowser, mac: MacRuntimeState, enabled: Boolean, onDismiss: () -> Unit,
 ) {
     val editor = browser.editor
     val answer = editor.draft.answer(0)
@@ -58,10 +105,16 @@ internal fun ConfirmationView(
                         FindText(item.value, Modifier.padding(14.dp),
                             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
                     }
-                } else FindText(item.value)
+                } else {
+                    val timestamp = if (item.kind == "timestamp") item.value.toLongOrNull() else null
+                    FindText(timestamp?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: item.value)
+                }
             }
-            if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
-            if (confirm.detail.bodyMd.isNotBlank()) RequestMarkdown(confirm.detail.bodyMd, browser, mac, readOnly = true)
+            if (confirm.detail.bodyMd.isNotBlank()) {
+                RequestMarkdown(confirm.detail.bodyMd, browser, mac, inlineAssets = browser.request.inlineAssets,
+                    refs = browser.request.refs, readOnly = true)
+            } else if (confirm.detail.summary.isNotBlank()) FindText(confirm.detail.summary)
+            if (confirm.expiresAt > 0) ExpiryLabel(confirm.expiresAt)
             SoftDivider()
             confirm.choices.forEachIndexed { index, choice ->
                 val checked = choice.wireIndex == selected
@@ -84,8 +137,8 @@ internal fun ConfirmationView(
                 }, label = field.label + if (field.required) " *" else "")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 if (confirm.dismissIndex != null) {
-                    FilledTonalButton(onClick = { editor.submit { submitConfirm(key.macId, key.requestId, dismiss = true) } },
-                        shape = CircleShape, enabled = enabled && mac.online) { Text("Dismiss") }
+                    FilledTonalButton(onClick = onDismiss,
+                        shape = CircleShape, enabled = enabled && mac.online) { Text(stringResource(R.string.action_dismiss)) }
                 }
                 Button(onClick = { editor.submit { submitConfirm(key.macId, key.requestId, selected, input = input) } },
                     shape = CircleShape,
@@ -94,7 +147,7 @@ internal fun ConfirmationView(
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ) else ButtonDefaults.buttonColors(),
                     enabled = enabled && mac.online && selected != null && (field?.required != true || input != null)) {
-                    Text(confirm.submitLabel.ifBlank { "Confirm" }, fontWeight = FontWeight.Bold)
+                    Text(confirm.submitLabel.ifBlank { stringResource(R.string.action_confirm) }, fontWeight = FontWeight.Bold)
                 }
             }
         }

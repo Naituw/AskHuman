@@ -6,6 +6,7 @@ import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.*
 import com.naituw.humaninloop.transport.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterIsInstance
@@ -40,10 +41,14 @@ class PhoneEngineTest {
         fun engine(
             features: FeatureCapabilities = FeatureCapabilities.FULL,
             onNotificationEvent: ((EngineEvent) -> Boolean)? = events::add,
+            local: LocalStore = store,
+            clock: () -> Long = { NOW },
+            onPushDisabled: suspend () -> Unit = {},
             wrapClient: (MqttClient) -> MqttClient = { it },
         ) = PhoneEngine(
-            vault, store, mqttFactory = { wrapClient(broker.makeClient(it).also(clients::add)) },
-            dispatcher = StandardTestDispatcher(test.testScheduler), nowMs = { NOW }, capabilities = features,
+            vault, local, mqttFactory = { wrapClient(broker.makeClient(it).also(clients::add)) },
+            dispatcher = StandardTestDispatcher(test.testScheduler), nowMs = clock, capabilities = features,
+            onPushDisabled = onPushDisabled,
             onNotificationEvent = onNotificationEvent, onProbeStarted = { _, probe -> probes.add(probe) },
         )
 
@@ -75,10 +80,10 @@ class PhoneEngineTest {
             mac.publish(down, payload)
             drain()
         }
-        suspend fun ack(macId: String = id, caps: Caps = CAPS, epoch: String = "epoch") {
+        suspend fun ack(macId: String = id, caps: Caps = CAPS, epoch: String = "epoch", ts: Long = NOW) {
             val hello = all<Hello>(macId).last()
             receive(HelloAck(hello.nonce, epoch, "Studio", caps, SlotInfo(true, true),
-                syncDeferred = hello.deferSync && caps.bgMqttPush), macId)
+                syncDeferred = hello.deferSync && caps.bgMqttPush), macId, ts = ts)
         }
         suspend fun startForeground(engine: PhoneEngine) {
             engine.setForeground(true)
@@ -198,6 +203,87 @@ class PhoneEngineTest {
             ack()
             assertTrue(engine.state.value.macs.getValue(id).online)
             engine.shutdown()
+        }
+    }
+
+    @Test
+    fun backgroundDuringConnectRestoresNegotiatedPingIntervalAndBriefSessionsBackOff() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val connected = CompletableDeferred<Unit>()
+            val intervals = mutableListOf<Int?>()
+            val engine = engine { client ->
+                object : MqttClient by client {
+                    override suspend fun connect(config: MqttConfig) {
+                        if (clients.size == 1) assertEquals(KEEPALIVE_SECS, config.proactivePingIntervalSecs)
+                        connected.await()
+                        client.connect(config)
+                    }
+
+                    override fun setProactivePingIntervalSecs(seconds: Int?) {
+                        intervals.add(seconds)
+                        client.setProactivePingIntervalSecs(seconds)
+                    }
+                }
+            }
+            startForeground(engine)
+            assertEquals(ConnectionState.Connecting, engine.state.value.connection)
+            engine.setForeground(false)
+            connected.complete(Unit)
+            drain()
+            assertNull(intervals.single())
+            clients.single().drop()
+            advanceTimeBy(1_201)
+            drain()
+            assertEquals(2, clients.size)
+            clients.last().drop()
+            advanceTimeBy(1_201)
+            drain()
+            assertEquals(2, clients.size)
+            advanceTimeBy(1_201)
+            drain()
+            assertEquals(3, clients.size)
+            assertEquals(listOf<Int?>(null, null, null), intervals)
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun trafficCheckpointsByTimeSizeAndLifecycleWithoutWritingPerFrame() = runTest {
+        with(Lab(this)) {
+            vault.saveBroker(BrokerConfig("broker.invalid", 8883, 0, USER, "fixture", RELAY))
+            val writes = mutableListOf<TrafficLedger>()
+            val tracking = object : LocalStore by store {
+                override fun saveTrafficLedger(ledger: TrafficLedger) {
+                    writes.add(ledger)
+                    store.saveTrafficLedger(ledger)
+                }
+            }
+            val engine = engine(local = tracking)
+            startForeground(engine)
+            fun frame(bytes: Long) {
+                engine.post { engine.recordTraffic("broker.invalid", MqttTraffic(bytesIn = bytes, msgsIn = 1)) }
+            }
+            repeat(12) { frame(100) }
+            drain()
+            assertEquals(1_200uL, engine.state.value.trafficLedger.records.single().bytesIn)
+            assertTrue(writes.isEmpty())
+            advanceTimeBy(15_000)
+            drain()
+            assertEquals(12uL, writes.single().records.single().msgsIn)
+            frame(256 * 1024L)
+            drain()
+            assertEquals(2, writes.size)
+            frame(200)
+            engine.setForeground(false)
+            assertEquals(3, writes.size)
+            frame(300)
+            engine.reconnect()
+            assertEquals(4, writes.size)
+            frame(400)
+            engine.shutdown()
+            assertEquals(5, writes.size)
+            assertEquals(264_244uL, store.trafficLedger().records.single().bytesIn)
         }
     }
 
@@ -403,6 +489,39 @@ class PhoneEngineTest {
     }
 
     @Test
+    fun mqttInspectionTrayMutationAndCommitShareTheIngressLock() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val lock = Any()
+            val steps = mutableListOf<String>()
+            val tracking = object : LocalStore by store {
+                override fun checkPush(macId: String, plain: PushPlain, collapseId: String?, nowMs: Long): PushDisposition {
+                    assertTrue(Thread.holdsLock(lock))
+                    steps.add("inspect")
+                    return store.checkPush(macId, plain, collapseId, nowMs)
+                }
+
+                override fun recordPush(macId: String, plain: PushPlain, collapseId: String?, nowMs: Long): PushDisposition {
+                    assertTrue(Thread.holdsLock(lock))
+                    steps.add("commit")
+                    return store.recordPush(macId, plain, collapseId, nowMs)
+                }
+            }
+            val engine = PhoneEngine(vault, tracking, dispatcher = StandardTestDispatcher(testScheduler),
+                nowMs = { NOW }, notificationLock = lock, onNotificationEvent = {
+                    assertTrue(Thread.holdsLock(lock))
+                    steps.add(if (it is EngineEvent.NotificationCancelled) "cancel" else "post")
+                })
+            val plain = PushPlain("ask", "Studio", "Codex", "SampleApp", "Ready", NOW, eid = "a", rid = "r")
+            engine.onIncomingPushDeliver(id, PushDeliver("a", "alert", "rq-r", plain))
+            engine.onIncomingPushDeliver(id, PushDeliver("b", "replace", "rq-r", plain.copy(k = "resolved", eid = "b")))
+            assertEquals(listOf("inspect", "post", "commit", "inspect", "cancel", "commit"), steps)
+            assertTrue(store.isResolved(id, "r"))
+            engine.shutdown()
+        }
+    }
+
+    @Test
     fun headlessDeliveryChecksFreshnessAndCommitsAcceptedEvents() = runTest {
         with(Lab(this)) {
             setup(id)
@@ -447,6 +566,29 @@ class PhoneEngineTest {
             drain()
             assertEquals(3, snapshots.size)
             assertEquals(snapshots, events.filterIsInstance<EngineEvent.InboxSynced>())
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun snapshotOmissionCannotTombstoneANewerAlertOrACachedRequest() = runTest {
+        with(Lab(this, DeliveryMode.HYBRID)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            inbox()
+            val live = PushPlain("ask", "Studio", "Codex", "SampleApp", "Ready", NOW, eid = "live", rid = "new")
+            store.recordPush(id, live, "rq-new", NOW)
+            store.setDisplayed(id, "new", true)
+            store.setDisplayed(id, "r", true)
+            receive(InboxSnapshot("epoch", 4u, emptyList()))
+            assertTrue(store.displayedRequestIds(id).isEmpty())
+            assertFalse(store.isResolved(id, "new"))
+            assertFalse(store.isResolved(id, "r"))
+            assertEquals(PushDisposition.ACCEPTED, store.checkPush(id, live.copy(eid = "later"), "rq-new", NOW))
+            receive(RequestResolved(5u, "new", "cancelled"))
+            assertTrue(store.isResolved(id, "new"))
             engine.shutdown()
         }
     }
@@ -507,6 +649,175 @@ class PhoneEngineTest {
             assertEquals("verified", engine.state.value.macs.getValue(id).probeStatus)
             engine.setDeliveryMode(DeliveryMode.FOREGROUND_ONLY)
             assertEquals(PushUnregister(8u), all<PushUnregister>().single())
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun receivedAndAcceptedProbesExpireAndLateProgressCannotReviveThem() = runTest {
+        with(Lab(this, DeliveryMode.FCM)) {
+            setup(id)
+            var now = NOW
+            val engine = engine(clock = { now })
+            startForeground(engine)
+            ack()
+            engine.registerPushHandle("fcm", "v2.handle", "prod", NOW / 1000 + 500, "digest", RELAY)
+            val state = PushState("ok", "fcm", false, 8u)
+            receive(state)
+            fun phase() = engine.state.value.macs.getValue(id).probeStatus
+            val nonce = engine.startFcmProbe(id)
+            vault.savePendingProbeAck(PendingProbeAck(id, nonce, 8, now, true))
+            engine.flushPendingProbeAcks()
+            assertEquals("received", phase())
+            now += 60_000
+            advanceTimeBy(60_000)
+            drain()
+            assertEquals("timeout", phase())
+            for (status in listOf("accepted", "sent", "received")) {
+                receive(state.copy(probeStatus = status))
+                assertEquals("timeout", phase())
+            }
+            engine.startFcmProbe(id)
+            receive(state.copy(probeStatus = "accepted"))
+            assertEquals("accepted", phase())
+            // The wall clock can pass the deadline before Android resumes the delayed coroutine.
+            now += 60_001
+            receive(state.copy(probeStatus = "sent"))
+            assertEquals("timeout", phase())
+            receive(state.copy(verified = true))
+            assertEquals("verified", phase())
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun repeatProbeOnVerifiedRegistrationTracksCurrentProbePhaseIndependently() = runTest {
+        with(Lab(this, DeliveryMode.FCM)) {
+            val second = randomDeviceId()
+            setup(id, second)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            ack(second)
+            engine.registerPushHandle("fcm", "v2.verified", "prod", NOW / 1000 + 300, "digest", RELAY)
+            val verifiedState = PushState("ok", "fcm", true, 4u)
+            receive(verifiedState)
+            fun phase() = engine.state.value.macs.getValue(id).probeStatus
+            assertEquals("verified", phase())
+
+            // Starting a new probe on an already-verified generation must not short-circuit on old verified=true.
+            engine.startFcmProbe(id)
+            assertEquals("scheduled", phase())
+            receive(verifiedState.copy(probeStatus = "sent"))
+            assertEquals("sent", phase())
+            receive(verifiedState.copy(probeStatus = "accepted"))
+            assertEquals("accepted", phase())
+            receive(verifiedState.copy(probeStatus = "failed"))
+            assertEquals("failed", phase())
+
+            // Only clearing probeStatus (gateway on_push_probe_ack) confirms the repeat probe.
+            engine.startFcmProbe(id)
+            receive(verifiedState.copy(probeStatus = "accepted"))
+            assertEquals("accepted", phase())
+            receive(verifiedState.copy(probeStatus = null))
+            assertEquals("verified", phase())
+
+            // Device ACK arriving before the relay HTTP response produces verified=true + probeStatus="accepted",
+            // even if a replayed "sent" status arrives during reconnect hello in between.
+            val repeatNonce = engine.startFcmProbe(id)
+            vault.savePendingProbeAck(PendingProbeAck(id, repeatNonce, 4, NOW, true))
+            engine.flushPendingProbeAcks()
+            assertEquals("received", phase())
+            receive(verifiedState.copy(probeStatus = "sent"))
+            assertEquals("received", phase())
+            receive(verifiedState.copy(probeStatus = "accepted"))
+            assertEquals("verified", phase())
+
+            // Same ACK-before-HTTP ordering on an initially unverified generation must also complete immediately.
+            val unverifiedState = PushState("ok", "fcm", false, 6u)
+            receive(unverifiedState, second)
+            engine.startFcmProbe(second)
+            receive(unverifiedState.copy(verified = true, probeStatus = "accepted"), second)
+            assertEquals("verified", engine.state.value.macs.getValue(second).probeStatus)
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun scopedManualFcmRefreshPreservesOtherPairedMacVerification() = runTest {
+        with(Lab(this, DeliveryMode.FCM)) {
+            val second = randomDeviceId()
+            setup(id, second)
+            var now = NOW
+            val engine = engine(clock = { now })
+            startForeground(engine)
+            ack()
+            ack(second)
+            engine.registerPushHandle("fcm", "v2.shared", "prod", NOW / 1000 + 500, "digest", RELAY)
+            receive(PushState("ok", "fcm", true, 3u), id)
+            receive(PushState("ok", "fcm", true, 7u), second)
+            assertEquals(3L, vault.pushRegistration(RELAY)?.verifiedByMac?.get(id))
+            assertEquals(7L, vault.pushRegistration(RELAY)?.verifiedByMac?.get(second))
+
+            // Scoped manual refresh for Mac A must re-register only Mac A while Mac B retains its original expiry.
+            engine.registerPushHandle("fcm", "v2.fresh", "prod", NOW / 1000 + 900, "digest", RELAY, force = true, targetMacId = id)
+            assertNull(vault.pushRegistration(RELAY)?.verifiedByMac?.get(id))
+            assertEquals(7L, vault.pushRegistration(RELAY)?.verifiedByMac?.get(second))
+            assertEquals(NOW / 1000 + 500, vault.pushRegistration(RELAY)?.expiresAtForMac(second))
+            assertEquals(true, engine.state.value.macs.getValue(second).pushState?.verified)
+            assertEquals(2, all<PushRegister>(id).size)
+            assertEquals(1, all<PushRegister>(second).size)
+            receive(PushState("ok", "fcm", true, 4u), id)
+            assertEquals(NOW / 1000 + 900, vault.pushRegistration(RELAY)?.expiresAtForMac(id))
+            engine.shutdown()
+
+            // After Mac B's original handle expires (NOW + 501), restart must re-register Mac B while keeping Mac A live.
+            now = NOW + 501_000
+            val reopened = engine(clock = { now })
+            startForeground(reopened)
+            ack(ts = now)
+            ack(second, ts = now)
+            assertEquals(true, reopened.state.value.macs.getValue(id).pushState?.verified)
+            assertNull(reopened.state.value.macs.getValue(second).pushState)
+            assertEquals(2, all<PushRegister>(id).size)
+            assertEquals(2, all<PushRegister>(second).size)
+            assertEquals("v2.fresh", all<PushRegister>(second).last().handle)
+            reopened.shutdown()
+        }
+    }
+
+    @Test
+    fun retainingVerifiedHandleAndDisablingOnlyTheDeviceWideFcmRoute() = runTest {
+        with(Lab(this, DeliveryMode.HYBRID)) {
+            setup(id)
+            var disabled = 0
+            val engine = engine(onPushDisabled = { disabled++ })
+            startForeground(engine)
+            ack()
+            suspend fun register() = engine.registerPushHandle("fcm", "v2.handle", "prod", NOW / 1000 + 30, "digest", RELAY)
+            register()
+            receive(PushState("ok", "fcm", true, 8u))
+            register()
+            engine.registerPushHandle("fcm", "v2.early", "prod", NOW / 1000 + 600, "digest", RELAY)
+            assertEquals(1, all<PushRegister>().size)
+            assertEquals("v2.handle", vault.pushRegistration(RELAY)?.handle)
+            assertEquals(8L, vault.pushRegistration(RELAY)?.verifiedByMac?.get(id))
+            // Explicit user refresh must replace even an active verified handle so pre-expiry renewal works.
+            engine.registerPushHandle("fcm", "v2.manual", "prod", NOW / 1000 + 600, "digest", RELAY, force = true)
+            assertEquals("v2.manual", all<PushRegister>().last().handle)
+            assertTrue(vault.pushRegistration(RELAY)!!.verifiedByMac.isEmpty())
+            receive(PushState("ok", "fcm", true, 9u))
+            engine.registerPushHandle("fcm", "v2.rotated", "prod", NOW / 1000 + 600, "new-digest", RELAY)
+            assertEquals("v2.rotated", all<PushRegister>().last().handle)
+            assertTrue(vault.pushRegistration(RELAY)!!.verifiedByMac.isEmpty())
+            engine.unregisterPush(id)
+            assertEquals(0, disabled)
+            engine.setDeliveryMode(DeliveryMode.FCM)
+            assertEquals(0, disabled)
+            engine.setDeliveryMode(DeliveryMode.FOREGROUND_ONLY)
+            assertEquals(1, disabled)
+            register()
+            assertNull(vault.pushRegistration(RELAY))
             engine.shutdown()
         }
     }
@@ -791,6 +1102,33 @@ class PhoneEngineTest {
     }
 
     @Test
+    fun cancellingQueuedStagingOrImmediateActivationPreventsTransferAndReplay() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            inbox()
+            engine.openRequest(id, "r")
+            suspend fun stage() = engine.stageUpload(id, "doc", "text/plain", byteArrayOf(4))
+            val queued = async(start = CoroutineStart.UNDISPATCHED) { stage() }
+            queued.cancel()
+            drain()
+            assertTrue(engine.state.value.uploads.isEmpty())
+            val staged = stage()
+            engine.cancelUpload(id, staged)
+            assertTrue(engine.state.value.uploads.isEmpty())
+            assertTrue(engine.uploadBytes.isEmpty())
+            engine.reconnect()
+            ack()
+            inbox()
+            assertTrue(all<UploadBegin>().isEmpty())
+            assertTrue(all<UploadChunk>().isEmpty())
+            engine.shutdown()
+        }
+    }
+
+    @Test
     fun oversizedSubmissionFailsWithoutBlockingLaterOutboxEntries() = runTest {
         with(Lab(this)) {
             setup(id)
@@ -903,6 +1241,32 @@ class PhoneEngineTest {
             val uploaded = sent().filterIsInstance<OpenedMessage.Blob>().associateBy { (WireCodec.decode(it.head) as UploadChunk).index }
             assertArrayEquals(data, uploaded.toSortedMap().values.fold(byteArrayOf()) { acc, block -> acc + block.bytes })
             assertTrue(engine.state.value.uploads.getValue(upload).complete)
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun reminderAndClearReturnWireIdsAndConsumptionClearsState() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack()
+            engine.selectTodoSource(TodoSource.ICloud)
+            receive(TodoProjects(1u, "icloud", emptyList()))
+            val reminder = engine.setTodoReminderOnly("p", "t", false)
+            assertEquals(TodoOperation(reminder, "p", "remind", "t", on = false), all<TodoOperation>().single())
+            val clear = engine.clearInterject(id, "a")
+            assertEquals(InterjectClear(clear, "a"), all<InterjectClear>().single())
+            val consumed = mutableListOf<EngineEvent.InterjectConsumed>()
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                engine.events.filterIsInstance<EngineEvent.InterjectConsumed>().collect { consumed.add(it) }
+            }
+            receive(InterjectState("a", 0u, clientMsgId = clear))
+            assertEquals(clear, engine.state.value.interjects[AgentKey(id, "a")]?.clientMsgId)
+            receive(InterjectConsumed("a"))
+            assertTrue(engine.state.value.interjects.isEmpty())
+            assertEquals(listOf(EngineEvent.InterjectConsumed(id, "a")), consumed)
             engine.shutdown()
         }
     }

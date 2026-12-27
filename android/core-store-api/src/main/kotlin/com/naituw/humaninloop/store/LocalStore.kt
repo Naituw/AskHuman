@@ -274,9 +274,13 @@ private class Store(
     @Synchronized
     override fun saveTrafficLedger(ledger: TrafficLedger) = files.save("traffic.json", ledger)
 
-    override var preferences: UserPreferences
-        @Synchronized get() = files.load<UserPreferences>("preferences.json") ?: UserPreferences()
-        @Synchronized set(value) = files.save("preferences.json", value)
+    // The process shares a single store. Traffic accounting reads these values on every frame.
+    @get:Synchronized
+    override var preferences: UserPreferences = files.load<UserPreferences>("preferences.json") ?: UserPreferences()
+        @Synchronized set(value) {
+            files.save("preferences.json", value)
+            field = value
+        }
 
     private fun notifications(macId: String, now: Long): NotificationState {
         val path = "notifications/${pathKey(macId)}.json"

@@ -2,6 +2,7 @@ package com.naituw.humaninloop.engine
 
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.AssetKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -125,23 +126,36 @@ internal suspend fun PhoneEngine.receiveChunk(mac: String, chunk: AssetChunk, bl
     }
 }
 
-internal suspend fun PhoneEngine.beginUpload(
-    mac: String, name: String, mime: String, data: ByteArray, target: UploadScope?,
-): String {
+internal fun PhoneEngine.beginUpload(
+    mac: String, id: String, name: String, mime: String, data: ByteArray, target: UploadScope?,
+): ByteArray {
+    if ((mac to id) in cancelledUploads) throw CancellationException("Upload cancelled")
+    require(mac in current.macs)
     require(data.size <= MAX_ASSET_BYTES)
     val owner = target ?: UploadScope(requestId = checkNotNull(current.activeRequest?.takeIf { it.macId == mac }) {
         "Open the request or specify an upload scope"
     }.requestId)
     require(current.uploads.values.count { it.macId == mac && it.begin.scope == owner && it.status != "error" } < MAX_REPLY_ATTACHMENTS)
     val bytes = data.copyOf()
-    val id = randomDeviceId()
     val begin = UploadBegin(id, name, mime, bytes.size.toULong(), chunkCount(bytes.size).toULong(), sha256Hex(bytes), owner)
-    val state = UploadState(mac, begin)
-    require(mac in current.macs)
+    current = current.copy(uploads = current.uploads + (id to UploadState(mac, begin)))
+    return bytes
+}
+
+internal suspend fun PhoneEngine.activateUpload(mac: String, id: String, bytes: ByteArray) {
+    val state = current.uploads[id] ?: return
+    if ((mac to id) in cancelledUploads) return
     uploadBytes[id] = bytes
-    current = current.copy(uploads = current.uploads + (id to state))
     startUploadIfReady(state)
-    return id
+}
+
+internal suspend fun PhoneEngine.removeUpload(mac: String, id: String) {
+    val state = current.uploads[id] ?: return
+    if (state.macId != mac) return
+    val active = uploadBytes.remove(id) != null || state.complete
+    sessions[mac]?.uploadsStarted?.remove(id)
+    current = current.copy(uploads = current.uploads - id)
+    if (active) send(mac, UploadCancel(id))
 }
 
 internal suspend fun PhoneEngine.uploadAck(mac: String, ack: UploadAck) {
@@ -161,6 +175,7 @@ internal suspend fun PhoneEngine.uploadAck(mac: String, ack: UploadAck) {
     val start = ack.nextIndex.toInt()
     val nextBoundary = (start / UPLOAD_ACK_EVERY_CHUNKS + 1) * UPLOAD_ACK_EVERY_CHUNKS
     for (index in start until minOf(nextBoundary, old.begin.chunks.toInt())) {
+        if ((mac to id) in cancelledUploads) return
         val offset = index * ASSET_CHUNK_BYTES
         val chunk = bytes.copyOfRange(offset, minOf(offset + ASSET_CHUNK_BYTES, bytes.size))
         if (send(mac, UploadChunk(id, index.toULong()), chunk) == null) break
@@ -175,6 +190,7 @@ private suspend fun PhoneEngine.startUploadIfReady(state: UploadState) {
     val mac = state.macId
     val id = state.begin.uploadId
     val peer = sessions[mac] ?: return
+    if ((mac to id) in cancelledUploads) return
     if (!current.foreground || current.macs[mac]?.fullSynced != true || id in peer.uploadsStarted) return
     if (send(mac, state.begin) != null) peer.uploadsStarted.add(id)
 }

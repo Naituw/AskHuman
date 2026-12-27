@@ -35,6 +35,45 @@ class AndroidKeystoreVaultInstrumentedTest {
     }
 
     @Test
+    fun missingMasterKeyDoesNotReplaceAnExistingVault() {
+        AndroidKeystoreVault(context)
+        val file = File(context.filesDir, "vault/vault.enc")
+        val bytes = file.readBytes()
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        keys.deleteEntry("askhuman.vault.master.v1")
+        val failure = runCatching { AndroidKeystoreVault(context) }.exceptionOrNull()
+        assertTrue(failure is VaultCorruptedException)
+        assertFalse(keys.containsAlias("askhuman.vault.master.v1"))
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test
+    fun truncatedOrUnauthenticatedVaultRequiresExplicitReset() {
+        val initial = AndroidKeystoreVault(context).phoneId
+        val file = File(context.filesDir, "vault/vault.enc")
+        val damaged = file.readBytes()
+        damaged[damaged.lastIndex] = (damaged.last().toInt() xor 1).toByte()
+        for (blob in listOf(damaged, damaged.copyOf(8))) {
+            file.writeBytes(blob)
+            val failure = runCatching { AndroidKeystoreVault(context) }.exceptionOrNull()
+            assertTrue(failure is VaultCorruptedException)
+            assertArrayEquals(blob, file.readBytes())
+        }
+        val localStoreFile = File(context.filesDir, "store/history.json").apply {
+            parentFile?.mkdirs()
+            writeText("{\"private\":true}")
+        }
+        val attachmentCache = File(context.cacheDir, "attachments/secret.txt").apply {
+            parentFile?.mkdirs()
+            writeText("plaintext")
+        }
+        AndroidStoreFactory.resetCorruptedVault(context)
+        assertFalse(initial == AndroidKeystoreVault(context).phoneId)
+        assertFalse("Vault reset must also wipe private local store data", localStoreFile.exists())
+        assertFalse("Vault reset must also wipe plaintext share caches", attachmentCache.exists())
+    }
+
+    @Test
     fun encryptsPersistsAndDecryptsAcrossInstances() {
         val vault = AndroidKeystoreVault(context)
         val initialPhoneId = vault.phoneId

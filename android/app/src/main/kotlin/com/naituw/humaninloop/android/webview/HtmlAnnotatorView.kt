@@ -38,6 +38,7 @@ data class HtmlAnnotationState(
     val activeNumber: Int? = null,
     val draft: JsonObject? = null,
     val totalCount: Int = entries.size,
+    val focusRequest: Int = 0,
 ) {
     internal val canPick get() = !readonly &&
         entries.size < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET && totalCount < MAX_TOTAL_ANNOTATIONS
@@ -145,6 +146,11 @@ private class HtmlPage(
                 }
             }
             channel?.postMessage(state.sync().toString())
+            if (lastSent?.activeNumber != state.activeNumber || lastSent?.focusRequest != state.focusRequest) {
+                state.activeNumber?.let { number ->
+                    command("ah-html-focus-annotation") { put("id", number.toString()) }
+                }
+            }
             annotate = if (state.canPick && state.tool in listOf(HtmlAnnotationTool.BROWSE, HtmlAnnotationTool.TEXT)) {
                 { command("ah-html-capture-selection") }
             } else {

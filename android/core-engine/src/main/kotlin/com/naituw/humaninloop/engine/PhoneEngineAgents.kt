@@ -140,7 +140,10 @@ internal suspend fun PhoneEngine.agentMessage(id: String, peer: PeerSession, mes
             emit(EngineEvent.InterjectResult(id, message))
         }
         is InterjectState -> current = current.copy(interjects = current.interjects + (AgentKey(id, message.agentKey) to message))
-        is InterjectConsumed -> current = current.copy(interjects = current.interjects - AgentKey(id, message.agentKey))
+        is InterjectConsumed -> {
+            current = current.copy(interjects = current.interjects - AgentKey(id, message.agentKey))
+            emit(EngineEvent.InterjectConsumed(id, message.agentKey))
+        }
         is TaskOptions -> current = current.copy(taskOptions = current.taskOptions + (id to message))
         is TaskSkills -> current = current.copy(taskSkills = current.taskSkills + (id to message))
         is TaskTodos -> current = current.copy(taskTodos = current.taskTodos + (id to message))

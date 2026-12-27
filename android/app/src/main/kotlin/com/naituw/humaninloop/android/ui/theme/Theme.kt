@@ -19,16 +19,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Semantic status and brand colors harmonized for Material 3 Expressive light and dark surfaces.
+// Semantic status and brand colors harmonized for Material 3 Expressive light and dark surfaces (>= 4.5:1 text contrast).
 object AskHumanColors {
-    val AttentionOrange = Color(0xFFD97706)
-    val AttentionOrangeDark = Color(0xFFF59E0B)
-    val SuccessGreen = Color(0xFF1F8A4C)
+    val AttentionOrange = Color(0xFFB45309)
+    val AttentionOrangeDark = Color(0xFFFBBF24)
+    val SuccessGreen = Color(0xFF166534)
     val SuccessGreenDark = Color(0xFF4ADE80)
-    val DangerRed = Color(0xFFD92D3A)
+    val DangerRed = Color(0xFFC81E2B)
     val AccentBlue = Color(0xFF1D68D8)
     val AwayIndigo = Color(0xFF5B5FC7)
-    val MutedSlate = Color(0xFF64748B)
+    val MutedSlate = Color(0xFF525E70)
+
+    fun attentionForeground(dark: Boolean): Color = if (dark) AttentionOrangeDark else AttentionOrange
+    fun successForeground(dark: Boolean): Color = if (dark) SuccessGreenDark else SuccessGreen
 }
 
 // Curated Material 3 Expressive tonal hierarchy: soft tinted canvas + borderless elevated container tiers.

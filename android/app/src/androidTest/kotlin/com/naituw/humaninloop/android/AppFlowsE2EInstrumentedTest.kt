@@ -2,6 +2,7 @@ package com.naituw.humaninloop.android
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -29,6 +31,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.Locale
 
 /**
  * End-to-end on-device UI, navigation, notification, and flavor-compliance tests
@@ -71,6 +74,9 @@ class AppFlowsE2EInstrumentedTest {
         val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
         // 1. Enter Demo Mode from empty Inbox onboarding.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Preview with sample data").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Preview with sample data").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Reduce startup time").fetchSemanticsNodes().isNotEmpty()
@@ -187,6 +193,9 @@ class AppFlowsE2EInstrumentedTest {
         val manager = context.getSystemService(NotificationManager::class.java)!!
 
         // Navigate to Macs tab in real mode.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Macs").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Macs").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Push and background delivery").fetchSemanticsNodes().isNotEmpty()
@@ -196,28 +205,98 @@ class AppFlowsE2EInstrumentedTest {
             assertTrue(controller.capabilities.supportsPersistentMqtt)
             composeRule.onNodeWithText("Background Direct MQTT").assertIsDisplayed()
 
-            // Start real specialUse ForegroundService on Android 15 and verify its ongoing notification.
+            // When no Macs are paired, starting the foreground service must self-stop instead of lingering.
             controller.updatePreferences { it.copy(deliveryMode = DeliveryMode.BG_MQTT) }
             controller.capabilities.startPersistentMqtt(context)
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
-                manager.activeNotifications.any {
-                    it.notification.extras.getString("android.title")?.startsWith("AskHuman") == true
-                }
-            }
-
-            // Stop service cleanly and verify ongoing notification disappears.
-            controller.updatePreferences { it.copy(deliveryMode = DeliveryMode.FOREGROUND_ONLY) }
-            controller.capabilities.stopPersistentMqtt(context)
             composeRule.waitUntil(timeoutMillis = 10_000L) {
                 manager.activeNotifications.none {
                     it.notification.extras.getString("android.title")?.startsWith("AskHuman") == true
                 }
             }
+            controller.updatePreferences { it.copy(deliveryMode = DeliveryMode.FOREGROUND_ONLY) }
         } else {
             // Play flavor must hide persistent MQTT options and remain crash-free without GMS.
             assertFalse(controller.capabilities.supportsPersistentMqtt)
             assertTrue(composeRule.onAllNodesWithText("Background Direct MQTT").fetchSemanticsNodes().isEmpty())
             composeRule.onNodeWithText("Google FCM").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun demoModeConfirmationSafeDismissTodosReminderAndHistoryFormerTitleSearch() {
+        val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+        // 1. Enter Demo Mode.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Preview with sample data").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Preview with sample data").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Allow the integration tests to run?", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 2. Open Confirmation request and verify Dismiss requires explicit confirmation dialog.
+        composeRule.onNodeWithText("Allow the integration tests to run?", substring = true).performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Allow once", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Dismiss").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Dismiss confirmation?").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("This will send \"Deny\" to the agent.").assertIsDisplayed()
+        composeRule.onNodeWithText("Keep request").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Dismiss confirmation?").fetchSemanticsNodes().isEmpty()
+        }
+        uiDevice.pressBack()
+
+        // 3. Open Todos tab -> SampleApp -> tap Todo card directly -> toggle Reminder-only switch.
+        composeRule.onNodeWithText("Todos").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("SampleApp").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("SampleApp").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Repeat the launch benchmark on a tablet").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Repeat the launch benchmark on a tablet").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Reminder only (do not auto-run)").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Reminder only (do not auto-run)").performClick()
+
+        // 4. Open History tab and search by former session title ("Benchmark launch").
+        composeRule.onNodeWithText("History").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Messages, titles or former titles").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Messages, titles or former titles").performTextInput("Benchmark launch")
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Former title: Benchmark launch").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Former title: Benchmark launch").assertIsDisplayed()
+    }
+
+    @Test
+    fun simplifiedChineseResourcesResolveOnDevice() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val zhConfig = Configuration(base.resources.configuration).apply {
+            setLocale(Locale.SIMPLIFIED_CHINESE)
+        }
+        val zhContext = base.createConfigurationContext(zhConfig)
+
+        assertEquals("收件箱", zhContext.getString(R.string.tab_inbox))
+        assertEquals("待办", zhContext.getString(R.string.tab_todos))
+        assertEquals("历史", zhContext.getString(R.string.tab_history))
+        assertEquals("下一个问题", zhContext.getString(R.string.action_next_question))
+        assertEquals("全部已收到", zhContext.getString(R.string.action_all_received))
+        assertEquals("后台直连 MQTT", zhContext.getString(R.string.delivery_bg_mqtt))
+        assertEquals("后台 MQTT 长连接", zhContext.getString(R.string.fgs_text_default))
+        assertEquals("忽略此确认？", zhContext.getString(R.string.confirm_dismiss_title))
+        assertEquals("仅作提醒（不自动执行）", zhContext.getString(R.string.todos_remind_only))
+        assertEquals("曾用名：Benchmark launch", zhContext.getString(R.string.history_former_title, "Benchmark launch"))
+        assertEquals("60 秒后仍未验证 FCM。当前网络可能阻止 Google 推送。", zhContext.getString(R.string.delivery_probe_timeout))
     }
 }

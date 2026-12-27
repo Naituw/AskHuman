@@ -22,7 +22,8 @@ internal class PeerSession(val nonce: String, val deferred: Boolean) {
     var registering = false
     var discoveredTodos = false
     val sent = mutableSetOf<String>()
-    val deferredResolutions = mutableMapOf<String, ResolvedOutcome>()
+    // A null outcome means the snapshot omitted this request without reporting its resolution.
+    val deferredResolutions = mutableMapOf<String, ResolvedOutcome?>()
     val uploadsStarted = mutableSetOf<String>()
 }
 
@@ -30,7 +31,7 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
     if (current.foreground == foreground) return
     current = current.copy(foreground = foreground)
     if (!started) return
-    if (foreground) loadLocal()
+    if (foreground) loadLocal() else flushTraffic()
     if (!foreground && !current.deliveryMode.persistent) {
         disconnect()
         return
@@ -115,6 +116,7 @@ private suspend fun PhoneEngine.onMqtt(event: MqttEvent) {
             )
             if (!subscribeOrReconnect(topics)) return
             backoff.onConnected()
+            mqtt?.setProactivePingIntervalSecs(if (current.foreground) minOf(KEEPALIVE_SECS, keepAlive) else null)
             if (vault.broker != null && pairing == null && config.lastVia != event.via.name) {
                 vault.saveBroker(config.copy(lastVia = event.via.name))
             }
@@ -148,11 +150,13 @@ private suspend fun PhoneEngine.connectionLost(reason: String, permanent: Boolea
 
 internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     reconnectJob?.cancel()
+    if (clean) backoff.onDisconnected()
     if (clean && current.connection is ConnectionState.Connected) publishPresence(false, false)
     reader?.cancelAndJoin()
     connectionAttempt?.cancelAndJoin()
     mqtt?.disconnect()
     mqtt = null
+    flushTraffic()
     presenceFg = null
     probePackets.clear()
     unregisterPackets.clear()

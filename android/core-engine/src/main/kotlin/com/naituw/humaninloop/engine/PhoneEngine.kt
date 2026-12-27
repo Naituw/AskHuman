@@ -6,6 +6,7 @@ import com.naituw.humaninloop.transport.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Only the mailbox consumer mutates the session. Network callbacks, timers and UI calls all enter here.
@@ -23,6 +24,8 @@ class PhoneEngine(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     internal val nowMs: () -> Long = System::currentTimeMillis,
     internal val onProbeStarted: ((String, PushProbe) -> Unit)? = null,
+    private val onPushDisabled: suspend () -> Unit = {},
+    internal val notificationLock: Any = Any(),
     internal val onNotificationEvent: ((EngineEvent) -> Boolean)? = null,
 ) : BackendOperations() {
     private val snapshots = MutableStateFlow(EngineState())
@@ -63,8 +66,11 @@ class PhoneEngine(
     internal suspend fun emit(event: EngineEvent) = notifications.emit(event)
 
     /** Local changes and authoritative snapshots do not depend on notification permissions. */
-    internal suspend fun emitTrayChange(event: EngineEvent) {
-        onNotificationEvent?.invoke(event)
+    internal suspend fun emitTrayChange(event: EngineEvent, updateStore: () -> Unit = {}) {
+        synchronized(notificationLock) {
+            updateStore()
+            onNotificationEvent?.invoke(event)
+        }
         emit(event)
     }
 
@@ -74,6 +80,8 @@ class PhoneEngine(
     internal var connectionAttempt: Job? = null
     internal val backoff = ReconnectPolicy()
     internal var reconnectJob: Job? = null
+    internal var trafficCheckpoint: Job? = null
+    internal var unflushedBytes = 0L
     internal var keepAlive = KEEPALIVE_SECS
     internal var presenceFg: Boolean? = null
     internal var pairing: PairAttempt? = null
@@ -90,11 +98,13 @@ class PhoneEngine(
         override fun recordPush(macId: String, plain: PushPlain, collapseId: String?, nowMs: Long) =
             store.checkPush(macId, plain, collapseId, nowMs)
     }, nowMs)
-    internal val probeTimers = mutableMapOf<String, Job>()
+    internal val probeWindows = mutableMapOf<String, ProbeWindow>()
     internal val probePackets = mutableMapOf<Int, PendingProbeAck>()
     internal val unregisterPackets = mutableMapOf<Int, String>()
     internal val pushDisabled = mutableSetOf<String>()
     internal val downloads = mutableMapOf<AssetKey, Download>()
+    // A cancellation can overtake a queued staging or resume command.
+    internal val cancelledUploads = ConcurrentHashMap.newKeySet<Pair<String, String>>()
     internal val uploadBytes = mutableMapOf<String, ByteArray>()
     internal val links = mutableMapOf<Pair<String, String>, CompletableDeferred<AssetRef?>>()
     internal val historyReads = mutableMapOf<String, HistoryRead>()
@@ -110,7 +120,6 @@ class PhoneEngine(
 
     override suspend fun start() = command {
         if (!started) {
-            started = true
             pushDisabled.addAll(store.preferences.pendingPushUnregisterMacIds)
             val macs = vault.pairings.mapValues { (_, secret) -> restoredMac(secret) }
             current = current.copy(
@@ -120,6 +129,7 @@ class PhoneEngine(
             )
             updateTrafficReminder()
             if (current.foreground) loadLocal()
+            started = true
             connectIfNeeded()
         }
     }
@@ -132,16 +142,22 @@ class PhoneEngine(
         connectIfNeeded()
     }
 
-    override suspend fun setDeliveryMode(mode: DeliveryMode) = command {
-        val previous = current.deliveryMode
-        if (previous == mode) return@command
-        if (previous.fcm && !mode.fcm) disablePush(null)
-        store.preferences = store.preferences.copy(deliveryMode = mode)
-        current = current.copy(deliveryMode = mode)
-        if (!previous.fcm && mode.fcm) pushDisabled.clear()
-        if (previous.persistent != mode.persistent) disconnect()
-        if (mode.fcm && !previous.fcm) current.macs.keys.forEach { registerIfNeeded(it) }
-        connectIfNeeded()
+    override suspend fun setDeliveryMode(mode: DeliveryMode) {
+        val disabled = command {
+            val previous = current.deliveryMode
+            if (previous == mode) return@command false
+            val disablingFcm = previous.fcm && !mode.fcm
+            if (disablingFcm) disablePush(null)
+            store.preferences = store.preferences.copy(deliveryMode = mode)
+            current = current.copy(deliveryMode = mode)
+            if (!previous.fcm && mode.fcm) pushDisabled.clear()
+            if (previous.persistent != mode.persistent) disconnect()
+            if (mode.fcm && !previous.fcm) current.macs.keys.forEach { registerIfNeeded(it) }
+            connectIfNeeded()
+            disablingFcm
+        }
+        // Registration holds the transport mutex while submitting its handle to this actor.
+        if (disabled) onPushDisabled()
     }
 
     override suspend fun shutdown() {
@@ -149,6 +165,8 @@ class PhoneEngine(
             started = false
             disconnect()
             failTransfers(null)
+            // Include traffic callbacks queued by the final presence publication.
+            post { flushTraffic() }
             mailbox.close()
         }
         actor.join()
@@ -241,22 +259,39 @@ class PhoneEngine(
 
     override suspend fun stageUpload(
         macId: String, fileName: String, mime: String, bytes: ByteArray, scope: UploadScope?,
-    ) = command { beginUpload(macId, fileName, mime, bytes, scope) }
-
-    override suspend fun cancelUpload(macId: String, uploadId: String) = command {
-        if (current.uploads[uploadId]?.macId == macId) {
-            uploadBytes.remove(uploadId)
-            sessions[macId]?.uploadsStarted?.remove(uploadId)
-            current = current.copy(uploads = current.uploads - uploadId)
-            send(macId, UploadCancel(uploadId))
+    ): String {
+        val id = randomDeviceId()
+        val caller = currentCoroutineContext()
+        val staged = try {
+            command {
+                caller.ensureActive()
+                beginUpload(macId, id, fileName, mime, bytes, scope)
+            }
+        } catch (cancelled: CancellationException) {
+            post { removeUpload(macId, id) }
+            throw cancelled
         }
-        Unit
+        // Do not make the bytes available to replay until the caller has received the staging reply.
+        post { activateUpload(macId, id, staged) }
+        return id
+    }
+
+    override suspend fun cancelUpload(macId: String, uploadId: String) {
+        cancelledUploads.add(macId to uploadId)
+        command {
+            cancelledUploads.remove(macId to uploadId)
+            removeUpload(macId, uploadId)
+        }
     }
 
     override suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
-    ) = command { registerHandle(provider, handle, env, expiresAtSec, tokenDigest, relayUrl) }
-    override suspend fun unregisterPush(macId: String?) = command { disablePush(macId) }
+        force: Boolean, targetMacId: String?,
+    ) = command { registerHandle(provider, handle, env, expiresAtSec, tokenDigest, relayUrl, force, targetMacId) }
+    override suspend fun unregisterPush(macId: String?) {
+        command { disablePush(macId) }
+        if (macId == null) onPushDisabled()
+    }
     override suspend fun startFcmProbe(macId: String, delaySecs: Int) = command { probe(macId, delaySecs) }
     override suspend fun onIncomingPushDeliver(macId: String, deliver: PushDeliver) =
         command { acceptDelivery(macId, deliver) }

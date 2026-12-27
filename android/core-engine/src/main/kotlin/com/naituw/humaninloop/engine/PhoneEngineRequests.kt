@@ -6,7 +6,6 @@ import com.naituw.humaninloop.store.*
 
 internal fun PhoneEngine.loadLocal() {
     if (localLoaded) return
-    localLoaded = true
     for (item in store.cachedRequests()) {
         if (item.macId !in current.macs) continue
         val key = RequestKey(item.macId, item.requestId)
@@ -18,6 +17,7 @@ internal fun PhoneEngine.loadLocal() {
         outbox = store.outboxItems().filter { it.macId in current.macs },
     )
     refreshInbox()
+    localLoaded = true
 }
 
 internal fun PhoneEngine.cache(item: CachedRequest) {
@@ -46,8 +46,7 @@ internal suspend fun PhoneEngine.seeRequest(key: RequestKey, open: Boolean = fal
     }
     val (mac, id) = key
     if (id in store.displayedRequestIds(mac)) {
-        store.setDisplayed(mac, id, false)
-        emitTrayChange(EngineEvent.NotificationCancelled(mac, id))
+        emitTrayChange(EngineEvent.NotificationCancelled(mac, id)) { store.setDisplayed(mac, id, false) }
     }
     if (open && (item.view == null || item.view?.ask?.isNote == true)) send(mac, RequestGet(id))
     val peer = sessions[mac] ?: return
@@ -96,18 +95,20 @@ private fun PhoneEngine.discardFailures(mac: String, id: String) {
 }
 
 // A journal ACK may still identify our own answer. Keep the remote outcome until that ACK arrives.
-private suspend fun PhoneEngine.resolve(mac: String, peer: PeerSession, result: ResolvedOutcome) {
-    if (hasPendingSubmission(mac, result.id)) {
-        if (peer.deferredResolutions.put(result.id, result) == null) cancelNotification(mac, result.id)
+private suspend fun PhoneEngine.resolve(mac: String, peer: PeerSession, id: String, result: ResolvedOutcome?) {
+    if (hasPendingSubmission(mac, id)) {
+        val previous = peer.deferredResolutions.put(id, result)
+        if (previous == null && result != null) cancelNotification(mac, id)
     } else {
-        finish(RequestKey(mac, result.id), outcome(result.how), result.by, at = result.resolvedAtMs)
+        finish(RequestKey(mac, id), outcome(result?.how), result?.by, at = result?.resolvedAtMs ?: nowMs(),
+            authoritative = result != null)
     }
 }
 
 private suspend fun PhoneEngine.refreshAfterSubmission(mac: String, ids: List<String>) {
     val peer = sessions[mac]
     if (peer != null) {
-        for (id in ids) peer.deferredResolutions[id]?.let { resolve(mac, peer, it) }
+        for (id in ids) if (id in peer.deferredResolutions) resolve(mac, peer, id, peer.deferredResolutions[id])
     }
     refreshInbox()
 }
@@ -120,15 +121,20 @@ private suspend fun PhoneEngine.snapshot(mac: String, peer: PeerSession, snapsho
     val ids = snapshot.items.mapTo(mutableSetOf()) { it.id }
     peer.deferredResolutions.keys.removeAll(ids)
     val outcomes = snapshot.resolvedOutcomes.associateBy { it.id }
-    for (key in requests.keys.filter { it.macId == mac && it.requestId !in ids }) {
+    val missing = requests.keys.filter { it.macId == mac && it.requestId !in ids }
+    for (key in missing) {
         val id = key.requestId
-        resolve(mac, peer, outcomes[id] ?: peer.deferredResolutions[id] ?: ResolvedOutcome(id, "ended", nowMs()))
+        resolve(mac, peer, id, outcomes[id] ?: peer.deferredResolutions[id])
     }
-    for (id in store.displayedRequestIds(mac) - ids) cancelNotification(mac, id)
     val views = snapshot.inlineViews.associateBy { it.id }
     for (item in snapshot.items) hydrate(mac, item, views[item.id], peer)
     refreshInbox()
-    emitTrayChange(EngineEvent.InboxSynced(mac, ids))
+    emitTrayChange(EngineEvent.InboxSynced(mac, ids)) {
+        val displayed = store.displayedRequestIds(mac)
+        for (id in outcomes.keys.intersect(displayed)) store.markResolved(mac, id)
+        // A live alert may have overtaken this snapshot. Absence only clears the tray entry.
+        for (id in displayed - ids - outcomes.keys) store.setDisplayed(mac, id, false)
+    }
     replay(mac)
 }
 
@@ -151,7 +157,7 @@ internal suspend fun PhoneEngine.requestMessage(mac: String, peer: PeerSession, 
                 hydrate(mac, view.summary(), view.takeIf { message.full }, peer)
                 if (new) emit(EngineEvent.RequestArrived(mac, view.id))
             } else if (message is RequestResolved) {
-                resolve(mac, peer, ResolvedOutcome(message.requestId, message.how, nowMs(), by = message.by))
+                resolve(mac, peer, message.requestId, ResolvedOutcome(message.requestId, message.how, nowMs(), by = message.by))
             }
             refreshInbox()
         }
@@ -187,16 +193,16 @@ private fun outcome(how: String?) = when (how) {
 }
 
 private suspend fun PhoneEngine.cancelNotification(mac: String, id: String) {
-    store.markResolved(mac, id)
-    emitTrayChange(EngineEvent.NotificationCancelled(mac, id))
+    emitTrayChange(EngineEvent.NotificationCancelled(mac, id)) { store.markResolved(mac, id) }
 }
 
 private suspend fun PhoneEngine.finish(
     key: RequestKey, result: HistoryOutcome, by: String? = null, submitted: WireMessage? = null, at: Long = nowMs(),
+    authoritative: Boolean = true,
 ) {
     val (mac, id) = key
     discardFailures(mac, id)
-    if (sessions[mac]?.deferredResolutions?.remove(id) == null) cancelNotification(mac, id)
+    if (sessions[mac]?.deferredResolutions?.remove(id) == null && authoritative) cancelNotification(mac, id)
     val cached = requests.remove(key) ?: return
     val view = cached.view ?: with(cached.summary) {
         RequestView(id, kind, createdAt, agent, project, "", contentHash, sessionTitle = sessionTitle, truncated = true)

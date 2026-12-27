@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.*
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.MediaHelper
 import com.naituw.humaninloop.android.ui.common.launchUi
+import com.naituw.humaninloop.android.ui.inbox.isNoteReplyRejection
+import com.naituw.humaninloop.android.ui.inbox.submissionFor
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.*
@@ -88,7 +91,7 @@ internal class RequestEditor(
         submitting = true
         controller.scope.launchUi(context) {
             try {
-                check(backend.state.value.macs[key.macId]?.online == true) { "Mac offline" }
+                check(backend.state.value.macs[key.macId]?.online == true) { context.getString(R.string.mac_offline_banner) }
                 backend.action()
             } finally {
                 submitting = false
@@ -107,7 +110,7 @@ internal class RequestEditor(
     }
 
     suspend fun localBytes(file: DraftAttachment) = withContext(Dispatchers.IO) {
-        checkNotNull(store.draftAttachment(key.macId, key.requestId, file.localName)) { "Attachment unavailable" }
+        checkNotNull(store.draftAttachment(key.macId, key.requestId, file.localName)) { context.getString(R.string.attachment_unavailable) }
     }
 
     fun attach(index: Int, uri: Uri, cleanup: () -> Unit = {}) {
@@ -152,6 +155,16 @@ internal class RequestEditor(
             return
         }
         answer(index, current.copy(attachments = current.attachments.map { if (it == file) file.copy(id = id) else it }))
+    }
+
+    fun clearDraft() {
+        val files = attachments
+        val rejected = backend.state.value.submissionFor(key)?.takeIf { it.isNoteReplyRejection }
+        save(Draft())
+        controller.scope.launchUi(context) {
+            if (rejected != null) backend.discardSubmission(rejected.clientMsgId)
+            files.filter { it.id.isNotEmpty() }.forEach { backend.cancelUpload(key.macId, it.id) }
+        }
     }
 
     fun remove(index: Int, file: DraftAttachment) {

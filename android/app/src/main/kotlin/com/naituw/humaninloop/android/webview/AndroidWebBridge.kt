@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.webkit.WebView
+import android.widget.Toast
+import com.naituw.humaninloop.android.R
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -206,7 +208,17 @@ internal class AndroidWebBridge(
         when (name) {
             "height", "rendered" -> fields?.get("height").int()?.let { onHeight(it, name == "rendered") }
             "copy" -> body.string()?.takeIf { it.length <= BLOCK_LIMIT }?.let { text ->
-                view.context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("", text))
+                // Guard Android's 1 MB Binder transaction buffer (especially for multi-byte CJK payloads on Android 15).
+                if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
+                    Toast.makeText(view.context, R.string.clipboard_too_large, Toast.LENGTH_LONG).show()
+                } else {
+                    try {
+                        view.context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("", text))
+                    } catch (_: RuntimeException) {
+                        Toast.makeText(view.context, R.string.clipboard_too_large, Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             "expand" -> fields?.let(callbacks.onExpand)
             "openLink" -> body.string()?.let { callbacks.onLink(LinkPolicy.classify(it, options.allowedRefKeys)) }
@@ -267,3 +279,4 @@ internal class AndroidWebBridge(
 }
 
 internal const val BLOCK_LIMIT = 1_000_000
+private const val MAX_CLIPBOARD_BYTES = 256 * 1024

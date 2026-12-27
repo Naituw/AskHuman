@@ -11,8 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.webview.MarkdownSelection
@@ -29,12 +31,12 @@ internal fun NoteDialog(
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (quote.isNotEmpty()) Text(quote, maxLines = 5, style = MaterialTheme.typography.bodyMedium)
             TonalTextField(text, { if (it.codePointCount(0, it.length) <= MAX_NOTE_CHARS) text = it },
-                minLines = 2, maxLines = 7, label = if (required) "Note" else "Note (optional)")
-            if (delete != null) TextButton(onClick = delete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                minLines = 2, maxLines = 7, label = stringResource(if (required) R.string.note_title else R.string.annotation_note_optional))
+            if (delete != null) TextButton(onClick = delete) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = {
-        TextButton(onClick = { save(text.trim()) }, enabled = !required || text.isNotBlank()) { Text("Save") }
-    }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
+        TextButton(onClick = { save(text.trim()) }, enabled = !required || text.isNotBlank()) { Text(stringResource(R.string.action_save)) }
+    }, dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.action_cancel)) } })
 }
 
 @Composable
@@ -45,7 +47,7 @@ internal fun PassageEditor(editor: RequestEditor, anchor: MarkdownSelection, dis
         editor.save(editor.draft.copy(annotations = items.sortedBy { it.start }))
         dismiss()
     }
-    NoteDialog("Passage annotation", anchor.quote, current?.note.orEmpty(), true, dismiss,
+    NoteDialog(stringResource(if (current == null) R.string.action_add_annotation else R.string.annotation_edit), anchor.quote, current?.note.orEmpty(), true, dismiss,
         delete = current?.let { { update(notes - it) } }) { text ->
         if (current != null) {
             update(notes - current + current.copy(note = text))
@@ -58,12 +60,13 @@ internal fun PassageEditor(editor: RequestEditor, anchor: MarkdownSelection, dis
 
 internal fun DraftAnnotation.anchor() = MarkdownSelection(start, end, quote, id)
 
-internal val AttachmentAnnotationTarget.label get() = when (this) {
-    is AttachmentAnnotationTarget.Attachment -> name ?: "Attachment"
-    is AttachmentAnnotationTarget.LinkedFile -> name ?: path
-    is AttachmentAnnotationTarget.ReplyImage -> filename ?: "Reply image"
-    is AttachmentAnnotationTarget.InlineHtml -> label ?: "HTML block ${blockIndex + 1}"
-}
+internal val AttachmentAnnotationTarget.label: String
+    @Composable get() = when (this) {
+        is AttachmentAnnotationTarget.Attachment -> name ?: path ?: stringResource(R.string.history_attachment)
+        is AttachmentAnnotationTarget.LinkedFile -> name ?: path
+        is AttachmentAnnotationTarget.ReplyImage -> filename ?: stringResource(R.string.history_reply_image)
+        is AttachmentAnnotationTarget.InlineHtml -> label ?: stringResource(R.string.history_html_block, blockIndex + 1)
+    }
 
 internal fun HtmlAnnotationEntry.withNote(number: Int = this.number, note: String? = this.note) = when (this) {
     is HtmlAnnotationEntry.Area -> copy(number = number, note = note)
@@ -71,8 +74,9 @@ internal fun HtmlAnnotationEntry.withNote(number: Int = this.number, note: Strin
     is HtmlAnnotationEntry.Text -> copy(number = number, note = note)
 }
 
+@Composable
 internal fun HtmlAnnotationEntry.summary() = when (this) {
-    is HtmlAnnotationEntry.Area -> container ?: "Selected area"
+    is HtmlAnnotationEntry.Area -> container ?: stringResource(R.string.history_area)
     is HtmlAnnotationEntry.Element -> label
     is HtmlAnnotationEntry.Text -> quote
 }
@@ -90,14 +94,17 @@ private fun AttachmentAnnotationGroup.change(index: Int, note: String?): Attachm
 }
 
 @Composable
+internal fun AttachmentAnnotationGroup.annotationText(index: Int) = when (this) {
+    is AttachmentAnnotationGroup.Text -> entries[index].let { it.quote to it.note }
+    is AttachmentAnnotationGroup.Image -> stringResource(R.string.annotation_mark_number, index + 1) to marks[index].note
+    is AttachmentAnnotationGroup.Html -> entries[index].let { it.summary() to it.note }
+}
+
+@Composable
 internal fun AnnotationRows(group: AttachmentAnnotationGroup, editor: RequestEditor, jump: (Int) -> Unit) {
     var editing by remember(group) { mutableIntStateOf(-1) }
     repeat(group.count) { i ->
-        val (quote, note) = when (group) {
-            is AttachmentAnnotationGroup.Text -> group.entries[i].let { it.quote to it.note }
-            is AttachmentAnnotationGroup.Image -> "Mark #${i + 1}" to group.marks[i].note
-            is AttachmentAnnotationGroup.Html -> group.entries[i].let { it.summary() to it.note }
-        }
+        val (quote, note) = group.annotationText(i)
         AnnotationRow(quote, note.orEmpty(), { editing = i }, { jump(i) })
         if (editing == i) {
             val required = group is AttachmentAnnotationGroup.Text ||
@@ -118,8 +125,8 @@ private fun AnnotationRow(quote: String, note: String, edit: () -> Unit, jump: (
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium)
             }
-            IconButton(onClick = jump) { Icon(Icons.Rounded.MyLocation, "Jump to source") }
-            IconButton(onClick = edit) { Icon(Icons.Rounded.Edit, "Edit annotation") }
+            IconButton(onClick = jump) { Icon(Icons.Rounded.MyLocation, stringResource(R.string.annotation_jump)) }
+            IconButton(onClick = edit) { Icon(Icons.Rounded.Edit, stringResource(R.string.annotation_edit)) }
         }
     }
 }
@@ -133,10 +140,10 @@ internal fun AnnotationsSheet(
         containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Annotations · ${editor.draft.annotationCount}", style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.annotations_title_count, editor.draft.annotationCount), style = MaterialTheme.typography.titleLarge)
             if (editor.draft.annotationCount == 0) {
                 TonalCard {
-                    Text("Select a passage in the message and choose Add Annotation, or open an attachment to mark it up.",
+                    Text(stringResource(R.string.annotations_empty_hint),
                         Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

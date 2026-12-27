@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,10 +17,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.protocol.RequestView
+import com.naituw.humaninloop.protocol.TaskSpeed
+import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
@@ -58,43 +64,58 @@ internal fun SessionInfoSheet(
                 }
             }
             TonalSectionCard {
-                InfoLine("Mac", mac.displayName)
-                InfoLine("Agent", request.agent.label)
-                InfoLine("Project", request.project.name)
-                meta?.workspace?.let { InfoLine("Workspace", it, true) }
-                meta?.model?.let { InfoLine("Model", it) }
-                meta?.reasoning?.let { InfoLine("Reasoning", it) }
-                meta?.speed?.let { InfoLine("Speed", it.name.lowercase()) }
-                meta?.maxMode?.let { InfoLine("Max mode", if (it) "On" else "Off") }
-                meta?.context?.let {
-                    InfoLine("Context", "${it.usedTokens} / ${it.windowTokens} · ${it.remainingPercent}% left" +
-                        if (it.estimated) " (estimate)" else "")
+                InfoLine(stringResource(R.string.session_info_mac), mac.displayName)
+                InfoLine(stringResource(R.string.session_info_agent), request.agent.label)
+                InfoLine(stringResource(R.string.session_info_project), request.project.name)
+                meta?.workspace?.let { InfoLine(stringResource(R.string.session_info_workspace), it, true) }
+                meta?.model?.let { InfoLine(stringResource(R.string.session_info_model), it) }
+                meta?.reasoning?.let { InfoLine(stringResource(R.string.session_info_reasoning), it) }
+                meta?.speed?.let {
+                    InfoLine(stringResource(R.string.session_info_speed),
+                        stringResource(if (it == TaskSpeed.FAST) R.string.history_speed_fast else R.string.history_speed_standard))
                 }
-                InfoLine("Source", request.source)
-                InfoLine("Created", DateUtils.formatDateTime(context, request.createdAt,
+                meta?.maxMode?.let {
+                    InfoLine(stringResource(R.string.session_info_max_mode),
+                        stringResource(if (it) R.string.delivery_health_on else R.string.delivery_health_off))
+                }
+                meta?.context?.let {
+                    val remaining = stringResource(R.string.history_context_remaining, it.remainingPercent)
+                    val estimate = if (it.estimated) "≈ " else ""
+                    InfoLine(stringResource(R.string.session_info_context), "$estimate${it.usedTokens} / ${it.windowTokens} · $remaining")
+                }
+                InfoLine(stringResource(R.string.session_info_source), request.source)
+                InfoLine(stringResource(R.string.session_info_created), DateUtils.formatDateTime(context, request.createdAt,
                     DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME))
-                InfoLine("Request ID", request.id, true)
+                InfoLine(stringResource(R.string.session_info_request_id), request.id, true)
                 if (key != null) {
-                    InfoLine("Agent key", key, true)
-                    InfoLine("Session ID", live?.sessionId ?: key.substringAfter(':'), true)
+                    InfoLine(stringResource(R.string.session_info_agent_key), key, true)
+                    InfoLine(stringResource(R.string.session_info_session_id), live?.sessionId ?: key.substringAfter(':'), true)
                 }
             }
             if (key != null) {
                 if (timeline.size > 1) {
-                    TonalSectionCard(title = "Title history") {
+                    TonalSectionCard(title = stringResource(R.string.session_info_title_history)) {
                         timeline.sortedByDescending { it.t }.forEachIndexed { i, item ->
                             Column {
                                 Text(item.title, style = MaterialTheme.typography.bodyLarge)
                                 val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(item.t))
-                                Text((if (i == 0) "Current · " else "") + "$date · ${item.src}",
+                                val source = when (item.src) {
+                                    "agent" -> stringResource(R.string.session_info_agent)
+                                    "manual", "user" -> stringResource(R.string.history_manual)
+                                    "auto" -> stringResource(R.string.new_task_permission_auto)
+                                    "backfill" -> stringResource(R.string.history_backfill)
+                                    else -> item.src
+                                }
+                                val current = if (i == 0 && item.title == title) stringResource(R.string.history_current) else null
+                                Text(listOfNotNull(current, date, source).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
                 if (live != null) Button(onClick = { dismiss(); onOpenAgent(AgentKey(mac.macId, key)) },
-                    modifier = Modifier.fillMaxWidth()) { Text("View Agent") }
-                FilledTonalButton(onClick = ::edit, modifier = Modifier.fillMaxWidth()) { Text("Edit mark & title…") }
+                    modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.session_info_view_agent)) }
+                FilledTonalButton(onClick = ::edit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.inbox_edit_mark)) }
             }
         }
     }
@@ -106,11 +127,29 @@ private fun InfoLine(label: String, value: String, copy: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.width(105.dp), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        if (copy) IconButton({
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
-        }, Modifier.size(36.dp)) {
-            Icon(Icons.Rounded.ContentCopy, "Copy $label", Modifier.size(18.dp))
+        var copied by remember(label, value) { mutableStateOf(false) }
+        val success = AskHumanColors.successForeground(isSystemInDarkTheme())
+        Column(Modifier.weight(1f)) {
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+            if (copied) Text(stringResource(R.string.action_copied), style = MaterialTheme.typography.labelMedium, color = success)
+        }
+        if (copy) {
+            LaunchedEffect(copied) {
+                if (copied) {
+                    delay(1500)
+                    copied = false
+                }
+            }
+            IconButton({
+                context.getSystemService(ClipboardManager::class.java)?.let {
+                    it.setPrimaryClip(ClipData.newPlainText(label, value))
+                    copied = true
+                }
+            }, Modifier.size(48.dp)) {
+                val copyField = "${stringResource(R.string.action_copy)} $label"
+                if (copied) Icon(Icons.Rounded.Check, copyField, tint = success)
+                else Icon(Icons.Rounded.ContentCopy, copyField, Modifier.size(18.dp))
+            }
         }
     }
 }

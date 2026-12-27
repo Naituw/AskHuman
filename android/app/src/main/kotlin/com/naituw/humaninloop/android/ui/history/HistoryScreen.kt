@@ -1,33 +1,29 @@
 package com.naituw.humaninloop.android.ui.history
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -40,35 +36,40 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.DeepLinkTarget
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.RelativeTimeText
 import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
 import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
 import com.naituw.humaninloop.android.ui.common.TonalCard
-import com.naituw.humaninloop.android.ui.common.TonalPillChip
 import com.naituw.humaninloop.android.ui.common.TonalSearchField
 import com.naituw.humaninloop.android.ui.common.TonalSectionCard
+import com.naituw.humaninloop.android.ui.request.AttachmentBrowser
+import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
+import com.naituw.humaninloop.android.ui.request.LocalPageSearch
+import com.naituw.humaninloop.android.ui.request.PageFindBar
+import com.naituw.humaninloop.android.ui.request.PageSearch
+import com.naituw.humaninloop.android.ui.request.RequestEditor
+import com.naituw.humaninloop.android.ui.request.RequestMarkdown
+import com.naituw.humaninloop.android.ui.request.highlightMatches
+import com.naituw.humaninloop.android.ui.request.nativeMatches
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
-import com.naituw.humaninloop.android.webview.PageFindController
-import com.naituw.humaninloop.android.webview.WebMarkdownCallbacks
-import com.naituw.humaninloop.android.webview.WebMarkdownOptions
-import com.naituw.humaninloop.android.webview.WebMarkdownView
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
+import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.RemoteBackend
-import com.naituw.humaninloop.markdown.LinkAction
+import com.naituw.humaninloop.engine.RequestKey
+import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.decodeBase64Url
+import com.naituw.humaninloop.protocol.TaskSpeed
+import com.naituw.humaninloop.store.Draft
 import com.naituw.humaninloop.store.HistoryEntry
 import com.naituw.humaninloop.store.HistoryOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.floatOrNull
-import kotlinx.serialization.json.intOrNull
 import java.text.DateFormat
 import java.util.Date
 
@@ -83,11 +84,26 @@ private data class HistoryRow(
 ) {
     val message get() = entry.request.ask?.message?.text ?: entry.request.confirm?.detail?.bodyMd.orEmpty()
     val heading get() = title ?: entry.request.confirm?.title ?: entry.request.agent.label
-    val summary get() = listOfNotNull(entry.request.project.name, entry.macName,
-        entry.outcome.name.lowercase().replace('_', ' '), entry.by).joinToString(" · ")
 }
 
-private fun historyRows(state: EngineState, query: String): List<HistoryRow> {
+private val HistoryEntry.hasNoteReply get() = answers.any {
+    !it.text.isNullOrBlank() || it.images.isNotEmpty() || it.files.isNotEmpty()
+} || annotations.isNotEmpty() || attachmentAnnotations.isNotEmpty()
+
+private val HistoryEntry.outcomeLabel get() = when (outcome) {
+    HistoryOutcome.ANSWERED -> when {
+        request.ask?.isNote != true -> R.string.history_outcome_answered
+        hasNoteReply -> R.string.note_reply
+        else -> R.string.action_received
+    }
+    HistoryOutcome.ANSWERED_ELSEWHERE -> R.string.history_outcome_elsewhere
+    HistoryOutcome.CANCELLED -> R.string.history_outcome_cancelled
+    HistoryOutcome.EXPIRED -> R.string.confirm_expired
+    HistoryOutcome.DISMISSED -> R.string.history_outcome_dismissed
+    HistoryOutcome.ENDED -> R.string.agents_phase_ended
+}
+
+private fun historyRows(context: Context, state: EngineState, query: String): List<HistoryRow> {
     val timelines = state.titleTimelines.associate { AgentKey(it.macId, it.agentKey) to it.changes }
     fun String?.matches() = this?.contains(query, ignoreCase = true) == true
     // LocalStore applies the 90-day and 500-entry retention limits on write and prunes on read.
@@ -103,7 +119,8 @@ private fun historyRows(state: EngineState, query: String): List<HistoryRow> {
         val row = HistoryRow(entry, key, title, changes, former)
         row.takeIf {
             query.isBlank() || former != null || title.matches() || row.message.matches() ||
-                row.summary.matches() || request.agent.label.matches() || request.confirm?.title.matches() ||
+                entry.macName.matches() || request.project.name.matches() || entry.by.matches() ||
+                context.getString(entry.outcomeLabel).matches() || request.agent.label.matches() || request.confirm?.title.matches() ||
                 request.confirm?.detail?.summary.matches() || entry.confirmChoice.matches() || entry.confirmInput.matches() ||
                 request.ask?.questions?.any { q -> q.text.matches() || q.options.any { it.text.matches() } } == true ||
                 entry.answers.any { it.text.matches() } || entry.annotations.any { it.note.matches() || it.quote.matches() }
@@ -116,92 +133,117 @@ fun HistoryScreen(
     controller: AppController,
     state: EngineState,
     onOpenAgent: (AgentKey) -> Unit,
-    onEditSessionMark: (macId: String, agentKey: String, currentTitle: String?) -> Unit,
+    onEditSessionMark: (macId: String, agentKey: String, title: String?) -> Unit,
+    isExpanded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val backend = controller.backend
     val scope = rememberCoroutineScope()
-    val chinese = LocalConfiguration.current.locales[0].language == "zh"
-    var query by remember(backend) { mutableStateOf("") }
-    var selected by remember(backend) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    var query by rememberSaveable(backend) { mutableStateOf("") }
+    var selected by rememberSaveable(backend) { mutableStateOf<String?>(null) }
     var error by remember(backend) { mutableStateOf<String?>(null) }
-    val filter = if (selected == null) query.trim() else ""
-    val rows = remember(state.history, state.titleTimelines, state.agents, filter) { historyRows(state, filter) }
+    val filter = query.trim()
+    val rows = remember(state.history, state.titleTimelines, state.agents, filter, LocalConfiguration.current) {
+        historyRows(context, state, filter)
+    }
     val row = rows.find { it.entry.id == selected }
-    var confirm by remember(backend, row?.entry?.id) { mutableStateOf(false) }
+    var clearAll by remember(backend) { mutableStateOf(false) }
+    var deleteId by remember(backend) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     BackHandler(row != null) { selected = null }
-    LaunchedEffect(row == null) { if (row == null) selected = null }
 
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (row == null) {
-            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("History", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(
-                    onClick = { confirm = true },
-                    enabled = state.history.isNotEmpty() || state.titleTimelines.isNotEmpty(),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("Clear all")
-                }
-            }
-            TonalSearchField(query, { query = it }, placeholder = "Messages, titles or former titles")
-            Text("On this phone · Up to 500 entries from the last 90 days", Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (rows.isEmpty()) item { Text(if (filter.isBlank()) "No history yet." else "No matching requests.") }
-                items(rows, key = { it.entry.id }) { item ->
-                    TonalCard(onClick = { selected = item.entry.id }) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            HistoryIdentity(item, state)
-                            item.former?.let {
-                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
-                                    Text(if (chinese) "曾用名：$it" else "Former title: $it",
-                                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(modifier.fillMaxSize()) {
+        error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+        Row(Modifier.fillMaxSize()) {
+            if (isExpanded || row == null) {
+                Column(Modifier.weight(0.42f).fillMaxHeight().padding(horizontal = 16.dp)) {
+                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.tab_history), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                        TextButton(
+                            onClick = { clearAll = true },
+                            enabled = state.history.isNotEmpty() || state.titleTimelines.isNotEmpty(),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Text(stringResource(R.string.action_clear_all))
+                        }
+                    }
+                    TonalSearchField(query, { query = it; selected = null }, placeholder = stringResource(R.string.history_search_placeholder))
+                    Text(stringResource(R.string.history_retention_notice), Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (rows.isEmpty()) item { Text(if (filter.isBlank()) stringResource(R.string.history_empty) else stringResource(R.string.history_no_matches)) }
+                        items(rows, key = { it.entry.id }) { item ->
+                            TonalCard(selected = item.entry.id == selected, onClick = { selected = item.entry.id }) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    HistoryIdentity(item, state)
+                                    item.former?.let {
+                                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                                            Text(stringResource(R.string.history_former_title, it),
+                                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
+                                    if (preview.isNotBlank()) {
+                                        Text(PreviewLine.make(preview), style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    HistoryOutcomeRow(item.entry, relative = true)
                                 }
                             }
-                            val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
-                            if (preview.isNotBlank()) {
-                                Text(preview, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            HistoryOutcomeRow(item.entry, relative = true)
                         }
                     }
                 }
             }
-        } else key(row.entry.id) {
-            HistoryDetail(controller, state, row, onOpenAgent, onEditSessionMark, { selected = null }, { confirm = true })
+            if (isExpanded) VerticalDivider()
+            if (row != null) key(row.entry.id) {
+                Column(Modifier.weight(0.58f).fillMaxHeight().padding(horizontal = 16.dp)) {
+                    HistoryDetail(controller, state, row, onOpenAgent, onEditSessionMark,
+                        back = { selected = null }, delete = { deleteId = row.entry.id })
+                }
+            } else if (isExpanded) {
+                Box(Modifier.weight(0.58f).fillMaxHeight().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.history_select_placeholder), style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
-    if (confirm) {
+    val target = deleteId
+    if (clearAll || target != null) {
+        fun dismiss() {
+            clearAll = false
+            deleteId = null
+        }
         AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(if (row == null) "Clear all history?" else "Delete this entry?") },
-            text = { Text(if (row == null) "All requests and saved title histories will be removed from this phone."
-                else "Only this local copy will be removed. Your Mac keeps its history.") },
+            onDismissRequest = ::dismiss,
+            title = { Text(stringResource(if (target == null) R.string.history_clear_title else R.string.history_delete_title)) },
+            text = { Text(stringResource(if (target == null) R.string.history_clear_body else R.string.history_delete_body)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirm = false
+                    dismiss()
                     error = null
                     scope.launch {
                         try {
-                            if (row == null) backend.clearLocalHistory() else backend.deleteLocalHistory(row.entry.id)
+                            if (target == null) backend.clearLocalHistory() else backend.deleteLocalHistory(target)
                             selected = null
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            error = e.message ?: "Could not delete history."
+                            error = e.message ?: context.getString(R.string.error_action_failed)
                         }
                     }
-                }) { Text(if (row == null) "Clear all" else "Delete", color = MaterialTheme.colorScheme.error) }
+                }) {
+                    Text(stringResource(if (target == null) R.string.action_clear_all else R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error)
+                }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = ::dismiss) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
 }
@@ -228,7 +270,7 @@ private fun HistoryIdentity(item: HistoryRow, state: EngineState) {
 private fun HistoryOutcomeRow(entry: HistoryEntry, relative: Boolean) {
     val colors = MaterialTheme.colorScheme
     val tint = when (entry.outcome) {
-        HistoryOutcome.ANSWERED -> if (isSystemInDarkTheme()) AskHumanColors.SuccessGreenDark else AskHumanColors.SuccessGreen
+        HistoryOutcome.ANSWERED -> AskHumanColors.successForeground(isSystemInDarkTheme())
         HistoryOutcome.ANSWERED_ELSEWHERE -> colors.primary
         else -> colors.onSurfaceVariant
     }
@@ -239,7 +281,7 @@ private fun HistoryOutcomeRow(entry: HistoryEntry, relative: Boolean) {
     ) {
         Surface(shape = CircleShape, color = tint.copy(alpha = 0.12f), contentColor = tint) {
             Text(
-                entry.outcome.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercaseChar() },
+                stringResource(entry.outcomeLabel),
                 Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -250,14 +292,14 @@ private fun HistoryOutcomeRow(entry: HistoryEntry, relative: Boolean) {
     }
 }
 
-private fun AttachmentAnnotationTarget.caption(): String = when (this) {
-    is AttachmentAnnotationTarget.Attachment -> name ?: path ?: "Attachment"
+private fun AttachmentAnnotationTarget.caption(context: Context): String = when (this) {
+    is AttachmentAnnotationTarget.Attachment -> name ?: path ?: context.getString(R.string.history_attachment)
     is AttachmentAnnotationTarget.LinkedFile -> name ?: path
-    is AttachmentAnnotationTarget.ReplyImage -> filename ?: "Reply image"
-    is AttachmentAnnotationTarget.InlineHtml -> label ?: "HTML block ${blockIndex + 1}"
+    is AttachmentAnnotationTarget.ReplyImage -> filename ?: context.getString(R.string.history_reply_image)
+    is AttachmentAnnotationTarget.InlineHtml -> label ?: context.getString(R.string.history_html_block, blockIndex + 1)
 }
 
-private fun HistoryEntry.responses() = buildAnnotatedString {
+private fun HistoryEntry.responses(context: Context) = buildAnnotatedString {
     fun heading(value: String) {
         if (length > 0) append("\n")
         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendLine(value) }
@@ -268,30 +310,35 @@ private fun HistoryEntry.responses() = buildAnnotatedString {
         confirm.context.forEach { appendLine("${it.label} · ${it.value}") }
         confirm.choices.forEach { appendLine("• ${it.label}  ${it.description}") }
         confirmChoice?.let {
-            heading("Decision")
+            heading(context.getString(R.string.history_decision))
             appendLine(it)
         }
         confirmInput?.let { appendLine(it) }
     }
-    request.ask?.questions?.forEachIndexed { index, question ->
+    val note = request.ask?.isNote == true
+    if (!note) request.ask?.questions?.forEachIndexed { index, question ->
         heading(question.text)
         val selections = answers.find { it.q == index }?.sel.orEmpty()
         question.options.forEachIndexed { i, option ->
             appendLine((if (i in selections) "✓ " else "• ") + option.text)
         }
     }
+    if (note && hasNoteReply) heading(context.getString(R.string.note_reply))
     answers.forEach { answer ->
-        heading(if (answers.size == 1) "Answer" else "Answer ${answer.q + 1}")
-        val options = request.ask?.questions?.getOrNull(answer.q)?.options
-        answer.sel.forEach { appendLine(options?.getOrNull(it)?.text ?: "Option ${it + 1}") }
+        if (!note) {
+            heading(if (answers.size == 1) context.getString(R.string.history_answer_heading)
+                else context.getString(R.string.history_answer_number, answer.q + 1))
+            val options = request.ask?.questions?.getOrNull(answer.q)?.options
+            answer.sel.forEach { appendLine(options?.getOrNull(it)?.text ?: context.getString(R.string.history_option, it + 1)) }
+        }
         answer.text?.let { appendLine(it) }
-        if (answer.images.isNotEmpty()) appendLine("${answer.images.size} images")
-        if (answer.files.isNotEmpty()) appendLine("${answer.files.size} files")
+        if (answer.images.isNotEmpty()) appendLine(context.getString(R.string.content_image_count, answer.images.size))
+        if (answer.files.isNotEmpty()) appendLine(context.getString(R.string.content_file_count, answer.files.size))
     }
-    if (annotations.isNotEmpty()) heading("Annotations")
+    if (annotations.isNotEmpty()) heading(context.getString(R.string.annotations_title_count, annotations.size))
     annotations.forEach { appendLine("“${it.quote}”\n${it.note}") }
     attachmentAnnotations.forEach { group ->
-        heading(group.target.caption())
+        heading(group.target.caption(context))
         when (group) {
             is AttachmentAnnotationGroup.Text -> group.entries.forEach { appendLine("“${it.quote}”\n${it.note}") }
             is AttachmentAnnotationGroup.Image -> group.marks.forEach { appendLine("#${it.number}  ${it.note.orEmpty()}") }
@@ -299,26 +346,30 @@ private fun HistoryEntry.responses() = buildAnnotatedString {
                 val caption = when (it) {
                     is HtmlAnnotationEntry.Text -> it.quote
                     is HtmlAnnotationEntry.Element -> it.label
-                    is HtmlAnnotationEntry.Area -> it.container ?: "Area"
+                    is HtmlAnnotationEntry.Area -> it.container ?: context.getString(R.string.history_area)
                 }
                 appendLine("#${it.number}  $caption  ${it.note.orEmpty()}")
             }
         }
     }
     val files = request.ask?.message?.files.orEmpty()
-    if (files.isNotEmpty()) heading("Attachments")
+    if (files.isNotEmpty()) heading(context.getString(R.string.history_attachments))
     files.forEach { appendLine(it.name) }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun HistoryContentCard(onContentTop: (Float) -> Unit, content: @Composable () -> Unit) {
-    val inset = 14.dp
-    val insetPx = with(LocalDensity.current) { inset.roundToPx() }
-    // Find results are relative to the content, while the scroll state uses the outer column.
-    TonalSectionCard(
-        modifier = Modifier.onGloballyPositioned { onContentTop(it.positionInParent().y + insetPx) },
-        contentPadding = inset,
-    ) { content() }
+private fun SelectableHistoryText(text: AnnotatedString) {
+    val (part, hits, active) = nativeMatches(text.text)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(active, hits, layout) {
+        val offset = hits.getOrNull(active)?.first ?: return@LaunchedEffect
+        val result = layout?.takeIf { it.layoutInput.text.text == text.text } ?: return@LaunchedEffect
+        part.bring.bringIntoView(result.getBoundingBox(offset))
+    }
+    SelectionContainer {
+        Text(highlightMatches(text, hits, active), Modifier.bringIntoViewRequester(part.bring), onTextLayout = { layout = it })
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -334,119 +385,59 @@ private fun HistoryDetail(
     val inlineRefs = exchange?.inlineAssets?.ifEmpty { null } ?: request.inlineAssets
     val backend = controller.backend
     val scope = rememberCoroutineScope()
-    val finder = remember { PageFindController() }
-    val scroll = rememberScrollState()
-    val density = LocalDensity.current.density
-    val uri = LocalUriHandler.current
-    var find by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var sensitive by remember { mutableStateOf(false) }
-    var webCount by remember { mutableIntStateOf(0) }
-    var index by remember { mutableIntStateOf(-1) }
-    var webTop by remember { mutableFloatStateOf(0f) }
-    var nativeTop by remember { mutableFloatStateOf(0f) }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val context = LocalContext.current
+    val search = remember { PageSearch() }
+    val owner = state.macs[entry.macId]
     var info by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val responses = remember(entry) { entry.responses() }
-    val matches = remember(responses, query, sensitive) {
-        if (query.isBlank()) emptyList() else {
-            val options = if (sensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-            Regex(Regex.escape(query), options).findAll(responses.text).map { it.range }.toList()
-        }
-    }
-    val total = webCount + matches.size
-    fun closeFind() {
-        find = false
-        query = ""
-        finder.clearFind()
-    }
-    BackHandler(find) { closeFind() }
-    LaunchedEffect(query, sensitive) {
-        webCount = 0
-        index = -1
-        if (query.isBlank()) finder.clearFind() else finder.findInPage(query, sensitive)
-    }
-    fun jump(next: Int) {
-        index = next
-        if (next < webCount) finder.selectMatch(next)
-        else {
-            finder.selectMatch(-1)
-            val hit = matches[next - webCount]
-            val y = layout?.getBoundingBox(hit.first)?.top ?: return
-            scope.launch { scroll.animateScrollTo((nativeTop + y - 28 * density).toInt().coerceAtLeast(0)) }
-        }
-    }
-
+    val responses = remember(entry, LocalConfiguration.current) { entry.responses(context) }
+    BackHandler(search.visible, onBack = search::close)
     Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Text("History", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-        IconButton(onClick = { if (find) closeFind() else find = true }) {
-            Icon(if (find) Icons.Default.Close else Icons.Default.Search, if (find) "Close find" else "Find in page")
-        }
-        IconButton(onClick = delete) { Icon(Icons.Default.Delete, "Delete entry") }
+        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
+        Text(stringResource(R.string.tab_history), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+        IconButton(onClick = { search.visible = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.action_find)) }
+        IconButton(onClick = delete) { Icon(Icons.Rounded.Delete, stringResource(R.string.action_delete)) }
     }
-    if (find) {
-        TonalSearchField(query, { query = it }, placeholder = "Find in page")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TonalPillChip(sensitive, { sensitive = !sensitive }, "Match case", Modifier.semantics { selected = sensitive })
-            Text("${index + 1} / $total", Modifier.weight(1f).padding(start = 8.dp))
-            IconButton(onClick = { jump(if (index <= 0) total - 1 else index - 1) }, enabled = total > 0) {
-                Icon(Icons.Default.ArrowUpward, "Previous match")
-            }
-            IconButton(onClick = { jump((index + 1) % total) }, enabled = total > 0) {
-                Icon(Icons.Default.ArrowDownward, "Next match")
-            }
-        }
-    }
-    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    PageFindBar(search)
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TonalSectionCard(contentPadding = 14.dp) {
             HistoryIdentity(row, state)
             HistoryOutcomeRow(entry, relative = false)
             row.key?.let { key ->
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { info = true }) { Text("Session info") }
-                    FilledTonalButton(onClick = { onOpenAgent(key) }) { Text("Open agent") }
+                    FilledTonalButton(onClick = { info = true }) { Text(stringResource(R.string.request_session_info)) }
+                    FilledTonalButton(onClick = { onOpenAgent(key) }) { Text(stringResource(R.string.history_open_agent)) }
                 }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (request.truncated) Text("Only part of this request was saved.", style = MaterialTheme.typography.bodySmall)
+        if (request.truncated) Text(stringResource(R.string.request_truncated_notice), style = MaterialTheme.typography.bodySmall)
         val message = row.message.ifBlank { exchange?.message.orEmpty() }
-        if (message.isNotBlank()) HistoryContentCard({ webTop = it }) {
-            WebMarkdownView(
-                source = message,
-                options = WebMarkdownOptions(inlineRefs = inlineRefs,
-                    todoRefs = request.refs.filter { it.kind == "todo" }.associate { it.id to it.state }),
-                findController = finder,
-                callbacks = WebMarkdownCallbacks(
-                    onFind = { result ->
-                        if (query.isNotBlank()) {
-                            (result["total"] as? JsonPrimitive)?.intOrNull?.let { webCount = it }
-                            val top = ((result["rect"] as? JsonObject)?.get("top") as? JsonPrimitive)?.floatOrNull
-                            if (top != null && index in 0 until webCount) {
-                                scope.launch { scroll.animateScrollTo((webTop + (top - 28) * density).toInt().coerceAtLeast(0)) }
-                            }
-                        }
-                    },
-                    onLink = { link ->
-                        when (link) {
-                            is LinkAction.ExternalWeb -> runCatching { uri.openUri(link.url) }.onFailure { error = it.message }
-                            is LinkAction.TodoRef -> controller.postDeepLink(DeepLinkTarget.Todo(link.id, entry.macId))
-                            else -> error = "This link is unavailable in local history."
-                        }
-                    },
-                ),
-            )
-        }
-        if (responses.isNotEmpty()) HistoryContentCard({ nativeTop = it }) {
-            val selected = matches.getOrNull(index - webCount)
-            val highlighted = if (selected == null) responses else AnnotatedString.Builder(responses).apply {
-                addStyle(SpanStyle(background = MaterialTheme.colorScheme.tertiaryContainer,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer), selected.first, selected.last + 1)
-            }.toAnnotatedString()
-            SelectionContainer {
-                Text(highlighted, onTextLayout = { layout = it })
+        CompositionLocalProvider(LocalPageSearch provides search) {
+            val ask = request.ask
+            if (message.isNotBlank() || ask?.isNote == true) TonalSectionCard(contentPadding = 14.dp) {
+                if (ask?.isNote == true) {
+                    Text(stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
+                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (message.isBlank()) return@TonalSectionCard
+                if (ask?.isMarkdown == false) {
+                    SelectableHistoryText(AnnotatedString(message))
+                } else {
+                    val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
+                    val browser = remember(backend, request) {
+                        val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
+                        AttachmentBrowser(editor, request, scope,
+                            onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
+                            editable = { false })
+                    }
+                    RequestMarkdown(message, browser, mac, inlineRefs, request.refs, readOnly = true)
+                    AttachmentDialogs(browser, mac)
+                }
+            }
+            if (responses.isNotEmpty()) TonalSectionCard(contentPadding = 14.dp) {
+                SelectableHistoryText(responses)
             }
         }
         val local = request.ask?.message?.files.orEmpty().filter { it.isImage }
@@ -458,11 +449,12 @@ private fun HistoryDetail(
             Picture(backend, entry.macId, it.assetId, it.name, it.thumb, it.preview, !it.gone && !it.tooLarge)
         }
         val key = row.key
-        val owner = state.macs[entry.macId]
+        val lastPage = pages.lastOrNull()
+        val cursor = lastPage?.items?.lastOrNull()?.id
         val hasPictures = local.isNotEmpty() || entry.answers.any { it.images.isNotEmpty() }
         if (exchange == null && hasPictures && key != null && owner?.online == true &&
-            owner.caps.sessionHistory && owner.caps.historyPictures) {
-            val cursor = pages.lastOrNull()?.takeIf { it.more }?.items?.lastOrNull()?.id
+            owner.caps.sessionHistory && owner.caps.historyPictures &&
+            (lastPage == null || (lastPage.more && cursor != null))) {
             FilledTonalButton(onClick = {
                 scope.launch {
                     try {
@@ -471,10 +463,10 @@ private fun HistoryDetail(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = e.message ?: "Could not load pictures."
+                        error = e.message ?: context.getString(R.string.error_action_failed)
                     }
                 }
-            }) { Text(if (cursor == null) "Load pictures from Mac" else "Check earlier exchanges for pictures") }
+            }) { Text(if (cursor == null) stringResource(R.string.history_load_pictures) else stringResource(R.string.request_earlier_exchanges)) }
         }
     }
     if (info) row.key?.let { key ->
@@ -491,30 +483,42 @@ private fun HistoryDetail(
             }
         }
         AlertDialog(
-            onDismissRequest = { info = false }, title = { Text("Session info") },
+            onDismissRequest = { info = false }, title = { Text(stringResource(R.string.request_session_info)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(row.heading, style = MaterialTheme.typography.titleMedium)
                     Text("${mac?.displayName ?: entry.macName} · ${request.agent.label} · ${request.project.name}")
                     request.sessionInfo?.let {
-                        Text(listOfNotNull(it.model, it.reasoning, it.speed?.name, it.workspace).joinToString(" · "))
-                        it.context?.let { usage -> Text("${usage.remainingPercent}% context remaining") }
+                        val speed = when (it.speed) {
+                            TaskSpeed.FAST -> stringResource(R.string.history_speed_fast)
+                            TaskSpeed.STANDARD -> stringResource(R.string.history_speed_standard)
+                            null -> null
+                        }
+                        Text(listOfNotNull(it.model, it.reasoning, speed, it.workspace).joinToString(" · "))
+                        it.context?.let { usage -> Text(stringResource(R.string.history_context_remaining, usage.remainingPercent)) }
                     }
-                    Text("Title history", style = MaterialTheme.typography.titleSmall)
-                    if (mac?.online != true) Text("Mac offline · Saved titles only")
-                    else if (!mac.caps.sessionHistory) Text("Update AskHuman on the Mac to load titles.")
-                    if (row.changes.isEmpty()) Text("No saved titles.")
+                    Text(stringResource(R.string.session_info_title_history), style = MaterialTheme.typography.titleSmall)
+                    if (mac?.online != true) Text(stringResource(R.string.history_offline_titles))
+                    else if (!mac.caps.sessionHistory) Text(stringResource(R.string.history_update_titles))
+                    if (row.changes.isEmpty()) Text(stringResource(R.string.history_no_titles))
                     row.changes.asReversed().forEachIndexed { i, change ->
                         Text(change.title)
-                        val current = if (i == 0 && change.title == row.title) " · Current" else ""
-                        Text("${date(change.t)} · ${change.src}$current", style = MaterialTheme.typography.bodySmall)
+                        val current = if (i == 0 && change.title == row.title) stringResource(R.string.history_current) else null
+                        val source = when (change.src) {
+                            "agent" -> stringResource(R.string.session_info_agent)
+                            "manual" -> stringResource(R.string.history_manual)
+                            "auto" -> stringResource(R.string.history_auto)
+                            "backfill" -> stringResource(R.string.history_backfill)
+                            else -> change.src
+                        }
+                        Text(listOfNotNull(date(change.t), source, current).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { info = false; onEdit(key.macId, key.agentKey, row.title) }) { Text("Edit mark and title") }
+                TextButton(onClick = { info = false; onEdit(key.macId, key.agentKey, row.title) }) { Text(stringResource(R.string.inbox_edit_mark)) }
             },
-            dismissButton = { TextButton(onClick = { info = false }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = { info = false }) { Text(stringResource(R.string.action_close)) } },
         )
     }
 }
@@ -528,11 +532,12 @@ private fun Picture(
     TonalCard(onClick = if (available || bytes != null) ({ open = true }) else null) {
         Column {
             if (bytes != null) AsyncImage(bytes, name, Modifier.fillMaxWidth().heightIn(max = 200.dp))
-            Text(if (available) "View $name" else "$name · Unavailable", Modifier.padding(14.dp),
+            Text(if (available) stringResource(R.string.history_view, name) else stringResource(R.string.history_unavailable, name), Modifier.padding(14.dp),
                 color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (open) Dialog(onDismissRequest = { open = false }) {
+        val context = LocalContext.current
         var original by remember { mutableStateOf(!preview) }
         var image by remember { mutableStateOf(bytes) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -546,7 +551,7 @@ private fun Picture(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Image unavailable."
+                error = e.message ?: context.getString(R.string.history_unavailable, name)
             } finally {
                 loading = false
             }
@@ -558,8 +563,8 @@ private fun Picture(
                 image?.let { AsyncImage(it, name, Modifier.fillMaxWidth().weight(1f, fill = false)) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Row {
-                    if (!original && available) TextButton(onClick = { original = true }) { Text("Original") }
-                    TextButton(onClick = { open = false }) { Text("Close") }
+                    if (!original && available) TextButton(onClick = { original = true }) { Text(stringResource(R.string.attachment_original)) }
+                    TextButton(onClick = { open = false }) { Text(stringResource(R.string.action_close)) }
                 }
             }
         }

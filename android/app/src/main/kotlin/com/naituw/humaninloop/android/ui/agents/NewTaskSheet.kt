@@ -2,13 +2,17 @@ package com.naituw.humaninloop.android.ui.agents
 
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -31,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.naituw.humaninloop.android.AppController
+import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.BiometricAuthHelper
 import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
 import com.naituw.humaninloop.android.ui.common.SoftDivider
@@ -66,29 +73,37 @@ private val taskSaver = Saver<TaskCreate?, String>(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewTaskSheet(
+internal fun NewTaskSheet(
     controller: AppController,
     state: EngineState,
+    launches: AgentLaunches,
+    resume: TaskLaunch?,
     onDismiss: () -> Unit,
     onTaskCreated: (AgentKey) -> Unit,
 ) {
     val backend = controller.backend
     val activity = LocalActivity.current as? FragmentActivity
     val scope = rememberCoroutineScope()
-    var macId by rememberSaveable { mutableStateOf(state.macs.values.firstOrNull { it.online && it.caps.newTask }?.macId) }
+    var macId by rememberSaveable {
+        mutableStateOf(resume?.macId ?: state.macs.values.firstOrNull { it.online && it.caps.newTask }?.macId)
+    }
+    var prompt by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(resume?.task?.text.orEmpty()))
+    }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     val mac = state.macs[macId]
     val options = state.taskOptions[macId]
-    var prepared by rememberSaveable(stateSaver = taskSaver) { mutableStateOf<TaskCreate?>(null) }
+    var prepared by rememberSaveable(stateSaver = taskSaver) { mutableStateOf(resume?.task) }
     var submitting by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
     var launchJob by remember { mutableStateOf<Job?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Int?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     val online = mac?.online == true && mac.caps.newTask && !mac.syncDeferred
 
-    LaunchedEffect(backend, macId, online) {
-        error = null
+    LaunchedEffect(backend, macId, online, prepared == null) {
         if (mac != null && online && prepared == null) {
+            error = null
             agentAction({ error = it }) { backend.loadTaskOptions(mac.macId) }
         }
     }
@@ -100,10 +115,14 @@ fun NewTaskSheet(
         launchJob = scope.launch {
             try {
                 agentAction({ error = it }) {
-                    checkNotNull(activity) { "Device authentication is unavailable in this window." }
-                    val confirmed = BiometricAuthHelper.authenticate(activity, "Start ${draft.agentKind} on ${target.displayName}")
+                    checkNotNull(activity)
+                    val confirmed = BiometricAuthHelper.authenticate(
+                        activity,
+                        listOf(activity.getString(R.string.new_task_biometric_title), draft.agentKind, target.displayName)
+                            .joinToString(" · "),
+                    )
                     if (!confirmed) {
-                        error = "Authentication cancelled. The task was not sent."
+                        error = R.string.history_outcome_cancelled
                         return@agentAction
                     }
                     // Freeze the whole request, including its upload IDs, before the first possible send.
@@ -114,6 +133,7 @@ fun NewTaskSheet(
                         draft.copy(files = ids.takeIf { it.isNotEmpty() })
                     }
                     progress = null
+                    if (prepared == null) launches.track(TaskLaunch(target.macId, task, files))
                     prepared = task
                     attempt++
                     backend.createTask(target.macId, task)
@@ -125,12 +145,24 @@ fun NewTaskSheet(
         }
     }
 
+    fun canDismiss(): Boolean {
+        if (submitting) return false
+        if (prepared != null || prompt.text.isBlank()) return true
+        confirmDiscard = true
+        return false
+    }
+
+    fun requestDismiss() {
+        if (canDismiss()) onDismiss()
+    }
+
     ModalBottomSheet(
-        onDismissRequest = { if (!submitting) onDismiss() },
+        modifier = Modifier.statusBarsPadding(),
+        onDismissRequest = ::requestDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
-            confirmValueChange = { it != SheetValue.Hidden || !submitting },
+            confirmValueChange = { it != SheetValue.Hidden || canDismiss() },
         ),
     ) {
         Column(
@@ -138,23 +170,27 @@ fun NewTaskSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("New Task", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                FilledTonalIconButton(enabled = !submitting, onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close") }
+                Text(stringResource(R.string.new_task_title), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                FilledTonalIconButton(enabled = !submitting, onClick = ::requestDismiss) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.action_close))
+                }
             }
             val form = rememberSaveableStateHolder()
             val task = prepared
             when {
                 task != null -> TaskProgress(
                     task, state.tasks[task.clientMsgId], attempt, online, submitting, error,
+                    listed = state.tasks[task.clientMsgId]?.isListed(state, macId) == true,
+                    reopened = resume?.task?.clientMsgId == task.clientMsgId && attempt == 0,
                     onRetry = { if (mac != null) launchTask(mac, task, emptyList()) },
-                    onEdit = { error = null; prepared = null },
+                    onEdit = { launches.dismiss(task.clientMsgId); error = null; prepared = null },
                     onCreated = { key -> macId?.let { onTaskCreated(AgentKey(it, key)) } },
                     onDismiss = onDismiss,
                 )
                 submitting -> {
                     val uploading = progress
                     if (uploading != null) UploadProgress(uploading) { launchJob?.cancel() }
-                    else Text("Waiting for confirmation…")
+                    else Text(stringResource(R.string.new_task_biometric_subtitle))
                 }
                 else -> form.SaveableStateProvider("draft") {
                     Column(
@@ -163,13 +199,13 @@ fun NewTaskSheet(
                     ) {
                         TonalSectionCard(contentPadding = 16.dp) {
                             PickerRow(
-                                "Mac", mac?.displayName ?: "Choose a Mac",
+                                stringResource(R.string.new_task_mac), mac?.displayName ?: stringResource(R.string.todos_choose_mac),
                                 choices = state.macs.values.map { target ->
-                                    val status = when {
-                                        !target.online -> "Offline"
-                                        !target.caps.newTask -> "Update required"
-                                        else -> "Online"
-                                    }
+                                    val status = stringResource(when {
+                                        !target.online -> R.string.status_offline
+                                        !target.caps.newTask -> R.string.status_connection_blocked
+                                        else -> R.string.status_online
+                                    })
                                     Choice(target.macId, target.displayName, status, enabled = target.online && target.caps.newTask) {
                                         Icon(deviceIconVector(target.icon), null, Modifier.size(32.dp), MaterialTheme.colorScheme.primary)
                                     }
@@ -177,10 +213,10 @@ fun NewTaskSheet(
                                 selectedId = mac?.macId,
                             ) { macId = it }
                             when {
-                                mac == null -> Text("Connect to a Mac that supports new tasks.")
-                                !online -> Text("Reconnect to this Mac to continue.")
+                                mac == null -> Text(stringResource(R.string.action_connect))
+                                !online -> Text(stringResource(R.string.mac_offline_banner))
                                 options == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                                !options.enabled -> Text(options.blocked ?: "Enable agent tasks in the Mac’s remote control settings.")
+                                !options.enabled -> Text(options.blocked ?: stringResource(R.string.status_connection_blocked))
                             }
                             if (online && (options == null || !options.enabled || error != null)) {
                                 FilledTonalButton(onClick = {
@@ -188,18 +224,30 @@ fun NewTaskSheet(
                                         error = null
                                         agentAction({ error = it }) { backend.loadTaskOptions(mac.macId) }
                                     }
-                                }) { Text("Reload task options") }
+                                }) { Text(stringResource(R.string.action_refresh)) }
                             }
                         }
                         if (mac != null && options?.enabled == true) {
-                            TaskForm(backend, state, mac, options, online) { draft, files -> launchTask(mac, draft, files) }
+                            TaskForm(
+                                backend, state, mac, options, online,
+                                resume?.takeIf { it.macId == mac.macId }, prompt, { prompt = it },
+                            ) { draft, files -> launchTask(mac, draft, files) }
                         }
-                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
         }
     }
+    if (confirmDiscard) AlertDialog(
+        onDismissRequest = { confirmDiscard = false },
+        title = { Text(stringResource(R.string.mark_discard_title)) },
+        text = { Text(prompt.text, maxLines = 4, overflow = TextOverflow.Ellipsis) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_discard)) } },
+        dismissButton = {
+            TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(R.string.action_cancel)) }
+        },
+    )
 }
 
 @Composable
@@ -209,7 +257,9 @@ private fun TaskProgress(
     attempt: Int,
     online: Boolean,
     submitting: Boolean,
-    error: String?,
+    error: Int?,
+    listed: Boolean,
+    reopened: Boolean,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
     onCreated: (String) -> Unit,
@@ -220,50 +270,40 @@ private fun TaskProgress(
     var timedOut by remember(task.clientMsgId, attempt, stage) { mutableStateOf(false) }
     var disconnected by rememberSaveable(task.clientMsgId, attempt) { mutableStateOf(false) }
     LaunchedEffect(online) { if (!online) disconnected = true }
-    LaunchedEffect(task.clientMsgId, attempt, stage, agentKey) {
-        if (agentKey != null && (stage == "watching" || stage == "launched")) {
+    LaunchedEffect(task.clientMsgId, attempt, stage, agentKey, listed) {
+        if (agentKey != null && listed) {
             onCreated(agentKey)
         } else if (stage == "sending") {
             delay(20_000)
             timedOut = true
         }
     }
-    val unknown = stage in listOf("lost", "unknown") ||
-        (stage == "failed" && status?.reason in listOf("connection", "interrupted", "conflict")) ||
+    val unknown = status?.uncertain == true ||
         (stage in listOf("sending", "accepted", "launching", "launched") && (timedOut || disconnected || error != null))
     val failed = stage == "failed" && !unknown
-    val active = !unknown && !failed && stage !in listOf("unmatched", "watching")
+    val active = !unknown && !failed && stage != "unmatched" && !listed
     TonalSectionCard(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Text(
-            when {
-                unknown -> "Launch outcome unknown"
-                failed -> "Task could not start"
-                stage == "unmatched" -> "Task launched. The Mac could not match a session."
-                stage == "accepted" -> "Mac accepted the task"
-                stage == "launching" -> "Starting agent…"
-                stage == "launched" -> "Waiting for the session…"
-                stage == "watching" -> "Task launched"
-                else -> "Sending task…"
-            },
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Text(launchStatus(status, unknown), style = MaterialTheme.typography.titleMedium)
         if (active || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SessionAvatarWithMark(agentKind = task.agentKind, size = 32.dp, showLabel = false)
             Text(listOfNotNull(task.agentKind, task.model, status?.launchTarget).joinToString(" · "))
         }
         if (task.text.isNotEmpty()) Text(task.text, maxLines = 4, overflow = TextOverflow.Ellipsis)
-        (error ?: status?.reason)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        (error?.let { stringResource(it) } ?: status?.reason)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         when {
-            unknown -> {
-                Text("The task may already be running. Retry with the same request ID to check its outcome.")
+            unknown || (reopened && active && stage in listOf("sending", "accepted", "launching")) -> {
                 Button(onClick = onRetry, enabled = online && !submitting, modifier = Modifier.fillMaxWidth()) {
-                    Text("Retry same task")
+                    Text(stringResource(R.string.action_retry))
                 }
             }
-            failed -> Button(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text("Edit task") }
+            failed -> Button(onClick = onEdit, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.action_try_again))
+            }
         }
-        TextButton(enabled = !submitting, onClick = onDismiss) { Text("Close") }
+        TextButton(enabled = !submitting, onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
     }
 }
 
@@ -272,6 +312,13 @@ private val markSaver = Saver<MarkView?, String>(
     restore = { Json.decodeFromString(MarkView.serializer(), it) },
 )
 
+internal fun fixedTaskPermission(mode: String, selectable: Boolean): String? = when (mode) {
+    "ask", "choose", "select" -> if (selectable) null else "default"
+    "auto", "yolo" -> "auto"
+    "agentDefault", "default" -> "default"
+    else -> if (selectable) null else "default"
+}
+
 @Composable
 private fun TaskForm(
     backend: RemoteBackend,
@@ -279,34 +326,47 @@ private fun TaskForm(
     mac: MacRuntimeState,
     options: TaskOptions,
     online: Boolean,
+    resume: TaskLaunch?,
+    prompt: TextFieldValue,
+    onPrompt: (TextFieldValue) -> Unit,
     onSubmit: (TaskCreate, List<Uri>) -> Unit,
 ) {
-    var workspaceId by rememberSaveable(mac.macId) { mutableStateOf(options.workspaces.firstOrNull()?.id) }
-    var kind by rememberSaveable(mac.macId) { mutableStateOf(options.agents.firstOrNull { it.ready }?.kind) }
+    val initial = resume?.task
+    var workspaceId by rememberSaveable(mac.macId) {
+        mutableStateOf(initial?.workspaceId ?: options.workspaces.firstOrNull()?.id)
+    }
+    var kind by rememberSaveable(mac.macId) { mutableStateOf(initial?.agentKind ?: options.agents.firstOrNull { it.ready }?.kind) }
     val workspace = options.workspaces.firstOrNull { it.id == workspaceId }
     val agent = options.agents.firstOrNull { it.kind == kind && it.ready }
-    var modelId by rememberSaveable(mac.macId, kind) { mutableStateOf("") }
+    val initialAgent = initial?.takeIf { it.agentKind == kind }
+    var modelId by rememberSaveable(mac.macId, kind) { mutableStateOf(initialAgent?.model.orEmpty()) }
     val models = agent?.models.orEmpty()
     val model = models.firstOrNull { it.id == modelId }
     val defaultModel = agent?.defaultModel.takeIf { model == null }
     val efforts = (model?.efforts ?: defaultModel?.efforts).orEmpty()
     val defaultEffort = model?.defaultEffort ?: defaultModel?.defaultEffort
-    var effort by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf("") }
-    var fast by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf(false) }
-    var allowMax by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf(false) }
+    val initialModel = initialAgent?.takeIf { it.model.orEmpty() == modelId }
+    var effort by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf(initialModel?.effort.orEmpty()) }
+    var fast by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf(initialModel?.speed == TaskSpeed.FAST) }
+    var allowMax by rememberSaveable(mac.macId, kind, modelId) { mutableStateOf(initialModel?.allowMax == true) }
     val speedControl = agent?.kind == "codex" && agent.speedControl == true
     val fastSupported = speedControl && model?.fastSupported == true
     val maxControl = agent?.kind == "cursor" && agent.maxControl == true
     val maxRequired = maxControl && (model?.maxRequired ?: defaultModel?.maxRequired) == true
-    var permission by rememberSaveable(mac.macId, kind, options.permissionMode, agent?.permissionSelectable) {
-        mutableStateOf<String?>(null)
+    val fixedPolicy = fixedTaskPermission(options.permissionMode, agent?.permissionSelectable == true)
+    var choice by rememberSaveable(mac.macId, kind, options.permissionMode, fixedPolicy) {
+        mutableStateOf(initialAgent?.let { if (it.permission == "yolo") "auto" else "ask" })
     }
-    var mark by rememberSaveable(mac.macId, kind, stateSaver = markSaver) { mutableStateOf<MarkView?>(null) }
-    var todoId by rememberSaveable(mac.macId, workspaceId) { mutableStateOf("") }
-    var prompt by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    var skills by rememberSaveable(mac.macId, workspaceId, kind) { mutableStateOf(arrayListOf<String>()) }
-    var files by rememberSaveable(mac.macId) { mutableStateOf(arrayListOf<Uri>()) }
-    var loadError by remember(mac.macId, workspaceId, kind) { mutableStateOf<String?>(null) }
+    val permission = fixedPolicy ?: choice
+    var mark by rememberSaveable(mac.macId, kind, stateSaver = markSaver) { mutableStateOf(initialAgent?.mark) }
+    var todoId by rememberSaveable(mac.macId, workspaceId) {
+        mutableStateOf(initial?.takeIf { it.workspaceId == workspaceId }?.todoId.orEmpty())
+    }
+    var skills by rememberSaveable(mac.macId, workspaceId, kind) {
+        mutableStateOf(ArrayList(initialAgent?.takeIf { it.workspaceId == workspaceId }?.skills.orEmpty()))
+    }
+    var files by rememberSaveable(mac.macId) { mutableStateOf(ArrayList(resume?.files.orEmpty())) }
+    var loadError by remember(mac.macId, workspaceId, kind) { mutableStateOf<Int?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     val taskTodos = state.taskTodos[mac.macId]?.takeIf { it.workspaceId == workspace?.id }
     val todo = taskTodos?.todos?.firstOrNull { it.id == todoId }
@@ -328,15 +388,20 @@ private fun TaskForm(
     }
 
     TonalSectionCard(contentPadding = 16.dp) {
-        PickerRow("Workspace", workspace?.label ?: "Choose a workspace", options.workspaces.map {
-            Choice(it.id, it.label, it.subtitle)
-        }, searchable = true) { workspaceId = it }
-        if (options.workspaces.isEmpty()) Text("No workspaces available on this Mac.")
+        PickerRow(
+            stringResource(R.string.new_task_workspace), workspace?.label ?: stringResource(R.string.request_choose_one),
+            options.workspaces.map { Choice(it.id, it.label, it.subtitle) },
+            searchable = true,
+            selectedId = workspace?.id,
+        ) { workspaceId = it }
+        if (options.workspaces.isEmpty()) Text(stringResource(R.string.history_no_matches))
         SoftDivider()
         PickerRow(
-            "Agent", agent?.let { "${it.label} · ${it.subtitle}" } ?: "Choose an agent",
+            stringResource(R.string.new_task_agent),
+            agent?.let { listOf(it.label, it.subtitle).filter(String::isNotBlank).joinToString(" · ") }
+                ?: stringResource(R.string.request_choose_one),
             choices = options.agents.map { option ->
-                val readiness = if (option.ready) "Ready" else option.reason ?: "Unavailable"
+                val readiness = if (option.ready) "" else option.reason ?: stringResource(R.string.status_connection_blocked)
                 val detail = listOf(option.subtitle, readiness).filter(String::isNotBlank).joinToString(" · ")
                 Choice(option.kind, option.label, detail, enabled = option.ready) {
                     SessionAvatarWithMark(
@@ -349,45 +414,74 @@ private fun TaskForm(
             },
             selectedId = agent?.kind,
         ) { kind = it }
-        if (agent == null) {
-            Text("No ready agent selected. Check the agent installation on the Mac.")
-            return@TonalSectionCard
-        }
+        if (agent == null) return@TonalSectionCard
         if (agent.markPreset == true) InitialMarkRow(mark) { mark = it }
+        val agentDefault = stringResource(R.string.new_task_agent_default)
         if (models.isNotEmpty()) {
             SoftDivider()
-            val defaultLabel = agent.defaultModel?.label?.let { "Default · $it" } ?: "Agent default"
+            val defaultLabel = agent.defaultModel?.label?.let { "$agentDefault · $it" } ?: agentDefault
             PickerRow(
-                "Model", model?.label ?: defaultLabel,
+                stringResource(R.string.new_task_model), model?.label ?: defaultLabel,
                 listOf(Choice("", defaultLabel)) + models.map { Choice(it.id, it.label, it.note.orEmpty()) },
-                searchable = true,
+                searchable = true, selectedId = model?.id.orEmpty(),
             ) { modelId = it }
         }
         if (efforts.isNotEmpty()) {
-            val defaultLabel = defaultEffort?.let { "Default · $it" } ?: "Agent default"
+            val defaultLabel = defaultEffort?.let { "$agentDefault · $it" } ?: agentDefault
             PickerRow(
-                "Reasoning effort", effort.takeIf { it in efforts } ?: defaultLabel,
+                stringResource(R.string.action_settings), effort.takeIf { it in efforts } ?: defaultLabel,
                 listOf(Choice("", defaultLabel)) + efforts.map { Choice(it, it) },
+                selectedId = effort.takeIf { it in efforts }.orEmpty(),
             ) { effort = it }
         }
         if (speedControl) {
-            TaskSwitch("Fast", if (fastSupported) "Uses more quota." else "Choose a model that supports Fast.",
-                fast && fastSupported, fastSupported) { fast = it }
+            val speed = TaskSpeed.FAST.name.lowercase().replaceFirstChar { it.uppercase() }
+            TaskSwitch(
+                title = "${stringResource(R.string.new_task_model)} · $speed",
+                hint = if (fastSupported) null else stringResource(R.string.request_choose_one),
+                checked = fast && fastSupported, enabled = fastSupported,
+            ) { fast = it }
         }
         if (maxControl) {
-            TaskSwitch("Allow Max", if (maxRequired) "Required for this model." else "May use more quota.",
-                allowMax, true) { allowMax = it }
+            TaskSwitch(
+                title = stringResource(R.string.new_task_model) + " ↑",
+                hint = if (maxRequired) stringResource(R.string.request_required_suffix).trim(' ', '·') else null,
+                checked = allowMax, enabled = true,
+            ) { allowMax = it }
         }
     }
     if (agent == null) return
 
-    TonalSectionCard(title = "Permission mode · Required", contentPadding = 16.dp) {
-        val selectable = options.permissionMode == "ask" && agent.permissionSelectable
-        val autoOnly = options.permissionMode == "yolo"
-        PermissionRow("Ask", if (selectable) "Ask before taking action." else "Use the agent’s permission settings.",
-            permission == "default", !autoOnly) { permission = "default" }
-        PermissionRow("Auto", "Run commands and change files without asking.",
-            permission == "yolo", selectable || autoOnly) { permission = "yolo" }
+    TonalSectionCard(
+        title = stringResource(if (fixedPolicy == null) R.string.new_task_permission_required else R.string.new_task_permission_policy),
+        contentPadding = 16.dp,
+    ) {
+        val ask = stringResource(R.string.new_task_permission_ask)
+        val auto = stringResource(R.string.new_task_permission_auto)
+        val askHint = stringResource(R.string.new_task_permission_ask_desc)
+        val autoHint = stringResource(R.string.new_task_permission_auto_desc)
+        if (fixedPolicy == null) {
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PermissionRow(ask, askHint, permission == "ask") { choice = "ask" }
+                PermissionRow(auto, autoHint, permission == "auto") { choice = "auto" }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Outlined.Lock, null, Modifier.size(20.dp))
+                Column {
+                    val useDefault = fixedPolicy == "default"
+                    Text(when {
+                        useDefault -> stringResource(R.string.new_task_agent_default)
+                        fixedPolicy == "auto" -> auto
+                        else -> ask
+                    }, style = MaterialTheme.typography.titleSmall)
+                    if (!useDefault) Text(
+                        if (fixedPolicy == "auto") autoHint else askHint,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 
     val trimmed = prompt.text.trim()
@@ -395,33 +489,38 @@ private fun TaskForm(
     TonalSectionCard(contentPadding = 16.dp) {
         if (workspace != null) {
             PickerRow(
-                "Existing todo", todo?.text ?: "None",
-                listOf(Choice("", "None")) + taskTodos?.todos.orEmpty().map {
-                    Choice(it.id, it.text, if (it.attachments > 0uL) "${it.attachments} attachments" else "")
-                }, searchable = true,
+                stringResource(R.string.new_task_existing_todo), todo?.text ?: stringResource(R.string.new_task_none),
+                listOf(Choice("", stringResource(R.string.new_task_none))) + taskTodos?.todos.orEmpty().map {
+                    Choice(it.id, it.text, if (it.attachments > 0uL) "📎 ${it.attachments}" else "")
+                }, searchable = true, selectedId = todoId,
             ) { todoId = it }
             if (todoId.isNotEmpty() && todo == null) {
-                Text("Selected todo unavailable. Choose another todo or None.", color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.request_choose_one), color = MaterialTheme.colorScheme.error)
             }
         }
         val skillReady = workspace != null && mac.caps.taskSkills
         if (skillReady || skills.isNotEmpty()) {
             SkillPicker(availableSkills, skills, catalog?.status) { skills = it }
-            if (!skillsValid) Text("Remove unavailable skills before starting.", color = MaterialTheme.colorScheme.error)
+            if (!skillsValid) Text(stringResource(R.string.new_task_choose_skills), color = MaterialTheme.colorScheme.error)
         }
-        loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        loadError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         if (online && workspace != null && (taskTodos == null || loadError != null || (skillReady && catalog?.status != "ok"))) {
             FilledTonalButton(onClick = { loadError = null; reload++ }) {
-                Text(if (skillReady) "Reload todos and skills" else "Reload todos")
+                Text(stringResource(R.string.action_refresh))
             }
         }
         // Slash suggestions need the cursor position and IME composition from TextFieldValue.
         TextField(
             value = prompt,
-            onValueChange = { prompt = it },
-            label = { Text(if (todo != null) "Additional instructions" else "Task prompt") },
-            placeholder = { Text(if (skillReady) "Describe the task or type / for skills" else "Describe the task") },
-            supportingText = { Text("$count / 3000") },
+            onValueChange = onPrompt,
+            label = { Text(stringResource(if (todo != null) R.string.request_additional_details else R.string.new_task_title)) },
+            placeholder = { Text(stringResource(R.string.new_task_prompt_placeholder)) },
+            supportingText = {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (skillReady) Text("/ · ${stringResource(R.string.new_task_choose_skills)}", Modifier.weight(1f))
+                    Text("$count / 3000")
+                }
+            },
             isError = count > 3000,
             shape = RoundedCornerShape(16.dp),
             colors = TextFieldDefaults.colors(
@@ -437,7 +536,7 @@ private fun TaskForm(
         if (skillReady && skills.size < MAX_TASK_SKILLS) {
             SlashSuggestions(prompt, availableSkills, skills) { name, updated ->
                 skills = ArrayList(skills + name)
-                prompt = updated
+                onPrompt(updated)
             }
         }
 
@@ -457,7 +556,8 @@ private fun TaskForm(
                 clientMsgId = randomMsgId(),
                 workspaceId = requireNotNull(workspace).id,
                 agentKind = agent.kind,
-                permission = requireNotNull(permission),
+                // TaskCreate uses the gateway’s wire values for Ask and Auto.
+                permission = if (permission == "auto") "yolo" else "default",
                 text = trimmed,
                 todoId = todo?.id,
                 model = model?.id,
@@ -476,30 +576,35 @@ private fun TaskForm(
     ) {
         Icon(Icons.Outlined.Lock, null, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Confirm and start")
+        Text(stringResource(R.string.new_task_start))
     }
 }
 
 @Composable
-private fun TaskSwitch(title: String, hint: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun TaskSwitch(title: String, hint: String?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+            value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked, onChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
 @Composable
-private fun PermissionRow(title: String, hint: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun PermissionRow(title: String, hint: String, selected: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, enabled, Role.RadioButton, onClick),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RadioButton(selected, onClick = null, enabled = enabled)
+        RadioButton(selected, onClick = null)
         Column {
-            Text(if (enabled) title else "$title · Unavailable", style = MaterialTheme.typography.titleSmall)
+            Text(title, style = MaterialTheme.typography.titleSmall)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -521,12 +626,14 @@ private fun PickerRow(
     value: String,
     choices: List<Choice>,
     searchable: Boolean = false,
-    selectedId: String? = null,
+    selectedId: String?,
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = choices.isNotEmpty()) { expanded = true }.heightIn(min = 52.dp),
+        Modifier.fillMaxWidth().clickable(
+            enabled = choices.isNotEmpty(), role = Role.Button, onClickLabel = stringResource(R.string.request_choose_one),
+        ) { expanded = true }.heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -535,10 +642,10 @@ private fun PickerRow(
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Rounded.KeyboardArrowDown, "Choose $title", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Rounded.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (expanded) {
-        ChoiceDialog(title, choices, searchable, onDismiss = { expanded = false }) {
+        ChoiceDialog(title, choices, searchable, selectedId = selectedId, onDismiss = { expanded = false }) {
             onSelect(it)
             expanded = false
         }
@@ -550,6 +657,7 @@ private fun ChoiceDialog(
     title: String,
     choices: List<Choice>,
     searchable: Boolean,
+    selectedId: String? = null,
     selected: List<String>? = null,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
@@ -564,19 +672,24 @@ private fun ChoiceDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (searchable) TonalTextField(
                     query, { query = it }, singleLine = true,
-                    label = "Search", leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    label = stringResource(R.string.find_placeholder), leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 )
-                if (results.isEmpty()) Text("No matches")
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                if (results.isEmpty()) Text(stringResource(R.string.find_no_matches))
+                LazyColumn(Modifier.heightIn(max = 360.dp).then(if (selected == null) Modifier.selectableGroup() else Modifier)) {
                     items(results) { choice ->
-                        val checked = selected?.contains(choice.id) == true
+                        val checked = selected?.contains(choice.id) ?: (choice.id == selectedId)
                         val enabled = choice.enabled && (selected == null || checked || selected.size < MAX_TASK_SKILLS)
+                        val selection = if (selected == null) {
+                            Modifier.selectable(checked, enabled, Role.RadioButton) { onSelect(choice.id) }
+                        } else {
+                            Modifier.toggleable(checked, enabled, Role.Checkbox) { onSelect(choice.id) }
+                        }
                         Row(
-                            Modifier.fillMaxWidth().clickable(enabled = enabled) { onSelect(choice.id) }
-                                .heightIn(min = 52.dp).padding(vertical = 8.dp),
+                            Modifier.fillMaxWidth().then(selection).heightIn(min = 52.dp).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (selected != null) Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                            else RadioButton(checked, onClick = null, enabled = enabled)
                             choice.leading?.invoke()
                             Column(Modifier.weight(1f)) {
                                 Text(choice.label, style = MaterialTheme.typography.titleSmall,
@@ -590,13 +703,16 @@ private fun ChoiceDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(if (selected == null) "Cancel" else "Done") } },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(if (selected == null) R.string.action_cancel else R.string.action_done))
+            }
+        },
     )
 }
 
 private fun SkillOption.choice() = Choice(
-    name, listOfNotNull("/$name", displayName).joinToString(" · "),
-    listOfNotNull(scope.name.lowercase(), description).joinToString(" · "),
+    name, listOfNotNull("/$name", displayName).joinToString(" · "), description.orEmpty(),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -609,14 +725,17 @@ private fun SkillPicker(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Skills · ${selected.size}/$MAX_TASK_SKILLS", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.new_task_skills_count, selected.size, MAX_TASK_SKILLS),
+            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+        )
         FilledTonalButton(enabled = options.isNotEmpty(), onClick = { expanded = true }) {
-            Text(when {
-                status == null -> "Loading…"
-                status != "ok" -> "Unavailable"
-                options.isEmpty() -> "No skills"
-                else -> "Choose skills"
-            })
+            Text(stringResource(when {
+                status == null -> R.string.status_syncing
+                status != "ok" -> R.string.error_action_failed
+                options.isEmpty() -> R.string.new_task_none
+                else -> R.string.new_task_choose_skills
+            }))
         }
     }
     if (selected.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -624,12 +743,12 @@ private fun SkillPicker(
             InputChip(
                 selected = true, onClick = { onChange(ArrayList(selected - name)) }, label = { Text("/$name") },
                 shape = CircleShape, border = null,
-                trailingIcon = { Icon(Icons.Outlined.Close, "Remove $name", Modifier.size(16.dp)) },
+                trailingIcon = { Icon(Icons.Outlined.Close, "${stringResource(R.string.action_delete)} · $name", Modifier.size(16.dp)) },
             )
         }
     }
     if (expanded) ChoiceDialog(
-        "Skills · ${selected.size}/$MAX_TASK_SKILLS", options.map { it.choice() }, searchable = true,
+        stringResource(R.string.new_task_skills_count, selected.size, MAX_TASK_SKILLS), options.map { it.choice() }, searchable = true,
         selected = selected, onDismiss = { expanded = false },
     ) { name -> onChange(ArrayList(if (name in selected) selected - name else selected + name)) }
 }
@@ -661,26 +780,33 @@ private fun SlashSuggestions(
 private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable { expanded = true }.heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = true }.heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Initial session mark", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.new_task_initial_mark), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         if (mark != null) {
-            val tint = markColor(mark.color)
-            Surface(shape = CircleShape, color = tint.copy(alpha = 0.14f), contentColor = tint) {
+            val base = markColor(mark.color)
+            val dark = isSystemInDarkTheme()
+            val container = if (dark) lerp(base, Color.White, 0.25f).copy(alpha = 0.22f) else base.copy(alpha = 0.14f)
+            val tint = if (dark) lerp(base, Color.White, 0.58f) else base
+            Surface(shape = CircleShape, color = container, contentColor = tint) {
                 Row(
                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val icon = markIconResource(mark.glyph)
-                    if (icon != null) Icon(painterResource(icon), mark.glyph.removePrefix("i:"), Modifier.size(16.dp))
+                    if (icon != null) Icon(
+                        painterResource(icon),
+                        "${stringResource(R.string.new_task_initial_mark)} · ${mark.glyph.removePrefix("i:")}",
+                        Modifier.size(16.dp),
+                    )
                     else Text(mark.glyph, style = MaterialTheme.typography.labelLarge)
                     if (mark.label.isNotEmpty()) Text(mark.label, style = MaterialTheme.typography.labelMedium)
                 }
             }
-        } else Text("None")
-        Icon(Icons.Outlined.Edit, "Edit initial mark", Modifier.size(18.dp))
+        } else Text(stringResource(R.string.new_task_none))
+        Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
     }
     if (!expanded) return
     var color by remember { mutableStateOf(mark?.color ?: "blue") }
@@ -690,49 +816,66 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     AlertDialog(
         onDismissRequest = { expanded = false },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        title = { Text("Initial session mark") },
+        title = { Text(stringResource(R.string.new_task_initial_mark)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Color", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.mark_color_label, color), style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
                     SessionMarkVocab.colors.forEach { name ->
-                        FilledIconButton(
-                            onClick = { color = name },
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = markColor(name), contentColor = Color.White),
+                        val checked = color == name
+                        Box(
+                            Modifier.size(48.dp).selectable(checked, role = Role.RadioButton) { color = name }
+                                .padding(4.dp).background(markColor(name), CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(if (color == name) Icons.Outlined.Check else Icons.Outlined.Circle, name)
+                            Icon(
+                                if (checked) Icons.Outlined.Check else Icons.Outlined.Circle,
+                                stringResource(R.string.mark_color_label, name), tint = Color.White,
+                            )
                         }
                     }
                 }
-                Text("Icon or character", style = MaterialTheme.typography.titleSmall)
-                FlowRow {
+                FlowRow(Modifier.selectableGroup()) {
                     SessionMarkVocab.icons.forEach { icon ->
                         val resource = markIconResource("i:$icon") ?: return@forEach
-                        FilledTonalIconToggleButton(checked = glyph == "i:$icon", onCheckedChange = { glyph = "i:$icon" }) {
-                            Icon(painterResource(resource), icon, Modifier.size(20.dp))
+                        val checked = glyph == "i:$icon"
+                        Box(
+                            Modifier.size(48.dp).selectable(checked, role = Role.RadioButton) { glyph = "i:$icon" }
+                                .padding(4.dp).background(
+                                    if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(resource), "${stringResource(R.string.new_task_initial_mark)} · $icon", Modifier.size(20.dp),
+                                tint = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
                 TonalTextField(
                     glyph.takeUnless { it.startsWith("i:") }.orEmpty(), { glyph = it },
-                    label = "Single character", singleLine = true,
+                    label = stringResource(R.string.mark_glyph_placeholder), singleLine = true,
                     isError = SessionMarkValidator.normalizeGlyph(glyph) == null,
                 )
                 TonalTextField(
-                    label, { label = it }, label = "Label (up to ${SessionMarkVocab.maxLabelChars} characters)",
+                    label, { label = it }, label = stringResource(R.string.mark_short_label),
                     isError = SessionMarkValidator.normalizeLabel(label) == null, singleLine = true,
                 )
-                if (normalized == null) Text("Choose a valid icon or character and a short label without emoji.",
-                    color = MaterialTheme.colorScheme.error)
+                Text(
+                    stringResource(R.string.mark_short_label_hint), style = MaterialTheme.typography.bodySmall,
+                    color = if (normalized == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         confirmButton = {
-            TextButton(enabled = normalized != null, onClick = { onChange(normalized); expanded = false }) { Text("Apply") }
+            TextButton(enabled = normalized != null, onClick = { onChange(normalized); expanded = false }) { Text(stringResource(R.string.action_confirm)) }
         },
         dismissButton = {
             Row {
-                if (mark != null) TextButton(onClick = { onChange(null); expanded = false }) { Text("Remove") }
-                TextButton(onClick = { expanded = false }) { Text("Cancel") }
+                if (mark != null) TextButton(onClick = { onChange(null); expanded = false }) { Text(stringResource(R.string.mark_clear)) }
+                TextButton(onClick = { expanded = false }) { Text(stringResource(R.string.action_cancel)) }
             }
         },
     )
