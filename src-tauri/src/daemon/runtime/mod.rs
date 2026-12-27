@@ -10557,9 +10557,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let state = super::test_state(dir.path());
 
         with_title_files(dir.path(), || {
+            // Load the file-backed registry only after pinning the temporary target.
+            let mut state = super::test_state(dir.path());
+            Arc::get_mut(&mut state).unwrap().agents = Arc::new(super::AgentRegistry::load(&[]));
+
             // 1. Antigravity candidate without an active session is rejected.
             let skipped = rt.block_on(super::handle_set_session_title(
                 &state,
