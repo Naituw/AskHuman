@@ -1650,6 +1650,13 @@ mod tests {
         assert_eq!(arrival.request.id, entry.request_id);
     }
 
+    async fn assert_resumption_processed_in_background(fx: &Fixture) {
+        // The state query follows both lifecycle commands in the gateway queue.
+        // A foreground event arrives on a separate transport and could overtake them.
+        let state = fx.gateway.state().await.expect("gateway running");
+        assert!(state.phones[0].online && !state.phones[0].foreground);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn upsert_working_resumption_retires_a_failed_turn_even_without_a_poll() {
         use crate::agents::result::{Observation, TurnOutcome, TurnResult};
@@ -1722,6 +1729,7 @@ mod tests {
 
         // When the phone returns and refreshes, the stale failure must not reappear.
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        assert_resumption_processed_in_background(&fx).await;
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());
         let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
@@ -1820,6 +1828,7 @@ mod tests {
 
         // Returning to foreground must not resurrect the retired failure.
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        assert_resumption_processed_in_background(&fx).await;
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());
         let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
