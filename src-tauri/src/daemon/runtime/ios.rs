@@ -1773,6 +1773,10 @@ mod tests {
             .last_turn_result(AgentKind::Claude, "s1")
             .is_none());
 
+        // Drain queued TurnEnd/TurnStart commands while the phone is still in the background
+        // so returning to foreground cannot interleave between them in Actor::run's select!.
+        let _ = fx.gateway.state().await;
+
         // When the phone returns and refreshes, the stale failure must not reappear.
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
         phone.set_presence(true, true).await;
@@ -1870,6 +1874,10 @@ mod tests {
             .agents
             .last_turn_result(AgentKind::Codex, sid)
             .is_none());
+
+        // Drain queued TurnEnd/TurnStart commands while the phone is still in the background
+        // so returning to foreground cannot interleave between them in Actor::run's select!.
+        let _ = fx.gateway.state().await;
 
         // Returning to foreground must not resurrect the retired failure.
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
