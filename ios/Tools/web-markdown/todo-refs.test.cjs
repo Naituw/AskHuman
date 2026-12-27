@@ -155,19 +155,25 @@ test('a page that is handed back to the pool forgets the states', t => {
 test('absolute paths need an eligible pending document and only a tap sends the authored href', t => {
   const { window, root, messages } = page(t);
   const input = '[`README.md`](/work/app/README.md#L3) [guide](docs/guide.md) [web](https://example.org) ' +
-    '[host](//example.org/a) [drive](C:/docs/report.md) [remote](file://host/home/test.txt) [home](~/a.md)';
+    '[host](//example.org/a) [drive](C:/docs/report.md) [remote](file://host/home/test.txt) [home](~/a.md) ' +
+    '[relative drive](C:docs) [scheme](x://example.org/a) [dotfile](<C:\\work\\.github\\ci.yml#L7>) ' +
+    '[settings][env] ![icon](C:\\work\\.vscode\\icon.png)\n\n[env]: C:\\work\\.env';
   const names = () => [...root.querySelectorAll('a[data-inline-ref]')].map(el => el.textContent);
   window.AH.render(input, { attachmentLinks: true, projectFileLinks: true });
-  assert.deepEqual(names(), ['README.md', 'guide']);
+  assert.deepEqual(names(), ['README.md', 'guide', 'drive', 'dotfile', 'settings']);
+  assert.equal(decodeURIComponent(root.querySelector('.md-document-image').dataset.imagePath), 'C:\\work\\.vscode\\icon.png');
   const link = root.querySelector('a[data-inline-href^="/work/"]');
   assert.equal(link.getAttribute('href'), '#');
   assert.ok(link.querySelector('code[data-md-file-label]'));
   const opens = () => messages.filter(m => m.name === 'openInlineAsset');
   assert.equal(opens().length, 0);
   link.querySelector('code').click();
-  assert.deepEqual(opens().map(m => m.body.href), ['/work/app/README.md#L3']);
+  for (const drive of root.querySelectorAll('a[data-inline-href^="C:"]')) drive.click();
+  assert.deepEqual(opens().map(m => decodeURIComponent(m.body.href)),
+    ['/work/app/README.md#L3', 'C:/docs/report.md', 'C:\\work\\.github\\ci.yml#L7', 'C:\\work\\.env']);
   window.AH.render(input, { attachmentLinks: true });
   assert.deepEqual(names(), ['guide']);
+  assert.equal(root.querySelector('.md-document-image'), null);
   window.AH.render(input, { projectFileLinks: true });
   assert.deepEqual(names(), []);
 });

@@ -13,7 +13,7 @@ sealed interface LinkAction {
 
 object LinkPolicy {
     private val scheme = Regex("""^[A-Za-z][A-Za-z0-9+.-]*:""")
-    private val drive = Regex("""^[A-Za-z]:[/\\]""")
+    private val drive = Regex("""^[A-Za-z]:[/\\](?![/\\])""")
     private val loopback = setOf("localhost", "127.0.0.1", "::1")
 
     /** Only the message's registered keys authorize host files. Never open [LinkAction.LocalFile.path] on the phone. */

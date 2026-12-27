@@ -1,4 +1,4 @@
-// Generated from src/lib/markdownHtml.ts (sha256 5f9c7915c1af9f3b98e95a4d342a3591327e28718758e78cc9829fec01f468f2) by ios/Tools/web-markdown/build-markdown-html.mjs.
+// Generated from src/lib/markdownHtml.ts (sha256 e93d5f17c033ae16816b67416b76c885e8af6c6c3f5dba06d1720d58bcc1e232) by ios/Tools/web-markdown/build-markdown-html.mjs.
 var AHMarkdownHtml = (function(exports) {
 	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 	//#region src/lib/markdownHtml.ts
@@ -55,6 +55,15 @@ var AHMarkdownHtml = (function(exports) {
 	}
 	function install(md) {
 		const { escapeHtml } = md.utils;
+		const { parseLinkDestination } = md.helpers;
+		md.helpers.parseLinkDestination = (source, start, max) => {
+			const result = parseLinkDestination(source, start, max);
+			if (!result.ok) return result;
+			const bracket = source[start] === "<" ? 1 : 0;
+			const raw = source.slice(start + bracket, result.pos - bracket);
+			if (/^[a-z]:\\/i.test(raw) && raw.includes("\\.")) result.str = md.utils.unescapeAll(raw.replaceAll("\\.", "\\\\."));
+			return result;
+		};
 		let picture;
 		function render(raw, isBlock, original, env) {
 			const Token = original.constructor;

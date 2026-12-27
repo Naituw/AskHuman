@@ -45,6 +45,37 @@ struct InlineRefWireTests {
         }
     }
 
+    @Test("Absolute document links require projectFileLinks and keep the host's reference key")
+    func absoluteAttachmentLinks() throws {
+        for (href, path) in [
+            ("/docs/report.md", "/docs/report.md"),
+            ("C:/docs/report.md", "C:/docs/report.md"),
+            (#"C:\work\.env"#, #"C:\work\.env"#),
+            ("d:%5Cwork%5C.github%5Cfoo", #"d:\work\.github\foo"#),
+            ("C:%5Cwork%5C%2520.md", #"C:\work\%20.md"#),
+        ] {
+            let dest = href + "#L5-L9"
+            #expect(InlineRef.attachmentLink(dest, projectFileLinks: false) == nil)
+            let link = try #require(InlineRef.attachmentLink(dest, projectFileLinks: true))
+            #expect(link.canonical == path)
+            #expect(link.refKey == InlineRef.refKey(forCanonical: path))
+            #expect(link.lineRange == LineRange(start: 5, end: 9))
+        }
+    }
+
+    @Test("Relative links remain available, schemes and network paths stay out of document resolution")
+    func relativeAttachmentLinks() {
+        for enabled in [false, true] {
+            #expect(InlineRef.attachmentLink("../guide.md", projectFileLinks: enabled)?.canonical == "../guide.md")
+            for href in [
+                "C:relative.md", "x://host/file", "https://example.invalid/file", "tel:123", "file:///docs/a",
+                "//host/share", #"\\host\share"#, "%5C%5Chost%5Cshare", "~/file",
+            ] {
+                #expect(InlineRef.attachmentLink(href, projectFileLinks: enabled) == nil, "\(href)")
+            }
+        }
+    }
+
     @Test("InlineAssetRef round-trips camelCase JSON")
     func roundTripsInlineAssetRef() throws {
         let ref = InlineAssetRef(

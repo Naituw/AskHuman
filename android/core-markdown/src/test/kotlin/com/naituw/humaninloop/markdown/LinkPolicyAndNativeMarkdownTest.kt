@@ -24,6 +24,7 @@ class LinkPolicyAndNativeMarkdownTest {
         for (href in listOf(
             "JaVaScRiPt:alert(1)", "javascript:42", "vbscript:run", "data:text/html,hi", "content://provider/doc",
             "file:/tmp/a", "file:relative", "intent://app", "mailto:me@example.invalid", "tel:42", "java%73cript%3Aalert",
+            "x://example.invalid/doc",
         )) {
             assertTrue(registered(href) is LinkAction.Rejected)
         }
@@ -109,6 +110,17 @@ class LinkPolicyAndNativeMarkdownTest {
         assertEquals("https://example.org/a(b)", link.href)
         assertEquals(MarkdownInline.Code("code"), link.label.single())
         assertEquals(LinkAction.ExternalWeb(link.href), LinkPolicy.classify(link.href))
+    }
+
+    @Test
+    fun preservesDotfileSeparatorsOnlyInBackslashDriveDestinations() {
+        fun href(markdown: String) = (NativeMarkdown.parseInline(markdown).single() as MarkdownInline.Link).href
+        assertEquals("""C:\work\.env""", href("""[settings](C:\work\.env)"""))
+        assertEquals("""C:\work\.env""", href("""[settings](C:\\work\\.env)"""))
+        val image = NativeMarkdown.parseInline("""![icon](<d:\My Project\.github\a\(1\).png> "Icon")""")
+        assertEquals("""d:\My Project\.github\a(1).png""", (image.single() as MarkdownInline.Image).source)
+        assertEquals("notes.md", href("""[relative](notes\.md)"""))
+        assertEquals("https://example.invalid/v.1", href("""[web](https://example.invalid/v\.1)"""))
     }
 
     @Test

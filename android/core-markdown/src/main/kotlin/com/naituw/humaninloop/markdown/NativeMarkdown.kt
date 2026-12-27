@@ -282,6 +282,7 @@ private val entity = Regex("""&(lt|gt|amp|quot|apos|nbsp);""")
 private val entities = mapOf("lt" to "<", "gt" to ">", "amp" to "&", "quot" to "\"", "apos" to "'", "nbsp" to "\u00a0")
 private val autoLink = Regex("""<((?:https?://|askhuman://)[^<>\s]+)>""", RegexOption.IGNORE_CASE)
 private val linkTitle = Regex("""\s+(?:"[^"]*"|'[^']*')\z""")
+private val backslashDrive = Regex("""^[A-Za-z]:\\""")
 
 private class InlineParser(private val source: String) {
     private data class Opening(val marker: String, val index: Int)
@@ -409,8 +410,12 @@ private class InlineParser(private val source: String) {
             text.append(source[at++])
             return
         }
-        val href = source.substring(at + 2, end).trim().replace(linkTitle, "")
-            .removeSurrounding("<", ">").replace(markdownEscape, "$1")
+        val destination = source.substring(at + 2, end).trim().replace(linkTitle, "").removeSurrounding("<", ">")
+        val windows = backslashDrive.containsMatchIn(destination)
+        val href = markdownEscape.replace(destination) {
+            // Keep the separator before a dotfile in the authored reference key.
+            if (windows && it.value == "\\.") it.value else it.groupValues[1]
+        }
         val image = openings.last().marker == "!["
         val label = close()
         nodes.add(if (image) MarkdownInline.Image(href, label.plainText) else MarkdownInline.Link(href, label))

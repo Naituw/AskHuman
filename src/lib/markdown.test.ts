@@ -95,6 +95,21 @@ describe("renderMarkdown", () => {
     expect(html).toContain('href="docs/a.md:12"');
   });
 
+  it("preserves Windows dotfile separators in local paths and remote file keys", () => {
+    const path = "C:\\My Project\\.github\\ci.yml";
+    const source = "[ci](<" + path + "#L7>) ![icon](C:\\repo\\.vscode\\icon.png) [web](https://example.org/v\\.1)";
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source, { localImages: true });
+    expect(root.querySelector("a")?.dataset.localFile).toBe(path);
+    expect(root.querySelector("img")?.dataset.localImage).toBe("C:\\repo\\.vscode\\icon.png");
+    expect(root.querySelector('a[href="https://example.org/v.1"]')).not.toBeNull();
+    const key = normalizeInlineHref(path)!.refKey;
+    root.innerHTML = renderMarkdown(source, {
+      remoteInlineAssets: new Map([[key, { refKeys: [key], status: "file", asset: { assetId: "ci", name: "ci.yml", size: 10, mime: "text/plain", isImage: false } }]]),
+    });
+    expect(root.querySelector("a")?.dataset.remoteInlineAsset).toBe("ci");
+  });
+
   it("decorates the actual file, leaving web, fragment and app targets to their own handlers", () => {
     const root = document.createElement("div");
     root.innerHTML = renderMarkdown(

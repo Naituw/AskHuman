@@ -72,9 +72,9 @@ data class WebMarkdownOptions(
 
     internal fun classifyInlineLink(href: String): LinkAction {
         // The gateway checks the authored refKey and resolves parent segments against the document's project.
-        if (attachmentLinks && isRelativeDocumentPath(href)) {
+        if (attachmentLinks && isDocumentPath(href, projectFileLinks)) {
             val ref = InlineRefKey.normalize(href)
-            if (ref != null && isRelativeDocumentPath(ref.canonical)) {
+            if (ref != null && isDocumentPath(ref.canonical, projectFileLinks)) {
                 return LinkAction.LocalFile(ref.canonical, ref.lineRange?.start, ref.lineRange?.end, ref.refKey)
             }
         }
@@ -82,11 +82,15 @@ data class WebMarkdownOptions(
     }
 }
 
-// Match render.js before and after percent decoding, including its exclusion of schemes and rooted paths.
+// WebMarkdown may encode a drive separator. Check both the original href and the decoded path.
 private val nonRelative = Regex("""^(?:[A-Za-z][A-Za-z0-9+.-]*:|[~\\/?#])""")
+private val drivePath = Regex("""^[A-Za-z]:(?:[/\\]|%5[cC])(?![/\\]|%5[cC])""")
 
-private fun isRelativeDocumentPath(path: String) =
-    path.isNotBlank() && !path.any(Char::isISOControl) && !nonRelative.containsMatchIn(path.trimStart())
+private fun isDocumentPath(path: String, projectFileLinks: Boolean): Boolean {
+    val value = path.trimStart()
+    return value.isNotEmpty() && !path.any(Char::isISOControl) &&
+        (!nonRelative.containsMatchIn(value) || projectFileLinks && drivePath.containsMatchIn(value))
+}
 
 internal fun String.asJpegBase64(): String =
     replace('-', '+').replace('_', '/').padEnd((length + 3) / 4 * 4, '=')

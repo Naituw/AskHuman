@@ -40,14 +40,13 @@ struct InlineFiles {
     @MainActor
     @discardableResult
     func open(_ href: String, anchor: CGRect? = nil) -> Bool {
-        guard let link = InlineRef.normalize(href) else { return false }
-        let eligible = !link.canonical.hasPrefix("/") || (projectFileLinks && !link.canonical.hasPrefix("//"))
-        if let resolve, eligible, !link.canonical.hasPrefix("~"),
-           !link.canonical.hasPrefix("\\"), URL(string: href)?.scheme == nil {
+        if let resolve {
+            guard let link = InlineRef.attachmentLink(href, projectFileLinks: projectFileLinks) else { return false }
             resolve(link, anchor)
             return true
         }
-        guard let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
+        guard let link = InlineRef.normalize(href),
+              let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
         present(ref, link.lineRange, anchor)
         return true
     }
@@ -113,7 +112,7 @@ private struct InlineFilePresentation: ViewModifier {
     private var files: InlineFiles? {
         if let parent, allowsAttachmentLinks {
             return InlineFiles(refs: [], counts: [:], present: present, projectFileLinks: parent.projectFileLinks, thumbnail: { href in
-                guard let link = InlineRef.normalize(href) else { return nil }
+                guard let link = InlineRef.attachmentLink(href, projectFileLinks: parent.projectFileLinks) else { return nil }
                 if let cached = resolved[link.refKey]?.thumbnailData { return cached.base64EncodedString() }
                 guard let asset = try? await store.attachmentLink(
                     macId: macId, assetId: parent.assetId, refKey: link.refKey, image: true

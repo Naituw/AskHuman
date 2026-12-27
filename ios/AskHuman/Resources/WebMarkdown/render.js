@@ -578,6 +578,7 @@
 
   // Inline local links matched against the host-provided sidecar map render with a subtle file-type icon
   // and optional purple annotation count badge, opening the native previewer directly on tap.
+  var drivePath = /^[a-z]:(?:[\\/]|%5c)(?![\\/]|%5c)/i;
   var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
     return self.renderToken(tokens, idx, options);
   };
@@ -599,7 +600,7 @@
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
     // Keep document links local until a tap. The computer receives a reference key, never a path.
-    var projectPath = projectFileLinks && /^\/(?!\/)/.test(href);
+    var projectPath = projectFileLinks && (/^\/(?!\/)/.test(href) || drivePath.test(href));
     if (attachmentLinks && href && (projectPath || !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href))) {
       tokens[idx].attrJoin('class', 'md-inline-file');
       tokens[idx].attrSet('data-inline-ref', '');
@@ -625,7 +626,7 @@
     }
     // A local path without a sidecar has no phone target. Keep its label selectable
     // without exposing the WebView's resource origin as a navigable destination.
-    if (/^file:/i.test(href) || /^[a-z]:(?:[\\/]|%5c)/i.test(href) ||
+    if (/^file:/i.test(href) || drivePath.test(href) ||
         (href && !/^(?:[a-z][a-z\d+.-]*:|\/\/|[?#])/i.test(href))) {
       tokens[idx].attrs = tokens[idx].attrs.filter(function (pair) { return pair[0] !== 'href'; });
       tokens[idx].attrSet('data-md-file', fileIcon(href));
@@ -1771,7 +1772,7 @@
   }
 
   function localImagePath(path) {
-    return path && !/^(?:[a-z][a-z\d+.-]*:|[~\\?#]|\/\/)/i.test(path);
+    return path && (drivePath.test(path) || !/^(?:[a-z][a-z\d+.-]*:|[~\\?#]|\/\/)/i.test(path));
   }
 
   // A WebView is as tall as the entire document. Its own viewport cannot tell

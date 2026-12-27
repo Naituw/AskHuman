@@ -115,6 +115,29 @@ class WebSecurityPolicyTest {
     }
 
     @Test
+    fun onlyProjectAttachmentsResolveDrivePathsWithoutRegisteredKeys() {
+        val options = WebMarkdownOptions(attachmentLinks = true, projectFileLinks = true)
+        for ((href, path) in listOf(
+            "C:/docs/report.md" to "C:/docs/report.md",
+            """C:\work\.env""" to """C:\work\.env""",
+            "C:%5Cwork%5C.github%5Cetc" to """C:\work\.github\etc""",
+        )) {
+            assertEquals(
+                LinkAction.LocalFile(path, 4L, 6L, InlineRefKey.computeRefKey(path)),
+                options.classifyInlineLink("$href#L4-L6"),
+            )
+            assertTrue(href, options.copy(attachmentLinks = false).classifyInlineLink(href) is LinkAction.Rejected)
+            assertTrue(href, options.copy(projectFileLinks = false).classifyInlineLink(href) is LinkAction.Rejected)
+        }
+        for (href in listOf(
+            "C:report.md", "x://example.invalid/doc", "x:%5C%5Cserver%5Cdoc", """\\server\share\doc""",
+            "file:///C:/docs/report.md", "content://provider/doc", "javascript:42", "C:/a%00b",
+        )) {
+            assertTrue(href, options.classifyInlineLink(href) is LinkAction.Rejected)
+        }
+    }
+
+    @Test
     fun attachmentModeDoesNotGrantSchemesOrUnregisteredRootedPaths() {
         for (enabled in listOf(false, true)) {
             val options = WebMarkdownOptions(attachmentLinks = enabled)
