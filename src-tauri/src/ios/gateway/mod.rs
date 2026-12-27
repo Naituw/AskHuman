@@ -1623,7 +1623,10 @@ impl Actor {
             last_paired_phone_name: self.last_paired_phone_name.clone(),
             direct_port: self.server.as_ref().map(|s| s.port),
             direct_hosts: self.server.as_ref().map(|s| s.hosts()).unwrap_or_default(),
-            bonjour: self.server.as_ref().is_some_and(|s| s.bonjour),
+            bonjour: self
+                .server
+                .as_ref()
+                .is_some_and(local_transfer::Server::is_registered),
             connected: self.connected,
             via: self.via.clone(),
             last_error: self

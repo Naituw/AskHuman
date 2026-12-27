@@ -72,6 +72,7 @@ anyhow = "1"
 thiserror = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "signal"] }
+socket2 = "0.6"
 # Daemon 监听 ~/.askhuman/config.json 变更以实时重载配置（A12）。
 notify = "8"
 # 从窗口向系统发起原生文件拖拽（-f 附件胶囊可拖到其它应用打开）。
@@ -161,6 +162,10 @@ dunce = "1"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_NetworkManagement_Dns",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
@@ -173,6 +178,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_JobObjects",
   "Win32_System_RemoteDesktop",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell",
@@ -182,7 +188,7 @@ windows-sys = { version = "0.61", features = [
 # Store channel secrets in the Linux Secret Service (D-Bus; needs gnome-keyring/kwallet).
 # Falls back to plaintext config when unavailable (headless servers).
 [target.'cfg(target_os = "linux")'.dependencies]
-# Reuse the GIO runtime already required by Tauri for desktop browser associations.
+# Reuse Tauri's GIO runtime for desktop associations, Avahi and Mutter.
 gio = "0.18"
 # Match the GTK 3 bindings used by Tauri's Linux stack for DPI discovery.
 gtk = "0.18"

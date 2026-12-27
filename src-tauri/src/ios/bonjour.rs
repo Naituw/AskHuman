@@ -1,4 +1,4 @@
-//! The instance name and TXT record expose only the opaque Mac ID and protocol version.
+//! The instance name and TXT record expose only the opaque computer ID and protocol version.
 //! The SRV target uses the system's standard .local mDNS hostname.
 #[cfg(any(target_os = "macos", test))]
 fn txt_record(mac_id: &str) -> Vec<u8> {
@@ -43,10 +43,15 @@ mod native {
     }
 
     pub struct BonjourGuard(Service);
-    // SAFETY: sole ownership, no callbacks, and only Drop accesses the handle.
+    // SAFETY: the handle has a single owner, no callbacks, and only Drop accesses it.
     unsafe impl Send for BonjourGuard {}
+    unsafe impl Sync for BonjourGuard {}
 
     impl BonjourGuard {
+        pub fn is_registered(&self) -> bool {
+            true
+        }
+
         pub fn register(mac_id: &str, port: u16) -> Option<Self> {
             let name = CString::new(mac_id).ok()?;
             let txt = super::txt_record(mac_id);
@@ -85,12 +90,25 @@ mod native {
 #[cfg(target_os = "macos")]
 pub use native::BonjourGuard;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::BonjourGuard;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::BonjourGuard;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub struct BonjourGuard;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 impl BonjourGuard {
     pub fn register(_: &str, _: u16) -> Option<Self> {
         None
+    }
+    pub fn is_registered(&self) -> bool {
+        false
     }
 }
 
