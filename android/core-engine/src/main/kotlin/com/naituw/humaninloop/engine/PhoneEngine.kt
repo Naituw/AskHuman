@@ -320,7 +320,7 @@ class PhoneEngine(
     override suspend fun fetchHistoryExchange(macId: String, requestId: String): SessionExchange? {
         val (key, response) = command {
             val mac = current.macs[macId]
-            check(mac != null && mac.online && !mac.syncDeferred) { "Mac offline" }
+            check(mac != null && mac.online && !mac.syncDeferred) { COMPUTER_OFFLINE }
             check(mac.caps.sessionHistory) { "Session history unavailable" }
             val read = HistoryExchangeGet(
                 randomMsgId(),
@@ -328,7 +328,7 @@ class PhoneEngine(
                 inlineAssets = mac.caps.inlineAssets,
                 refs = mac.caps.messageRefs,
             )
-            check(send(macId, read) != null) { "Mac offline" }
+            check(send(macId, read) != null) { COMPUTER_OFFLINE }
             val k = macId to read.reqId
             val deferred = CompletableDeferred<SessionExchange?>()
             exchangeReads[k] = ExchangeRead(requestId, deferred)

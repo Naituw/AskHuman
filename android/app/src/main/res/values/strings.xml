@@ -180,7 +180,7 @@
     <string name="agent_detail_select_placeholder">Select an Agent session to inspect live output or send a message.</string>
     <string name="agent_detail_follow_completion">Follow completion</string>
     <string name="agent_detail_askhuman_mode">AskHuman for this session</string>
-    <string name="agent_detail_mode_follow">Follow computer</string>
+    <string name="agent_detail_mode_follow">Follow Computer</string>
     <string name="agent_detail_mode_away">Away</string>
     <string name="agent_detail_mode_normal">Normal</string>
     <string name="agent_detail_mode_mute">Mute</string>
@@ -422,8 +422,8 @@
     <string name="filter_menu">Filter</string>
     <string name="filter_active_label">Filtered: %1$s</string>
     <string name="filter_clear">Clear</string>
-    <string name="onboarding_step_1">On your Mac, open AskHuman Settings → Remote control → Multi-Device.</string>
-    <string name="onboarding_step_2">Choose “Pair a new phone” to show a QR code and a pairing code.</string>
+    <string name="onboarding_step_1">On your computer, open AskHuman Settings → Remote control → Multi-Device.</string>
+    <string name="onboarding_step_2">Select a broker, then choose “Pair a new phone” to show a QR code and a pairing code.</string>
     <string name="onboarding_step_3">Scan the QR code here, or paste the pairing code.</string>
     <string name="request_current_divider">Current request</string>
     <string name="request_return_to_current">Back to current request</string>
@@ -438,7 +438,7 @@
     <string name="todos_done_reordering">Done</string>
     <string name="todos_add_placeholder">Add a todo…</string>
     <string name="todos_note_placeholder">Add a note…</string>
-    <string name="macs_section_paired">Paired Macs</string>
+    <string name="macs_section_paired">Paired computers</string>
     <string name="macs_section_delivery">Notifications &amp; Delivery</string>
     <string name="macs_section_general">General</string>
     <string name="macs_section_about">About</string>
@@ -454,5 +454,5 @@
     <string name="attachment_open_other_app">Open in another app</string>
     <string name="attachment_loading_original_fallback">Loading original image…</string>
     <string name="attachment_pdf_zoom_reset">Reset zoom</string>
-    <string name="history_only_filenames_kept">Only the file names are kept on this phone.</string>
+    <string name="history_only_filenames_kept">This device keeps only the file names. The originals stay on the origin computer.</string>
 </resources>
