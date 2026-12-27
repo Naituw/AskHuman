@@ -1606,7 +1606,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_request_without_other_surfaces_waits_only_for_gateway_construction() {
         use crate::onboarding::probe::{native_id, ProbeTarget, IOS};
         let fx = Fixture::new().await;
@@ -1648,7 +1648,8 @@ mod tests {
         let arrival: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
         assert_eq!(arrival.request.id, entry.request_id);
 
-        // A stalled construction cannot hold a CLI request indefinitely.
+        // Request preparation runs on Tauri's runtime. Only fast-forward the stalled construction.
+        tokio::time::pause();
         state.ios.invalidate();
         let _stalled = state.ios.begin_connect().await;
         let (entry, mut outcome) = state.registry.create(task, None);

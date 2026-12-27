@@ -8751,17 +8751,23 @@ mod tests {
         assert!(std::fs::symlink_metadata(&sym_child).is_ok());
     }
 
+    // Publishing a title also persists the agent registry under the resolved target.
+    fn with_title_files(dir: &std::path::Path, test: impl FnOnce()) {
+        let _env = crate::development::testkit::process_env_lock();
+        let _pinned = crate::development::testkit::pin_isolated_target(dir);
+        crate::agents::session_titles::with_test_file(&dir.join("session-titles.json"), test);
+    }
+
     #[test]
     fn set_session_title_enforces_ownership_updates_registry_and_pushes_to_open_popup() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let state = super::test_state(dir.path());
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             // 1. Antigravity candidate without an active session is rejected.
             let skipped = rt.block_on(super::handle_set_session_title(
                 &state,
@@ -8818,6 +8824,7 @@ mod tests {
                 false,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
+            assert!(dir.path().join("agents.json").is_file());
             assert_eq!(
                 state
                     .agents
@@ -8877,7 +8884,6 @@ mod tests {
     fn a_title_is_written_into_the_agent_once_and_a_changed_title_is_written_again() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8894,7 +8900,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -8949,7 +8955,6 @@ mod tests {
     fn a_title_is_not_written_into_an_agent_that_has_no_channel_or_when_the_switches_are_off() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8967,7 +8972,7 @@ mod tests {
             );
         }
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |agent: &str, title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -9006,7 +9011,6 @@ mod tests {
     fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -9023,7 +9027,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -9068,7 +9072,6 @@ mod tests {
     fn only_a_title_the_agent_took_counts_as_shown_there() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -9085,7 +9088,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             for (round, outcome) in [
                 Outcome::Queued,
                 Outcome::Skipped("the app is closed".into()),
@@ -9202,7 +9205,7 @@ mod tests {
             settle(&rt);
             reply
         };
-        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+        with_title_files(dir.path(), || {
             let protected = set("First task");
             assert!(protected.contains("Stop automatic naming"));
             assert_eq!(set("Long-running project"), protected);
@@ -9339,7 +9342,6 @@ mod tests {
     #[test]
     fn codex_last_writer_wins_across_explicit_title_and_sqlite_manual_rename() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let codex_home = dir.path().join("codex");
         std::fs::create_dir_all(&codex_home).unwrap();
         let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
@@ -9371,7 +9373,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let codex_cfg = state.config.lock().unwrap().codex_desktop.clone();
 
             // 1. Agent sets explicit title while threads.name is NULL -> baseline is None.
