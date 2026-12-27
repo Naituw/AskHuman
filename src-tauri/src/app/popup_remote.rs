@@ -17,8 +17,6 @@ const EXPORT_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const EXPORT_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
 const EXPORT_PRUNE_INTERVAL_SECS: u64 = 5 * 60;
 const EXPORT_PRUNE_BYTE_THRESHOLD: u64 = 32 * 1024 * 1024;
-const MAX_FILENAME_BYTES: usize = 180;
-const MAX_EXTENSION_BYTES: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct RemoteAssetMeta {
@@ -2001,107 +1999,8 @@ pub fn default_downloads_dir() -> Option<PathBuf> {
         .or_else(dirs::desktop_dir)
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-/// Sanitize a remote filename for safe local preview, drag-out, and download while preserving
-/// Unicode characters, spaces, and punctuation allowed by macOS, Windows, and Linux filesystems.
 pub fn sanitized_preview_filename(raw_name: &str, index: usize) -> String {
-    let base = raw_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control() && *c != '\0')
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => c,
-        })
-        .collect::<String>();
-    let cleaned = base.trim().trim_end_matches(['.', ' ']).trim();
-    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.' || c == '_') {
-        return format!("attachment-{index}");
-    }
-
-    let (raw_stem, raw_ext) = match cleaned.rfind('.') {
-        Some(dot) if dot > 0 => {
-            let ext = &cleaned[dot + 1..];
-            if !ext.is_empty()
-                && ext.len() <= MAX_EXTENSION_BYTES
-                && !ext.chars().any(char::is_whitespace)
-            {
-                (&cleaned[..dot], Some(ext))
-            } else {
-                (cleaned, None)
-            }
-        }
-        _ => (cleaned, None),
-    };
-
-    let stem_trimmed = raw_stem.trim().trim_end_matches(['.', ' ']);
-    let mut stem = if stem_trimmed.is_empty() || stem_trimmed.chars().all(|c| c == '.' || c == '_')
-    {
-        format!("attachment-{index}")
-    } else if is_windows_reserved_stem(stem_trimmed) {
-        format!("_{stem_trimmed}")
-    } else {
-        stem_trimmed.to_owned()
-    };
-
-    let max_stem_bytes = match raw_ext {
-        Some(ext) => MAX_FILENAME_BYTES.saturating_sub(ext.len() + 1),
-        None => MAX_FILENAME_BYTES,
-    };
-    if stem.len() > max_stem_bytes {
-        stem = truncate_utf8_bytes(&stem, max_stem_bytes)
-            .trim_end_matches(['.', ' '])
-            .to_owned();
-        if stem.is_empty() {
-            stem = format!("attachment-{index}");
-        }
-    }
-
-    match raw_ext {
-        Some(ext) => format!("{stem}.{ext}"),
-        None => stem,
-    }
+    crate::ios::views::safe_asset_filename(raw_name, Some(index))
 }
 
 fn split_filename_stem_ext(name: &str) -> (&str, Option<&str>) {

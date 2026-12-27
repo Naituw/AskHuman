@@ -181,6 +181,70 @@ pub fn session_info_view(
     }
 }
 
+/// Keep one portable path component. Popup previews preserve dotfiles and use the attachment
+/// index for unnamed files. Uploads strip leading dots so the delivered file stays visible.
+pub(crate) fn safe_asset_filename(raw: &str, preview_index: Option<usize>) -> String {
+    const MAX_FILENAME_BYTES: usize = 180;
+    const MAX_EXTENSION_BYTES: usize = 32;
+
+    let base: String = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap()
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let mut name = base.trim().trim_end_matches(['.', ' ']);
+    if preview_index.is_none() {
+        name = name.trim_start_matches(['.', ' ']);
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && ext.len() <= MAX_EXTENSION_BYTES
+                && !ext.chars().any(char::is_whitespace) =>
+        {
+            (stem.trim_end_matches(['.', ' ']), Some(ext))
+        }
+        _ => (name, None),
+    };
+    // Windows recognizes device names up to the first dot, even with multiple extensions.
+    let device = stem
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || device
+            .strip_prefix("COM")
+            .or_else(|| device.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']) || matches!(n, "¹" | "²" | "³"));
+    let mut end = stem
+        .len()
+        .min(MAX_FILENAME_BYTES - ext.map_or(0, |e| e.len() + 1) - usize::from(reserved));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = stem[..end].trim_end_matches(['.', ' ']);
+    let mut result = if stem.chars().all(|c| c == '.' || c == '_') {
+        preview_index.map_or_else(|| "file".to_string(), |i| format!("attachment-{i}"))
+    } else if reserved {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    };
+    if let Some(ext) = ext {
+        result.push('.');
+        result.push_str(ext);
+    }
+    result
+}
+
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -702,6 +766,26 @@ mod tests {
 
     fn origin() -> ConversationOrigin {
         ConversationOrigin::new("Codex", Some("codex"), "/Users/me/work/HumanInLoop")
+    }
+
+    #[test]
+    fn remote_filenames_are_portable_for_uploads_and_previews() {
+        for index in [None, Some(2)] {
+            for (raw, expected) in [
+                (r"C:\reports\CON.foo.txt.  ", "_CON.foo.txt"),
+                ("../aux .pdf", "_aux.pdf"),
+                ("lPt2", "_lPt2"),
+                ("COM¹.txt", "_COM¹.txt"),
+                ("COM10.txt", "COM10.txt"),
+            ] {
+                assert_eq!(safe_asset_filename(raw, index), expected);
+            }
+            let name = safe_asset_filename(&format!("NUL.{}.png", "图".repeat(100)), index);
+            assert!(name.starts_with("_NUL.图") && name.ends_with(".png"));
+            assert!(name.len() <= 180);
+            assert_eq!(safe_asset_filename(&name, index), name);
+        }
+        assert_eq!(safe_asset_filename("...", None), "file");
     }
 
     #[test]

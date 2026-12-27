@@ -9,6 +9,7 @@ use crate::agents::skill_catalog::{
 };
 use crate::codex_desktop::LaunchTarget;
 use crate::integrations::agent_launch::{self, LaunchPermission, LaunchRecord, LaunchSource};
+use crate::integrations::agent_start;
 use crate::todos::TodoEntry;
 
 /// Why creating a task is not possible right now. Each surface words it itself.
@@ -18,7 +19,7 @@ pub(super) enum TaskBlock {
     Disabled,
     /// The daemon is not kept alive by its login item, so a new terminal could not be driven.
     NotReady,
-    /// Neither a supported terminal nor the Codex App is available.
+    /// No terminal, desktop app or connected host can accept a task.
     NoTerminal,
 }
 
@@ -26,8 +27,7 @@ pub(super) enum TaskBlock {
 pub(super) fn task_gate(
     enabled: bool,
     keepalive_ready: bool,
-    terminal: bool,
-    codex_desktop: bool,
+    has_launcher: impl FnOnce() -> bool,
 ) -> Result<(), TaskBlock> {
     if !enabled {
         return Err(TaskBlock::Disabled);
@@ -35,24 +35,29 @@ pub(super) fn task_gate(
     if !keepalive_ready {
         return Err(TaskBlock::NotReady);
     }
-    if !terminal && !codex_desktop {
+    if !has_launcher() {
         return Err(TaskBlock::NoTerminal);
     }
     Ok(())
 }
 
-/// [`task_gate`] with the facts read from this machine.
-pub(super) fn task_gate_now(config: &AppConfig) -> Result<(), TaskBlock> {
-    let keepalive_ready = config.general.daemon_lifecycle
-        == crate::config::DaemonLifecycleMode::KeepAlive
-        && crate::integrations::login_item::daemon_is_installed()
-        && !crate::integrations::login_item::daemon_needs_update();
-    task_gate(
-        config.agent_tasks.enabled,
-        keepalive_ready,
-        agent_launch::terminal_available_for(config.agent_tasks.terminal),
-        crate::codex_desktop::available(&config.codex_desktop),
-    )
+/// Login item and cold launch probes can run external programs.
+pub(super) async fn task_gate_now(config: &AppConfig) -> Result<(), TaskBlock> {
+    let enabled = config.agent_tasks.enabled;
+    let keepalive =
+        config.general.daemon_lifecycle == crate::config::DaemonLifecycleMode::KeepAlive;
+    let terminal = config.agent_tasks.terminal;
+    tokio::task::spawn_blocking(move || {
+        let keepalive_ready = enabled
+            && keepalive
+            && crate::integrations::login_item::daemon_is_installed()
+            && !crate::integrations::login_item::daemon_needs_update();
+        task_gate(enabled, keepalive_ready, || {
+            agent_start::has_launcher(terminal)
+        })
+    })
+    .await
+    .map_err(|_| TaskBlock::NotReady)?
 }
 
 /// IM and iOS pick from the launch workspace's own queue. Send its link and the user's supplement.
@@ -376,9 +381,8 @@ pub(super) async fn start_collab_spawn(
     key: &mut String,
 ) -> Result<SpawnStarted, String> {
     use crate::agents::collab::SpawnPermission;
-    use crate::integrations::{
-        agent_start,
-        terminal_placement::{open_spawn_terminal, parent_supports_colocation},
+    use crate::integrations::terminal_placement::{
+        open_spawn_terminal, parent_supports_colocation,
     };
     let CollabSpawn {
         agent,
@@ -692,20 +696,15 @@ mod tests {
     #[test]
     fn the_gate_reports_the_first_problem_in_settings_order() {
         assert_eq!(
-            task_gate(false, false, false, false),
+            task_gate(false, false, || panic!("disabled")),
             Err(TaskBlock::Disabled)
         );
         assert_eq!(
-            task_gate(true, false, false, false),
+            task_gate(true, false, || panic!("not ready")),
             Err(TaskBlock::NotReady)
         );
-        assert_eq!(
-            task_gate(true, true, false, false),
-            Err(TaskBlock::NoTerminal)
-        );
-        assert_eq!(task_gate(true, true, true, false), Ok(()));
-        // The Codex App alone is enough: it needs no terminal.
-        assert_eq!(task_gate(true, true, false, true), Ok(()));
+        assert_eq!(task_gate(true, true, || false), Err(TaskBlock::NoTerminal));
+        assert_eq!(task_gate(true, true, || true), Ok(()));
     }
 
     fn dsh_task() -> DshHostTask {

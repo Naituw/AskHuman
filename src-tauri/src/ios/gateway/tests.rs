@@ -24,6 +24,60 @@ async fn pairing_activates_the_phone_after_the_user_allows() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_failed_key_write_never_sends_pair_accept() {
+    let fx = Fixture::new().await;
+    let mut phone = TestPhone::connect(&fx).await;
+    let info = fx.gateway.pair_start().await.unwrap();
+    phone.knock(&info.code).await;
+    phone.recv_pair(t::PAIR_PENDING).await;
+    std::fs::create_dir(fx.dir.path().join("keys.json")).unwrap();
+
+    let error = fx
+        .gateway
+        .pair_decision(&info.ticket_id, true)
+        .await
+        .unwrap_err();
+    assert!(error.contains("Could not save phone pairing keys"));
+    assert!(!phone.gets(t::PAIR_ACCEPT, SECOND).await);
+    let state = fx.gateway.state().await.unwrap();
+    assert!(state.phones.is_empty());
+    assert_eq!(state.pairing.unwrap().stage, "pending");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_replacement_at_pair_done_keeps_the_working_pairing() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    let original = phone.keys.clone();
+    let info = fx.gateway.pair_start().await.unwrap();
+    phone.knock(&info.code).await;
+    phone.recv_pair(t::PAIR_PENDING).await;
+    let account = crate::secrets::ios_pairing_account(&phone.phone_id);
+    fx.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            actor.store.fail_writing_account = Some(account);
+        })))
+        .unwrap();
+    fx.gateway
+        .pair_decision(&info.ticket_id, true)
+        .await
+        .unwrap();
+    phone.finish_pairing().await;
+
+    let state = fx.gateway.state().await.unwrap();
+    assert!(state
+        .last_error
+        .unwrap()
+        .contains("Could not save phone pairing keys"));
+    assert_ne!(state.last_paired_ticket, Some(info.ticket_id));
+    assert!(state.pairing.is_none());
+    assert_eq!(state.phones[0].key_backend.as_deref(), Some("file"));
+    phone.keys = original;
+    phone.hello().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn android_pairing_keeps_its_identity_without_a_name_or_a_registration() {
     let fx = Fixture::new().await;
     let mut phone = TestPhone::connect(&fx).await;

@@ -1319,6 +1319,19 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
         .collect::<String>();
     md.push_str("[version](v0.21.0.md) [config](../../cliff.toml) [away](../../../away) [outside](escape) [folder](../) [big](huge) ![image](hidden.png)");
     md.push_str("\n\n<picture>\n<source media='(prefers-color-scheme: dark)' srcset='dark.png'>\n<img src='light.png'>\n</picture>\n\n![fake](../../cliff.toml) ![escape](../../../away)");
+    let absolute = root.join("cliff.toml").display().to_string();
+    let absolute_links = [
+        #[cfg(windows)]
+        absolute.replace('\\', "/"),
+        absolute,
+    ];
+    for path in &absolute_links {
+        md.push_str(&format!("\n\n[absolute](<{path}>)"));
+    }
+    let outside = fx.dir.path().join("away").display().to_string();
+    md.push_str(&format!(
+        "\n\n[away](<{outside}>) [url](https://example.invalid/file) [relative](C:foo)"
+    ));
     let file = asset_file(&docs, "README.md", md.as_bytes());
     let (mut ask, _) = sample_ask("links");
     Arc::make_mut(&mut ask).message.files.push(FileAttachment {
@@ -1394,9 +1407,12 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
     assert_eq!(config.sha256, Some(sha_hex(b"config")));
     phone.send(&get(&config.asset_id, 0, 1)).await;
     assert_eq!(recv_chunks(&mut phone, 1).await[0].sha256, config.sha256);
-    phone.send(&tap(&id, "../../cliff.toml")).await;
-    let repeat: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
-    assert_eq!(repeat.asset, Some(config.clone()));
+    for path in std::iter::once("../../cliff.toml").chain(absolute_links.iter().map(String::as_str))
+    {
+        phone.send(&tap(&id, path)).await;
+        let repeat: wire::AssetLink = phone.recv_body(t::ASSET_LINK).await;
+        assert_eq!(repeat.asset.as_ref(), Some(&config), "{path}");
+    }
     #[cfg(unix)]
     std::os::unix::fs::symlink(fx.dir.path().join("away"), docs.join("escape")).unwrap();
     for (path, reason) in [
@@ -1404,6 +1420,9 @@ async fn attachment_link_only_resolves_the_tapped_file_for_the_pending_request()
         ("hidden.png", "notFound"),
         ("unused-1.txt", "notFound"),
         ("../../../away", "outsideProject"),
+        (&outside, "outsideProject"),
+        ("https://example.invalid/file", "outsideProject"),
+        ("C:foo", "outsideProject"),
         ("../", "directory"),
         ("huge", "tooLarge"),
         #[cfg(unix)]

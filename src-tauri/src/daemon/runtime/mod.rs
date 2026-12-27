@@ -21,6 +21,7 @@ use crate::channels::Channel;
 use crate::client;
 use crate::config::{AppConfig, ExperimentalConfig};
 use crate::dingtalk::router::DdRouter;
+use crate::display::has_display;
 use crate::feishu::router::FsRouter;
 use crate::i18n::Lang;
 use crate::ipc::{
@@ -725,11 +726,12 @@ fn pending_launch_matches(
     launch_id: Option<&str>,
     prompt_sha256: Option<&str>,
 ) -> bool {
+    let same_cwd = |value: &str| crate::path_identity::equivalent(value, &item.cwd);
     item.kind == kind
         && if launch_id.is_some_and(|value| value == item.id) {
-            cwd.is_none_or(|value| value == item.cwd)
+            cwd.is_none_or(same_cwd)
         } else {
-            cwd.is_some_and(|value| value == item.cwd)
+            cwd.is_some_and(same_cwd)
                 && prompt_sha256.is_some_and(|value| value == item.task_sha256)
         }
 }
@@ -5135,22 +5137,17 @@ async fn dispatch_entry_to_human(
     // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
     // ordinary request, and to the test question of the iOS card, which is scoped to it
     // (`docs/specs/ios-setup-experience.md` §9.2).
-    let mut ios_attached = false;
-    if probe_policy.im.reaches_ios()
-        && direct_delivery
-        && ios_can_deliver(state, &state.config_snapshot())
-        && !entry.coordinator.has_channel("ios")
-    {
-        let session = ios_session_ref(
-            state,
-            entry_agent_kind(entry, kind_env),
-            entry.agent_session_id.as_deref(),
-        );
-        if let Some(channel) = ios_channel_for(state, entry, session) {
+    let wants_ios = probe_policy.im.reaches_ios() && direct_delivery;
+    let attach_ios = async || {
+        if let Some(channel) = build_im_channel("ios", entry, &state.config_snapshot(), state).await
+        {
             let origin = im_conversation_origin(entry, kind_env);
-            ios_attached =
-                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
+            attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
         }
+    };
+    let waiting_for_gateway = wants_ios && state.ios.current().is_none();
+    if wants_ios && !waiting_for_gateway && !entry.coordinator.has_channel("ios") {
+        attach_ios().await;
     }
     ensure_inbound_listeners(state).await;
     // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
@@ -5192,7 +5189,16 @@ async fn dispatch_entry_to_human(
         }
     };
     crate::perf::mark(perf_id, "dmn.im_done");
-    if !popup_ok && !im_attached && !ios_attached {
+    // Only a request with no other surface needs to wait for startup. The slot is installed
+    // as soon as construction finishes, independently of the broker's network connection.
+    if !popup_ok && !im_attached && waiting_for_gateway {
+        match tokio::time::timeout(Duration::from_secs(2), state.ios.settled()).await {
+            Ok(Some(_)) => attach_ios().await,
+            Ok(None) => {}
+            Err(_) => log("timed out waiting for mobile gateway construction"),
+        }
+    }
+    if !popup_ok && !im_attached && !entry.coordinator.has_channel("ios") {
         log(&format!(
             "request {} has no popup and no IM surface; failing with exit {}",
             request_id,
@@ -6927,25 +6933,6 @@ fn warm_enabled(state: &Arc<ServerState>) -> bool {
         .lock()
         .map(|c| popup_prewarm_requested(&c))
         .unwrap_or(false)
-}
-
-/// Whether this daemon can spawn desktop children in its own session.
-/// Linux checks DISPLAY/WAYLAND_DISPLAY, and Windows rejects the Services session.
-fn has_display() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !super::spawn::is_macos_headless()
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(windows)]
-    {
-        !std::env::var("SESSIONNAME")
-            .map(|name| name.eq_ignore_ascii_case("services"))
-            .unwrap_or(false)
-    }
 }
 
 /// 方案6 弹窗派发：优先领用热池中的预热弹窗（把请求 entry 交给其 holder 任务，秒级上屏）；

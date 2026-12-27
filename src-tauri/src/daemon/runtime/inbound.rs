@@ -749,7 +749,7 @@ pub(super) async fn start_new_task_flow(
 ) {
     // `/new` always makes its source IM the active slot, independently of auto-activation.
     let _ = set_active_channel(state, channel_id).await;
-    if let Err(block) = task_gate_now(config) {
+    if let Err(block) = task_gate_now(config).await {
         let text = match (block, lang) {
             (TaskBlock::Disabled, Lang::Zh) => {
                 "尚未允许从手机 / IM 创建 Agent 任务。请先在设置中打开「允许从手机 / IM 创建 Agent 任务」。"
@@ -764,10 +764,10 @@ pub(super) async fn start_new_task_flow(
                 "This feature is not ready. Save it again in Settings to enable daemon keepalive and its login item."
             }
             (TaskBlock::NoTerminal, Lang::Zh) => {
-                "没有找到受支持的系统终端（macOS Terminal.app 或 Windows 终端 / 控制台）。"
+                "没有找到可用的终端、桌面应用或已连接的 Agent 主机。"
             }
             (TaskBlock::NoTerminal, Lang::En) => {
-                "No supported system terminal was found (macOS Terminal.app or Windows terminal/console)."
+                "No terminal, desktop app or connected Agent host is available."
             }
         };
         let _ = reply_channel_text(channel_id, config, text).await;
@@ -1056,10 +1056,11 @@ pub(super) async fn continue_task_picker(
                 return;
             };
             payload.kind = kind.as_str().into();
-            let ready = crate::integrations::agent_start::startable_now(
+            let route = crate::integrations::agent_start::route_now(
                 &crate::integrations::agent_launch::readiness(kind),
+                false,
             );
-            if !ready {
+            if route.is_none() {
                 let _ =
                     reply_channel_text(channel_id, config, "Selected task location is unavailable")
                         .await;
@@ -1082,8 +1083,7 @@ pub(super) async fn continue_task_picker(
                     // In the Antigravity App "Agent default" is the folder's whitelist, which is
                     // not what the words say anywhere else, so the card says what it means.
                     let in_app = kind == AgentKind::Antigravity
-                        && crate::antigravity_desktop::launch_status(false).target
-                            == Some(crate::codex_desktop::LaunchTarget::Desktop);
+                        && route == Some(crate::codex_desktop::LaunchTarget::Desktop);
                     let options = vec![
                         crate::select::SelectOption {
                             id: "agent-default".into(),

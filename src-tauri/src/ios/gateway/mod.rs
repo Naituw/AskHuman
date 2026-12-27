@@ -1630,7 +1630,8 @@ impl Actor {
                 .store
                 .mesh_load_error
                 .clone()
-                .or_else(|| self.last_error.clone()),
+                .or_else(|| self.last_error.clone())
+                .or_else(|| self.store.key_error()),
             mac_id: self.mac_id.clone(),
             mac_name: self.mac_name(),
             mac_icon: Some(self.mac_icon().to_string()),

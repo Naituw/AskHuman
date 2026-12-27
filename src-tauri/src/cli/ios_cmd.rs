@@ -42,20 +42,27 @@ pub fn dispatch(args: &[String], lang: Lang) -> Result<(), String> {
     }
 }
 
-/// Gateway state from the daemon; `None` while the channel is disabled or not fully configured.
+/// Read the live gateway without starting the daemon or the channel.
 pub(crate) fn fetch_state() -> Result<Option<GatewayState>, String> {
-    match cfgio::block_on(crate::client::ios_op(IosOp::State))? {
-        IosResult::State { state } => Ok(state.map(|state| *state)),
-        _ => Err("unexpected reply from the daemon".to_string()),
+    match cfgio::block_on(crate::client::ios_op_if_running(IosOp::State))? {
+        None => Ok(None),
+        Some(IosResult::State { state }) => Ok(state.map(|state| *state)),
+        Some(_) => Err("unexpected reply from the daemon".to_string()),
     }
+}
+
+/// Commands that resolve a device or ticket before acting can start the daemon.
+fn action_state(lang: Lang) -> Result<GatewayState, String> {
+    cfgio::block_on(crate::client::ensure_running()).map_err(|e| e.to_string())?;
+    running_state(lang)
 }
 
 fn running_state(lang: Lang) -> Result<GatewayState, String> {
     fetch_state()?.ok_or_else(|| {
         cfgio::t(
             lang,
-            "the mobile channel is not running: enable it and complete the broker settings first ('channel set ios', 'channel enable ios')",
-            "手机渠道未运行：请先填好 Broker 设置并启用（'channel set ios'、'channel enable ios'）",
+            "the mobile channel is not running. Check the daemon and channel settings.",
+            "手机渠道未运行。请检查守护进程和渠道设置。",
         )
     })
 }
@@ -107,8 +114,8 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
     let Some(state) = state else {
         print_line(&cfgio::t(
             lang,
-            "Mobile channel: not running (disabled or broker settings incomplete)",
-            "手机渠道：未运行（未启用或 Broker 设置不完整）",
+            "Mobile channel: not running",
+            "手机渠道：未运行",
         ));
         return Ok(());
     };
@@ -140,11 +147,7 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
             hosts.join(", ")
         ));
     } else if cfg.channels.ios.mode.is_direct() {
-        print_line(&format!(
-            "{} · {}",
-            cfgio::t(lang, "Direct listener offline", "直连监听未启动"),
-            state.last_error.as_deref().unwrap_or_default()
-        ));
+        print_line(&cfgio::t(lang, "Direct listener offline", "直连监听未启动"));
     } else {
         let broker_detail = match (broker_host.is_empty(), broker_user.is_empty()) {
             (false, false) => format!(" · {broker_host} / {broker_user}"),
@@ -169,25 +172,28 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
             } else {
                 cfgio::t(
                     lang,
-                    &format!(
-                        "disconnected{}{broker_detail}",
-                        state
-                            .last_error
-                            .as_deref()
-                            .map(|e| format!(" ({e})"))
-                            .unwrap_or_default()
-                    ),
-                    &format!(
-                        "未连接{}{broker_detail}",
-                        state
-                            .last_error
-                            .as_deref()
-                            .map(|e| format!("（{e}）"))
-                            .unwrap_or_default()
-                    ),
+                    &format!("disconnected{broker_detail}"),
+                    &format!("未连接{broker_detail}"),
                 )
             }
         ));
+    }
+    if let Some(error) = &state.last_error {
+        eprintln!("{}: {error}", cfgio::t(lang, "Gateway error", "网关错误"));
+    }
+    if state
+        .phones
+        .iter()
+        .any(|p| p.key_backend.as_deref() == Some("file"))
+    {
+        eprintln!(
+            "{}",
+            cfgio::t(
+                lang,
+                "Some phone pairing keys are stored in a plaintext file. Check that the system keyring is available and unlocked.",
+                "部分手机配对密钥保存在明文文件中。请检查系统密钥环是否可用且已解锁。",
+            )
+        );
     }
     print_line(&cfgio::t(
         lang,
@@ -514,7 +520,7 @@ fn revoke(args: &[String], lang: Lang) -> Result<(), String> {
             "用法: channel ios revoke <设备>",
         )
     })?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let device = resolve_device(&state, query, lang)?;
     match &device {
         ResolvedDevice::Phone(phone) => {
@@ -545,7 +551,7 @@ fn rename(args: &[String], lang: Lang) -> Result<(), String> {
             "用法: channel ios rename <设备> <新名称>",
         ));
     };
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     match resolve_device(&state, query, lang)? {
         ResolvedDevice::Phone(phone) => {
             cfgio::block_on(crate::client::ios_op(IosOp::Rename {
@@ -679,7 +685,6 @@ fn mac_dispatch(args: &[String], lang: Lang) -> Result<(), String> {
 fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
     let json = parse_json_only_flag(args, "channel ios mac invite [--json]", lang)?;
     crate::development::routing::require_config_writes()?;
-    running_state(lang)?;
     match cfgio::block_on(crate::client::ios_op(IosOp::MacInvite))? {
         IosResult::MacInvitation {
             ticket_id,
@@ -730,7 +735,7 @@ fn mac_invite_cancel(args: &[String], lang: Lang) -> Result<(), String> {
         ));
     };
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let matches: Vec<&str> = state
         .mac_invites
         .iter()
@@ -778,7 +783,6 @@ fn mac_join(args: &[String], lang: Lang) -> Result<(), String> {
     } else {
         cfgio::read_secret(&cfgio::SecretSource::Stdin, lang)?
     };
-    running_state(lang)?;
     match cfgio::block_on(crate::client::ios_op(IosOp::MacJoin { code }))? {
         IosResult::MacJoinState { join } => {
             print_line(&cfgio::t(
@@ -811,7 +815,7 @@ fn mac_join_cancel(args: &[String], lang: Lang) -> Result<(), String> {
         ));
     };
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let matches: Vec<&str> = state
         .mac_joins
         .iter()
@@ -887,7 +891,7 @@ fn resolve_mac_claim(
 fn mac_approve(args: &[String], lang: Lang) -> Result<(), String> {
     let (query, deny) = parse_mac_approve_args(args, lang)?;
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let (ticket_id, claim_id, name) = resolve_mac_claim(&state, Some(&query), lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacDecision {
         ticket_id,
@@ -919,7 +923,7 @@ fn mac_set_paused(args: &[String], paused: bool, lang: Lang) -> Result<(), Strin
         ));
     };
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let mac = resolve_mac(&state, query, lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacSetReceivePaused {
         host_id: mac.host_id.clone(),
@@ -950,7 +954,7 @@ fn mac_rename(args: &[String], lang: Lang) -> Result<(), String> {
         ));
     };
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let mac = resolve_mac(&state, query, lang)?;
     cfgio::block_on(crate::client::ios_op(IosOp::MacRename {
         host_id: mac.host_id.clone(),
@@ -1062,8 +1066,7 @@ fn mac_help(lang: Lang) -> String {
 
 // ——— pairing ———
 
-fn start_pairing(lang: Lang) -> Result<(String, String, i64), String> {
-    running_state(lang)?;
+fn start_pairing() -> Result<(String, String, i64), String> {
     match cfgio::block_on(crate::client::ios_op(IosOp::PairStart))? {
         IosResult::Pairing {
             ticket_id,
@@ -1123,12 +1126,7 @@ fn completed_phone_name(
 fn pair(args: &[String], lang: Lang) -> Result<(), String> {
     let options = pair_options(args, lang)?;
     crate::development::routing::require_config_writes()?;
-    let known: HashSet<String> = running_state(lang)?
-        .phones
-        .iter()
-        .map(|p| p.phone_id.clone())
-        .collect();
-    let (ticket_id, code, expires_at_ms) = start_pairing(lang)?;
+    let (ticket_id, code, expires_at_ms) = start_pairing()?;
     let remaining = ((expires_at_ms - chrono::Utc::now().timestamp_millis()) / 1000).max(0);
     if options.no_wait {
         // The code alone goes to stdout, so `| pbcopy` keeps it out of an Agent's output. The QR
@@ -1145,6 +1143,11 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
         print_line(&code);
         return Ok(());
     }
+    let known: HashSet<String> = running_state(lang)?
+        .phones
+        .iter()
+        .map(|p| p.phone_id.clone())
+        .collect();
     if let Ok(qr) = crate::ios::qr::text(&code) {
         eprintln!("{qr}");
     }
@@ -1241,7 +1244,7 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
 
 fn decide(allow: bool, lang: Lang) -> Result<(), String> {
     crate::development::routing::require_config_writes()?;
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     let Some(pairing) = state.pairing.filter(|p| p.stage == "pending") else {
         return Err(cfgio::t(
             lang,
@@ -1266,7 +1269,7 @@ fn decide(allow: bool, lang: Lang) -> Result<(), String> {
 /// The settings card's test question, sent from the command line: one question that only the mobile
 /// channel carries, answered on the phone (`docs/specs/ios-setup-experience.md` §9).
 fn test_question(lang: Lang) -> Result<(), String> {
-    let state = running_state(lang)?;
+    let state = action_state(lang)?;
     if !state.phones.iter().any(|p| p.state == "active") {
         return Err(cfgio::t(
             lang,
@@ -1765,6 +1768,25 @@ mod tests {
             Some("New")
         );
         assert_eq!(completed_phone_name(&state, "other", &known), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_and_device_lists_leave_a_stopped_daemon_alone() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            testutil::run_in_child(
+                module_path!(),
+                "status_and_device_lists_leave_a_stopped_daemon_alone",
+            );
+            return;
+        }
+        let json = ["--json".into()];
+        status(&json, Lang::En).unwrap();
+        for result in [devices(&json, Lang::En), mac_status(&json, Lang::En)] {
+            assert!(result.unwrap_err().contains("not running"));
+        }
+        assert!(!crate::daemon::lifecycle::spawn_lock_path().exists());
     }
 
     #[test]

@@ -309,6 +309,8 @@ mod platform_impl {
         }
         crate::development::clear_client_context(&mut cmd);
         crate::executable::set_launch_entry(&mut cmd, exe);
+        #[cfg(target_os = "linux")]
+        crate::display::apply(&mut cmd);
         cmd.arg("--gui-host")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -28,11 +28,8 @@ fn resolve_link(
     let destination = Path::new(&link.canonical);
     if link.canonical.starts_with("//")
         || link.canonical.starts_with(['~', '\\'])
-        || link
-            .canonical
-            .split('/')
-            .next()
-            .is_some_and(|s| s.contains(':'))
+        // A native absolute drive path has a colon too. Drive-relative paths and URLs stay out.
+        || (destination.is_relative() && link.canonical.split('/').next().unwrap().contains(':'))
     {
         return Err("outsideProject");
     }

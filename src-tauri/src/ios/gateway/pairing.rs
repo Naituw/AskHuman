@@ -374,6 +374,44 @@ impl Actor {
             keys.kid,
             &plain,
         );
+        // A new phone needs durable keys before it sees pair.accept. A replacement
+        // keeps the active pairing intact until the new phone proves it got the frame.
+        let replacement = if replacing {
+            Some(keys)
+        } else {
+            self.store.add_phone(
+                PhoneRecord {
+                    platform: platform.clone(),
+                    bg_mqtt_push: false,
+                    last_reg_generation: 0,
+                    phone_id: phone_id.clone(),
+                    name: name.clone(),
+                    alias_name: None,
+                    icon: None,
+                    icon_override: None,
+                    created_at: now,
+                    last_seen_at: now,
+                    state: PhoneState::PendingConfirm,
+                    follow_set: Vec::new(),
+                    lifecycle_results: false,
+                    follow_turns: Default::default(),
+                    activated_controls: Vec::new(),
+                    push: None,
+                },
+                keys,
+            )?;
+            let rt = self.new_phone_rt(&phone_id);
+            self.rt.insert(phone_id.clone(), rt);
+            None
+        };
+        let pairing = self.pairing.as_mut().unwrap();
+        pairing.stage = Stage::Accepted {
+            phone_id,
+            name,
+            platform,
+            replacement,
+            deadline_ms: now + PAIR_DONE_TIMEOUT_SECS * 1000,
+        };
         if self.cfg.mode.is_direct() {
             if !pairing
                 .sender()
@@ -385,39 +423,6 @@ impl Actor {
         } else {
             self.queue_down(topic, t::PAIR_ACCEPT, frame, None);
         }
-        let replacement = if replacing {
-            Some(keys)
-        } else {
-            self.store.put_keys(&phone_id, keys);
-            self.store.upsert_phone(PhoneRecord {
-                platform: platform.clone(),
-                bg_mqtt_push: false,
-                last_reg_generation: 0,
-                phone_id: phone_id.clone(),
-                name: name.clone(),
-                alias_name: None,
-                icon: None,
-                icon_override: None,
-                created_at: now,
-                last_seen_at: now,
-                state: PhoneState::PendingConfirm,
-                follow_set: Vec::new(),
-                lifecycle_results: false,
-                follow_turns: Default::default(),
-                activated_controls: Vec::new(),
-                push: None,
-            });
-            let rt = self.new_phone_rt(&phone_id);
-            self.rt.insert(phone_id.clone(), rt);
-            None
-        };
-        self.pairing.as_mut().unwrap().stage = Stage::Accepted {
-            phone_id,
-            name,
-            platform,
-            replacement,
-            deadline_ms: now + PAIR_DONE_TIMEOUT_SECS * 1000,
-        };
         Ok(())
     }
 
@@ -439,7 +444,11 @@ impl Actor {
             return;
         }
         if let Some(keys) = replacement {
-            self.store.put_keys(phone_id, keys.clone());
+            if let Err(error) = self.store.put_keys(phone_id, keys.clone()) {
+                self.last_error = Some(error);
+                self.pair_cancel().await;
+                return;
+            }
             self.rt
                 .insert(phone_id.to_owned(), self.new_phone_rt(phone_id));
         }

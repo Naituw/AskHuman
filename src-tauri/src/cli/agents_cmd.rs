@@ -155,17 +155,8 @@ fn monitor(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 /// Whether a graphical session can show a window (also asked by `setup`).
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn gui_available() -> bool {
-    true
-}
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn gui_available() -> bool {
-    std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-}
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn gui_available() -> bool {
-    false
+    crate::display::local()
 }
 
 /// 把快照（AgentRecord 数组）渲染为分组文本：工作中 / 空闲 / 已结束。

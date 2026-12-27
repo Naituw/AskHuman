@@ -281,7 +281,7 @@ fn spawn_plain_detached() -> std::io::Result<()> {
 const DAEMON_LAUNCHD_LABEL: &str = "com.naituw.humaninloop.daemon";
 
 #[cfg(target_os = "macos")]
-pub(super) fn is_macos_headless() -> bool {
+pub(crate) fn is_macos_headless() -> bool {
     static HEADLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HEADLESS.get_or_init(|| {
         // The fallback calls setsid and disconnects stdin. Check the running process so a

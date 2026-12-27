@@ -518,18 +518,7 @@ impl HostState {
 
 /// 当前平台是否支持托盘（macOS 恒真；Linux 需图形会话）。
 pub(crate) fn tray_supported() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        true
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(windows)]
-    {
-        true
-    }
+    crate::display::local()
 }
 
 // ===== 入口：在 launch() 的 setup 中调用 =====

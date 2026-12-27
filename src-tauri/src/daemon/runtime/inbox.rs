@@ -607,6 +607,8 @@ fn spawn_inbox_process(
     let runtime = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
     let mut command = Command::new(exe);
     crate::executable::inherit_launch_entry(&mut command)?;
+    #[cfg(target_os = "linux")]
+    crate::display::apply(&mut command);
     command.arg("--popup-host").arg("--token").arg(token);
     if let Some(id) = handoff_id {
         command.arg("--reload-handoff").arg(id);
