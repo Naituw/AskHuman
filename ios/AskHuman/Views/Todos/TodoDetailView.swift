@@ -15,7 +15,7 @@ struct TodoDetailView: View {
     }
 
     private var mac: MacState? { store.macs.first { $0.id == model.macId } }
-    private var macName: String { mac?.name ?? String(localized: "The Mac") }
+    private var macName: String { mac?.name ?? String(localized: "The computer") }
     /// Whether the Mac takes a write now (writes are not queued for later).
     private var canWrite: Bool { mac.map { $0.link == .online && $0.caps.todos && $0.caps.messageRefs } ?? false }
 
@@ -94,7 +94,7 @@ struct TodoDetailView: View {
                 }
                 sources {
                     if let project = detail.project { Label(project.name, systemImage: "folder") }
-                    Label(macName, systemImage: (mac?.effectiveIcon ?? .imac).sfSymbol)
+                    Label(macName, systemImage: store.macIcon(for: model.macId).sfSymbol)
                     if let agent = detail.agent {
                         Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
                     }
@@ -237,7 +237,7 @@ private struct TodoStandingLine: View {
             let title = detail.doneBy.map { Text("Completed by \(TodoAgentName.label($0))") } ?? Text("Done")
             return Words(title: title, subtitle: nil, symbol: "checkmark.circle.fill", tint: .green)
         case .gone:
-            return Words(title: Text("Not on this Mac"), subtitle: nil, symbol: "questionmark.circle", tint: .secondary)
+            return Words(title: Text("Not on this computer"), subtitle: nil, symbol: "questionmark.circle", tint: .secondary)
         case .pending, .unknown:
             return Words(title: Text("To do"), subtitle: nil, symbol: "circle", tint: .secondary)
         }
@@ -345,7 +345,7 @@ private struct TodoGoneNotice: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "questionmark.folder").font(.title2).foregroundStyle(.secondary)
-            Text("Not on this Mac").font(.headline)
+            Text("Not on this computer").font(.headline)
             Text("It was removed, or it has not reached \(macName) yet.")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -438,7 +438,7 @@ private struct TodoNoteBar: View {
                 .padding(.vertical, 8)
                 .classicBarBacking(hairline: false)
             } else {
-                Text("Notes can be written when the Mac is reachable.")
+                Text("Notes can be written when the computer is reachable.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(BottomBar.floats ? .center : .leading)

@@ -25,7 +25,7 @@ Each element answers the same questions, one field each. A surface says whether 
 | `family` | Embed, reference or attachment? |
 | `desktop`, `phone`, `im` | How does each surface render it, and what is its status? |
 | `text` | What do search, copy and annotation see? |
-| `sidecar` | Does a remote surface need data resolved on the Mac, and how much of it? |
+| `sidecar` | Does a remote surface need data resolved on the origin computer, and how much of it? |
 | `capability` | Which capability bit negotiates it? |
 | `legacy` | What does a client that does not know it show? |
 | `security` | What is the trust boundary? |

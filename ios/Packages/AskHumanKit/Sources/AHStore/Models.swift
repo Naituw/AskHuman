@@ -77,7 +77,7 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
 
     public var id: String { macId }
     public var displayName: String { (alias?.isEmpty == false ? alias : nil) ?? macName }
-    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
+    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon) }
 
     public init(
         macId: String, macName: String, alias: String? = nil, macIcon: String? = nil, iconOverride: String? = nil,

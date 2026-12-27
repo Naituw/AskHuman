@@ -708,7 +708,7 @@ public enum MockData {
             ),
             HistoryEntry(
                 id: CachedRequest.key(officeMacId, elsewhere.id), macId: officeMacId, macName: "Office iMac", request: elsewhere,
-                outcome: .answeredElsewhere, by: "Mac 弹窗",
+                outcome: .answeredElsewhere, by: "桌面弹窗",
                 receivedAt: now.addingTimeInterval(-170_000), finishedAt: now.addingTimeInterval(-169_900)
             ),
         ]

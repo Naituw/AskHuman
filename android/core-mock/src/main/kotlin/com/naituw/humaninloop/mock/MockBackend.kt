@@ -77,7 +77,7 @@ class MockBackend(
 
     override suspend fun startPairing(pairCodeRaw: String) {
         val session = if (pairCodeRaw.isBlank()) PairingSession(PairingStage.FAILED, reason = "Invalid code")
-        else PairingSession(PairingStage.SAS, randomDeviceId(), "Demo Mac", "042817")
+        else PairingSession(PairingStage.SAS, randomDeviceId(), "Demo computer", "042817")
         data = data.copy(pairing = session)
     }
 

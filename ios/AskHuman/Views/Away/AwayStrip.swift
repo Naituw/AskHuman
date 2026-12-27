@@ -33,7 +33,7 @@ struct AwayStrip: View {
         .alert("Could not end away mode", isPresented: $problem) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("A Mac did not answer. Away mode is still on there.")
+            Text("A computer did not answer. Away mode is still on there.")
         }
     }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Drives LiveRustGatewayEmulatorE2ETest on a connected Android emulator against the real
-// compiled Mac Rust AskHuman daemon and local-broker over `adb reverse`.
+// compiled AskHuman daemon and local-broker over `adb reverse`.
 
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -126,7 +126,7 @@ async function main() {
     brokerPort = broker.port;
     console.log(`[emulator-rust-e2e] local-broker ready on 127.0.0.1:${brokerPort}`);
 
-    // Seed isolated Mac config for local loopback broker and immediate push alert delivery.
+    // Seed the isolated desktop config for local loopback broker and immediate push alert delivery.
     fs.writeFileSync(
       path.join(homeDir, 'config.json'),
       JSON.stringify(
@@ -153,7 +153,7 @@ async function main() {
         '--username', USERNAME,
         '--password-stdin',
         '--relay-url', 'http://127.0.0.1:9',
-        '--mac-name', 'E2E Mac',
+        '--mac-name', 'E2E Computer',
       ],
       PASSWORD,
     );
@@ -188,10 +188,10 @@ async function main() {
             );
             const macSas = st.pairing.sas;
             if (macSas !== phoneSas) {
-              throw new Error(`SAS mismatch: phone=${phoneSas} mac=${macSas}`);
+              throw new Error(`SAS mismatch: phone=${phoneSas} computer=${macSas}`);
             }
             cli(rootDir, homeDir, ['channel', 'ios', 'allow']);
-            console.log(`[emulator-rust-e2e] SAS matched (${macSas}) and approved on Mac`);
+            console.log(`[emulator-rust-e2e] SAS matched (${macSas}) and approved on the computer`);
           } else if (line === 'START_FOREGROUND_ASK') {
             const prompt = '# Deploy Check\n\n| Environment | Status |\n| --- | --- |\n| Staging | Ready |\n| Production | Waiting |';
             foregroundStdout = '';
@@ -219,7 +219,7 @@ async function main() {
             if (!res.stdout.includes('Staging')) {
               throw new Error(`Expected 'Staging' in AskHuman CLI output, got: ${res.stdout}`);
             }
-            console.log(`[emulator-rust-e2e] Mac AskHuman CLI received answer:\n${res.stdout}`);
+            console.log(`[emulator-rust-e2e] AskHuman CLI received answer:\n${res.stdout}`);
           } else if (line === 'WAIT_BACKGROUND_PRESENCE') {
             await awaitStatus(
               rootDir,
@@ -227,7 +227,7 @@ async function main() {
               'phone background presence (o=1, fg=0)',
               (s) => Array.isArray(s.phones) && s.phones.some((p) => p.online === true && p.foreground === false),
             );
-            console.log('[emulator-rust-e2e] Confirmed Mac sees phone online in background (o=1, fg=0)');
+            console.log('[emulator-rust-e2e] Confirmed the computer sees phone online in background (o=1, fg=0)');
           } else if (line === 'START_BACKGROUND_ASK') {
             backgroundAsk = spawn(
               binaryPath,

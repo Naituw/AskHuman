@@ -5,7 +5,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.naituw.humaninloop.protocol.DeviceIcon
 
-fun deviceIconVector(icon: String?): ImageVector = deviceIconVector(DeviceIcon.normalize(icon) ?: DeviceIcon.MACBOOK)
+fun deviceIconVector(icon: String?): ImageVector = deviceIconVector(DeviceIcon.normalize(icon) ?: DeviceIcon.PC)
 
 fun deviceIconVector(icon: DeviceIcon): ImageVector = when (icon) {
     DeviceIcon.MACBOOK -> Icons.Rounded.LaptopMac
@@ -13,7 +13,7 @@ fun deviceIconVector(icon: DeviceIcon): ImageVector = when (icon) {
     DeviceIcon.MAC_STUDIO -> Icons.Rounded.Dns
     DeviceIcon.IMAC -> Icons.Rounded.DesktopMac
     DeviceIcon.MAC_PRO -> Icons.Rounded.DeveloperBoard
-    DeviceIcon.PC -> Icons.Rounded.DesktopWindows
+    DeviceIcon.PC -> Icons.Rounded.Computer
     DeviceIcon.SERVER -> Icons.Rounded.Storage
     DeviceIcon.CLOUD -> Icons.Rounded.Cloud
     DeviceIcon.IPHONE -> Icons.Rounded.PhoneIphone

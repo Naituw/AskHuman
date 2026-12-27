@@ -40,7 +40,7 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public var macIcon: String?
     /// Local override chosen on this phone for this Mac.
     public var iconOverride: String?
-    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
+    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon) }
     public var link: MacLink
     public var isDirectMode: Bool = false
     public var directConnected: Bool = false
@@ -428,9 +428,9 @@ public enum BackendError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .macOffline: return "The Mac is offline."
+        case .macOffline: return "The computer is offline."
         case .unknownRequest: return "The request is no longer available."
-        case .unknownMac: return "Unknown Mac."
+        case .unknownMac: return "Unknown computer."
         case .tooLarge: return "The file is too large."
         case .invalid(let reason): return reason
         case .timedOut: return "Timed out."

@@ -5,7 +5,7 @@
     <string name="tab_agents">Agents</string>
     <string name="tab_todos">Todos</string>
     <string name="tab_history">History</string>
-    <string name="tab_macs">Macs</string>
+    <string name="tab_macs">Computers</string>
 
     <!-- Common actions -->
     <string name="action_send">Send</string>
@@ -30,7 +30,7 @@
     <string name="action_clear_search">Clear search</string>
     <string name="action_received">Received</string>
     <string name="action_all_received">All received</string>
-    <string name="action_pair_mac">Add Mac</string>
+    <string name="action_pair_mac">Add a computer</string>
     <string name="action_scan_qr">Scan QR code</string>
     <string name="action_paste_pair_code">Paste pairing code</string>
     <string name="action_connect">Connect</string>
@@ -57,7 +57,7 @@
     <string name="status_connection_error">Connection error</string>
     <string name="status_connection_blocked">Connection blocked</string>
     <string name="away_banner_active">Away mode active</string>
-    <string name="mac_offline_banner">Mac offline</string>
+    <string name="mac_offline_banner">Computer offline</string>
     <string name="traffic_reminder_approaching">Monthly traffic is approaching %1$d GB</string>
     <string name="traffic_reminder_reached">Monthly traffic reached %1$d GB</string>
     <string name="dismiss_reminder">Dismiss reminder</string>
@@ -65,8 +65,8 @@
     <string name="clipboard_too_large">Text is too large to copy to clipboard. Use Share or Save instead.</string>
 
     <!-- Inbox & onboarding -->
-    <string name="onboarding_title">Connect your first Mac</string>
-    <string name="onboarding_body">Answer agent requests from your phone.</string>
+    <string name="onboarding_title">Connect your first computer</string>
+    <string name="onboarding_body">Answer agent requests on this device.</string>
     <string name="demo_mode_button">Preview with sample data</string>
     <string name="inbox_empty_title">All caught up</string>
     <string name="inbox_empty_body">Questions, approvals, and notes from your paired computers appear here.</string>
@@ -85,19 +85,19 @@
     <string name="inbox_request_actions">Request actions</string>
     <string name="inbox_temp_remove">Temporarily remove</string>
     <string name="inbox_temp_remove_title">Temporarily remove request?</string>
-    <string name="inbox_temp_remove_body">This hides the request locally until the Mac comes back online.</string>
+    <string name="inbox_temp_remove_body">This hides the request on this device until the origin computer comes back online.</string>
     <string name="inbox_edit_mark">Edit mark &amp; title…</string>
     <string name="inbox_back_to_inbox">Back to inbox</string>
 
     <!-- Request detail, questions, confirmations, notes, attachments -->
     <string name="request_loading">Loading request…</string>
-    <string name="request_offline_uncached">Mac offline. The full request is not cached.</string>
+    <string name="request_offline_uncached">The origin computer is offline. This device has no copy of the full request.</string>
     <string name="request_no_longer_pending">This request is no longer pending.</string>
     <string name="request_answered_elsewhere">Already handled on another device</string>
     <string name="request_remaining_count">%1$d remaining</string>
     <string name="request_escalated_notice">The agent needs your decision during away mode.</string>
-    <string name="request_truncated_notice">This request was shortened by the Mac.</string>
-    <string name="request_waiting_mac">Waiting for the Mac…</string>
+    <string name="request_truncated_notice">The origin computer shortened this request.</string>
+    <string name="request_waiting_mac">Waiting for the origin computer…</string>
     <string name="request_session_info">Session info</string>
     <string name="request_session_history">Session history</string>
     <string name="request_earlier_exchanges">Earlier exchanges</string>
@@ -105,7 +105,7 @@
     <string name="request_next">Next request</string>
     <string name="request_cancel_action">Cancel request</string>
     <string name="request_cancel_title">Cancel request?</string>
-    <string name="request_cancel_body">The Mac will be notified and this request will close.</string>
+    <string name="request_cancel_body">This will notify the origin computer and close the request.</string>
     <string name="request_keep">Keep request</string>
     <string name="request_your_answer">Your answer</string>
     <string name="request_additional_details">Additional details</string>
@@ -116,7 +116,7 @@
     <string name="request_annotations_count">Annotations (%1$d)</string>
     <string name="request_quick_replies">Quick replies</string>
     <string name="request_attach_count">Attach · %1$d/%2$d</string>
-    <string name="request_directive_away_mac">Away mode · this Mac</string>
+    <string name="request_directive_away_mac">Away mode · origin computer</string>
     <string name="request_directive_away_session">Away mode · this session</string>
     <string name="request_directive_mute_session">Stop using AskHuman</string>
     <string name="request_directive_mute_chip">Stop using AskHuman · this session</string>
@@ -145,7 +145,7 @@
     <string name="attachment_download_original">Downloading original…</string>
     <string name="find_placeholder">Find in page</string>
     <string name="find_no_matches">No matches</string>
-    <string name="session_info_mac">Mac</string>
+    <string name="session_info_mac">Origin computer</string>
     <string name="session_info_agent">Agent</string>
     <string name="session_info_project">Project</string>
     <string name="session_info_workspace">Workspace</string>
@@ -159,7 +159,7 @@
     <string name="session_info_view_agent">View Agent</string>
 
     <!-- Agents, Live Watch, Away Mode, New Task -->
-    <string name="agents_empty_unpaired">Pair a Mac to see its agents.</string>
+    <string name="agents_empty_unpaired">Pair a computer to see its agents.</string>
     <string name="agents_empty_paired">No agent sessions here yet.</string>
     <string name="agents_loading">Syncing agent sessions…</string>
     <string name="agents_phase_waiting">Waiting</string>
@@ -175,18 +175,18 @@
     <string name="agents_badge_supervised">Supervised</string>
     <string name="agents_badge_detached">Detached</string>
     <string name="agent_detail_title">Session</string>
-    <string name="agent_detail_waiting_list">Waiting for the Mac\'s session list…</string>
-    <string name="agent_detail_gone">This session is no longer listed on the Mac.</string>
+    <string name="agent_detail_waiting_list">Waiting for the session list from the computer…</string>
+    <string name="agent_detail_gone">The computer no longer lists this session.</string>
     <string name="agent_detail_select_placeholder">Select an Agent session to inspect live output or send a message.</string>
     <string name="agent_detail_follow_completion">Follow completion</string>
     <string name="agent_detail_askhuman_mode">AskHuman for this session</string>
-    <string name="agent_detail_mode_follow">Follow Mac</string>
+    <string name="agent_detail_mode_follow">Follow computer</string>
     <string name="agent_detail_mode_away">Away</string>
     <string name="agent_detail_mode_normal">Normal</string>
     <string name="agent_detail_mode_mute">Mute</string>
     <string name="agent_detail_live_watch">Live Watch</string>
     <string name="agent_detail_watch_paused">Watch paused</string>
-    <string name="agent_detail_watch_update_mac">Live Watch requires a newer Mac app.</string>
+    <string name="agent_detail_watch_update_mac">Update AskHuman on the computer to use Live Watch.</string>
     <string name="agent_detail_continue_title">Continue session</string>
     <string name="agent_detail_cannot_receive">This session cannot receive messages right now.</string>
     <string name="agent_detail_message_placeholder">Send a message to this agent…</string>
@@ -196,12 +196,12 @@
     <string name="agent_detail_already_read">The agent already read this message.</string>
     <string name="agent_detail_sent_no_notify">Delivered. Result notification limit reached.</string>
     <string name="away_sheet_title">Away Mode</string>
-    <string name="away_sheet_body">Selected Macs will ask agents to use their best judgment and continue. Escalated questions can still reach you.</string>
+    <string name="away_sheet_body">The selected computers will ask agents to use their best judgment and continue. Escalated questions can still reach you.</string>
     <string name="away_sheet_instructions">Auto-reply instructions (optional)</string>
     <string name="away_sheet_start">Start Away</string>
-    <string name="away_sheet_no_macs">No online Macs support away mode right now.</string>
+    <string name="away_sheet_no_macs">No online computers support away mode right now.</string>
     <string name="new_task_title">New Task</string>
-    <string name="new_task_mac">Mac</string>
+    <string name="new_task_mac">Target computer</string>
     <string name="new_task_workspace">Workspace</string>
     <string name="new_task_agent">Agent</string>
     <string name="new_task_initial_mark">Initial session mark</string>
@@ -220,11 +220,11 @@
     <string name="new_task_prompt_placeholder">Describe the task for the agent…</string>
     <string name="new_task_start">Start Task</string>
     <string name="new_task_biometric_title">Confirm new task</string>
-    <string name="new_task_biometric_subtitle">Verify it is you before starting an agent on your Mac.</string>
+    <string name="new_task_biometric_subtitle">Verify your identity before starting an agent on the target computer.</string>
 
     <!-- Todos -->
     <string name="todos_source_icloud">iCloud (Mac-proxied)</string>
-    <string name="todos_choose_mac">Choose Mac</string>
+    <string name="todos_choose_mac">Choose a computer</string>
     <string name="todos_via_mac">Via %1$s · Automatic failover enabled</string>
     <string name="todos_search_projects">Search projects</string>
     <string name="todos_active_tab">Active (%1$d)</string>
@@ -247,7 +247,7 @@
 
     <!-- History -->
     <string name="history_search_placeholder">Messages, titles or former titles</string>
-    <string name="history_retention_notice">On this phone · Up to 500 entries from the last 90 days</string>
+    <string name="history_retention_notice">On this device · Up to 500 entries from the last 90 days</string>
     <string name="history_empty">No history yet.</string>
     <string name="history_no_matches">No matching requests.</string>
     <string name="history_former_title">Former title: %1$s</string>
@@ -255,9 +255,9 @@
     <string name="history_outcome_cancelled">Cancelled</string>
     <string name="history_outcome_elsewhere">Answered elsewhere</string>
     <string name="history_clear_title">Clear all history?</string>
-    <string name="history_clear_body">All requests and saved title histories will be removed from this phone.</string>
+    <string name="history_clear_body">All requests and saved title histories will be removed from this device.</string>
     <string name="history_delete_title">Delete this entry?</string>
-    <string name="history_delete_body">Only this local copy will be removed. Your Mac keeps its history.</string>
+    <string name="history_delete_body">Only the copy on this device will be removed. The origin computer keeps its history.</string>
     <string name="history_answer_heading">Answer</string>
     <string name="history_open_agent">Open agent</string>
     <string name="history_select_placeholder">Select a past request to review its details.</string>
@@ -275,25 +275,25 @@
     <string name="mark_discard_title">Discard unsaved changes?</string>
     <string name="mark_discard_body">Your edits to this session\'s mark or title have not been saved.</string>
 
-    <!-- Macs, Delivery Setup, Pairing -->
-    <string name="macs_empty_body">Pair a Mac to receive questions and manage sessions on this device.</string>
+    <!-- Computers, Delivery Setup, Pairing -->
+    <string name="macs_empty_body">Pair a computer to receive questions and manage sessions on this device.</string>
     <string name="macs_pending_count">%1$d pending</string>
-    <string name="macs_forget_all">Forget all Macs</string>
-    <string name="macs_forget_all_title">Forget all Macs?</string>
-    <string name="macs_forget_all_body">This removes all pairings, drafts, history, cached files and traffic records from this phone.</string>
+    <string name="macs_forget_all">Forget all computers</string>
+    <string name="macs_forget_all_title">Forget all computers?</string>
+    <string name="macs_forget_all_body">This removes all pairings, drafts, history, cached files and traffic records from this device.</string>
     <string name="macs_unpair_title">Unpair %1$s?</string>
-    <string name="macs_unpair_body">This removes the pairing and this Mac\'s local history, drafts and cached files. Pair again to reconnect.</string>
-    <string name="macs_unpair_action">Unpair Mac</string>
-    <string name="macs_alias_label">Alias on this phone</string>
+    <string name="macs_unpair_body">This removes the pairing and clears the history, drafts and cached files for this computer from this device. Pair again to reconnect.</string>
+    <string name="macs_unpair_action">Unpair computer</string>
+    <string name="macs_alias_label">Alias on this device</string>
     <string name="macs_save_alias">Save alias</string>
     <string name="macs_device_icon">Device icon</string>
-    <string name="macs_device_icon_default">Use Mac default</string>
-    <string name="macs_channel_active">Question channel · Active on this phone</string>
+    <string name="macs_device_icon_default">Use computer default</string>
+    <string name="macs_channel_active">Question channel · Active on this device</string>
     <string name="macs_channel_inactive">Question channel · Inactive</string>
     <string name="macs_channel_auto">Automatic activation enabled</string>
     <string name="macs_take_channel">Take over question channel</string>
     <string name="macs_demo_title">Demo mode</string>
-    <string name="macs_demo_active_body">Sample data is active. Leave demo mode to set up delivery on this phone.</string>
+    <string name="macs_demo_active_body">Sample data is active. Leave demo mode to set up delivery on this device.</string>
     <string name="macs_traffic_title">Monthly traffic · %1$s UTC</string>
     <string name="macs_traffic_remind">Remind every</string>
     <string name="macs_traffic_off">Off</string>
@@ -307,7 +307,7 @@
     <string name="macs_update_available">Update available · %1$s</string>
     <string name="macs_download_install">Download and install %1$s</string>
     <string name="delivery_title">Push and background delivery</string>
-    <string name="delivery_bg_mqtt">Background Direct MQTT</string>
+    <string name="delivery_bg_mqtt">Background MQTT</string>
     <string name="delivery_bg_mqtt_desc">Recommended for Mainland China</string>
     <string name="delivery_fcm">Google FCM</string>
     <string name="delivery_fcm_desc">Overseas / Google Play services</string>
@@ -347,15 +347,15 @@
     <string name="delivery_transport_fcm_unverified">FCM Unverified</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>
     <string name="delivery_transport_foreground">Foreground only</string>
-    <string name="pairing_title">Pair a Mac</string>
-    <string name="pairing_instructions">On your Mac, open AskHuman Settings → Remote control → Multi-Device Interconnect.</string>
-    <string name="pairing_waiting_mac">Waiting for the Mac to receive your request…</string>
-    <string name="pairing_waiting_approval">Waiting for approval on your Mac…</string>
+    <string name="pairing_title">Add a computer</string>
+    <string name="pairing_instructions">On your computer, open AskHuman Settings → Remote control → Multi-Device Interconnect. Choose a broker and select Pair a new phone. Direct mode is for iOS only.</string>
+    <string name="pairing_waiting_mac">Waiting for the computer to receive your request…</string>
+    <string name="pairing_waiting_approval">Waiting for approval on the computer…</string>
     <string name="pairing_verification_code">Verification code</string>
-    <string name="pairing_compare_hint">Compare all six digits. Approve on the Mac only if the codes match. Otherwise, cancel.</string>
+    <string name="pairing_compare_hint">Compare all six digits. Approve on the computer only if the codes match. Otherwise, cancel.</string>
     <string name="pairing_failed_title">Pairing failed</string>
     <string name="pairing_done_message">Paired with %1$s.</string>
-    <string name="pairing_simulate_approve">Simulate Mac approval</string>
+    <string name="pairing_simulate_approve">Simulate approval on the computer</string>
 
     <!-- Persistent MQTT foreground service notification -->
     <string name="fgs_title_normal">AskHuman · %1$s</string>
@@ -385,7 +385,7 @@
     <string name="attachment_folder">Folders cannot be previewed on phone.</string>
     <string name="attachment_invalid_link">Unsupported link.</string>
     <string name="attachment_limit">Attachment limit reached.</string>
-    <string name="attachment_localhost">Localhost links can only be opened on your Mac.</string>
+    <string name="attachment_localhost">Localhost links can only be opened on the origin computer.</string>
     <string name="attachment_next">Next attachment</string>
     <string name="attachment_no_preview">Preview unavailable</string>
     <string name="attachment_open_browser">Open in browser?</string>
@@ -402,7 +402,7 @@
     <string name="find_match_case">Match case</string>
     <string name="find_next">Next match</string>
     <string name="find_previous">Previous match</string>
-    <string name="note_reply_wake_consent">This session is idle. Sending a reply will wake the agent on your Mac.</string>
+    <string name="note_reply_wake_consent">This session is idle. Sending a reply will wake the agent on the origin computer.</string>
     <string name="request_load_older">Load older exchanges</string>
     <string name="request_recommended">Recommended</string>
     <string name="request_send_unanswered">Some questions are still unanswered.</string>

@@ -134,7 +134,7 @@ class AppFlowsE2EInstrumentedTest {
         composeRule.onNodeWithText("History").performClick()
         composeRule.onAllNodesWithText("Reduce startup time").onFirst().assertIsDisplayed()
 
-        composeRule.onNodeWithText("Macs").performClick()
+        composeRule.onNodeWithText("Computers").performClick()
         composeRule.onNodeWithText("Design Studio").assertIsDisplayed()
     }
 
@@ -192,20 +192,20 @@ class AppFlowsE2EInstrumentedTest {
         val controller = AppController.get(context)
         val manager = context.getSystemService(NotificationManager::class.java)!!
 
-        // Navigate to Macs tab in real mode.
+        // Navigate to the Computers tab in real mode.
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithText("Macs").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Computers").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Macs").performClick()
+        composeRule.onNodeWithText("Computers").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Push and background delivery").fetchSemanticsNodes().isNotEmpty()
         }
 
         if (BuildConfig.SUPPORTS_PERSISTENT_MQTT) {
             assertTrue(controller.capabilities.supportsPersistentMqtt)
-            composeRule.onNodeWithText("Background Direct MQTT").assertIsDisplayed()
+            composeRule.onNodeWithText("Background MQTT").assertIsDisplayed()
 
-            // When no Macs are paired, starting the foreground service must self-stop instead of lingering.
+            // When no computers are paired, starting the foreground service must self-stop instead of lingering.
             controller.updatePreferences { it.copy(deliveryMode = DeliveryMode.BG_MQTT) }
             controller.capabilities.startPersistentMqtt(context)
             composeRule.waitUntil(timeoutMillis = 10_000L) {
@@ -217,7 +217,7 @@ class AppFlowsE2EInstrumentedTest {
         } else {
             // Play flavor must hide persistent MQTT options and remain crash-free without GMS.
             assertFalse(controller.capabilities.supportsPersistentMqtt)
-            assertTrue(composeRule.onAllNodesWithText("Background Direct MQTT").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Background MQTT").fetchSemanticsNodes().isEmpty())
             composeRule.onNodeWithText("Google FCM").assertIsDisplayed()
         }
     }
@@ -292,7 +292,12 @@ class AppFlowsE2EInstrumentedTest {
         assertEquals("历史", zhContext.getString(R.string.tab_history))
         assertEquals("下一个问题", zhContext.getString(R.string.action_next_question))
         assertEquals("全部已收到", zhContext.getString(R.string.action_all_received))
-        assertEquals("后台直连 MQTT", zhContext.getString(R.string.delivery_bg_mqtt))
+        assertEquals("电脑", zhContext.getString(R.string.tab_macs))
+        assertEquals("添加电脑", zhContext.getString(R.string.action_pair_mac))
+        assertEquals("来源电脑", zhContext.getString(R.string.session_info_mac))
+        assertEquals("目标电脑", zhContext.getString(R.string.new_task_mac))
+        assertEquals("本设备", zhContext.getString(R.string.macs_this_device))
+        assertEquals("后台 MQTT", zhContext.getString(R.string.delivery_bg_mqtt))
         assertEquals("后台 MQTT 长连接", zhContext.getString(R.string.fgs_text_default))
         assertEquals("忽略此确认？", zhContext.getString(R.string.confirm_dismiss_title))
         assertEquals("仅作提醒（不自动执行）", zhContext.getString(R.string.todos_remind_only))

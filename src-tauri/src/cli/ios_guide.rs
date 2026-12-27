@@ -1709,13 +1709,9 @@ mod tests {
                 words.troubleshooting.contains(forget_all),
                 "{lang:?}: {forget_all}"
             );
-            let catalog_refusal = match lang {
-                Lang::Zh => "这个配对码所属的 Broker 账号与你已配对的 Mac 不同。",
-                Lang::En => "This code belongs to a different broker account than the Macs you already paired.",
-            };
             assert!(
-                catalog.contains(catalog_refusal),
-                "{lang:?}: the app no longer says {catalog_refusal}"
+                catalog.contains(refusal),
+                "{lang:?}: the app no longer says {refusal}"
             );
             assert!(
                 catalog.contains(forget_all),

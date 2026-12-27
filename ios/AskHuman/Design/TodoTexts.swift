@@ -11,9 +11,9 @@ extension TodoNotice {
         switch self {
         case .changedElsewhere: String(localized: "That todo was already handled elsewhere. The list is up to date now.")
         case .refused(let reason): Self.refusal(reason)
-        case .notSaved: String(localized: "The Mac could not save that.")
-        case .offline: String(localized: "The Mac is offline. Try again when it is back.")
-        case .unconfirmed: String(localized: "The Mac did not confirm that. The list shows what it has now.")
+        case .notSaved: String(localized: "The computer could not save that.")
+        case .offline: String(localized: "The computer is offline. Try again when it is back.")
+        case .unconfirmed: String(localized: "The computer did not confirm that. The list shows what it has now.")
         }
     }
 
@@ -22,7 +22,7 @@ extension TodoNotice {
         case "empty": String(localized: "There is nothing to add.")
         case "tooLong": String(localized: "That todo is too long.")
         case "unknownProject", "notFound": String(localized: "This project is no longer there.")
-        default: String(localized: "The Mac refused it (\(reason)).")
+        default: String(localized: "The computer refused it (\(reason)).")
         }
     }
 }
@@ -109,7 +109,7 @@ extension TodoSection {
         case .synced: Text("Synced with iCloud")
         case .recent: Text("Recent projects")
         case .empty: Text("No todos yet")
-        case .localOnly: Text("Only on \(macName ?? String(localized: "this Mac"))")
+        case .localOnly: Text("Only on \(macName ?? String(localized: "this computer"))")
         }
     }
 }
@@ -142,35 +142,35 @@ struct TodoFailureTexts {
     var canRetry: Bool
 
     init(_ failure: TodoFailure, name: String?) {
-        let who = name ?? String(localized: "Your Mac")
+        let who = name ?? String(localized: "Your computer")
         switch failure {
         case .noMacs:
-            title = "No Mac paired"
-            detail = Text("Pair a Mac to see its todos here.")
+            title = "No computer paired"
+            detail = Text("Add a computer to see its todos here.")
             symbol = "desktopcomputer"
             canRetry = false
         case .offline:
-            title = "Mac not reachable"
+            title = "Computer not reachable"
             detail = Text("\(who) is not reachable. Its todos show up here when it is back.")
             symbol = "desktopcomputer.trianglebadge.exclamationmark"
             canRetry = false
         case .timedOut:
-            title = "The Mac did not answer"
+            title = "The computer did not answer"
             detail = Text("Pull down to try again.")
             symbol = "hourglass"
             canRetry = true
         case .needsUpdate:
-            title = "This Mac needs an update"
-            detail = Text("Update AskHuman on \(who) to manage its todos from your phone.")
+            title = "This computer needs an update"
+            detail = Text("Update AskHuman on \(who) to manage its todos from this device.")
             symbol = "arrow.down.app"
             canRetry = false
         case .noSyncMac(let anyOnline):
             if anyOnline {
                 title = "iCloud sync is off"
-                detail = Text("None of your Macs that are online syncs its todos through iCloud. Turn it on in AskHuman's settings on a Mac, or choose a Mac above.")
+                detail = Text("None of your online Macs sync their todos through iCloud. Turn on sync in AskHuman Settings on a Mac, or choose a computer above.")
             } else {
-                title = "Your Macs are not reachable"
-                detail = Text("iCloud todos are served by a Mac that has sync on. Bring one online, or choose a Mac above.")
+                title = "Your computers are not reachable"
+                detail = Text("iCloud todos are served by a Mac that has sync on. Bring one online, or choose a computer above.")
             }
             symbol = "icloud.slash"
             canRetry = false

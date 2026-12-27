@@ -1,4 +1,4 @@
-/* The Markdown renderer of the phone: the same markdown-it setup as the Mac popup (src/lib/markdown.ts:
+/* The Markdown renderer of the phone: the same markdown-it setup as the desktop popup (src/lib/markdown.ts:
    allowlisted HTML, linkify on, breaks on), code blocks with a copy button, and SVGs drawn in a separate view.
 
    The app drives the page with `AH.render(source, { strings })` and hears back through script messages:
@@ -371,7 +371,7 @@
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
     htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
-    todoDone: 'Done', todoGone: 'Not on this Mac'
+    todoDone: 'Done', todoGone: 'Not on this computer'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
@@ -576,7 +576,7 @@
     }
   }
 
-  // Inline local links matched against the Mac-provided sidecar map render with a subtle file-type icon
+  // Inline local links matched against the host-provided sidecar map render with a subtle file-type icon
   // and optional purple annotation count badge, opening the native previewer directly on tap.
   var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
     return self.renderToken(tokens, idx, options);
@@ -598,7 +598,7 @@
       inlineLinkStack.push(null);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
-    // Keep document links local until a tap. The Mac receives a reference key, never a path.
+    // Keep document links local until a tap. The computer receives a reference key, never a path.
     var projectPath = projectFileLinks && /^\/(?!\/)/.test(href);
     if (attachmentLinks && href && (projectPath || !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href))) {
       tokens[idx].attrJoin('class', 'md-inline-file');
@@ -646,7 +646,7 @@
     return closeTag;
   };
 
-  // Pictures are rendered inline when they are data: URLs or matched against the Mac-provided inline asset map
+  // Pictures are rendered inline when they are data: URLs or matched against the host-provided inline asset map
   // (served locally by the host). Untrusted remote image URLs never hit the network.
   var defaultImage = md.renderer.rules.image.bind(md.renderer);
   md.renderer.rules.image = function (tokens, idx, options, env, self) {
@@ -1139,7 +1139,7 @@
   // ---- Mermaid ----
   // One outstanding draw per document. A reply belongs to the render that sent it.
   var diagramQueue = Promise.resolve();
-  var MAX_DIAGRAMS = 10;       // the same limits as the Mac popup
+  var MAX_DIAGRAMS = 10;       // the same limits as the desktop popup
   var MAX_SOURCE = 40000;
   var diagramSeq = 0;
   var generation = 0;
@@ -1288,7 +1288,7 @@
   var HTML_DEFAULT_HEIGHT = 220;
   // A seamless page (an auto ```html preview) has no frame of its own: it may be as small as its content and grows
   // with it up to a cap; a page taller than the cap scrolls inside its block. Keep these in step with
-  // src/lib/htmlSandbox.ts, which draws the same page on the Mac.
+  // src/lib/htmlSandbox.ts, which draws the same page on the desktop.
   var HTML_SEAMLESS_MIN_HEIGHT = 24;
   var HTML_SEAMLESS_MAX_HEIGHT = 1600;
   // Paint margin around a seamless page: the frame reaches this far past the text column on every side, so a shadow
@@ -1364,7 +1364,7 @@
   // A page written for an agent host that publishes theme variables (--background, --foreground, --primary,
   // --viz-series-1, --font-size-base, ...) draws itself in the app's own colours and type instead of browser
   // defaults. The names are that convention; the values are this page's own, read when a document is built.
-  // src/lib/htmlSandboxTokens.ts does the same on the Mac: same names, same meaning (a test keeps them in step).
+  // src/lib/htmlSandboxTokens.ts does the same on the desktop with the same names and meaning (a test keeps them in step).
   // Only plain values travel into the document; nothing inside the sandbox is ever read back.
   var SANDBOX_FONT_SANS = '-apple-system, "SF Pro Text", system-ui, "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
   var SANDBOX_FONT_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';

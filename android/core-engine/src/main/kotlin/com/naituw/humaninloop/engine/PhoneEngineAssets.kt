@@ -39,7 +39,7 @@ internal suspend fun PhoneEngine.beginDownload(key: AssetKey): CompletableDeferr
     val mac = current.macs.getValue(key.macId)
     val target = if (mac.caps.assetPreview) key else original
     downloads[target]?.let { return it.result }
-    check(current.foreground && mac.online) { "Mac offline" }
+    check(current.foreground && mac.online) { COMPUTER_OFFLINE }
     val download = Download(hash)
     downloads[target] = download
     requestWindow(target, download)
@@ -48,7 +48,7 @@ internal suspend fun PhoneEngine.beginDownload(key: AssetKey): CompletableDeferr
 
 private suspend fun PhoneEngine.requestWindow(key: AssetKey, download: Download) {
     val get = AssetGet(key.assetId, download.start.toULong(), MAX_ASSET_CHUNKS_PER_GET.toULong(), key.variant)
-    if (send(key.macId, get) == null) return failDownload(key, "Mac offline")
+    if (send(key.macId, get) == null) return failDownload(key, COMPUTER_OFFLINE)
     download.timeout?.cancel()
     download.timeout = scope.launch {
         delay(30_000)
@@ -72,7 +72,7 @@ internal fun PhoneEngine.failAsset(mac: String, error: AssetError) {
 
 internal fun PhoneEngine.failLinks(mac: String?) {
     for (key in links.keys.filter { mac == null || it.first == mac }) {
-        links.remove(key)?.completeExceptionally(IOException("Mac offline"))
+        links.remove(key)?.completeExceptionally(IOException(COMPUTER_OFFLINE))
     }
 }
 

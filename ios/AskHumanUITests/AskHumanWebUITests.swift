@@ -125,7 +125,7 @@ final class AskHumanWebUITests: XCTestCase {
         XCTAssertTrue(labelled("compute_ref_key").waitForExistence(timeout: 10))
         requireElement("asset-close").tap()
         link("does-not-exist.rs").tap()
-        XCTAssertTrue(app.staticTexts["File not found on the Mac."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["File not found on the computer."].waitForExistence(timeout: 5))
     }
 
     func testInlinePictureOpensTheNativeGallery() {

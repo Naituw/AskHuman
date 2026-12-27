@@ -156,7 +156,7 @@ final class AskHumanAwayUITests: XCTestCase {
         launch("awayOn")
         requireElement("away-strip")
         shot("away-3-strip-agents")
-        for (en, zh) in [("Inbox", "收件箱"), ("Todos", "待办"), ("History", "历史"), ("Macs", "Mac"), ("Agents", "Agents")] {
+        for (en, zh) in [("Inbox", "收件箱"), ("Todos", "待办"), ("History", "历史"), ("Computers", "电脑"), ("Agents", "Agents")] {
             tab(en, zh).tap()
             XCTAssertTrue(element("away-strip").waitForExistence(timeout: 5), "the strip on the \(en) tab")
         }

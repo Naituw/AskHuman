@@ -1273,7 +1273,7 @@ extension AskHumanSessionPageUITests {
         command("refuse|" + question + "|timeout")
         command("ack|" + note)
         _ = trace([note, question])
-        let why = app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."]
+        let why = app.staticTexts[chinese ? "电脑未及时响应。" : "The computer did not answer in time."]
         XCTAssertTrue(why.waitForExistence(timeout: 5))
         tapInPage(app.buttons[chinese ? "放弃" : "Discard"].firstMatch)
         wait("Discarding the failed envelope clears its reason from the question card") { !why.exists }
@@ -1488,8 +1488,8 @@ extension AskHumanSessionPageUITests {
             members([failed])
             wait("Cancel returned the failed card") { self.command("trace")["busy"] as? Bool == false }
             let reason = failed == note
-                ? (chinese ? "Mac 要求唤醒 Agent。" : "The Mac asked to wake the agent.")
-                : (chinese ? "Mac 未及时响应。" : "The Mac did not answer in time.")
+                ? (chinese ? "电脑要求唤醒 Agent。" : "The computer asked to wake the agent.")
+                : (chinese ? "电脑未及时响应。" : "The computer did not answer in time.")
             XCTAssertTrue(app.staticTexts[reason].exists, "Show the cancellation refusal on its owner")
             element("request-menu").tap()
             let retry = element("retry-cancellation")
@@ -1520,7 +1520,7 @@ extension AskHumanSessionPageUITests {
         _ = trace([note, question])
         wait("Cancel returned both cards") { self.command("trace")["busy"] as? Bool == false }
         members([note, question])
-        XCTAssertTrue(app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts[chinese ? "电脑未及时响应。" : "The computer did not answer in time."].firstMatch.exists)
         XCTAssertEqual(
             app.staticTexts.matching(identifier: chinese ? "你的回复未送达" : "Your reply was not delivered").count, 1,
             "Only the question offers its own cancel envelope again: sending the page again would answer it"
@@ -1546,7 +1546,7 @@ extension AskHumanSessionPageUITests {
         _ = trace([note, question])
         command("ack|" + question)
         members([note])
-        let timeout = app.staticTexts[chinese ? "Mac 未及时响应。" : "The Mac did not answer in time."]
+        let timeout = app.staticTexts[chinese ? "电脑未及时响应。" : "The computer did not answer in time."]
         XCTAssertTrue(timeout.waitForExistence(timeout: 5))
 
         command("notification|" + late)
@@ -1569,7 +1569,7 @@ extension AskHumanSessionPageUITests {
         command("ack|" + note)
         members([question])
         wait("Cancel returned the question") { self.command("trace")["busy"] as? Bool == false }
-        let why = chinese ? "Mac 已离线，草稿已保留，请在它恢复后重试。" : "The Mac is offline. Your draft is kept; try again when it is back."
+        let why = chinese ? "电脑已离线，草稿已保留，请在它恢复后重试。" : "The computer is offline. Your draft is kept. Try again when it is back."
         XCTAssertTrue(app.staticTexts[why].waitForExistence(timeout: 5))
         command("link|on")
     }

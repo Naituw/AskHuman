@@ -19,8 +19,8 @@ object RomKeepaliveGuide {
             RomFamily.HARMONY_NEXT -> return RomGuideInfo(
                 family,
                 listOf(step(
-                    "HarmonyOS NEXT（5 及以上）不在 Android 后台直连支持范围内。",
-                    "Android background delivery is unsupported on HarmonyOS NEXT (5 and later).",
+                    "HarmonyOS NEXT（5 及以上）不支持后台 MQTT。",
+                    "Background MQTT is unavailable on HarmonyOS NEXT (5 and later).",
                 )),
                 supported = false,
             )
@@ -52,8 +52,8 @@ object RomKeepaliveGuide {
             )
         }
         return RomGuideInfo(family, steps + step(
-            "将应用退到后台并锁屏，从 Mac 发送测试通知，确认手机实际收到提醒。",
-            "Background the app, lock the phone and send a test from your Mac. Confirm it actually arrives.",
+            "将应用退到后台并锁屏，然后从电脑发送测试通知，确认手机收到提醒。",
+            "Leave the app in the background and lock your phone. Send a test notification from your computer and check that it arrives.",
         ))
     }
 

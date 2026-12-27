@@ -292,7 +292,7 @@ final class AskHumanTodosUITests: XCTestCase {
     func testAMacThatPredatesTodosAsksForAnUpdate() {
         launch(scenario: "outdated")
         XCTAssertTrue(
-            text(localized("This Mac needs an update", "这台 Mac 需要更新")).waitForExistence(timeout: 20),
+            text(localized("This computer needs an update", "这台电脑需要更新")).waitForExistence(timeout: 20),
             "the page says why there is nothing to show"
         )
         XCTAssertTrue(
@@ -316,7 +316,7 @@ final class AskHumanTodosUITests: XCTestCase {
         launch(scenario: "offline")
         _ = requireElement("todo-projects")
         XCTAssertTrue(
-            text(localized("Mac not reachable", "Mac 暂时连不上")).waitForExistence(timeout: 20)
+            text(localized("Computer not reachable", "电脑暂时连不上")).waitForExistence(timeout: 20)
                 || element("notice-todo-stale").waitForExistence(timeout: 5),
             "an unreachable Mac is named"
         )

@@ -43,7 +43,7 @@ struct ConnectionNotices: View {
         case .refused:
             result.append(Notice(
                 id: "refused",
-                text: "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your Mac, then pair again.",
+                text: "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your computer, then pair again.",
                 symbol: "exclamationmark.octagon.fill", tint: .red
             ))
         case .reconnecting where brokerTrouble:
@@ -69,7 +69,7 @@ struct ConnectionNotices: View {
             }
             if store.state.clockSkew {
                 result.append(Notice(
-                    id: "clock", text: "This phone's clock differs too much from a Mac's, so some messages are ignored. Check Date & Time in Settings.",
+                    id: "clock", text: "The clocks on this device and a paired computer differ too much, so some messages are ignored. Check Date & Time in Settings.",
                     symbol: "clock.badge.exclamationmark.fill", tint: .orange
                 ))
             }

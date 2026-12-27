@@ -29,7 +29,7 @@ internal suspend fun PhoneEngine.agentCommand(mac: String, message: WireMessage)
             val old = current.follows[mac].orEmpty()
             val keys = if (message.on) old + message.agentKey else old - message.agentKey
             check(keys.size <= MAX_FOLLOW) { "Follow limit reached" }
-            check(send(mac, message) != null) { "Mac offline" }
+            check(send(mac, message) != null) { COMPUTER_OFFLINE }
             current = current.copy(follows = current.follows + (mac to keys))
             return
         }
@@ -39,7 +39,7 @@ internal suspend fun PhoneEngine.agentCommand(mac: String, message: WireMessage)
         is AwaySet, is AwaySessionSet -> check(caps.away)
         else -> Unit
     }
-    check(send(mac, message) != null) { "Mac offline" }
+    check(send(mac, message) != null) { COMPUTER_OFFLINE }
 }
 
 internal suspend fun PhoneEngine.suspendViews() {

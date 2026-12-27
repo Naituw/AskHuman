@@ -104,7 +104,7 @@ private struct InlineFilePresentation: ViewModifier {
         case .directory:
             reason = String(localized: "Folders cannot be previewed.")
         case .missing:
-            reason = String(localized: "File not found on the Mac.")
+            reason = String(localized: "File not found on the computer.")
         case .tooLarge:
             reason = String(localized: "Too large to download")
         }
@@ -144,15 +144,15 @@ private struct InlineFilePresentation: ViewModifier {
         } catch {
             guard !Task.isCancelled else { return }
             switch error as? BackendError {
-            case .macOffline: reason = String(localized: "The Mac is offline. Try again when it is back.")
-            case .rejected("unsupported"): reason = String(localized: "Update AskHuman on your Mac to open links in attachments.")
+            case .macOffline: reason = String(localized: "The computer is offline. Try again when it is back.")
+            case .rejected("unsupported"): reason = String(localized: "Update AskHuman on your computer to open links in attachments.")
             case .rejected("outsideProject"): reason = String(localized: "Only files inside this project can be opened.")
             case .rejected("expired"): reason = String(localized: "This request has ended.")
-            case .rejected("changed"): reason = String(localized: "The document has changed on the Mac.")
+            case .rejected("changed"): reason = String(localized: "The document has changed on the computer.")
             case .rejected("directory"): reason = String(localized: "Folders cannot be previewed.")
-            case .rejected("notFound"): reason = String(localized: "File not found on the Mac.")
+            case .rejected("notFound"): reason = String(localized: "File not found on the computer.")
             case .rejected("tooLarge"): reason = String(localized: "Too large to download")
-            default: reason = String(localized: "Could not open the linked file on the Mac.")
+            default: reason = String(localized: "Could not open the linked file on the computer.")
             }
         }
     }

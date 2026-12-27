@@ -331,7 +331,7 @@ final class AskHumanAttachmentPreviewUITests: XCTestCase {
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 20), "the failure was not reported")
         XCTAssertTrue(alert.staticTexts[localized("Could not download the original", "无法下载原图")].exists)
-        XCTAssertTrue(alert.staticTexts[localized("The Mac did not answer in time.", "Mac 未及时响应。")].exists)
+        XCTAssertTrue(alert.staticTexts[localized("The computer did not answer in time.", "电脑未及时响应。")].exists)
         XCTAssertTrue(element("viewer-picture-asset-prev-flaky").exists, "the preview stays")
         shot("original-failed")
         alert.buttons[localized("Cancel", "取消")].tap()

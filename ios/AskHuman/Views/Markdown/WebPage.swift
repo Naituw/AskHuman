@@ -949,7 +949,7 @@ enum WebStrings {
             "todoClaimed": String(localized: "In progress"),
             "todoWaiting": String(localized: "Waiting for your reply"),
             "todoDone": String(localized: "Done"),
-            "todoGone": String(localized: "Not on this Mac"),
+            "todoGone": String(localized: "Not on this computer"),
         ]
         guard let data = try? JSONEncoder().encode(words), let text = String(data: data, encoding: .utf8) else { return "{}" }
         cachedLocalization = localization

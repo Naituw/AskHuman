@@ -964,7 +964,7 @@ final class AskHumanUITests: XCTestCase {
         _ = requireElement("loading-placeholder")
         shot("85-agents-loading")
         XCTAssertFalse(app.staticTexts[localized("No Agent sessions", "没有 Agent 会话")].exists)
-        XCTAssertFalse(app.staticTexts[localized("Your Macs are not reachable", "连不上你的 Mac")].exists, "still connecting is not unreachable")
+        XCTAssertFalse(app.staticTexts[localized("Your computers are not reachable", "连不上你的电脑")].exists, "still connecting is not unreachable")
         _ = requireElement("agent-row-\(workingAgent)", timeout: Self.syncWait)
         XCTAssertTrue(gone("loading-placeholder"))
     }
@@ -1001,7 +1001,7 @@ final class AskHumanUITests: XCTestCase {
     func testARequestOfAMacOutOfReachSaysSoInsteadOfBeingUnavailable() {
         launch("offline", extra: ["-AHNotify", "req-late"])
         _ = requireElement("request-placeholder-hint")
-        XCTAssertTrue(app.staticTexts[localized("Your Mac is not reachable", "连不上你的 Mac")].exists)
+        XCTAssertTrue(app.staticTexts[localized("Your computer is not reachable", "连不上你的电脑")].exists)
         XCTAssertFalse(app.staticTexts[unavailableTitle].exists)
         shot("93-request-unreachable")
     }

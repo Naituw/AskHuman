@@ -8,7 +8,7 @@
 
 **让 Agent 更好地提问，让你更好地回答。**
 
-AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：请求送达桌面上的 AskHuman 窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone 或聊天软件里回答。
+AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：请求送达桌面上的 AskHuman 窗口，你的回复直接回到 Agent。不在电脑前时，也可以在 iPhone、Android 设备或聊天软件里回答。
 
 <p align="center">
   <picture>
@@ -26,9 +26,9 @@ AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做
 
 ## 随处作答
 
-同一个请求会送达你开启的每个渠道：AskHuman iPhone App、钉钉、飞书、Telegram 和 Slack。各渠道并行工作，先回答的为准。
+同一个请求会送达你开启的各个渠道。你可以在手机 App、钉钉、飞书、Telegram 或 Slack 里作答，先回答的为准。你还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。
 
-除了作答，在 iPhone App 和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。多台 Mac 可以互联，各自的提问汇总到同一个收件箱；发往 iPhone App 的内容全程端到端加密。
+**多设备互联**可以把多台 macOS、Windows 和 Linux 电脑上的提问汇总到同一个收件箱。已配对设备之间的消息采用端到端加密。关联电脑或连接 Android 设备需要 MQTT Broker。iPhone 也可以通过同一 Wi-Fi 或私有网络使用**直连模式**，无需 Broker。
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman 连接 Agent 与人：Agent 的一次命令调用，送达 AskHuman 窗口与各聊天软件" width="900">
@@ -46,9 +46,9 @@ AskHuman setup                                # 接入你的 Agent（约两分�
 AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 ```
 
-`AskHuman setup` 会接入你的 Agent，可选地配置在 iPhone 或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
+`AskHuman setup` 会接入你的 Agent，可选地配置在手机或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
 
-支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。
+支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。在没有图形桌面的 Linux 服务器或 WSL 上，可以运行 `AskHuman setup --text` 完成设置。要远程启动交互式 Agent 任务，请安装 `tmux`。
 
 Nix 用户（`x86_64-linux` 与 `aarch64-darwin`）可直接运行 `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1' -- setup` 或用 `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'` 安装。Flake、Overlay、Home Manager 与开发环境配置见 [Nix 指南](packaging/nix/README.md)。
 
@@ -56,6 +56,7 @@ Nix 用户（`x86_64-linux` 与 `aarch64-darwin`）可直接运行 `nix run 'git
 
 - [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)
 - iPhone App：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [下载](https://naituw.github.io/AskHuman/)
+- [Android App 接入](docs/wiki/android-setup.md)
 - 聊天软件：[钉钉](docs/wiki/dingtalk-setup.md) · [飞书](docs/wiki/feishu-setup.md) · [Telegram](docs/wiki/telegram-setup.md) · [Slack](docs/wiki/slack-setup.md)
 - Agent：[Antigravity](docs/wiki/antigravity-setup.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.md)
 

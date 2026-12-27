@@ -928,7 +928,7 @@ public final class AppStore {
 
     /// What a page says when its request ended while it was open. Nothing for a request we have just
     /// sent ourselves: that page shows its receipt, and the form fading out under the receipt has to
-    /// keep looking as it did ("Waiting for your Mac to confirm…"), not announce that the request ended.
+    /// keep looking as it did ("Waiting for your computer to confirm…"), not announce that the request ended.
     public func endedNotice(for id: String) -> FinishedRequest? {
         receipt?.from == id ? nil : finished[id]
     }
@@ -1621,7 +1621,7 @@ public final class AppStore {
     public func rename(_ mac: MacState, to alias: String?) async { await backend.renameMac(macId: mac.id, alias: alias) }
     public func setIcon(_ mac: MacState, to icon: String?) async { await backend.setMacIcon(macId: mac.id, icon: icon) }
     public func macIcon(for macId: String) -> DeviceIcon {
-        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .imac
+        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .defaultComputer
     }
     public func forgetAll() async {
         cancelAdvance()

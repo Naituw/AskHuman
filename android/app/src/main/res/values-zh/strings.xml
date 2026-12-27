@@ -5,7 +5,7 @@
     <string name="tab_agents">Agents</string>
     <string name="tab_todos">待办</string>
     <string name="tab_history">历史</string>
-    <string name="tab_macs">Mac</string>
+    <string name="tab_macs">电脑</string>
 
     <!-- Common actions -->
     <string name="action_send">发送</string>
@@ -30,7 +30,7 @@
     <string name="action_clear_search">清除搜索</string>
     <string name="action_received">已收到</string>
     <string name="action_all_received">全部已收到</string>
-    <string name="action_pair_mac">添加 Mac</string>
+    <string name="action_pair_mac">添加电脑</string>
     <string name="action_scan_qr">扫描二维码</string>
     <string name="action_paste_pair_code">粘贴配对码</string>
     <string name="action_connect">连接</string>
@@ -57,7 +57,7 @@
     <string name="status_connection_error">连接异常</string>
     <string name="status_connection_blocked">连接受限</string>
     <string name="away_banner_active">离开模式开启中</string>
-    <string name="mac_offline_banner">Mac 已离线</string>
+    <string name="mac_offline_banner">电脑已离线</string>
     <string name="traffic_reminder_approaching">本月流量即将达到 %1$d GB</string>
     <string name="traffic_reminder_reached">本月流量已达 %1$d GB</string>
     <string name="dismiss_reminder">关闭提醒</string>
@@ -65,11 +65,11 @@
     <string name="clipboard_too_large">文本过大，无法直接复制，请改用分享或保存。</string>
 
     <!-- Inbox & onboarding -->
-    <string name="onboarding_title">连接你的第一台 Mac</string>
-    <string name="onboarding_body">在手机上随时回复 Agent 的提问与确认。</string>
+    <string name="onboarding_title">连接你的第一台电脑</string>
+    <string name="onboarding_body">在本设备上随时回复 Agent 的提问与确认。</string>
     <string name="demo_mode_button">使用示例数据预览</string>
     <string name="inbox_empty_title">全部处理完毕</string>
-    <string name="inbox_empty_body">已配对 Mac 上的 Agent 提问、确认与留言会自动出现在这里。</string>
+    <string name="inbox_empty_body">已配对的电脑上的 Agent 提问、确认与留言会自动出现在这里。</string>
     <string name="inbox_loading">正在同步请求…</string>
     <string name="inbox_filter_all">全部</string>
     <string name="inbox_filter_questions">提问</string>
@@ -85,19 +85,19 @@
     <string name="inbox_request_actions">请求操作</string>
     <string name="inbox_temp_remove">暂时移除</string>
     <string name="inbox_temp_remove_title">暂时移除此请求？</string>
-    <string name="inbox_temp_remove_body">仅在本地暂时隐藏，Mac 恢复在线后会重新同步。</string>
+    <string name="inbox_temp_remove_body">仅在本设备上暂时隐藏此请求，来源电脑恢复在线后会重新同步。</string>
     <string name="inbox_edit_mark">编辑标记与标题…</string>
     <string name="inbox_back_to_inbox">返回收件箱</string>
 
     <!-- Request detail, questions, confirmations, notes, attachments -->
     <string name="request_loading">正在加载请求…</string>
-    <string name="request_offline_uncached">Mac 已离线，本地未缓存此请求详情。</string>
+    <string name="request_offline_uncached">来源电脑已离线，本设备未缓存此请求详情。</string>
     <string name="request_no_longer_pending">此请求已结束。</string>
     <string name="request_answered_elsewhere">已在其他设备处理</string>
     <string name="request_remaining_count">还有 %1$d 条待处理</string>
     <string name="request_escalated_notice">离开模式下的升级提问，需要你亲自决定。</string>
-    <string name="request_truncated_notice">此请求内容过长，已由 Mac 截断。</string>
-    <string name="request_waiting_mac">正在等待 Mac 响应…</string>
+    <string name="request_truncated_notice">此请求内容过长，已由来源电脑截断。</string>
+    <string name="request_waiting_mac">正在等待来源电脑响应…</string>
     <string name="request_session_info">会话信息</string>
     <string name="request_session_history">此会话的历史</string>
     <string name="request_earlier_exchanges">此前对话</string>
@@ -105,7 +105,7 @@
     <string name="request_next">下一条请求</string>
     <string name="request_cancel_action">取消请求</string>
     <string name="request_cancel_title">取消此请求？</string>
-    <string name="request_cancel_body">将通知 Mac 关闭此请求。</string>
+    <string name="request_cancel_body">将通知来源电脑并关闭此请求。</string>
     <string name="request_keep">保留请求</string>
     <string name="request_your_answer">你的回答</string>
     <string name="request_additional_details">补充说明</string>
@@ -116,7 +116,7 @@
     <string name="request_annotations_count">附注 (%1$d)</string>
     <string name="request_quick_replies">快捷回复</string>
     <string name="request_attach_count">附件 · %1$d/%2$d</string>
-    <string name="request_directive_away_mac">离开模式 · 此 Mac</string>
+    <string name="request_directive_away_mac">离开模式 · 来源电脑</string>
     <string name="request_directive_away_session">离开模式 · 此会话</string>
     <string name="request_directive_mute_session">停止使用 AskHuman</string>
     <string name="request_directive_mute_chip">停止使用 AskHuman · 此会话</string>
@@ -145,7 +145,7 @@
     <string name="attachment_download_original">正在下载原图…</string>
     <string name="find_placeholder">页内查找</string>
     <string name="find_no_matches">无匹配项</string>
-    <string name="session_info_mac">Mac</string>
+    <string name="session_info_mac">来源电脑</string>
     <string name="session_info_agent">Agent</string>
     <string name="session_info_project">项目</string>
     <string name="session_info_workspace">工作区</string>
@@ -159,7 +159,7 @@
     <string name="session_info_view_agent">查看 Agent</string>
 
     <!-- Agents, Live Watch, Away Mode, New Task -->
-    <string name="agents_empty_unpaired">配对 Mac 后可在此查看和管理 Agents。</string>
+    <string name="agents_empty_unpaired">配对电脑后可在此查看和管理 Agent。</string>
     <string name="agents_empty_paired">这里还没有 Agent 会话。</string>
     <string name="agents_loading">正在同步 Agent 会话…</string>
     <string name="agents_phase_waiting">等待回复</string>
@@ -175,18 +175,18 @@
     <string name="agents_badge_supervised">受管</string>
     <string name="agents_badge_detached">已分离</string>
     <string name="agent_detail_title">会话</string>
-    <string name="agent_detail_waiting_list">正在等待 Mac 同步会话列表…</string>
-    <string name="agent_detail_gone">此会话已不在 Mac 列表中。</string>
+    <string name="agent_detail_waiting_list">正在等待电脑同步会话列表…</string>
+    <string name="agent_detail_gone">此会话已不在电脑的会话列表中。</string>
     <string name="agent_detail_select_placeholder">选择一个 Agent 会话查看实时输出或发送消息。</string>
     <string name="agent_detail_follow_completion">关注完成通知</string>
     <string name="agent_detail_askhuman_mode">此会话的 AskHuman 策略</string>
-    <string name="agent_detail_mode_follow">跟随 Mac</string>
+    <string name="agent_detail_mode_follow">跟随电脑</string>
     <string name="agent_detail_mode_away">离开模式</string>
     <string name="agent_detail_mode_normal">正常</string>
     <string name="agent_detail_mode_mute">静音</string>
     <string name="agent_detail_live_watch">实时观察</string>
     <string name="agent_detail_watch_paused">观察已暂停</string>
-    <string name="agent_detail_watch_update_mac">实时观察需要更新 Mac 端应用。</string>
+    <string name="agent_detail_watch_update_mac">请更新电脑上的 AskHuman 以使用实时观察。</string>
     <string name="agent_detail_continue_title">继续会话</string>
     <string name="agent_detail_cannot_receive">此会话当前无法接收消息。</string>
     <string name="agent_detail_message_placeholder">向此 Agent 发送消息…</string>
@@ -196,12 +196,12 @@
     <string name="agent_detail_already_read">Agent 已读取这条消息。</string>
     <string name="agent_detail_sent_no_notify">消息已发送，结果通知已达关注上限。</string>
     <string name="away_sheet_title">离开模式</string>
-    <string name="away_sheet_body">已选 Mac 将告知 Agent 自主判断并继续推进；升级的重要问题仍会通知你。</string>
+    <string name="away_sheet_body">选中的电脑将告知 Agent 自主判断并继续推进。升级的重要问题仍会通知你。</string>
     <string name="away_sheet_instructions">自动回复附言（可选）</string>
     <string name="away_sheet_start">开启离开模式</string>
-    <string name="away_sheet_no_macs">当前没有在线且支持离开模式的 Mac。</string>
+    <string name="away_sheet_no_macs">当前没有在线且支持离开模式的电脑。</string>
     <string name="new_task_title">新任务</string>
-    <string name="new_task_mac">Mac</string>
+    <string name="new_task_mac">目标电脑</string>
     <string name="new_task_workspace">工作区</string>
     <string name="new_task_agent">Agent</string>
     <string name="new_task_initial_mark">初始会话标记</string>
@@ -220,11 +220,11 @@
     <string name="new_task_prompt_placeholder">描述需要 Agent 完成的任务…</string>
     <string name="new_task_start">启动任务</string>
     <string name="new_task_biometric_title">确认启动新任务</string>
-    <string name="new_task_biometric_subtitle">在你的 Mac 上启动 Agent 之前，请验证是你本人操作。</string>
+    <string name="new_task_biometric_subtitle">在目标电脑上启动 Agent 之前，请验证身份。</string>
 
     <!-- Todos -->
     <string name="todos_source_icloud">iCloud（经 Mac 代理）</string>
-    <string name="todos_choose_mac">选择 Mac</string>
+    <string name="todos_choose_mac">选择电脑</string>
     <string name="todos_via_mac">经由 %1$s · 已启用自动故障切换</string>
     <string name="todos_search_projects">搜索项目</string>
     <string name="todos_active_tab">进行中 (%1$d)</string>
@@ -247,7 +247,7 @@
 
     <!-- History -->
     <string name="history_search_placeholder">搜索消息、标题或曾用名</string>
-    <string name="history_retention_notice">仅保存在本机 · 保留最近 90 天内最多 500 条记录</string>
+    <string name="history_retention_notice">仅保存在本设备 · 保留最近 90 天内最多 500 条记录</string>
     <string name="history_empty">还没有历史记录。</string>
     <string name="history_no_matches">没有匹配的记录。</string>
     <string name="history_former_title">曾用名：%1$s</string>
@@ -255,9 +255,9 @@
     <string name="history_outcome_cancelled">已取消</string>
     <string name="history_outcome_elsewhere">已在其他设备处理</string>
     <string name="history_clear_title">清空全部历史？</string>
-    <string name="history_clear_body">将清除本机保存的所有历史请求与标题变更记录。</string>
+    <string name="history_clear_body">将清除本设备保存的所有历史请求与标题变更记录。</string>
     <string name="history_delete_title">删除这条记录？</string>
-    <string name="history_delete_body">仅删除本机副本，Mac 端历史不受影响。</string>
+    <string name="history_delete_body">仅删除本设备上的副本，来源电脑的历史记录不受影响。</string>
     <string name="history_answer_heading">回答</string>
     <string name="history_open_agent">查看 Agent</string>
     <string name="history_select_placeholder">选择一条历史记录查看详情。</string>
@@ -275,20 +275,20 @@
     <string name="mark_discard_title">放弃未保存的更改？</string>
     <string name="mark_discard_body">你对此会话标记或标题的修改尚未保存。</string>
 
-    <!-- Macs, Delivery Setup, Pairing -->
-    <string name="macs_empty_body">配对 Mac 后即可在本机接收提问与管理会话。</string>
+    <!-- Computers, Delivery Setup, Pairing -->
+    <string name="macs_empty_body">配对电脑后即可在本设备上接收提问与管理会话。</string>
     <string name="macs_pending_count">%1$d 条待答</string>
-    <string name="macs_forget_all">忘记所有配对</string>
-    <string name="macs_forget_all_title">忘记所有配对？</string>
-    <string name="macs_forget_all_body">将清除本机的所有配对、草稿、历史、缓存文件与流量记录。</string>
+    <string name="macs_forget_all">忘记全部电脑</string>
+    <string name="macs_forget_all_title">忘记全部电脑？</string>
+    <string name="macs_forget_all_body">将清除本设备上的所有配对、草稿、历史、缓存文件与流量记录。</string>
     <string name="macs_unpair_title">解除与 %1$s 的配对？</string>
-    <string name="macs_unpair_body">将清除该 Mac 的配对及本机历史、草稿与缓存文件，需重新配对才能连接。</string>
+    <string name="macs_unpair_body">将解除与这台电脑的配对，并清除本设备上与其相关的历史记录、草稿和缓存文件。需要重新配对才能再次连接。</string>
     <string name="macs_unpair_action">解除配对</string>
-    <string name="macs_alias_label">本机备注名</string>
+    <string name="macs_alias_label">本设备上的备注名</string>
     <string name="macs_save_alias">保存备注</string>
     <string name="macs_device_icon">设备图标</string>
-    <string name="macs_device_icon_default">跟随 Mac 默认</string>
-    <string name="macs_channel_active">提问渠道 · 本机生效中</string>
+    <string name="macs_device_icon_default">使用电脑的默认图标</string>
+    <string name="macs_channel_active">提问渠道 · 本设备生效中</string>
     <string name="macs_channel_inactive">提问渠道 · 未接管</string>
     <string name="macs_channel_auto">已开启自动接管</string>
     <string name="macs_take_channel">接管提问渠道</string>
@@ -297,7 +297,7 @@
     <string name="macs_traffic_title">本月流量 · %1$s UTC</string>
     <string name="macs_traffic_remind">每达到以下用量时提醒</string>
     <string name="macs_traffic_off">关闭</string>
-    <string name="macs_this_device">本机设置</string>
+    <string name="macs_this_device">本设备</string>
     <string name="macs_phone_name">手机显示名称</string>
     <string name="macs_save_name">保存名称</string>
     <string name="macs_auto_advance">提交后自动切到下一条</string>
@@ -307,14 +307,14 @@
     <string name="macs_update_available">发现新版本 · %1$s</string>
     <string name="macs_download_install">下载并安装 %1$s</string>
     <string name="delivery_title">推送与后台送达</string>
-    <string name="delivery_bg_mqtt">后台直连 MQTT</string>
+    <string name="delivery_bg_mqtt">后台 MQTT</string>
     <string name="delivery_bg_mqtt_desc">推荐中国大陆网络环境使用</string>
     <string name="delivery_fcm">Google FCM</string>
     <string name="delivery_fcm_desc">海外 / Google Play 服务环境</string>
     <string name="delivery_hybrid">混合模式</string>
     <string name="delivery_hybrid_desc">MQTT 长连接 + FCM 兜底</string>
     <string name="delivery_unifiedpush">UnifiedPush (M3)</string>
-    <string name="delivery_unifiedpush_desc">使用本机已安装的分发器</string>
+    <string name="delivery_unifiedpush_desc">使用本设备已安装的分发器</string>
     <string name="delivery_foreground_only">仅前台同步</string>
     <string name="delivery_foreground_only_desc">仅在打开应用时同步消息</string>
     <string name="delivery_keepalive">后台心跳间隔</string>
@@ -347,15 +347,15 @@
     <string name="delivery_transport_fcm_unverified">FCM 未验证</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>
     <string name="delivery_transport_foreground">仅前台</string>
-    <string name="pairing_title">配对 Mac</string>
-    <string name="pairing_instructions">在 Mac 端打开 AskHuman 设置 → 远程控制 → 多设备互联。</string>
-    <string name="pairing_waiting_mac">正在等待 Mac 接收配对请求…</string>
-    <string name="pairing_waiting_approval">请在 Mac 端确认批准此次配对…</string>
+    <string name="pairing_title">添加电脑</string>
+    <string name="pairing_instructions">在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。选择 Broker，然后点击「配对新手机」。直连模式仅限 iOS。</string>
+    <string name="pairing_waiting_mac">正在等待电脑接收配对请求…</string>
+    <string name="pairing_waiting_approval">正在等待电脑批准配对…</string>
     <string name="pairing_verification_code">6 位校验码</string>
-    <string name="pairing_compare_hint">请逐位核对 6 位校验码，仅在两端完全一致时在 Mac 端点击批准，否则请取消。</string>
+    <string name="pairing_compare_hint">请逐位核对 6 位校验码，仅在两端完全一致时在电脑上点击「允许」，否则请取消。</string>
     <string name="pairing_failed_title">配对失败</string>
     <string name="pairing_done_message">已与 %1$s 完成配对。</string>
-    <string name="pairing_simulate_approve">模拟 Mac 端批准</string>
+    <string name="pairing_simulate_approve">模拟电脑批准配对</string>
 
     <!-- Persistent MQTT foreground service notification -->
     <string name="fgs_title_normal">AskHuman · %1$s</string>
@@ -385,7 +385,7 @@
     <string name="attachment_folder">暂不支持在手机上预览文件夹。</string>
     <string name="attachment_invalid_link">不支持此链接。</string>
     <string name="attachment_limit">附件数量已达上限。</string>
-    <string name="attachment_localhost">本地链接仅可在 Mac 上打开。</string>
+    <string name="attachment_localhost">本地链接仅可在来源电脑上打开。</string>
     <string name="attachment_next">下一个附件</string>
     <string name="attachment_no_preview">无法预览</string>
     <string name="attachment_open_browser">在浏览器中打开？</string>
@@ -402,7 +402,7 @@
     <string name="find_match_case">区分大小写</string>
     <string name="find_next">下一个匹配项</string>
     <string name="find_previous">上一个匹配项</string>
-    <string name="note_reply_wake_consent">此会话当前空闲，发送回复将唤醒 Mac 上的 Agent。</string>
+    <string name="note_reply_wake_consent">此会话当前空闲，发送回复将唤醒来源电脑上的 Agent。</string>
     <string name="request_load_older">加载更早的对话</string>
     <string name="request_recommended">推荐</string>
     <string name="request_send_unanswered">部分问题尚未作答。</string>

@@ -311,7 +311,7 @@ private struct EmptyAgents: View {
             ContentUnavailableView {
                 Label("No Agent sessions", systemImage: "person.2.wave.2")
             } description: {
-                Text("Start an Agent on your Mac, or create a task from here.")
+                Text("Start an Agent on your computer, or create a task from here.")
             } actions: {
                 if !store.taskMacs.isEmpty {
                     Button("New task") { store.presentNewTask() }
@@ -326,8 +326,8 @@ private struct EmptyAgents: View {
 private struct UnreachableAgents: View {
     var body: some View {
         ContentUnavailableView(
-            "Your Macs are not reachable", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-            description: Text("Agent sessions show up here while a Mac is connected.")
+            "Your computers are not reachable", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+            description: Text("Agent sessions show up here while a computer is connected.")
         )
     }
 }
@@ -336,7 +336,7 @@ private struct UnreachableAgents: View {
 private struct SlowAgents: View {
     var body: some View {
         ContentUnavailableView(
-            "Waiting for your Mac", systemImage: "hourglass",
+            "Waiting for your computer", systemImage: "hourglass",
             description: Text("It has not answered yet. Pull down to try again.")
         )
     }
@@ -351,10 +351,10 @@ private struct AgentFilterMenu: View {
         @Bindable var store = store
         Menu {
             Picker("Show", selection: $store.agentFilter) {
-                Label("All", systemImage: "person.2.wave.2").tag(AgentFilter.all)
+                Label("All computers", systemImage: "person.2.wave.2").tag(AgentFilter.all)
             }
             .pickerStyle(.inline)
-            Picker("Mac", selection: $store.agentFilter) {
+            Picker("Computer", selection: $store.agentFilter) {
                 ForEach(store.macs) { mac in
                     Label(mac.name, systemImage: mac.effectiveIcon.sfSymbol).tag(AgentFilter.mac(mac.id))
                 }

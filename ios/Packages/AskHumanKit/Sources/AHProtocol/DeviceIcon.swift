@@ -26,8 +26,10 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         self = icon
     }
 
+    public static let defaultComputer: DeviceIcon = .pc
+
     /// Resolves the displayed icon: local override > peer/detected icon > fallback.
-    public static func effective(override: String?, reported: String?, fallback: DeviceIcon = .imac) -> DeviceIcon {
+    public static func effective(override: String?, reported: String?, fallback: DeviceIcon = .defaultComputer) -> DeviceIcon {
         DeviceIcon(wireValue: override) ?? DeviceIcon(wireValue: reported) ?? fallback
     }
 

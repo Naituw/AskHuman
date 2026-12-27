@@ -25,8 +25,11 @@ final class DeviceIconTests: XCTestCase {
         XCTAssertNil(DeviceIcon(wireValue: "future-device"))
         XCTAssertNil(DeviceIcon(wireValue: nil))
 
-        XCTAssertEqual(DeviceIcon.effective(override: "server", reported: "mac-mini", fallback: .imac), .server)
-        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "mac-mini", fallback: .imac), .macMini)
+        XCTAssertEqual(DeviceIcon.effective(override: "server", reported: "mac-mini"), .server)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "mac-mini"), .macMini)
+        XCTAssertEqual(DeviceIcon.effective(override: "unknown", reported: "imac"), .imac)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: nil), .pc)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "future-device"), .pc)
         XCTAssertEqual(DeviceIcon.effective(override: "unknown", reported: "unknown", fallback: .iphone), .iphone)
     }
 

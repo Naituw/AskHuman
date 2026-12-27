@@ -8,6 +8,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import java.util.concurrent.ConcurrentHashMap
 
+internal const val COMPUTER_OFFLINE = "Computer offline"
+
 /**
  * Only the mailbox consumer mutates the session. Network callbacks, timers and UI calls all enter here.
  * [onNotificationEvent] returns true after posting or cancelling a delivery. False leaves it eligible
@@ -247,7 +249,7 @@ class PhoneEngine(
         val read = AssetLinkGet(randomMsgId(), assetId, refKey, image)
         val key = macId to read.reqId
         val response = command {
-            check(send(macId, read) != null) { "Mac offline" }
+            check(send(macId, read) != null) { COMPUTER_OFFLINE }
             CompletableDeferred<AssetRef?>().also { links[key] = it }
         }
         return try {
@@ -304,7 +306,7 @@ class PhoneEngine(
     override suspend fun refreshTodos() = command { requestTodos() }
     override suspend fun todo(message: WireMessage) = command {
         val id = checkNotNull(current.selectedTodos.proxyMacId) { "No online todo source" }
-        check(send(id, message) != null) { "Mac offline" }
+        check(send(id, message) != null) { COMPUTER_OFFLINE }
     }
 
     override suspend fun fetchSessionHistory(macId: String, agentKey: String, beforeId: String?) =

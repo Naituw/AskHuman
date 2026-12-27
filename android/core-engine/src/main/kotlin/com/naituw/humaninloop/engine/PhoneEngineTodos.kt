@@ -92,7 +92,7 @@ internal suspend fun PhoneEngine.readHistory(key: AgentKey, beforeId: String?, t
         beforeId = beforeId, pictures = !titlesOnly && caps.historyPictures, inlineAssets = !titlesOnly && caps.inlineAssets,
         refs = !titlesOnly && caps.messageRefs,
     )
-    check(send(key.macId, get) != null) { "Mac offline" }
+    check(send(key.macId, get) != null) { COMPUTER_OFFLINE }
     historyReads[get.reqId] = HistoryRead(key, titlesOnly, beforeId != null)
 }
 

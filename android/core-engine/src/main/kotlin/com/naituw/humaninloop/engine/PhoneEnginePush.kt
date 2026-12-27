@@ -253,7 +253,7 @@ internal suspend fun PhoneEngine.probe(id: String, delaySecs: Int): String {
     val probe = PushProbe(randomMsgId(), generation, delaySecs.coerceIn(0, 60).toUInt())
     val deadline = nowMs() + 60_000
     onProbeStarted?.invoke(id, probe)
-    check(send(id, probe) != null) { "Mac offline" }
+    check(send(id, probe) != null) { COMPUTER_OFFLINE }
     updateMac(id) { it.copy(probeStatus = "scheduled") }
     trackProbe(id, ProbeWindow(generation, probe.probeNonce, deadline))
     return probe.probeNonce

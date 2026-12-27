@@ -31,7 +31,7 @@ import java.net.Socket
 
 /**
  * Full live cross-process E2E test connecting the real Android app running on the emulator
- * over `adb reverse` to the real compiled Mac Rust AskHuman daemon and local-broker.
+ * over `adb reverse` to the real compiled AskHuman daemon and local-broker.
  *
  * Opt-in via instrumentation args `-e pair_code <code...> -e control_port <port>` so standalone
  * `./gradlew connectedDirectDebugAndroidTest` skips cleanly when no host gateway is attached.
@@ -79,16 +79,16 @@ class LiveRustGatewayEmulatorE2ETest {
 
         // 1. Open Pairing Sheet from Inbox onboarding and submit the real Rust pairing code.
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithText("Add Mac").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Add a computer").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Add Mac").performClick()
+        composeRule.onNodeWithText("Add a computer").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Paste pairing code").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Paste pairing code").performTextInput(pairCode)
         composeRule.onNodeWithText("Connect").performClick()
 
-        // 2. Wait for the 6-digit SAS code rendered on screen and verify + approve on Mac Rust daemon.
+        // 2. Wait for the 6-digit SAS code rendered on screen and verify and approve it on the computer.
         var sasDigits = ""
         composeRule.waitUntil(timeoutMillis = 20_000L) {
             val stateSas = controller.state.value.pairing?.sasCode.orEmpty()
@@ -103,7 +103,7 @@ class LiveRustGatewayEmulatorE2ETest {
             }
         }
         val allowReply = rpc(controlPort, "APPROVE_SAS $sasDigits")
-        assertTrue("Mac SAS verification failed: $allowReply", allowReply == "OK")
+        assertTrue("Computer SAS verification failed: $allowReply", allowReply == "OK")
 
         // 3. Wait for PairingStage.DONE on UI and dismiss sheet.
         composeRule.waitUntil(timeoutMillis = 15_000L) {
@@ -115,7 +115,7 @@ class LiveRustGatewayEmulatorE2ETest {
                 controller.state.value.macs.values.any { it.online && it.fullSynced }
         }
 
-        // 4. Ask Mac host to run a real AskHuman CLI question with Markdown table + options.
+        // 4. Ask the computer to run a real AskHuman CLI question with Markdown table + options.
         assertEqualsOk(rpc(controlPort, "START_FOREGROUND_ASK"))
         composeRule.onNodeWithText("Inbox").performClick()
         composeRule.waitUntil(timeoutMillis = 20_000L) {
@@ -133,10 +133,10 @@ class LiveRustGatewayEmulatorE2ETest {
         composeRule.onNodeWithText("Staging").performScrollTo().performClick()
         composeRule.onNodeWithText("Send").performClick()
 
-        // Confirm Mac AskHuman CLI received `[selected_options]\nStaging`.
+        // Confirm the AskHuman CLI received `[selected_options]\nStaging`.
         assertEqualsOk(rpc(controlPort, "WAIT_FOREGROUND_ANSWER"))
 
-        // 5. Enable Background Direct MQTT (starts real Android 15 specialUse FGS) and background the app.
+        // 5. Enable Background MQTT (starts real Android 15 specialUse FGS) and background the app.
         if (BuildConfig.SUPPORTS_PERSISTENT_MQTT) {
             controller.updatePreferences { it.copy(deliveryMode = DeliveryMode.BG_MQTT) }
             controller.capabilities.startPersistentMqtt(context)
@@ -147,11 +147,11 @@ class LiveRustGatewayEmulatorE2ETest {
                     }
             }
 
-            // Send app to background so Mac sees o=1, fg=0 and routes alerts via push.deliver.
+            // Send the app to the background so the computer sees o=1, fg=0 and routes alerts via push.deliver.
             uiDevice.pressHome()
             assertEqualsOk(rpc(controlPort, "WAIT_BACKGROUND_PRESENCE"))
 
-            // Trigger a real background AskHuman question from Mac Rust CLI.
+            // Trigger a real background AskHuman question from the AskHuman CLI.
             assertEqualsOk(rpc(controlPort, "START_BACKGROUND_ASK"))
 
             // Wait for real E2EE Android notification in system NotificationManager.
@@ -172,7 +172,7 @@ class LiveRustGatewayEmulatorE2ETest {
             Thread.sleep(1_000)
             assertEqualsOk(rpc(controlPort, "SHOT live-e2e-bg-notification-shade"))
 
-            // Cancel the background AskHuman CLI on Mac and verify instant notification withdrawal.
+            // Cancel the background AskHuman CLI on the computer and verify instant notification withdrawal.
             assertEqualsOk(rpc(controlPort, "CANCEL_BACKGROUND_ASK"))
             val withdrawDeadline = System.currentTimeMillis() + 15_000L
             var withdrawn = false

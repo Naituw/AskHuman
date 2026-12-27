@@ -7,13 +7,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Scan the pairing QR code shown by AskHuman on your Mac, or take a photo to attach to a reply."
+            "value" : "Scan the pairing QR code shown by AskHuman on your computer, or take a photo to attach to a reply."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扫描 Mac 上 AskHuman 显示的配对二维码，或拍照后附在回复里。"
+            "value" : "扫描电脑上 AskHuman 显示的配对二维码，或拍照后附在回复里。"
           }
         }
       }
@@ -24,13 +24,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Confirm that it is you before a new Agent task is started on your Mac."
+            "value" : "Confirm that it is you before a new Agent task is started on your computer."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上新建 Agent 任务之前，确认是你本人操作。"
+            "value" : "在电脑上新建 Agent 任务之前，确认是你本人操作。"
           }
         }
       }
@@ -41,13 +41,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Connect directly to your paired Mac for attachments and local web previews."
+            "value" : "Connect directly to your paired computer for attachments and local web previews."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "直连已配对的 Mac，传输附件并预览本地网页。"
+            "value" : "直连已配对的电脑，传输附件并预览本地网页。"
           }
         }
       }

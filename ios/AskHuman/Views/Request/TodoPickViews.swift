@@ -165,7 +165,7 @@ struct TodoQueueRows: View {
 /// Why the rows do not answer to their gestures: the Mac cannot be asked.
 private struct TodoOfflineNote: View {
     var body: some View {
-        Text("Todos can be changed when the Mac is reachable.")
+        Text("Todos can be changed when the computer is reachable.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)

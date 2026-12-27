@@ -417,7 +417,7 @@ struct AssetPage: View {
             }
             if let fraction {
                 ProgressView(value: fraction).frame(maxWidth: 220)
-                Text("Downloading from your Mac…").font(.footnote).foregroundStyle(.secondary)
+                Text("Downloading from your computer…").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

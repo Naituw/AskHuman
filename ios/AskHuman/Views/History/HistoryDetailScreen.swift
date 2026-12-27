@@ -180,7 +180,7 @@ struct HistoryDetailScreen: View {
                 }
                 ForEach(rows, id: \.assetId) { file in FileRow(asset: file).allowsHitTesting(false) }
                 if !rows.isEmpty {
-                    Text("Only the file names are kept on this phone.").font(.caption).foregroundStyle(.secondary)
+                    Text("Only the file names are kept on this device.").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .card(tint: ask.isNote ? ask.noteTint : nil)

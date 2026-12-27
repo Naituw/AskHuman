@@ -116,10 +116,10 @@ final class LocalPreviewController: UIViewController, WKNavigationDelegate {
                 self?.failed(String(localized: "No direct connection"), offerBroker: true)
             } catch LocalPreviewError.unsupported {
                 guard !Task.isCancelled else { return }
-                self?.failed(String(localized: "Update AskHuman on your Mac to preview local pages."))
+                self?.failed(String(localized: "Update AskHuman on your computer to preview local pages."))
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.failed(String(localized: "Cannot connect to this Mac"))
+                self?.failed(String(localized: "Cannot connect to this computer"))
             }
         }
     }
