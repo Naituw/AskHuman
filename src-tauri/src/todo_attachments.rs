@@ -1,5 +1,6 @@
 //! Managed storage, thumbnail caches, and Agent delivery copies for todo attachments.
 
+use crate::{attachment_preview, image_resource, image_thumbnail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -10,6 +11,8 @@ pub const MANAGED_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_PER_TODO: usize = 20;
 pub const THUMBNAIL_MAX_EDGE: u32 = 128;
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
+// Reference attachments can exceed the desktop image byte limit.
+const MAX_THUMBNAIL_SOURCE_BYTES: usize = attachment_preview::NATIVE_BYTES as usize;
 const MAX_THUMBNAIL_PIXELS: u64 = 100_000_000;
 const ORPHAN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
@@ -347,10 +350,13 @@ fn stage_attachments_at(
             }
         };
 
-        let is_image = crate::cli::file_attachment::is_image_ext(&name);
+        let ext = attachment_preview::ext(&source_path);
+        let is_image = attachment_preview::is_image_extension(&ext);
         let final_thumb = final_dir.join("thumbnails").join(format!("{id}.png"));
         let staged_thumb = stage_dir.join(format!("{id}-thumb.png"));
-        let thumbnail_path = if is_image && generate_thumbnail(&source_path, &staged_thumb).is_ok()
+        let thumbnail_path = if is_image
+            && ext != "svg"
+            && generate_thumbnail(&source_path, &staged_thumb).is_ok()
         {
             staged.push((staged_thumb, final_thumb.clone()));
             Some(final_thumb.to_string_lossy().into_owned())
@@ -427,29 +433,21 @@ fn bounded_copy(
 }
 
 fn generate_thumbnail(source: &Path, destination: &Path) -> Result<(), String> {
-    let reader = image::ImageReader::open(source)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
-    if u64::from(width) * u64::from(height) > MAX_THUMBNAIL_PIXELS {
-        return Err("image dimensions exceed thumbnail safety limit".to_string());
-    }
-    let image = image::ImageReader::open(source)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| e.to_string())?;
-    let thumb = if image.width() <= THUMBNAIL_MAX_EDGE && image.height() <= THUMBNAIL_MAX_EDGE {
-        image
-    } else {
-        image.thumbnail(THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE)
-    };
+    let bytes = image_resource::read(source, MAX_THUMBNAIL_SOURCE_BYTES)?;
+    let thumb = image_thumbnail::decode_bounded_raster(
+        &bytes,
+        &attachment_preview::ext(source),
+        MAX_THUMBNAIL_PIXELS,
+        THUMBNAIL_MAX_EDGE,
+    )
+    .ok_or("could not decode thumbnail")?;
+    let parent = destination.parent().ok_or("missing thumbnail directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     thumb
-        .save_with_format(destination, image::ImageFormat::Png)
+        .write_to(tmp.as_file_mut(), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    harden_file(destination);
+    harden_file(tmp.path());
+    tmp.persist(destination).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -459,6 +457,24 @@ pub fn cleanup_attachment(attachment: &TodoAttachment) {
     }
     if let Some(path) = &attachment.thumbnail_path {
         safe_remove_managed_file(path);
+    } else if attachment.is_image && attachment_preview::ext(Path::new(&attachment.path)) != "svg" {
+        let root = crate::paths::todo_attachments_dir();
+        let remove = |todo_id: &str| {
+            thumbnail_cache_path(&root, todo_id, attachment)
+                .is_some_and(|path| fs::remove_file(path).is_ok())
+        };
+        if attachment.storage == TodoAttachmentStorage::Managed {
+            if let Some(todo_id) = managed_todo_id(&attachment.path) {
+                remove(&todo_id);
+            }
+        } else if let Ok(dirs) = fs::read_dir(&root) {
+            // A reference without a stored cache path carries only the unique attachment ID.
+            for dir in dirs.flatten() {
+                if dir.file_name().to_str().is_some_and(remove) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -718,33 +734,61 @@ fn old_enough(path: &Path) -> bool {
         .is_some_and(|age| age >= ORPHAN_MAX_AGE)
 }
 
+fn thumbnail_cache_path(
+    root: &Path,
+    todo_id: &str,
+    attachment: &TodoAttachment,
+) -> Option<PathBuf> {
+    let path = attachment.thumbnail_path.as_ref().map_or_else(
+        || {
+            root.join(todo_id)
+                .join("thumbnails")
+                .join(format!("{}.png", attachment.id))
+        },
+        PathBuf::from,
+    );
+    validated_managed_file_at(root, Some(todo_id), path.to_str()?, Some("thumbnails"))
+}
+
 pub fn read_thumbnail_data_url(todo_id: &str, attachment: &TodoAttachment) -> Option<String> {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
 
-    let thumbnail = attachment.thumbnail_path.as_ref()?;
-    let root = crate::paths::todo_attachments_dir();
-    let thumbnail = validated_managed_file_at(&root, Some(todo_id), thumbnail, Some("thumbnails"))?;
-    if attachment.storage == TodoAttachmentStorage::Reference {
-        let source_meta = fs::metadata(&attachment.path).ok()?;
-        let thumb_meta = fs::metadata(&thumbnail).ok();
-        let stale = match (
-            source_meta.modified().ok(),
-            thumb_meta.and_then(|m| m.modified().ok()),
-        ) {
-            (Some(source), Some(thumb)) => source > thumb,
-            (_, None) => true,
-            _ => false,
-        };
-        if stale && generate_thumbnail(Path::new(&attachment.path), &thumbnail).is_err() {
-            return None;
-        }
-    }
-    let metadata = fs::symlink_metadata(&thumbnail).ok()?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+    if !attachment.is_image {
         return None;
     }
-    let bytes = fs::read(&thumbnail).ok()?;
+    let root = crate::paths::todo_attachments_dir();
+    let source = match attachment.storage {
+        TodoAttachmentStorage::Managed => {
+            validated_managed_file_at(&root, Some(todo_id), &attachment.path, Some("files"))?
+        }
+        TodoAttachmentStorage::Reference => PathBuf::from(&attachment.path),
+    };
+    if attachment_preview::ext(&source) == "svg" {
+        let bytes = image_resource::read(&source, image_resource::SVG_BYTES).ok()?;
+        image_resource::svg_dimensions(&bytes).ok()?;
+        return Some(format!("data:image/svg+xml;base64,{}", B64.encode(bytes)));
+    }
+    let thumbnail = thumbnail_cache_path(&root, todo_id, attachment)?;
+    let regenerate = match fs::symlink_metadata(&thumbnail) {
+        Ok(meta) if !meta.is_file() => return None,
+        Ok(meta) if attachment.storage == TodoAttachmentStorage::Reference => {
+            fs::metadata(&source).ok()?.modified().ok()? > meta.modified().ok()?
+        }
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => return None,
+    };
+    if regenerate {
+        let parent = thumbnail.parent()?;
+        fs::create_dir_all(parent).ok()?;
+        if !fs::symlink_metadata(parent).ok()?.is_dir() {
+            return None;
+        }
+        harden_dir(parent);
+        generate_thumbnail(&source, &thumbnail).ok()?;
+    }
+    let bytes = image_resource::read(&thumbnail, image_resource::IMAGE_BYTES).ok()?;
     Some(format!("data:image/png;base64,{}", B64.encode(bytes)))
 }
 
@@ -794,10 +838,20 @@ fn validated_managed_file_at(
         root.join(todo_id),
         root.join(todo_id).join(area),
     ] {
-        let metadata = fs::symlink_metadata(parent).ok()?;
-        if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
-            return None;
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if metadata.is_dir() => {}
+            // A reference may never have had a thumbnail or even a managed directory.
+            Err(error)
+                if expected_area == Some("thumbnails")
+                    && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                break
+            }
+            _ => return None,
         }
+    }
+    if path.is_symlink() {
+        return None;
     }
     Some(path)
 }
@@ -860,6 +914,208 @@ fn harden_file(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::development::testkit::{pin_isolated_target, process_env_lock};
+
+    fn stage_image(dir: &Path, name: &str) -> (String, TodoAttachment) {
+        let todo_id = uuid::Uuid::new_v4().to_string();
+        let mut batch = stage_attachments(&todo_id, &[name.into()], &[], dir).unwrap();
+        batch.commit_files().unwrap();
+        (todo_id, batch.attachments.pop().unwrap())
+    }
+
+    #[test]
+    fn thumbnail_replacement_leaves_a_hard_link_target_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.png");
+        let other = dir.path().join("other");
+        let cache = dir.path().join("cache.png");
+        image::RgbImage::new(32, 16).save(&source).unwrap();
+        fs::write(&other, b"original").unwrap();
+        fs::hard_link(&other, &cache).unwrap();
+
+        generate_thumbnail(&source, &cache).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"original");
+        assert_eq!(image::image_dimensions(&cache).unwrap(), (32, 16));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_ne!(
+                other.metadata().unwrap().ino(),
+                cache.metadata().unwrap().ino()
+            );
+        }
+    }
+
+    #[test]
+    fn todo_thumbnail_is_oriented_before_scaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("camera.jpg");
+        let dest = dir.path().join("thumb.png");
+        fs::write(&source, image_thumbnail::rotated_test_jpeg(320, 160)).unwrap();
+        generate_thumbnail(&source, &dest).unwrap();
+        let rgb = image::open(dest).unwrap().into_rgb8();
+        assert_eq!(rgb.dimensions(), (64, 128));
+        assert!(rgb.get_pixel(32, 16)[0] > 240);
+        assert!(rgb.get_pixel(32, 112)[2] > 240);
+    }
+
+    #[test]
+    fn todo_accepts_a_raster_above_the_desktop_pixel_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("scan.png");
+        let dest = dir.path().join("thumb.png");
+        image::GrayImage::new(8000, 5001).save(&source).unwrap();
+        assert!(image_thumbnail::render_desktop_thumbnail(&source).is_none());
+        generate_thumbnail(&source, &dest).unwrap();
+        assert_eq!(image::image_dimensions(dest).unwrap(), (128, 80));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn todo_stages_a_thumbnail_for_multipage_tiff() {
+        let _env = process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = pin_isolated_target(dir.path());
+        fs::write(
+            dir.path().join("pages.tiff"),
+            include_bytes!("../tests/fixtures/preview-multipage.tiff"),
+        )
+        .unwrap();
+        let (todo_id, attachment) = stage_image(dir.path(), "pages.tiff");
+        assert!(attachment.is_image);
+        assert_eq!(
+            image::image_dimensions(attachment.thumbnail_path.as_ref().unwrap()).unwrap(),
+            (2, 2)
+        );
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_some());
+    }
+
+    #[test]
+    fn svg_thumbnails_preserve_only_valid_bounded_sources() {
+        use base64::Engine;
+
+        let _env = process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = pin_isolated_target(dir.path());
+        let svg = b"<svg viewBox='0 0 100 80'/>";
+        fs::write(dir.path().join("icon.SVG"), svg).unwrap();
+        let (todo_id, mut attachment) = stage_image(dir.path(), "icon.SVG");
+        assert!(attachment.thumbnail_path.is_none());
+        assert_eq!(
+            read_thumbnail_data_url(&todo_id, &attachment),
+            Some(format!(
+                "data:image/svg+xml;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(svg)
+            ))
+        );
+        attachment.is_image = false;
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+        attachment.is_image = true;
+        fs::write(
+            &attachment.path,
+            "<!DOCTYPE svg [<!ENTITY x 'text'>]><svg>&x;</svg>",
+        )
+        .unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+        File::create(&attachment.path)
+            .unwrap()
+            .set_len(image_resource::SVG_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+    }
+
+    #[test]
+    fn managed_thumbnail_is_rebuilt_and_cleaned_up_without_a_stored_path() {
+        let _env = process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = pin_isolated_target(dir.path());
+        image::RgbImage::new(32, 16)
+            .save(dir.path().join("photo.png"))
+            .unwrap();
+        let (todo_id, mut attachment) = stage_image(dir.path(), "photo.png");
+        let path = PathBuf::from(attachment.thumbnail_path.as_ref().unwrap());
+        let expected = read_thumbnail_data_url(&todo_id, &attachment).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            read_thumbnail_data_url(&todo_id, &attachment).unwrap(),
+            expected
+        );
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        attachment.thumbnail_path = None;
+        assert_eq!(
+            read_thumbnail_data_url(&todo_id, &attachment).unwrap(),
+            expected
+        );
+        assert!(path.is_file());
+        cleanup_attachment(&attachment);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn reference_over_twenty_mib_regenerates_missing_and_stale_thumbnails() {
+        let _env = process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = pin_isolated_target(dir.path());
+        let source = dir.path().join("photo.png");
+        image::RgbImage::new(32, 16).save(&source).unwrap();
+        File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_len(image_resource::IMAGE_BYTES as u64 + 1)
+            .unwrap();
+        let (todo_id, mut attachment) = stage_image(dir.path(), "photo.png");
+        assert_eq!(attachment.storage, TodoAttachmentStorage::Reference);
+        let path = PathBuf::from(attachment.thumbnail_path.take().unwrap());
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        fs::remove_dir(path.parent().unwrap().parent().unwrap()).unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_some());
+        assert_eq!(image::image_dimensions(&path).unwrap(), (32, 16));
+
+        image::RgbImage::new(16, 32).save(&source).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_some());
+        assert_eq!(image::image_dimensions(&path).unwrap(), (16, 32));
+        cleanup_attachment(&attachment);
+        assert!(!path.exists());
+        assert!(source.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lazy_thumbnail_writes_reject_symlinks_and_traversal() {
+        use std::os::unix::fs::symlink;
+
+        let _env = process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = pin_isolated_target(dir.path());
+        image::RgbImage::new(32, 16)
+            .save(dir.path().join("photo.png"))
+            .unwrap();
+        let (todo_id, mut attachment) = stage_image(dir.path(), "photo.png");
+        let path = PathBuf::from(attachment.thumbnail_path.take().unwrap());
+        let outside = dir.path().join(path.file_name().unwrap());
+        fs::remove_file(&path).unwrap();
+        symlink(&outside, &path).unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+        fs::remove_file(&path).unwrap();
+        let parent = path.parent().unwrap();
+        fs::remove_dir(parent).unwrap();
+        symlink(dir.path(), parent).unwrap();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+        assert!(!outside.exists());
+        fs::remove_file(parent).unwrap();
+        attachment.id = "../escape".into();
+        assert!(read_thumbnail_data_url(&todo_id, &attachment).is_none());
+        assert!(!parent.exists());
+    }
 
     #[test]
     fn filename_sanitization_keeps_a_safe_basename() {

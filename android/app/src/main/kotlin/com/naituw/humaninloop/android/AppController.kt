@@ -163,7 +163,7 @@ class AppController private constructor(private val appContext: Context) {
         if (_demoMode.value == enabled) return
         _demoMode.value = enabled
         if (enabled) {
-            val mock = mockBackend ?: MockBackend().also { mockBackend = it }
+            val mock = MockBackend().also { mockBackend = it }
             _activeBackend.value = mock
             scope.launch(Dispatchers.IO) {
                 // Drop foreground presence on the real engine so Macs do not suppress background alerts while demoing.
@@ -172,6 +172,7 @@ class AppController private constructor(private val appContext: Context) {
                 mock.setForeground(activityForeground.value)
             }
         } else {
+            mockBackend = null
             _activeBackend.value = realBackend
             scope.launch(Dispatchers.IO) {
                 realBackend.setForeground(activityForeground.value)

@@ -1,10 +1,19 @@
 //! Run the production image protocol in a packaged native WebView, without daemon or IM traffic.
+#[path = "../src/attachment_preview/image_formats.rs"]
+mod attachment_preview;
 #[path = "../src/image_resource.rs"]
 mod image_resource;
-// The probe exercises part of the shared module, so the rest of it is allowed to go unused here.
+// The probe only uses the URL-serving subset of the shared modules.
+#[allow(dead_code)]
+#[path = "../src/image_thumbnail.rs"]
+mod image_thumbnail;
 #[allow(dead_code)]
 #[path = "../src/local_image.rs"]
 mod local_image;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/macos_attachment_preview/decoder.rs"]
+mod macos_attachment_preview;
 
 use std::borrow::Cow;
 use tauri::{
@@ -86,8 +95,17 @@ async fn local_image_prepare(
     scope: String,
     path: String,
     project: Option<String>,
+    thumbnail: Option<bool>,
 ) -> Result<local_image::Prepared, String> {
-    local_image::prepare_for_window(window, registry, scope, path, project).await
+    local_image::prepare_for_window(
+        window,
+        registry,
+        scope,
+        path,
+        project,
+        thumbnail.unwrap_or(false),
+    )
+    .await
 }
 
 fn main() {
@@ -144,6 +162,8 @@ async function main(){
   const image=await invoke('local_image_prepare',{scope,path});
   sources.push({name,src:convertFileSrc(image.token,'askhuman-image'),expected:true});
  }
+ const thumb=await invoke('local_image_prepare',{scope,path:input.path,thumbnail:true});
+ sources.push({name:'inline thumbnail',src:convertFileSrc(thumb.token,'askhuman-image'),expected:true});
  const generated=await invoke('generated_image',{scope,path:input.path});
  sources.push({name:'temporary generated PNG',src:convertFileSrc(generated.token,'askhuman-image'),expected:true});
  const expired=await invoke('local_image_create_scope');

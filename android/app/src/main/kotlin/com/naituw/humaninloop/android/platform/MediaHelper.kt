@@ -77,10 +77,20 @@ class MediaHelper(context: Context) {
         }
     }
 
-    suspend fun shareIntent(asset: MediaAsset): Intent = withContext(Dispatchers.IO) {
+    private fun attachmentUri(asset: MediaAsset): Uri {
         val dir = File(app.cacheDir, "attachments").apply { mkdirs() }
-        val file = File.createTempFile("share-", ".bin", dir).apply { writeBytes(asset.bytes) }
-        val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file, asset.name)
+        val file = File.createTempFile("share-", ".${imageExtensionForMime(asset.mime)}", dir)
+        file.writeBytes(asset.bytes)
+        return FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file, asset.name)
+    }
+
+    suspend fun openIntent(asset: MediaAsset): Intent = withContext(Dispatchers.IO) {
+        Intent(Intent.ACTION_VIEW).setDataAndType(attachmentUri(asset), asset.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    suspend fun shareIntent(asset: MediaAsset, existingUri: Uri? = null): Intent = withContext(Dispatchers.IO) {
+        val uri = existingUri ?: attachmentUri(asset)
         Intent(Intent.ACTION_SEND).apply {
             type = asset.mime
             putExtra(Intent.EXTRA_STREAM, uri)

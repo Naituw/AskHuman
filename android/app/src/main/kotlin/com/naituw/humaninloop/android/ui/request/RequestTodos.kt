@@ -23,6 +23,7 @@ import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.protocol.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
@@ -38,12 +39,19 @@ internal suspend fun SharedFlow<EngineEvent>.awaitTodoAck(macId: String, operati
 
 @Composable
 internal fun RequestTodos(
-    editor: RequestEditor, request: RequestView, state: EngineState, mac: MacRuntimeState, enabled: Boolean,
+    editor: RequestEditor,
+    request: RequestView,
+    state: EngineState,
+    mac: MacRuntimeState,
+    enabled: Boolean,
+    preserveTodoSource: Boolean = false,
 ) {
     val ask = request.ask ?: return
     if (ask.isNote || ask.selectOnly || !mac.caps.answerTodos || request.project.key.isBlank()) return
     val draft = editor.draft
-    var expanded by rememberSaveable { mutableStateOf(ask.whatsNext || ask.todoQueue || draft.todoIds.isNotEmpty()) }
+    val hasQueue = ask.whatsNext || ask.todoQueue || draft.todoIds.isNotEmpty()
+    var expansion by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val expanded = expansion ?: hasQueue
     val source = TodoSource.Mac(mac.macId)
     val todos = state.todos[source]
     val project = request.project.key
@@ -74,19 +82,39 @@ internal fun RequestTodos(
             }
         }
     }
-    if (expanded && writable) {
-        DisposableEffect(source, id) {
+    val preserveSource by rememberUpdatedState(preserveTodoSource)
+    // Animated navigation can keep the departing page composed. Only the open request owns the source.
+    if (writable && state.activeRequest == editor.key) {
+        DisposableEffect(source) {
             val previous = backend.state.value.todoSource
-            scope.launchUi(editor.context) {
-                backend.selectTodoSource(source)
-                backend.loadTodoList(id)
-            }
             onDispose {
-                if (previous != source && backend.state.value.todoSource == source) {
+                if (!preserveSource && previous != source && backend.state.value.todoSource == source) {
                     editor.controller.scope.launchUi(editor.context) { backend.selectTodoSource(previous) }
                 }
             }
         }
+        LaunchedEffect(source, id) {
+            try {
+                backend.selectTodoSource(source)
+                backend.loadTodoList(id)
+                error = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                error = e.message ?: editor.context.getString(R.string.todos_unavailable)
+            }
+        }
+    }
+    val undo: @Composable () -> Unit = {
+        completed?.let { todoId ->
+            TextButton(onClick = {
+                write({ backend.restoreTodo(id, todoId) }) { completed = null }
+            }, enabled = ready) { Text(stringResource(R.string.todos_undo_completion)) }
+        }
+    }
+    if (!hasQueue && list?.pending.isNullOrEmpty()) {
+        undo()
+        return
     }
     fun choose(ids: List<String>) {
         val value = if (ids.isNotEmpty() && (ask.todoQueue || ask.whatsNext)) {
@@ -101,7 +129,7 @@ internal fun RequestTodos(
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "todoChevronRotation")
     TonalCard {
         Column(Modifier.fillMaxWidth().animateContentSize()) {
-            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(16.dp),
+            Row(Modifier.fillMaxWidth().clickable { expansion = !expanded }.padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Checklist, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(stringResource(R.string.tab_todos), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -111,10 +139,10 @@ internal fun RequestTodos(
                     Modifier.rotate(rotation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (writing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            error?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
+            error?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
             if (!expanded) return@Column
-            SoftDivider(Modifier.padding(horizontal = 16.dp))
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            SoftDivider(Modifier.padding(horizontal = 14.dp))
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (!writable) Text(stringResource(if (!mac.online) R.string.mac_offline_banner else R.string.todos_unavailable))
                 else if (list == null) Text(stringResource(R.string.status_syncing))
                 else {
@@ -157,11 +185,7 @@ internal fun RequestTodos(
                             Text(stringResource(R.string.todos_remove_unavailable, missing.size))
                         }
                     }
-                    completed?.let { todoId ->
-                        TextButton(onClick = {
-                            write({ backend.restoreTodo(id, todoId) }) { completed = null }
-                        }, enabled = ready) { Text(stringResource(R.string.todos_undo_completion)) }
-                    }
+                    undo()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TonalTextField(text, { if (it.codePointCount(0, it.length) <= TODO_TEXT_MAX_CHARS) text = it },
                             Modifier.weight(1f), label = stringResource(R.string.todos_add), enabled = ready)

@@ -37,6 +37,13 @@ class MockBackendTest {
         assertTrue(state.value.request(STUDIO, "review")!!.hasDraft)
         api.fetchSessionHistory(STUDIO, REVIEW)
         assertEquals("baseline", state.value.sessionHistory.values.single().single().items.single().id)
+        val exchange = api.fetchHistoryExchange(STUDIO, "baseline")!!
+        assertEquals(listOf("hist:baseline:0", "hist:baseline:1"), exchange.pictures.map { it.assetId })
+        assertEquals(exchange, state.value.historyExchanges[RequestKey(STUDIO, "baseline")])
+        assertNull(api.fetchAttachmentLink(STUDIO, "report", MockScenarios.launchKey, image = false))
+        assertEquals("shot-launch", api.fetchAttachmentLink(STUDIO, "report", MockScenarios.launchKey, image = true)?.assetId)
+        assertEquals("trace", api.fetchAttachmentLink(STUDIO, "report", MockScenarios.traceKey, image = false)?.assetId)
+        assertNull(api.fetchAttachmentLink(STUDIO, "report", MockScenarios.traceKey, image = true))
         api.submitAnswer(STUDIO, "review", listOf(AnswerItem(0, listOf(0), files = listOf(file)), AnswerItem(1, listOf(1))))
         assertTrue(state.value.sessionHistory.isEmpty())
         assertNull(api.loadDraft(STUDIO, "review"))

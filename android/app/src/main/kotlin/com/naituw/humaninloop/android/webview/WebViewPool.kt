@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.ActionMode
+import android.view.Choreographer
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
@@ -29,18 +30,27 @@ object WebViewPool : ComponentCallbacks2 {
     private val active = mutableSetOf<MarkdownPage>()
     private var nextLease = 0L
     private var lastNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var lastWidthPx = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val prewarmNext = Runnable { application?.let { prewarm(it, lastWidthPx) } }
 
-    fun prewarm(context: Context) {
+    fun prewarm(context: Context) = prewarm(context, context.resources.displayMetrics.widthPixels)
+
+    private fun prewarm(context: Context, widthPx: Int) {
         if (idle != null || resetting != null || !supportsWebBridge()) return
-        idle = create(context.applicationContext)
+        val wrapper = MutableContextWrapper(context)
+        val page = create(wrapper)
+        page.prewarm(widthPx)
+        idle = page
+        wrapper.baseContext = context.applicationContext
     }
 
-    private fun create(context: Context): MarkdownPage {
+    private fun create(context: MutableContextWrapper): MarkdownPage {
         if (application == null) {
             lastNightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
             application = context.applicationContext.also { it.registerComponentCallbacks(this) }
         }
-        return MarkdownPage(MutableContextWrapper(context)) { page ->
+        return MarkdownPage(context) { page ->
             if (page !in active) {
                 if (idle === page) idle = null
                 if (resetting === page) resetting = null
@@ -50,11 +60,15 @@ object WebViewPool : ComponentCallbacks2 {
     }
 
     internal fun acquire(context: Context): MarkdownPage? {
-        if (active.size >= 4) return null
-        val page = idle ?: create(context)
+        if (active.size >= 8) return null
+        val page = idle ?: create(MutableContextWrapper(context))
         idle = null
         active.add(page)
         page.attach(context, ++nextLease)
+        // Refill after the slide unless the outgoing page has already returned to the pool.
+        lastWidthPx = context.resources.displayMetrics.widthPixels
+        handler.removeCallbacks(prewarmNext)
+        if (resetting == null && active.size < 6) handler.postDelayed(prewarmNext, 420)
         return page
     }
 
@@ -74,6 +88,7 @@ object WebViewPool : ComponentCallbacks2 {
     }
 
     private fun purgeIdle() {
+        handler.removeCallbacks(prewarmNext)
         idle?.dispose()
         idle = null
         resetting?.dispose()
@@ -82,6 +97,7 @@ object WebViewPool : ComponentCallbacks2 {
 
     fun shutdown() {
         purgeIdle()
+        IsolatedMermaidRenderer.clearCache()
         active.toList().forEach { page ->
             page.fail()
             page.unbind()
@@ -179,6 +195,7 @@ internal class MarkdownPage(
     // A prewarmed or newly checked out page may not yet have a View handler.
     private val handlerForTimeout = Handler(Looper.getMainLooper())
     private val watchdog = Runnable { fail() }
+    private val settleFallback = Runnable { finishSettle() }
     private val bridge = AndroidWebBridge(this, client, ::didLoad, ::reportHeight, ::fail)
     private var lease = 0L
     private var revision = 0L
@@ -186,12 +203,19 @@ internal class MarkdownPage(
     private var drawn: MarkdownInput? = null
     private var finder: PageFindController? = null
     private var viewport = ImageViewport()
+    private var awaitingLayout = false
+    private var urlLoaded = false
     private var settled = false
-    private var onHeight: ((Int) -> Unit)? = null
+    private var pendingVisualRevision: Long? = null
+    private var measuredHeightDp = 0
+    private var mermaidHeightFloor = 0
+    private var onHeight: ((Int, Boolean) -> Unit)? = null
     private var onFailure: (() -> Unit)? = null
     private val slop = ViewConfiguration.get(wrapper).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
+    private var axisLocked = false
+    private var horizontalDrag = false
 
     var failed = false
         private set
@@ -199,23 +223,55 @@ internal class MarkdownPage(
         private set
 
     init {
+        layoutParams = matchParentParams()
         configureOffline(client)
         setBackgroundColor(Color.TRANSPARENT)
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         overScrollMode = OVER_SCROLL_NEVER
+        addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            // A pooled page can still have the preceding lease's width until this layout.
+            if (awaitingLayout && right > left) {
+                awaitingLayout = false
+                if (ready) drawIfNeeded()
+                else if (!urlLoaded) {
+                    urlLoaded = true
+                    loadUrl(APP_BASE_URL)
+                }
+            }
+        }
+    }
+
+    /** Loads the static Markdown shell at the display width before any request is opened. */
+    fun prewarm(widthPx: Int) {
+        if (urlLoaded || failed) return
+        val width = widthPx.coerceAtLeast(1)
+        measure(
+            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY),
+        )
+        layout(0, 0, width, 1)
+        urlLoaded = true
         loadUrl(APP_BASE_URL)
     }
 
+    private fun matchParentParams() = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+    )
+
     fun attach(context: Context, leaseId: Long) {
         wrapper.baseContext = context
+        layoutParams = matchParentParams()
         lease = leaseId
+        awaitingLayout = true
         settled = false
         handlerForTimeout.postDelayed(watchdog, 6_000)
     }
 
     fun unbind() {
+        cancelSettle()
         handlerForTimeout.removeCallbacks(watchdog)
+        (parent as? ViewGroup)?.removeView(this)
         finder?.detach(this)
         finder = null
         input = null
@@ -231,6 +287,7 @@ internal class MarkdownPage(
     fun fail() {
         if (failed) return
         failed = true
+        cancelSettle()
         handlerForTimeout.removeCallbacks(watchdog)
         onFailure?.invoke()
         onBroken(this)
@@ -242,12 +299,42 @@ internal class MarkdownPage(
     }
 
     private fun reportHeight(height: Int, rendered: Boolean) {
-        handlerForTimeout.removeCallbacks(watchdog)
-        onHeight?.invoke(height.coerceIn(1, 20_000))
-        if (rendered && !settled) {
-            settled = true
-            bridge.callbacks.onSettled()
+        if (failed || (height <= 0 && !rendered)) return
+        // The first layout includes diagram placeholders. Only the final measurement can shrink a cached diagram.
+        if (rendered) mermaidHeightFloor = 0
+        measuredHeightDp = height.coerceIn(maxOf(1, mermaidHeightFloor), 20_000)
+        onHeight?.invoke(measuredHeightDp, settled)
+        if (settled || pendingVisualRevision != null) return
+
+        // Give Compose a frame to resize the transparent view, but bound the wait during a slide.
+        val requestId = revision
+        pendingVisualRevision = requestId
+        handlerForTimeout.postDelayed(settleFallback, 48)
+        Choreographer.getInstance().postFrameCallback {
+            if (pendingVisualRevision != requestId) return@postFrameCallback
+            if (!isAttachedToWindow) {
+                finishSettle()
+                return@postFrameCallback
+            }
+            postVisualStateCallback(requestId, object : VisualStateCallback() {
+                override fun onComplete(id: Long) {
+                    if (pendingVisualRevision == id) finishSettle()
+                }
+            })
         }
+    }
+
+    private fun cancelSettle() {
+        handlerForTimeout.removeCallbacks(settleFallback)
+        pendingVisualRevision = null
+    }
+
+    private fun finishSettle() {
+        cancelSettle()
+        handlerForTimeout.removeCallbacks(watchdog)
+        settled = true
+        onHeight?.invoke(measuredHeightDp, true)
+        bridge.callbacks.onSettled()
     }
 
     fun update(
@@ -256,7 +343,7 @@ internal class MarkdownPage(
         visible: ImageViewport,
         controller: PageFindController?,
         callbacks: WebMarkdownCallbacks,
-        height: (Int) -> Unit,
+        height: (height: Int, settled: Boolean) -> Unit,
         fallback: () -> Unit,
     ) {
         onHeight = height
@@ -286,7 +373,9 @@ internal class MarkdownPage(
 
     private fun drawIfNeeded() {
         val next = input ?: return
-        if (!ready || next.width <= 0 || failed) return
+        if (!ready || awaitingLayout || next.width <= 0 || failed) return
+        cancelSettle()
+        mermaidHeightFloor = WebHeights.mermaidHeightFloor(next)
         drawn = next
         val render = RenderId(lease, ++revision)
         bridge.bind(render)
@@ -314,13 +403,23 @@ internal class MarkdownPage(
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                axisLocked = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = abs(event.x - downX)
-                val dy = abs(event.y - downY)
-                if (maxOf(dx, dy) > slop) parent?.requestDisallowInterceptTouchEvent(dx > dy)
+                if (!axisLocked) {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (maxOf(dx, dy) > slop) {
+                        axisLocked = true
+                        horizontalDrag = dx > dy
+                    }
+                }
+                if (axisLocked) parent?.requestDisallowInterceptTouchEvent(horizontalDrag)
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                axisLocked = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return handled
     }

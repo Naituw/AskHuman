@@ -2,11 +2,18 @@
 
 package com.naituw.humaninloop.android.ui.request
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -20,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
@@ -169,33 +177,40 @@ internal fun rememberWebSearch(): WebSearch {
 
 @Composable
 internal fun PageFindBar(search: PageSearch) {
-    if (!search.visible) return
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-        .padding(horizontal = 12.dp, vertical = 4.dp)) {
-        TonalTextField(search.query, { search.search(it) }, Modifier.focusRequester(focus),
-            singleLine = true, placeholder = stringResource(R.string.find_placeholder), shape = CircleShape,
-            trailingIcon = {
-                IconButton(search::close, Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+    AnimatedVisibility(
+        visible = search.visible,
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(search.visible) { if (search.visible) focus.requestFocus() }
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 12.dp, vertical = 4.dp)) {
+            TonalTextField(search.query, { search.search(it) }, Modifier.focusRequester(focus),
+                singleLine = true, placeholder = stringResource(R.string.find_placeholder), shape = CircleShape,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { search.step(1) }),
+                trailingIcon = {
+                    IconButton(search::close, Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+                    }
+                })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val count = when {
+                    search.query.isEmpty() -> ""
+                    search.total == 0 -> stringResource(R.string.find_no_matches)
+                    else -> "${search.current + 1} / ${search.total}"
                 }
-            })
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val count = when {
-                search.query.isEmpty() -> ""
-                search.total == 0 -> stringResource(R.string.find_no_matches)
-                else -> "${search.current + 1} / ${search.total}"
-            }
-            Text(count, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelMedium)
-            IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(48.dp)) {
-                Icon(Icons.Rounded.TextFields, stringResource(R.string.find_match_case))
-            }
-            IconButton({ search.step(-1) }, Modifier.size(48.dp), enabled = search.total > 0) {
-                Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.find_previous))
-            }
-            IconButton({ search.step(1) }, Modifier.size(48.dp), enabled = search.total > 0) {
-                Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.find_next))
+                Text(count, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelMedium)
+                IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.TextFields, stringResource(R.string.find_match_case))
+                }
+                IconButton({ search.step(-1) }, Modifier.size(48.dp), enabled = search.total > 0) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.find_previous))
+                }
+                IconButton({ search.step(1) }, Modifier.size(48.dp), enabled = search.total > 0) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.find_next))
+                }
             }
         }
     }

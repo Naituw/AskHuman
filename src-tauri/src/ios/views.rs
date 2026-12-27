@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::agents::AgentKind;
 use crate::channels::ConversationOrigin;
 use crate::confirm::ActionRole;
+use crate::image_thumbnail;
 use crate::models::{
     AskRequest, ConfirmFieldKind, ConfirmRequest, FileAttachment, DEFAULT_SOURCE_NAME,
 };
@@ -269,36 +270,10 @@ pub fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Returns the first (longest edge, JPEG quality) preview that fits the byte limit.
-fn encode_jpeg_ladder(
-    image: &image::DynamicImage,
-    ladder: &[(u32, u8)],
-    max_bytes: usize,
-) -> Option<Vec<u8>> {
-    let longest = image.width().max(image.height()).max(1);
-    for &(edge, quality) in ladder {
-        // Never upscale tiny icons above their source dimensions.
-        let small = if longest <= edge {
-            image.to_rgb8()
-        } else {
-            image.thumbnail(edge, edge).to_rgb8()
-        };
-        let mut out = Vec::new();
-        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-        if small.write_with_encoder(encoder).is_err() {
-            return None;
-        }
-        if out.len() <= max_bytes {
-            return Some(out);
-        }
-    }
-    None
-}
-
 /// Small JPEG preview (<= 24 KB) of an image file; `None` when it cannot be decoded.
-pub fn thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    encode_jpeg_ladder(
-        &image::open(path).ok()?,
+pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
+    image_thumbnail::render_wire_jpeg_thumbnail(
+        path,
         &[(240, 70), (200, 60), (160, 50), (120, 40)],
         THUMB_MAX_BYTES,
     )
@@ -308,21 +283,17 @@ const HISTORY_LADDER: &[(u32, u8)] = &[(200, 60), (160, 50), (120, 40), (96, 35)
 
 /// The preview of a picture in the history (docs/specs/ios-history-pictures.md HP6): smaller than a request's
 /// (<= 6 KiB), because a page can carry a few dozen of them; `None` when it cannot be decoded.
-pub fn history_thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    encode_jpeg_ladder(
-        &image::open(path).ok()?,
-        HISTORY_LADDER,
-        HISTORY_THUMB_MAX_BYTES,
-    )
+pub fn history_thumbnail(path: &Path) -> Option<Vec<u8>> {
+    image_thumbnail::render_wire_jpeg_thumbnail(path, HISTORY_LADDER, HISTORY_THUMB_MAX_BYTES)
 }
 
 /// Keep an already compact, decodable JPEG without another lossy encoding pass.
 pub fn history_thumbnail_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = image::load_from_memory(bytes).ok()?;
-    if bytes.len() <= HISTORY_THUMB_MAX_BYTES && bytes.starts_with(&[0xff, 0xd8]) {
-        return Some(bytes.to_vec());
-    }
-    encode_jpeg_ladder(&image, HISTORY_LADDER, HISTORY_THUMB_MAX_BYTES)
+    image_thumbnail::render_wire_jpeg_thumbnail_from_bytes(
+        bytes,
+        HISTORY_LADDER,
+        HISTORY_THUMB_MAX_BYTES,
+    )
 }
 
 /// The identifier a phone uses for one Agent session: `{kind}:{sessionId}`. `AgentView::key`,
@@ -470,11 +441,10 @@ fn build_inline_assets(
             size: target.size,
             is_image: target.is_image,
         };
-        let with_thumb = *thumbs_left > 0;
-        if with_thumb && file.is_image {
+        let (mut reference, source) = asset_for(&file, *thumbs_left > 0);
+        if reference.thumb.is_some() {
             *thumbs_left -= 1;
         }
-        let (mut reference, source) = asset_for(&file, with_thumb);
         reference.project_file_links = ask_files.is_some()
             && base_dir.is_some_and(|root| allows_project_links(source.as_ref(), root, false));
         assets.extend(source);
@@ -517,11 +487,10 @@ pub fn ask_view_with(
     let mut files = Vec::new();
     let mut thumbs_left = MAX_REQUEST_IMAGES;
     for file in &request.message.files {
-        let with_thumb = thumbs_left > 0;
-        if with_thumb && file.is_image {
+        let (mut reference, source) = asset_for(file, thumbs_left > 0);
+        if reference.thumb.is_some() {
             thumbs_left -= 1;
         }
-        let (mut reference, source) = asset_for(file, with_thumb);
         reference.project_file_links =
             allows_project_links(source.as_ref(), Path::new(origin.project_key()), true);
         files.push(reference);
@@ -980,6 +949,56 @@ mod tests {
     }
 
     #[test]
+    fn only_rendered_thumbnails_use_the_request_and_inline_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("icon.png");
+        image::RgbImage::new(16, 16).save(&png).unwrap();
+        let mut files = Vec::new();
+        let mut markdown = String::new();
+        for i in 0..MAX_REQUEST_IMAGES {
+            let name = format!("{i}.svg");
+            let path = dir.path().join(&name);
+            std::fs::write(&path, "<svg/>").unwrap();
+            markdown.push_str(&format!("![]({name})\n"));
+            files.push(FileAttachment {
+                path: path.display().to_string(),
+                name,
+                size: path.metadata().unwrap().len(),
+                is_image: true,
+            });
+        }
+        files.push(FileAttachment {
+            path: png.display().to_string(),
+            name: "icon.png".into(),
+            size: png.metadata().unwrap().len(),
+            is_image: true,
+        });
+        let request = AskRequest::new(MessagePrompt::new(String::new(), files), vec![], false);
+        let files = ask_view(&request, &origin(), 0, 0)
+            .view
+            .ask
+            .unwrap()
+            .message
+            .files;
+        assert!(files[..MAX_REQUEST_IMAGES]
+            .iter()
+            .all(|file| file.thumb.is_none()));
+        assert!(files[MAX_REQUEST_IMAGES].thumb.is_some());
+
+        markdown.push_str("![](icon.png)");
+        let mut left = MAX_REQUEST_IMAGES;
+        let inline =
+            build_inline_assets(&[&markdown], Some(dir.path()), None, &mut vec![], &mut left);
+        assert!(inline[MAX_REQUEST_IMAGES]
+            .asset
+            .as_ref()
+            .unwrap()
+            .thumb
+            .is_some());
+        assert_eq!(left, MAX_REQUEST_IMAGES - 1);
+    }
+
+    #[test]
     fn attachments_become_assets_with_thumbnails_for_images() {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("shot.png");
@@ -1157,13 +1176,64 @@ mod tests {
     }
 
     #[test]
-    fn compact_wire_jpegs_are_preserved_only_if_decodable() {
-        let jpeg = encode_jpeg_ladder(
-            &image::DynamicImage::new_rgb8(32, 32),
-            &[(240, 80)],
-            HISTORY_THUMB_MAX_BYTES,
-        )
+    fn wire_jpegs_show_black_icons_against_white_without_upscaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.png");
+        image::RgbaImage::from_fn(32, 16, |x, _| {
+            image::Rgba([0, 0, 0, if x < 16 { 0 } else { 255 }])
+        })
+        .save(&path)
         .unwrap();
+        for bytes in [
+            thumbnail(&path).unwrap(),
+            history_thumbnail(&path).unwrap(),
+            history_thumbnail_from_bytes(&std::fs::read(&path).unwrap()).unwrap(),
+        ] {
+            let rgb = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+                .unwrap()
+                .into_rgb8();
+            assert_eq!(rgb.dimensions(), (32, 16));
+            assert!(rgb.get_pixel(4, 8).0.iter().all(|&c| c >= 240));
+            assert!(rgb.get_pixel(24, 8).0.iter().all(|&c| c <= 20));
+        }
+    }
+
+    #[test]
+    fn wire_thumbnails_apply_exif_even_to_compact_jpegs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rotated.jpg");
+        let jpeg = image_thumbnail::rotated_test_jpeg(80, 40);
+        assert!(jpeg.len() <= HISTORY_THUMB_MAX_BYTES);
+        std::fs::write(&path, &jpeg).unwrap();
+        for bytes in [
+            thumbnail(&path).unwrap(),
+            history_thumbnail_from_bytes(&jpeg).unwrap(),
+        ] {
+            let rgb = image::load_from_memory(&bytes).unwrap().into_rgb8();
+            assert_eq!(rgb.dimensions(), (40, 80));
+            assert!(rgb.get_pixel(20, 10)[0] > 240);
+            assert!(rgb.get_pixel(20, 70)[2] > 240);
+        }
+    }
+
+    #[test]
+    fn wire_thumbnails_detect_jpeg_content_in_a_png_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        image::RgbImage::new(24, 16)
+            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .unwrap();
+        let bytes = thumbnail(&path).unwrap();
+        let rgb = image::load_from_memory(&bytes).unwrap().into_rgb8();
+        assert_eq!(rgb.dimensions(), (24, 16));
+    }
+
+    #[test]
+    fn compact_wire_jpegs_are_preserved_only_if_decodable() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+            .encode_image(&image::RgbImage::new(32, 32))
+            .unwrap();
         let decoded = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (32, 32));
         assert_eq!(history_thumbnail_from_bytes(&jpeg).unwrap(), jpeg);

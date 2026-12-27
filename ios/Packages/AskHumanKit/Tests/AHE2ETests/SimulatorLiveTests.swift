@@ -444,7 +444,7 @@ final class SimulatorLiveTests: E2ECase {
         <script>
         document.querySelector('#route').textContent = location.pathname + location.search + location.hash;
         async function load() {
-          const read = () => fetch('http://localhost:\(api.port)/api').then(r=>r.text());
+          const read = () => fetch('http://' + location.hostname + ':\(api.port)/api').then(r=>r.text());
           const replies = await Promise.all([read(),read()]);
           document.querySelector('#result').textContent = replies.join(' · ');
         }

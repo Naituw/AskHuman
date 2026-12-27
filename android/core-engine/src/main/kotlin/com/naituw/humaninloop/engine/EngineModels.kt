@@ -142,6 +142,7 @@ data class EngineState(
     val history: List<HistoryEntry> = emptyList(),
     val titleTimelines: List<SavedTitleTimeline> = emptyList(),
     val sessionHistory: Map<AgentKey, List<SessionHistory>> = emptyMap(),
+    val historyExchanges: Map<RequestKey, SessionExchange> = emptyMap(),
     val trafficLedger: TrafficLedger = TrafficLedger(),
     val trafficReminder: TrafficReminder? = null,
 ) {

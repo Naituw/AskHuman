@@ -76,6 +76,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func removeRequestForNow(macId: String, requestId: String) async
     /// Uploads a reply attachment; returns the upload id to put into the answer.
     func upload(macId: String, requestId: String, source: UploadSource, progress: @escaping @Sendable (Double) -> Void) async throws -> String
+    /// The original or preview already on this phone, without requesting anything from the Mac.
+    func cachedAssetFile(for asset: AssetRef) async -> URL?
     /// Downloads an attachment of a request into the cache. Always the file itself.
     func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
     /// Resolve a single relative link on the originating Mac after a tap in a Markdown attachment.
@@ -212,6 +214,8 @@ public extension RemoteBackend {
     func attachmentLink(macId: String, assetId: String, refKey: String, image: Bool) async throws -> AssetRef {
         throw BackendError.rejected("unsupported")
     }
+
+    func cachedAssetFile(for asset: AssetRef) async -> URL? { nil }
 
     func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await download(macId: macId, asset: asset, progress: progress)

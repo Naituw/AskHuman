@@ -1408,4 +1408,32 @@ class PhoneEngineTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun fetchHistoryExchangeRequestsDirectRecordAndFailsCleanlyOnDisconnect() = runTest {
+        with(Lab(this)) {
+            setup(id)
+            val engine = engine()
+            startForeground(engine)
+            ack(caps = CAPS.copy(inlineAssets = true, messageRefs = true))
+            val deferred = async { engine.fetchHistoryExchange(id, "req-hist-1") }
+            drain()
+            val get = all<HistoryExchangeGet>().single()
+            assertEquals("req-hist-1", get.id)
+            assertTrue(get.inlineAssets)
+            assertTrue(get.refs)
+            val picture = AssetRef("hist:req-hist-1:0", "shot.png", 12u, "image/png", isImage = true)
+            val exchange = SessionExchange("req-hist-1", NOW, "phone", "Earlier question", emptyList(), pictures = listOf(picture))
+            receive(HistoryExchange(get.reqId, "req-hist-1", exchange))
+            assertEquals(exchange, deferred.await())
+            assertEquals(exchange, engine.state.value.historyExchanges[RequestKey(id, "req-hist-1")])
+
+            val failing = async { runCatching { engine.fetchHistoryExchange(id, "req-hist-2") } }
+            drain()
+            engine.post { engine.peerOffline(id) }
+            drain()
+            assertTrue(failing.await().isFailure)
+            engine.shutdown()
+        }
+    }
 }

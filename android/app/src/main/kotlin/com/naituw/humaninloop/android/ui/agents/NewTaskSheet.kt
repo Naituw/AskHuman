@@ -4,17 +4,19 @@ import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -28,10 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,11 +45,13 @@ import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.BiometricAuthHelper
 import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
 import com.naituw.humaninloop.android.ui.common.SoftDivider
+import com.naituw.humaninloop.android.ui.common.TonalSearchField
 import com.naituw.humaninloop.android.ui.common.TonalSectionCard
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.ui.common.deviceIconVector
 import com.naituw.humaninloop.android.ui.common.markColor
 import com.naituw.humaninloop.android.ui.common.markIconResource
+import com.naituw.humaninloop.android.ui.marks.markName
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
@@ -166,7 +172,8 @@ internal fun NewTaskSheet(
         ),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -214,7 +221,9 @@ internal fun NewTaskSheet(
                             ) { macId = it }
                             when {
                                 mac == null -> Text(stringResource(R.string.action_connect))
-                                !online -> Text(stringResource(R.string.mac_offline_banner))
+                                !mac.online -> Text(stringResource(R.string.mac_offline_banner))
+                                mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
+                                !mac.caps.newTask -> Text(stringResource(R.string.status_connection_blocked))
                                 options == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                                 !options.enabled -> Text(options.blocked ?: stringResource(R.string.status_connection_blocked))
                             }
@@ -429,22 +438,21 @@ private fun TaskForm(
         if (efforts.isNotEmpty()) {
             val defaultLabel = defaultEffort?.let { "$agentDefault · $it" } ?: agentDefault
             PickerRow(
-                stringResource(R.string.action_settings), effort.takeIf { it in efforts } ?: defaultLabel,
+                stringResource(R.string.session_info_reasoning), effort.takeIf { it in efforts } ?: defaultLabel,
                 listOf(Choice("", defaultLabel)) + efforts.map { Choice(it, it) },
                 selectedId = effort.takeIf { it in efforts }.orEmpty(),
             ) { effort = it }
         }
         if (speedControl) {
-            val speed = TaskSpeed.FAST.name.lowercase().replaceFirstChar { it.uppercase() }
             TaskSwitch(
-                title = "${stringResource(R.string.new_task_model)} · $speed",
+                title = "${stringResource(R.string.session_info_speed)} · ${stringResource(R.string.history_speed_fast)}",
                 hint = if (fastSupported) null else stringResource(R.string.request_choose_one),
                 checked = fast && fastSupported, enabled = fastSupported,
             ) { fast = it }
         }
         if (maxControl) {
             TaskSwitch(
-                title = stringResource(R.string.new_task_model) + " ↑",
+                title = stringResource(R.string.session_info_max_mode),
                 hint = if (maxRequired) stringResource(R.string.request_required_suffix).trim(' ', '·') else null,
                 checked = allowMax, enabled = true,
             ) { allowMax = it }
@@ -491,7 +499,7 @@ private fun TaskForm(
             PickerRow(
                 stringResource(R.string.new_task_existing_todo), todo?.text ?: stringResource(R.string.new_task_none),
                 listOf(Choice("", stringResource(R.string.new_task_none))) + taskTodos?.todos.orEmpty().map {
-                    Choice(it.id, it.text, if (it.attachments > 0uL) "📎 ${it.attachments}" else "")
+                    Choice(it.id, it.text, if (it.attachments > 0uL) stringResource(R.string.content_file_count, it.attachments.toLong()) else "")
                 }, searchable = true, selectedId = todoId,
             ) { todoId = it }
             if (todoId.isNotEmpty() && todo == null) {
@@ -586,7 +594,7 @@ private fun TaskSwitch(title: String, hint: String?, checked: Boolean, enabled: 
         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
             value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
         ),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
@@ -630,10 +638,11 @@ private fun PickerRow(
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     Row(
         Modifier.fillMaxWidth().clickable(
             enabled = choices.isNotEmpty(), role = Role.Button, onClickLabel = stringResource(R.string.request_choose_one),
-        ) { expanded = true }.heightIn(min = 52.dp),
+        ) { focusManager.clearFocus(); expanded = true }.heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -662,20 +671,25 @@ private fun ChoiceDialog(
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val results = choices.filter { it.matches(query.trim()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         title = { Text(title) },
         text = {
+            val focusManager = LocalFocusManager.current
+            val listState = rememberLazyListState()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (searchable) TonalTextField(
-                    query, { query = it }, singleLine = true,
-                    label = stringResource(R.string.find_placeholder), leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                if (searchable) TonalSearchField(
+                    query, { query = it; listState.requestScrollToItem(0) },
+                    placeholder = stringResource(R.string.filter_menu), onSearch = { focusManager.clearFocus() },
                 )
                 if (results.isEmpty()) Text(stringResource(R.string.find_no_matches))
-                LazyColumn(Modifier.heightIn(max = 360.dp).then(if (selected == null) Modifier.selectableGroup() else Modifier)) {
+                LazyColumn(
+                    Modifier.heightIn(max = 360.dp).then(if (selected == null) Modifier.selectableGroup() else Modifier),
+                    state = listState,
+                ) {
                     items(results) { choice ->
                         val checked = selected?.contains(choice.id) ?: (choice.id == selectedId)
                         val enabled = choice.enabled && (selected == null || checked || selected.size < MAX_TASK_SKILLS)
@@ -724,12 +738,13 @@ private fun SkillPicker(
     onChange: (ArrayList<String>) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val focusManager = LocalFocusManager.current
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(
             stringResource(R.string.new_task_skills_count, selected.size, MAX_TASK_SKILLS),
-            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+            Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall,
         )
-        FilledTonalButton(enabled = options.isNotEmpty(), onClick = { expanded = true }) {
+        FilledTonalButton(enabled = options.isNotEmpty(), onClick = { focusManager.clearFocus(); expanded = true }) {
             Text(stringResource(when {
                 status == null -> R.string.status_syncing
                 status != "ok" -> R.string.error_action_failed
@@ -741,9 +756,13 @@ private fun SkillPicker(
     if (selected.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         selected.forEach { name ->
             InputChip(
-                selected = true, onClick = { onChange(ArrayList(selected - name)) }, label = { Text("/$name") },
-                shape = CircleShape, border = null,
-                trailingIcon = { Icon(Icons.Outlined.Close, "${stringResource(R.string.action_delete)} · $name", Modifier.size(16.dp)) },
+                selected = true, onClick = { onChange(ArrayList(selected - name)) }, shape = CircleShape, border = null,
+                label = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("/$name", Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.Close, "${stringResource(R.string.action_delete)} · $name", Modifier.size(16.dp))
+                    }
+                },
             )
         }
     }
@@ -771,7 +790,7 @@ private fun SlashSuggestions(
         TextButton(onClick = {
             val updated = TextFieldValue(value.text.removeRange(start, end), TextRange(start))
             onPick(skill.name, updated)
-        }) { Text(skill.choice().label) }
+        }) { Text(skill.choice().label, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -779,8 +798,9 @@ private fun SlashSuggestions(
 @Composable
 private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    val sheetFocus = LocalFocusManager.current
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = true }.heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button) { sheetFocus.clearFocus(); expanded = true }.heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(stringResource(R.string.new_task_initial_mark), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -798,7 +818,7 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
                     val icon = markIconResource(mark.glyph)
                     if (icon != null) Icon(
                         painterResource(icon),
-                        "${stringResource(R.string.new_task_initial_mark)} · ${mark.glyph.removePrefix("i:")}",
+                        markName(mark.glyph.removePrefix("i:")),
                         Modifier.size(16.dp),
                     )
                     else Text(mark.glyph, style = MaterialTheme.typography.labelLarge)
@@ -812,15 +832,18 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
     var color by remember { mutableStateOf(mark?.color ?: "blue") }
     var glyph by remember { mutableStateOf(mark?.glyph ?: "i:star") }
     var label by remember { mutableStateOf(mark?.label.orEmpty()) }
-    val normalized = SessionMarkValidator.normalize(MarkView(glyph, color, label))
+    val normalizedGlyph = SessionMarkValidator.normalizeGlyph(glyph)
+    val normalizedLabel = SessionMarkValidator.normalizeLabel(label)
+    val normalized = if (normalizedGlyph != null && normalizedLabel != null) MarkView(normalizedGlyph, color, normalizedLabel) else null
     AlertDialog(
         onDismissRequest = { expanded = false },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         title = { Text(stringResource(R.string.new_task_initial_mark)) },
         text = {
+            val focusManager = LocalFocusManager.current
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.mark_color_label, color), style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+                Text(stringResource(R.string.mark_color_label, markName(color)), style = MaterialTheme.typography.titleSmall)
+                FlowRow(Modifier.selectableGroup()) {
                     SessionMarkVocab.colors.forEach { name ->
                         val checked = color == name
                         Box(
@@ -830,7 +853,7 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
                         ) {
                             Icon(
                                 if (checked) Icons.Outlined.Check else Icons.Outlined.Circle,
-                                stringResource(R.string.mark_color_label, name), tint = Color.White,
+                                stringResource(R.string.mark_color_label, markName(name)), tint = Color.White,
                             )
                         }
                     }
@@ -840,7 +863,10 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
                         val resource = markIconResource("i:$icon") ?: return@forEach
                         val checked = glyph == "i:$icon"
                         Box(
-                            Modifier.size(48.dp).selectable(checked, role = Role.RadioButton) { glyph = "i:$icon" }
+                            Modifier.size(48.dp).selectable(checked, role = Role.RadioButton) {
+                                focusManager.clearFocus()
+                                glyph = "i:$icon"
+                            }
                                 .padding(4.dp).background(
                                     if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     CircleShape,
@@ -848,24 +874,28 @@ private fun InitialMarkRow(mark: MarkView?, onChange: (MarkView?) -> Unit) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                painterResource(resource), "${stringResource(R.string.new_task_initial_mark)} · $icon", Modifier.size(20.dp),
+                                painterResource(resource), markName(icon), Modifier.size(20.dp),
                                 tint = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
                 }
                 TonalTextField(
-                    glyph.takeUnless { it.startsWith("i:") }.orEmpty(), { glyph = it },
+                    glyph.takeUnless { it.startsWith("i:") && normalizedGlyph != null }.orEmpty(), { glyph = it },
                     label = stringResource(R.string.mark_glyph_placeholder), singleLine = true,
-                    isError = SessionMarkValidator.normalizeGlyph(glyph) == null,
+                    isError = normalizedGlyph == null, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
+                if (normalizedGlyph == null) Text(stringResource(R.string.mark_glyph_invalid), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
                 TonalTextField(
                     label, { label = it }, label = stringResource(R.string.mark_short_label),
-                    isError = SessionMarkValidator.normalizeLabel(label) == null, singleLine = true,
+                    isError = normalizedLabel == null, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 )
                 Text(
                     stringResource(R.string.mark_short_label_hint), style = MaterialTheme.typography.bodySmall,
-                    color = if (normalized == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (normalizedLabel == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },

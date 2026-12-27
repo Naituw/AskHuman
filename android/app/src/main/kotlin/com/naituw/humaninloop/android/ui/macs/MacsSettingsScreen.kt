@@ -1,38 +1,48 @@
 package com.naituw.humaninloop.android.ui.macs
 
 import android.content.Context
+import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.push.UnifiedPushTransport
 import com.naituw.humaninloop.android.platform.DirectUpdateInfo
-import com.naituw.humaninloop.android.ui.common.SoftDivider
-import com.naituw.humaninloop.android.ui.common.TonalCard
-import com.naituw.humaninloop.android.ui.common.TonalChoiceMenu
-import com.naituw.humaninloop.android.ui.common.TonalSectionCard
-import com.naituw.humaninloop.android.ui.common.TonalTextField
-import com.naituw.humaninloop.android.ui.common.deviceIconVector
+import com.naituw.humaninloop.android.platform.RomGuideInfo
+import com.naituw.humaninloop.android.ui.TabRoot
+import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
@@ -43,7 +53,6 @@ import com.naituw.humaninloop.store.TrafficReminderStep
 import com.naituw.humaninloop.store.UserPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.text.NumberFormat
 import java.time.YearMonth
 import java.time.ZoneOffset
 
@@ -93,12 +102,13 @@ private fun MacRuntimeState.presence() = stringResource(when {
     else -> R.string.status_online
 })
 
+internal val MacRuntimeState.fcmVerified: Boolean
+    get() = pushState?.let { it.provider == "fcm" && it.verified == true && it.status == "ok" } == true
+
 @Composable
 internal fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean, unified: Boolean): String {
     if (unified) return stringResource(R.string.delivery_transport_unifiedpush)
-    val push = pushState
-    val verified = push?.provider == "fcm" && push.verified == true && push.status == "ok"
-    val fcm = stringResource(if (verified) R.string.delivery_transport_fcm_verified else R.string.delivery_transport_fcm_unverified)
+    val fcm = stringResource(if (fcmVerified) R.string.delivery_transport_fcm_verified else R.string.delivery_transport_fcm_unverified)
     val mqtt = persistent && bgMqttSupported
     return when {
         mode == DeliveryMode.HYBRID && mqtt -> "${stringResource(R.string.delivery_transport_bg_mqtt)} · $fcm"
@@ -110,8 +120,7 @@ internal fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean, 
 
 @Composable
 private fun MacIdentity(
-    mac: MacRuntimeState, name: String, transport: String,
-    modifier: Modifier = Modifier, trailing: @Composable () -> Unit,
+    mac: MacRuntimeState, name: String, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val green = AskHumanColors.successForeground(isSystemInDarkTheme())
@@ -121,27 +130,30 @@ private fun MacIdentity(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).background(
+            Modifier.size(38.dp).background(
                 if (mac.online) colors.primaryContainer else colors.surfaceContainerHigh,
-                RoundedCornerShape(14.dp),
+                RoundedCornerShape(11.dp),
             ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(deviceIconVector(mac.icon), null, tint = if (mac.online) colors.primary else colors.onSurfaceVariant)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(8.dp).background(if (mac.online) green else AskHumanColors.MutedSlate, CircleShape))
+                Box(Modifier.size(8.dp).background(if (mac.online) green else colors.onSurfaceVariant, CircleShape))
                 Text("${mac.presence()} · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
-            }
-            Surface(shape = CircleShape, color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
-                Text(transport, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
         trailing()
     }
+}
+
+private sealed interface SettingsPage {
+    data object Root : SettingsPage
+    data class Mac(val device: MacRuntimeState) : SettingsPage
+    data object Delivery : SettingsPage
 }
 
 @Composable
@@ -152,6 +164,8 @@ fun MacsSettingsScreen(
     onConsumedOpenPairing: () -> Unit = {},
     initialProbeMacId: String? = null,
     onConsumedProbeMacId: () -> Unit = {},
+    popToRootTick: Int = 0,
+    compactBottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -175,48 +189,106 @@ fun MacsSettingsScreen(
     val blocked = remember(serviceRevision) { controller.capabilities.wasPersistentMqttStartBlocked(context) }
     val guide = if (controller.capabilities.supportsPersistentMqtt) controller.capabilities.romKeepaliveSteps(context) else null
     val persistent = controller.capabilities.supportsPersistentMqtt && !blocked && guide?.supported != false
-    Column(
-        modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.tab_macs), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = { pairing = true }, shape = CircleShape) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.action_pair_mac))
-            }
+    var delivery by rememberSaveable(backend) { mutableStateOf(initialProbeMacId != null) }
+    LaunchedEffect(initialProbeMacId) {
+        if (initialProbeMacId != null) delivery = true
+    }
+    val mac = state.macs[selected]
+    val page = when {
+        delivery -> SettingsPage.Delivery
+        mac != null -> SettingsPage.Mac(mac)
+        else -> SettingsPage.Root
+    }
+    val scroll = rememberScrollState()
+    val reduceMotion = AskHumanMotion.reduceMotion()
+    fun leaveDelivery() {
+        delivery = false
+        if (initialProbeMacId != null) onConsumedProbeMacId()
+    }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick > 0) {
+            if (delivery) leaveDelivery()
+            else if (mac == null) selected = null
         }
-        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (state.macs.isEmpty()) Text(stringResource(R.string.macs_empty_body))
-        state.macs.values.forEach { mac ->
-            TonalCard(onClick = { selected = mac.macId }) {
-                MacIdentity(mac, mac.displayName, mac.transport(state.deliveryMode, persistent, unifiedSelected && !demo), Modifier.padding(16.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    BackHandler(page == SettingsPage.Delivery, onBack = ::leaveDelivery)
+    AnimatedContent(
+        targetState = page,
+        contentKey = { if (it is SettingsPage.Mac) it.device.macId else it },
+        transitionSpec = {
+            AskHumanMotion.pushPopTransition(
+                forward = targetState == SettingsPage.Delivery || initialState == SettingsPage.Root,
+                reduceMotion = reduceMotion,
+                targetDepth = if (targetState == SettingsPage.Root) 0 else 1,
+            )
+        },
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), label = "settings",
+    ) { current ->
+        when (current) {
+            is SettingsPage.Mac -> MacDetailSubScreen(
+                controller, current.device, current.device.transport(state.deliveryMode, persistent, unifiedSelected && !demo),
+                popToRootTick,
+            ) { selected = null }
+            SettingsPage.Delivery -> DeliverySetupSubScreen(
+                controller, state, prefs, unified, unifiedSelected, { unifiedSelected = it },
+                guide, blocked, initialProbeMacId, onConsumedProbeMacId, demo, ::leaveDelivery,
+            )
+            SettingsPage.Root -> TabRoot(compactBottomBar) {
+                Column(Modifier.fillMaxSize().imePadding()) {
+                    CalmTopBar(title = { Text(stringResource(R.string.tab_macs), style = MaterialTheme.typography.titleLarge) })
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(scroll)
+                            .padding(start = 12.dp, end = 12.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        SettingsSection(R.string.macs_section_paired) {
+                            GroupedListCard {
+                                state.macs.values.forEach { device ->
+                                    MacIdentity(
+                                        device, device.displayName,
+                                        Modifier.clickable { selected = device.macId }.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    GroupedListDivider(leadingInset = 64.dp)
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { pairing = true }.padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
+                                    Text(stringResource(R.string.action_pair_mac), color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            if (state.macs.isEmpty()) Text(
+                                stringResource(R.string.macs_empty_body), Modifier.padding(6.dp),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        SettingsSection(R.string.macs_section_delivery) {
+                            if (demo) {
+                                CalmNoticeRow(Icons.Rounded.Info, MaterialTheme.colorScheme.onSurfaceVariant,
+                                    stringResource(R.string.macs_demo_active_body))
+                            } else {
+                                DeliverySummaryRow(controller, state, prefs.deliveryMode, persistent, unified, unifiedSelected) {
+                                    delivery = true
+                                }
+                            }
+                        }
+                        SettingsSection(R.string.macs_section_general) { PhoneSection(controller, prefs, demo) }
+                        if (state.macs.isNotEmpty() || state.trafficLedger.records.isNotEmpty()) {
+                            TrafficSection(controller, state, prefs)
+                        }
+                        SettingsSection(R.string.macs_section_about) {
+                            AboutSection(controller, demo, state.macs.isNotEmpty()) { forget = true }
+                        }
+                    }
                 }
             }
         }
-        if (state.macs.isNotEmpty()) {
-            TextButton(onClick = { forget = true }) { Text(stringResource(R.string.macs_forget_all), color = MaterialTheme.colorScheme.error) }
-        }
-        if (demo) {
-            TonalSectionCard(stringResource(R.string.macs_demo_title)) {
-                Text(stringResource(R.string.macs_demo_active_body))
-                PreferenceSwitch(stringResource(R.string.macs_demo_title), true, controller::setDemoMode)
-            }
-        } else {
-            DeliverySetupSection(controller, state, prefs, unified, unifiedSelected, { unifiedSelected = it },
-                guide, blocked, initialProbeMacId, onConsumedProbeMacId)
-            TrafficSection(controller, state, prefs)
-            PhoneSection(controller, prefs)
-            if (controller.capabilities.supportsDirectUpdater) UpdateSection(controller)
-        }
     }
     if (pairing) PairingSheet(controller, state) { pairing = false }
-    state.macs[selected]?.let { mac ->
-        MacSheet(controller, mac, mac.transport(state.deliveryMode, persistent, unifiedSelected && !demo)) { selected = null }
-    }
     if (forget) {
         RemovalConfirmation(null, { forget = false }) {
             forget = false
@@ -239,14 +311,62 @@ private fun RemovalConfirmation(name: String?, cancel: () -> Unit, remove: () ->
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport: String, close: () -> Unit) {
+private fun SettingsSection(title: Int, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CalmSectionTitle(stringResource(title))
+        content()
+    }
+}
+
+@Composable
+private fun SettingsPageBar(title: String, back: () -> Unit) {
+    CalmTopBar(
+        title = {
+            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        navigationIcon = {
+            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
+        },
+    )
+}
+
+@Composable
+private fun DeliverySetupSubScreen(
+    controller: AppController, state: EngineState, prefs: UserPreferences,
+    unified: UnifiedPushTransport, unifiedSelected: Boolean, onUnifiedSelected: (Boolean) -> Unit,
+    guide: RomGuideInfo?, blocked: Boolean, initialProbeMacId: String?, onConsumedProbeMacId: () -> Unit,
+    demo: Boolean, back: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+        SettingsPageBar(stringResource(R.string.macs_section_delivery), back)
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (demo) {
+                Text(stringResource(R.string.macs_demo_active_body))
+                PreferenceSwitch(stringResource(R.string.macs_demo_title), true, controller::setDemoMode)
+            } else {
+                DeliverySetupSection(controller, state, prefs, unified, unifiedSelected, onUnifiedSelected,
+                    guide, blocked, initialProbeMacId, onConsumedProbeMacId)
+            }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MacDetailSubScreen(
+    controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, close: () -> Unit,
+) {
     val backend = controller.backend
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var alias by rememberSaveable(mac.macId, mac.aliasName) { mutableStateOf(mac.aliasName.orEmpty()) }
-    val dirty by rememberUpdatedState(alias.trim() != mac.aliasName.orEmpty())
+    val dirty = alias.trim() != mac.aliasName.orEmpty()
     var saving by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var unpair by remember { mutableStateOf(false) }
@@ -255,74 +375,110 @@ private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport:
         error = null
         scope.launch { reportErrors(context, { error = it }, action) }
     }
-    ModalBottomSheet(
-        onDismissRequest = {
-            if (!saving) {
-                if (dirty) discard = true else close()
+    fun saveAlias() {
+        focusManager.clearFocus()
+        alias = alias.trim()
+        if (!dirty) return
+        saving = true
+        run {
+            try {
+                backend.setMacAlias(mac.macId, alias.ifBlank { null })
+            } finally {
+                saving = false
             }
-        },
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { next ->
-                when {
-                    next != SheetValue.Hidden -> true
-                    saving -> false
-                    dirty -> {
-                        discard = true
-                        false
-                    }
-                    else -> true
-                }
-            },
-        ),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-    ) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MacIdentity(mac, mac.name, transport) {
-                if (!dirty) TextButton(onClick = close, enabled = !saving) { Text(stringResource(R.string.action_done)) }
-            }
-            mac.epoch?.let { Text(stringResource(R.string.macs_epoch, it), style = MaterialTheme.typography.bodySmall) }
-            mac.pushState?.let {
-                val status = when (it.status) {
-                    "ok" -> stringResource(R.string.delivery_probe_registered)
-                    "missing", "gone" -> stringResource(R.string.delivery_not_registered)
-                    else -> it.status
-                }
-                Text(stringResource(R.string.macs_push, status), style = MaterialTheme.typography.bodySmall)
-            }
-            if (!mac.caps.pushProbe) Text(stringResource(R.string.delivery_probe_update_mac, mac.displayName))
+        }
+    }
+    fun back() {
+        if (saving) return
+        focusManager.clearFocus()
+        if (dirty) discard = true else close()
+    }
+    var lastHandledPopTick by remember(mac.macId) { mutableIntStateOf(popToRootTick) }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick != lastHandledPopTick) {
+            lastHandledPopTick = popToRootTick
+            back()
+        }
+    }
+    BackHandler { back() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+        SettingsPageBar(mac.displayName, ::back)
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            TonalTextField(alias, { alias = it }, enabled = !saving, singleLine = true, label = stringResource(R.string.macs_alias_label), placeholder = mac.name)
-            if (dirty) Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = !saving, onClick = {
-                    alias = mac.aliasName.orEmpty()
-                    error = null
-                }) { Text(stringResource(R.string.action_cancel)) }
-                Button(enabled = !saving, onClick = {
-                    saving = true
-                    run {
-                        try {
-                            backend.setMacAlias(mac.macId, alias.trim().ifBlank { null })
-                        } finally {
-                            saving = false
-                        }
+            GroupedListCard {
+                MacIdentity(mac, mac.name, Modifier.padding(14.dp))
+                GroupedListDivider()
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    TonalTextField(
+                        alias, { alias = it }, enabled = !saving, singleLine = true,
+                        label = stringResource(R.string.macs_alias_label), placeholder = mac.name,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { saveAlias() }),
+                    )
+                    if (dirty) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(enabled = !saving, onClick = {
+                            focusManager.clearFocus()
+                            alias = mac.aliasName.orEmpty()
+                            error = null
+                        }) { Text(stringResource(R.string.action_cancel)) }
+                        TextButton(enabled = !saving, onClick = ::saveAlias) { Text(stringResource(R.string.macs_save_alias)) }
                     }
-                }) { Text(stringResource(R.string.macs_save_alias)) }
+                }
+                GroupedListDivider()
+                SettingsChoiceRow<DeviceIcon?>(
+                    stringResource(R.string.macs_device_icon), DeviceIcon.normalize(mac.icon),
+                    listOf(null) + DeviceIcon.entries, context::iconName,
+                    { if (it == null) Icons.Rounded.Computer else deviceIconVector(it) },
+                ) { icon -> run { backend.setMacIcon(mac.macId, icon?.id) } }
             }
-            TonalChoiceMenu(stringResource(R.string.macs_device_icon), context.iconName(DeviceIcon.normalize(mac.icon)),
-                listOf(null) + DeviceIcon.entries, context::iconName, { if (it == null) Icons.Rounded.Computer else deviceIconVector(it) }) {
-                run { backend.setMacIcon(mac.macId, it?.id) }
+            GroupedListCard {
+                val active = mac.slot?.active == true
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(if (active) R.string.macs_channel_active else R.string.macs_channel_inactive))
+                    if (mac.slot?.autoActivation == true) Text(
+                        stringResource(R.string.macs_channel_auto),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!active) {
+                    GroupedListDivider()
+                    TextButton(
+                        enabled = mac.online, onClick = { run { backend.takeSlot(mac.macId) } },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(stringResource(R.string.macs_take_channel), textAlign = TextAlign.Center)
+                    }
+                }
             }
-            SoftDivider()
-            val active = mac.slot?.active == true
-            Text(if (active) stringResource(R.string.macs_channel_active) else stringResource(R.string.macs_channel_inactive))
-            if (mac.slot?.autoActivation == true) Text(stringResource(R.string.macs_channel_auto), style = MaterialTheme.typography.bodySmall)
-            FilledTonalButton(enabled = mac.online && !active, onClick = { run { backend.takeSlot(mac.macId) } }) {
-                Text(stringResource(R.string.macs_take_channel))
+            SettingsSection(R.string.macs_section_delivery) {
+                GroupedListCard {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(transport, style = MaterialTheme.typography.titleSmall)
+                        mac.pushState?.let {
+                            val status = when (it.status) {
+                                "ok" -> stringResource(R.string.delivery_probe_registered)
+                                "missing", "gone" -> stringResource(R.string.delivery_not_registered)
+                                else -> it.status
+                            }
+                            Text(stringResource(R.string.macs_push, status), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!mac.caps.pushProbe) Text(
+                            stringResource(R.string.delivery_probe_update_mac, mac.displayName),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
-            TextButton(onClick = { unpair = true }) { Text(stringResource(R.string.macs_unpair_action), color = MaterialTheme.colorScheme.error) }
+            GroupedListCard {
+                TextButton(onClick = { unpair = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.macs_unpair_action), color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
     if (discard) {
@@ -331,7 +487,7 @@ private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport:
             title = { Text(stringResource(R.string.mark_discard_title)) },
             text = { Text(stringResource(R.string.macs_discard_alias)) },
             confirmButton = {
-                TextButton(onClick = close) { Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { discard = false; close() }) { Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { discard = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
@@ -348,12 +504,48 @@ private fun MacSheet(controller: AppController, mac: MacRuntimeState, transport:
 }
 
 @Composable
+private fun <T> SettingsChoiceRow(
+    label: String, selected: T, choices: List<T>, display: (T) -> String,
+    icon: ((T) -> ImageVector)? = null, onSelect: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { expanded = true }.padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, Modifier.weight(1f))
+        Row(
+            Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        ) {
+            if (icon != null) Icon(icon(selected), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(display(selected), Modifier.weight(1f, fill = false), textAlign = TextAlign.End,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Box {
+            Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { choice ->
+                    DropdownMenuItem(
+                        text = { Text(display(choice)) },
+                        leadingIcon = if (icon != null) ({ Icon(icon(choice), null) }) else null,
+                        trailingIcon = { if (selected == choice) Icon(Icons.Rounded.Check, null) },
+                        onClick = { expanded = false; onSelect(choice) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun List<TrafficRecord>.usage(): String {
-    val numbers = NumberFormat.getIntegerInstance()
-    val incoming = sumOf { it.bytesIn }
-    val outgoing = sumOf { it.bytesOut }
-    return stringResource(R.string.macs_traffic_usage,
-        numbers.format(incoming.toString().toBigInteger()), numbers.format(outgoing.toString().toBigInteger()))
+    val context = LocalContext.current
+    return stringResource(
+        R.string.macs_traffic_summary,
+        Formatter.formatShortFileSize(context, sumOf { it.bytesIn }.toLong()),
+        Formatter.formatShortFileSize(context, sumOf { it.bytesOut }.toLong()),
+    )
 }
 
 @Composable
@@ -362,45 +554,127 @@ private fun TrafficSection(controller: AppController, state: EngineState, prefs:
     val month = YearMonth.now(ZoneOffset.UTC).toString()
     val ledger = state.trafficLedger
     val records = ledger.records.filter { it.month == month }
-    TonalSectionCard(stringResource(R.string.macs_traffic_title, month)) {
-        Text(records.usage(), style = MaterialTheme.typography.titleSmall)
-        records.groupBy { it.deviceKind to it.macId }.forEach { (key, items) ->
-            val (kind, id) = key
-            val name = when {
-                kind == "phone" && id == ledger.localPhoneId -> stringResource(R.string.macs_this_phone)
-                kind == "phone" -> items.first().macName ?: stringResource(R.string.mark_phone)
-                else -> state.macs[id]?.displayName ?: items.first().macName ?: id
+    var expanded by rememberSaveable(month) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CalmSectionTitle(stringResource(R.string.macs_traffic_title, month))
+        GroupedListCard(Modifier.animateContentSize()) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .clickable(enabled = records.isNotEmpty()) { expanded = !expanded }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.SwapVert, null, tint = MaterialTheme.colorScheme.primary)
+                Text(records.usage(), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                if (records.isNotEmpty()) Icon(
+                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(name, style = MaterialTheme.typography.labelLarge)
-                Text(items.usage(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (expanded) records.groupBy { it.deviceKind to it.macId }.forEach { (key, items) ->
+                val (kind, id) = key
+                val name = when {
+                    kind == "phone" && id == ledger.localPhoneId -> stringResource(R.string.macs_this_phone)
+                    kind == "phone" -> items.first().macName ?: stringResource(R.string.mark_phone)
+                    else -> state.macs[id]?.displayName ?: items.first().macName ?: id
+                }
+                GroupedListDivider()
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, style = MaterialTheme.typography.labelLarge)
+                    Text(items.usage(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-        }
-        if (records.any { it.uncertain }) Text(stringResource(R.string.macs_traffic_estimated))
-        fun label(step: TrafficReminderStep) = if (step == TrafficReminderStep.OFF) context.getString(R.string.macs_traffic_off)
-            else context.getString(R.string.macs_traffic_interval, step.gb)
-        TonalChoiceMenu(stringResource(R.string.macs_traffic_remind), label(prefs.trafficReminderStep), TrafficReminderStep.entries, ::label) { step ->
-            controller.updatePreferences { it.copy(trafficReminderStep = step) }
+            if (records.any { it.uncertain }) Text(
+                stringResource(R.string.macs_traffic_estimated), Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GroupedListDivider()
+            fun label(step: TrafficReminderStep) = if (step == TrafficReminderStep.OFF) context.getString(R.string.macs_traffic_off)
+                else context.getString(R.string.macs_traffic_interval, step.gb)
+            SettingsChoiceRow(stringResource(R.string.macs_traffic_remind), prefs.trafficReminderStep, TrafficReminderStep.entries, ::label) { step ->
+                controller.updatePreferences { it.copy(trafficReminderStep = step) }
+            }
         }
     }
 }
 
 @Composable
-private fun PhoneSection(controller: AppController, prefs: UserPreferences) {
+private fun PhoneSection(controller: AppController, prefs: UserPreferences, demo: Boolean) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var name by rememberSaveable(prefs.phoneName) { mutableStateOf(prefs.phoneName) }
-    TonalSectionCard(stringResource(R.string.macs_this_device)) {
-        TonalTextField(name, { name = it }, singleLine = true, label = stringResource(R.string.macs_phone_name), placeholder = stringResource(R.string.device_icon_android_phone))
-        FilledTonalButton(enabled = name.trim() != prefs.phoneName,
-            onClick = { controller.updatePreferences { it.copy(phoneName = name.trim()) } }) { Text(stringResource(R.string.macs_save_name)) }
-        TonalChoiceMenu(stringResource(R.string.macs_device_icon), context.iconName(DeviceIcon.normalize(prefs.phoneIcon) ?: DeviceIcon.ANDROID_PHONE),
-            listOf(DeviceIcon.ANDROID_PHONE, DeviceIcon.ANDROID_TABLET), context::iconName, { deviceIconVector(it) }) { icon ->
-            controller.updatePreferences { it.copy(phoneIcon = icon.id) }
+    var focused by remember { mutableStateOf(false) }
+    fun saveName() {
+        val trimmed = name.trim()
+        name = trimmed
+        if (trimmed != prefs.phoneName) controller.updatePreferences { it.copy(phoneName = trimmed) }
+    }
+    GroupedListCard {
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
+            PreferenceSwitch(stringResource(R.string.macs_auto_advance), prefs.autoAdvance) { enabled ->
+                controller.updatePreferences { it.copy(autoAdvance = enabled) }
+            }
         }
-        PreferenceSwitch(stringResource(R.string.macs_auto_advance), prefs.autoAdvance) { enabled ->
-            controller.updatePreferences { it.copy(autoAdvance = enabled) }
+        GroupedListDivider()
+        TonalTextField(
+            value = name, onValueChange = { name = it }, singleLine = true,
+            label = stringResource(R.string.macs_phone_name),
+            placeholder = stringResource(R.string.device_icon_android_phone),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).onFocusChanged {
+                if (focused && !it.isFocused) saveName()
+                focused = it.isFocused
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            trailingIcon = {
+                if (name.trim() != prefs.phoneName) IconButton(onClick = {
+                    if (focused) focusManager.clearFocus() else saveName()
+                }) {
+                    Icon(Icons.Rounded.Check, stringResource(R.string.macs_save_name), tint = MaterialTheme.colorScheme.primary)
+                }
+            },
+        )
+        GroupedListDivider()
+        SettingsChoiceRow<DeviceIcon>(
+            stringResource(R.string.macs_device_icon), DeviceIcon.normalize(prefs.phoneIcon) ?: DeviceIcon.ANDROID_PHONE,
+            listOf(DeviceIcon.ANDROID_PHONE, DeviceIcon.ANDROID_TABLET), context::iconName, { deviceIconVector(it) },
+        ) { icon -> controller.updatePreferences { it.copy(phoneIcon = icon.id) } }
+        if (demo) {
+            GroupedListDivider()
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                PreferenceSwitch(stringResource(R.string.macs_demo_title), true, controller::setDemoMode)
+            }
         }
-        PreferenceSwitch(stringResource(R.string.macs_demo_title), false, controller::setDemoMode)
+    }
+}
+
+@Composable
+private fun AboutSection(controller: AppController, demo: Boolean, paired: Boolean, forget: () -> Unit) {
+    GroupedListCard {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.macs_version_label), Modifier.weight(1f))
+            Text(BuildConfig.VERSION_NAME, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (controller.capabilities.supportsDirectUpdater) {
+            GroupedListDivider()
+            UpdateSection(controller)
+        }
+        if (!demo) {
+            GroupedListDivider()
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                PreferenceSwitch(stringResource(R.string.macs_demo_title), false, controller::setDemoMode)
+            }
+        }
+        if (paired) {
+            GroupedListDivider()
+            Text(
+                stringResource(R.string.macs_forget_all), color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth().clickable(onClick = forget).padding(14.dp),
+            )
+        }
     }
 }
 
@@ -411,8 +685,8 @@ private fun UpdateSection(controller: AppController) {
     var busy by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<DirectUpdateInfo?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    TonalSectionCard("${stringResource(R.string.app_name)} ${BuildConfig.VERSION_NAME}") {
-        FilledTonalButton(enabled = !busy, onClick = {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable(enabled = !busy) {
             busy = true
             status = null
             scope.launch {
@@ -426,9 +700,12 @@ private fun UpdateSection(controller: AppController) {
                 }
                 busy = false
             }
-        }) { Text(stringResource(R.string.macs_check_updates)) }
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.macs_check_updates), Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(20.dp), MaterialTheme.colorScheme.primary)
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        status?.let { Text(it) }
+        status?.let { Text(it, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall) }
         update?.takeIf { it.sha256 != null }?.let { release ->
             Button(enabled = !busy, onClick = {
                 busy = true

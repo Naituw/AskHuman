@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- AskHuman signature porcelain gradient adaptive launcher background. -->
+<!-- Official AskHuman dark charcoal adaptive launcher backdrop matching AppIcon.png edges. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -10,13 +10,13 @@
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="10"
-                android:startY="10"
-                android:endX="98"
-                android:endY="98">
-                <item android:offset="0.0" android:color="#FFFFFFFF" />
-                <item android:offset="0.5" android:color="#FFF6FAFF" />
-                <item android:offset="1.0" android:color="#FFE2ECF9" />
+                android:startX="8"
+                android:startY="8"
+                android:endX="100"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#FF252130" />
+                <item android:offset="0.55" android:color="#FF2C2634" />
+                <item android:offset="1.0" android:color="#FF3A313D" />
             </gradient>
         </aapt:attr>
     </path>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import ThumbnailImage from "./ThumbnailImage.vue";
 
 defineProps<{
   images: Array<{
@@ -48,9 +49,9 @@ function setImageContainerRef(element: unknown): void {
           :data-question-index="questionIndex" :data-image-index="index"
           :aria-label="`${t('popup.preview.title')}: ${image.filename || t('popup.replyImage')}`"
           :aria-pressed="selectedImage === index" @click="emit('previewImage', index, $event)">
-          <img :src="image.data" alt="" decoding="async" draggable="false" @error="emit('imageError', index, $event)" />
+          <ThumbnailImage :src="image.data" @error="emit('imageError', index, $event)" />
         </button>
-        <img v-else :src="image.data" alt="" :loading="image.lazy ? 'lazy' : undefined" decoding="async" @error="emit('imageError', index, $event)" />
+        <ThumbnailImage v-else :src="image.data" :loading="image.lazy ? 'lazy' : undefined" @error="emit('imageError', index, $event)" />
         <span
           v-if="imageAnnotationCounts && (imageAnnotationCounts[index] ?? 0) > 0"
           class="thumb-an-badge"

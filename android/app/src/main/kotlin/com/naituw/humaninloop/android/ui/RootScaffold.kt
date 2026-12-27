@@ -1,16 +1,25 @@
 package com.naituw.humaninloop.android.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Computer
@@ -41,9 +50,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,9 +68,11 @@ import com.naituw.humaninloop.android.DeepLinkTarget
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.agents.AgentDetailScreen
 import com.naituw.humaninloop.android.ui.agents.AgentsScreen
-import com.naituw.humaninloop.android.ui.common.AwayActiveBanner
+import com.naituw.humaninloop.android.ui.common.AskHumanMotion
+import com.naituw.humaninloop.android.ui.common.AwayBottomStrip
 import com.naituw.humaninloop.android.ui.history.HistoryScreen
 import com.naituw.humaninloop.android.ui.inbox.InboxScreen
+import com.naituw.humaninloop.android.ui.inbox.visibleRequests
 import com.naituw.humaninloop.android.ui.macs.MacsSettingsScreen
 import com.naituw.humaninloop.android.ui.marks.SessionMarkEditorSheet
 import com.naituw.humaninloop.android.ui.request.RequestDetailScreen
@@ -82,6 +95,15 @@ private data class MarkEditTarget(
     val initialTitle: String?,
 )
 
+// Keep the bar on the root page so a push or pop never resizes either page.
+@Composable
+internal fun TabRoot(compactBottomBar: (@Composable () -> Unit)?, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        compactBottomBar?.invoke()
+    }
+}
+
 @Composable
 fun RootScaffold(
     controller: AppController,
@@ -91,12 +113,19 @@ fun RootScaffold(
     val state by controller.state.collectAsState()
     val deepLink by controller.deepLink.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val reduceMotion = AskHumanMotion.reduceMotion()
+    val rootState = rememberSaveableStateHolder()
+    var switchDirection by remember { mutableIntStateOf(0) }
 
     var activeTab by rememberSaveable { mutableStateOf(RootTab.INBOX) }
     var selectedRequestMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRequestId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAgentMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAgentKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // A previous re-tap must not pop a new deep link when the tab re-enters composition.
+    var todosPopTick by remember(activeTab) { mutableIntStateOf(0) }
+    var historyPopTick by remember(activeTab) { mutableIntStateOf(0) }
+    var macsPopTick by remember(activeTab) { mutableIntStateOf(0) }
     var pendingTodoId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTodoMacId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProbeMacId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -110,6 +139,10 @@ fun RootScaffold(
         AgentKey(selectedAgentMacId!!, selectedAgentKey!!)
     } else null
     fun setSelectedRequest(key: RequestKey?) {
+        switchDirection = if (selectedRequest != null && key != null) {
+            val pending = state.visibleRequests()
+            pending.indexOfFirst { it.key == key }.compareTo(pending.indexOfFirst { it.key == selectedRequest })
+        } else 0
         selectedRequestMacId = key?.macId
         selectedRequestId = key?.requestId
     }
@@ -120,10 +153,23 @@ fun RootScaffold(
 
     val isExpanded = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
     val unreadInboxCount = state.inbox.count { !it.locallyDismissedWhileOffline }
-    val showCompactBottomBar = !isExpanded && when (activeTab) {
-        RootTab.INBOX -> selectedRequest == null
-        RootTab.AGENTS -> selectedAgent == null
-        else -> true
+
+    fun selectTab(tab: RootTab) {
+        if (activeTab == tab) {
+            when (tab) {
+                RootTab.INBOX -> setSelectedRequest(null)
+                RootTab.AGENTS -> setSelectedAgent(null)
+                RootTab.TODOS -> todosPopTick++
+                RootTab.HISTORY -> historyPopTick++
+                RootTab.MACS -> macsPopTick++
+            }
+            return
+        }
+        if (!isExpanded) {
+            if (tab != RootTab.INBOX) setSelectedRequest(null)
+            if (tab != RootTab.AGENTS) setSelectedAgent(null)
+        }
+        activeTab = tab
     }
 
     val canNavigateBack = (!isExpanded && ((activeTab == RootTab.INBOX && selectedRequest != null) ||
@@ -232,55 +278,66 @@ fun RootScaffold(
         }
     }
 
+    val compactBottomBar: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+            AwayBottomStrip(controller, state)
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp,
+            ) {
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                RootTab.entries.forEach { tab ->
+                    NavigationBarItem(
+                        selected = activeTab == tab,
+                        colors = itemColors,
+                        onClick = { selectTab(tab) },
+                        icon = {
+                            if (tab == RootTab.INBOX && unreadInboxCount > 0) {
+                                BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
+                                    Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
+                                }
+                            } else {
+                                Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
+                            }
+                        },
+                        label = { Text(stringResource(tab.labelRes)) },
+                    )
+                }
+            }
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = if (isExpanded) {
+            ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout)
+        } else {
+            WindowInsets.statusBars.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState, modifier = if (isExpanded) Modifier else Modifier.navigationBarsPadding())
+        },
         bottomBar = {
-            if (showCompactBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    tonalElevation = 0.dp,
-                ) {
-                    val itemColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    RootTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = activeTab == tab,
-                            colors = itemColors,
-                            onClick = {
-                                if (!isExpanded) {
-                                    if (tab != RootTab.INBOX) setSelectedRequest(null)
-                                    if (tab != RootTab.AGENTS) setSelectedAgent(null)
-                                }
-                                activeTab = tab
-                            },
-                            icon = {
-                                if (tab == RootTab.INBOX && unreadInboxCount > 0) {
-                                    BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
-                                        Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
-                                    }
-                                } else {
-                                    Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
-                                }
-                            },
-                            label = { Text(stringResource(tab.labelRes)) },
-                        )
-                    }
-                }
+            if (isExpanded) {
+                AwayBottomStrip(
+                    controller, state,
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
+                )
             }
         },
     ) { innerPadding ->
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
         ) {
             if (isExpanded) {
                 NavigationRail(
@@ -297,7 +354,7 @@ fun RootScaffold(
                         NavigationRailItem(
                             selected = activeTab == tab,
                             colors = railColors,
-                            onClick = { activeTab = tab },
+                            onClick = { selectTab(tab) },
                             icon = {
                                 if (tab == RootTab.INBOX && unreadInboxCount > 0) {
                                     BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
@@ -314,52 +371,67 @@ fun RootScaffold(
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             }
 
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                AwayActiveBanner(controller = controller, state = state)
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (activeTab) {
-                        RootTab.INBOX -> {
-                            if (isExpanded) {
-                                Row(Modifier.fillMaxSize()) {
-                                    InboxScreen(
-                                        controller = controller,
-                                        state = state,
-                                        selectedRequest = selectedRequest,
-                                        onOpenRequest = ::setSelectedRequest,
-                                        onOpenPairing = openPairingFromInbox,
-                                        onOpenAgent = openAgentFromAnywhere,
-                                        onEditSessionMark = openMarkEditor,
-                                        modifier = Modifier.weight(0.42f).fillMaxHeight(),
-                                    )
-                                    VerticalDivider()
-                                    val activeReq = selectedRequest
-                                    if (activeReq != null) {
-                                        RequestDetailScreen(
-                                            controller = controller,
-                                            state = state,
-                                            requestKey = activeReq,
-                                            onBack = { setSelectedRequest(null) },
-                                            onSwitchRequest = ::setSelectedRequest,
-                                            onOpenAgent = openAgentFromAnywhere,
-                                            onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
-                                            onEditSessionMark = openMarkEditor,
-                                            modifier = Modifier.weight(0.58f).fillMaxHeight(),
-                                        )
-                                    } else {
-                                        EmptyDetailPlaceholder(
-                                            text = stringResource(R.string.inbox_empty_body),
-                                            modifier = Modifier.weight(0.58f).fillMaxHeight(),
-                                        )
-                                    }
-                                }
-                            } else {
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { AskHumanMotion.tabTransition(reduceMotion) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                label = "rootTab",
+            ) { tab ->
+                when (tab) {
+                    RootTab.INBOX -> {
+                        if (isExpanded) {
+                            Row(Modifier.fillMaxSize()) {
+                                InboxScreen(
+                                    controller = controller,
+                                    state = state,
+                                    selectedRequest = selectedRequest,
+                                    onOpenRequest = ::setSelectedRequest,
+                                    onOpenPairing = openPairingFromInbox,
+                                    onOpenAgent = openAgentFromAnywhere,
+                                    onEditSessionMark = openMarkEditor,
+                                    modifier = Modifier.weight(0.42f).fillMaxHeight(),
+                                )
+                                VerticalDivider()
                                 val activeReq = selectedRequest
                                 if (activeReq != null) {
                                     RequestDetailScreen(
                                         controller = controller,
                                         state = state,
                                         requestKey = activeReq,
+                                        active = activeTab == RootTab.INBOX,
+                                        onBack = { setSelectedRequest(null) },
+                                        onSwitchRequest = ::setSelectedRequest,
+                                        onOpenAgent = openAgentFromAnywhere,
+                                        onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
+                                        onEditSessionMark = openMarkEditor,
+                                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                                    )
+                                } else {
+                                    EmptyDetailPlaceholder(
+                                        text = stringResource(R.string.inbox_empty_body),
+                                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        } else {
+                            AnimatedContent(
+                                targetState = selectedRequest,
+                                transitionSpec = {
+                                    if (initialState != null && targetState != null) {
+                                        AskHumanMotion.peerSwitchTransition(switchDirection, reduceMotion)
+                                    } else {
+                                        AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                label = "compactInbox",
+                            ) { activeReq ->
+                                if (activeReq != null) {
+                                    RequestDetailScreen(
+                                        controller = controller,
+                                        state = state,
+                                        requestKey = activeReq,
+                                        active = activeTab == RootTab.INBOX && activeReq == selectedRequest,
                                         onBack = { setSelectedRequest(null) },
                                         onSwitchRequest = ::setSelectedRequest,
                                         onOpenAgent = openAgentFromAnywhere,
@@ -367,52 +439,64 @@ fun RootScaffold(
                                         onEditSessionMark = openMarkEditor,
                                     )
                                 } else {
-                                    InboxScreen(
-                                        controller = controller,
-                                        state = state,
-                                        selectedRequest = null,
-                                        onOpenRequest = ::setSelectedRequest,
-                                        onOpenPairing = openPairingFromInbox,
-                                        onOpenAgent = openAgentFromAnywhere,
-                                        onEditSessionMark = openMarkEditor,
-                                    )
+                                    TabRoot(compactBottomBar) {
+                                        rootState.SaveableStateProvider("inbox") {
+                                            InboxScreen(
+                                                controller = controller,
+                                                state = state,
+                                                selectedRequest = null,
+                                                onOpenRequest = ::setSelectedRequest,
+                                                onOpenPairing = openPairingFromInbox,
+                                                onOpenAgent = openAgentFromAnywhere,
+                                                onEditSessionMark = openMarkEditor,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
 
-                        RootTab.AGENTS -> {
-                            if (isExpanded) {
-                                Row(Modifier.fillMaxSize()) {
-                                    AgentsScreen(
+                    RootTab.AGENTS -> {
+                        if (isExpanded) {
+                            Row(Modifier.fillMaxSize()) {
+                                AgentsScreen(
+                                    controller = controller,
+                                    state = state,
+                                    selectedAgent = selectedAgent,
+                                    onSelectAgent = ::setSelectedAgent,
+                                    onOpenRequest = openRequestFromAnywhere,
+                                    onEditSessionMark = openMarkEditor,
+                                    modifier = Modifier.weight(0.42f).fillMaxHeight(),
+                                )
+                                VerticalDivider()
+                                val activeAgent = selectedAgent
+                                if (activeAgent != null) {
+                                    AgentDetailScreen(
                                         controller = controller,
                                         state = state,
-                                        selectedAgent = selectedAgent,
-                                        onSelectAgent = ::setSelectedAgent,
+                                        agentKey = activeAgent,
+                                        onBack = { setSelectedAgent(null) },
                                         onOpenRequest = openRequestFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
-                                        modifier = Modifier.weight(0.42f).fillMaxHeight(),
+                                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
                                     )
-                                    VerticalDivider()
-                                    val activeAgent = selectedAgent
-                                    if (activeAgent != null) {
-                                        AgentDetailScreen(
-                                            controller = controller,
-                                            state = state,
-                                            agentKey = activeAgent,
-                                            onBack = { setSelectedAgent(null) },
-                                            onOpenRequest = openRequestFromAnywhere,
-                                            onEditSessionMark = openMarkEditor,
-                                            modifier = Modifier.weight(0.58f).fillMaxHeight(),
-                                        )
-                                    } else {
-                                        EmptyDetailPlaceholder(
-                                            text = stringResource(R.string.agent_detail_select_placeholder),
-                                            modifier = Modifier.weight(0.58f).fillMaxHeight(),
-                                        )
-                                    }
+                                } else {
+                                    EmptyDetailPlaceholder(
+                                        text = stringResource(R.string.agent_detail_select_placeholder),
+                                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                                    )
                                 }
-                            } else {
-                                val activeAgent = selectedAgent
+                            }
+                        } else {
+                            AnimatedContent(
+                                targetState = selectedAgent,
+                                transitionSpec = {
+                                    AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                label = "compactAgents",
+                            ) { activeAgent ->
                                 if (activeAgent != null) {
                                     AgentDetailScreen(
                                         controller = controller,
@@ -423,47 +507,57 @@ fun RootScaffold(
                                         onEditSessionMark = openMarkEditor,
                                     )
                                 } else {
-                                    AgentsScreen(
-                                        controller = controller,
-                                        state = state,
-                                        selectedAgent = null,
-                                        onSelectAgent = ::setSelectedAgent,
-                                        onOpenRequest = openRequestFromAnywhere,
-                                        onEditSessionMark = openMarkEditor,
-                                    )
+                                    TabRoot(compactBottomBar) {
+                                        rootState.SaveableStateProvider("agents") {
+                                            AgentsScreen(
+                                                controller = controller,
+                                                state = state,
+                                                selectedAgent = null,
+                                                onSelectAgent = ::setSelectedAgent,
+                                                onOpenRequest = openRequestFromAnywhere,
+                                                onEditSessionMark = openMarkEditor,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-
-                        RootTab.TODOS -> TodosScreen(
-                            controller = controller,
-                            state = state,
-                            initialTodoId = pendingTodoId,
-                            initialTodoMacId = pendingTodoMacId,
-                            onConsumedInitialTodo = {
-                                pendingTodoId = null
-                                pendingTodoMacId = null
-                            },
-                            isExpanded = isExpanded,
-                        )
-
-                        RootTab.HISTORY -> HistoryScreen(
-                            controller = controller,
-                            state = state,
-                            onOpenAgent = openAgentFromAnywhere,
-                            onEditSessionMark = openMarkEditor,
-                            isExpanded = isExpanded,
-                        )
-
-                        RootTab.MACS -> MacsSettingsScreen(
-                            controller = controller,
-                            state = state,
-                            initialOpenPairing = openPairingOnMacs,
-                            onConsumedOpenPairing = { openPairingOnMacs = false },
-                            initialProbeMacId = pendingProbeMacId,
-                            onConsumedProbeMacId = { pendingProbeMacId = null },
-                        )
                     }
+
+                    RootTab.TODOS -> TodosScreen(
+                        controller = controller,
+                        state = state,
+                        initialTodoId = pendingTodoId,
+                        initialTodoMacId = pendingTodoMacId,
+                        onConsumedInitialTodo = {
+                            pendingTodoId = null
+                            pendingTodoMacId = null
+                        },
+                        isExpanded = isExpanded,
+                        popToRootTick = todosPopTick,
+                        compactBottomBar = if (isExpanded) null else compactBottomBar,
+                    )
+
+                    RootTab.HISTORY -> HistoryScreen(
+                        controller = controller,
+                        state = state,
+                        onOpenAgent = openAgentFromAnywhere,
+                        onEditSessionMark = openMarkEditor,
+                        isExpanded = isExpanded,
+                        popToRootTick = historyPopTick,
+                        compactBottomBar = if (isExpanded) null else compactBottomBar,
+                    )
+
+                    RootTab.MACS -> MacsSettingsScreen(
+                        controller = controller,
+                        state = state,
+                        initialOpenPairing = openPairingOnMacs,
+                        onConsumedOpenPairing = { openPairingOnMacs = false },
+                        initialProbeMacId = pendingProbeMacId,
+                        onConsumedProbeMacId = { pendingProbeMacId = null },
+                        popToRootTick = macsPopTick,
+                        compactBottomBar = if (isExpanded) null else compactBottomBar,
+                    )
                 }
             }
         }
@@ -483,7 +577,10 @@ fun RootScaffold(
 
 @Composable
 private fun EmptyDetailPlaceholder(text: String, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,

@@ -2387,13 +2387,22 @@ pub async fn local_image_prepare(
     path: String,
     request_id: Option<String>,
     project: Option<String>,
+    thumbnail: Option<bool>,
 ) -> Result<crate::local_image::Prepared, String> {
     crate::app::attachment_owner::allow_local_files(
         tauri::Manager::app_handle(&window),
         window.label(),
         request_id.as_deref(),
     )?;
-    crate::local_image::prepare_for_window(window, registry, scope, path, project).await
+    crate::local_image::prepare_for_window(
+        window,
+        registry,
+        scope,
+        path,
+        project,
+        thumbnail.unwrap_or(false),
+    )
+    .await
 }
 
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
@@ -3086,20 +3095,22 @@ pub async fn popup_preview_thumbnail(
     index: usize,
 ) -> Result<Option<String>, String> {
     if crate::app::attachment_owner::is_remote(&window, &request_id) {
-        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
-            return Ok(None);
-        }
         let inbox = window
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
             .ok_or("popup inbox is unavailable")?;
-        return inbox.remote_thumbnail(&request_id, index);
+        if let Some((parent_id, asset_id)) =
+            crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
+        {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            return inbox.remote_history_thumbnail(parent_id, asset_id).await;
+        }
+        return inbox.remote_thumbnail(&request_id, index).await;
     }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, false)?.path;
-    let image =
-        tauri::async_runtime::spawn_blocking(move || crate::attachment_preview::thumbnail(&path))
-            .await
-            .map_err(|e| e.to_string())?;
+    let image = crate::attachment_preview::thumbnail_async(path).await?;
     crate::app::attachment_owner::file(&window, &request_id, index, false)?;
     Ok(image)
 }
@@ -3235,9 +3246,16 @@ pub async fn popup_remote_cached_image(
     registry: tauri::State<'_, crate::local_image::Registry>,
     request_id: String,
     index: usize,
+    thumbnail: Option<bool>,
 ) -> Result<Option<crate::local_image::Prepared>, String> {
     active_remote_inbox(&window, &request_id)?
-        .remote_cached_image(registry.inner(), window.label(), &request_id, index)
+        .remote_cached_image(
+            registry.inner(),
+            window.label(),
+            &request_id,
+            index,
+            thumbnail.unwrap_or(false),
+        )
         .await
 }
 

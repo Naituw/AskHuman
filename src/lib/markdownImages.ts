@@ -26,11 +26,11 @@ export interface RemoteDocumentImages {
 
 // The document and the popup can observe the same export before either receives its token.
 const pendingImages = new Map<string, Promise<string>>();
-export function cachedRemoteImageUrl(requestId: string, index: number) {
-  const key = requestId + ":" + index;
+export function cachedRemoteImageUrl(requestId: string, index: number, thumbnail = false) {
+  const key = requestId + ":" + index + ":" + thumbnail;
   let pending = pendingImages.get(key);
   if (!pending) {
-    pending = popupRemoteCachedImage(requestId, index)
+    pending = (thumbnail ? popupRemoteCachedImage(requestId, index, true) : popupRemoteCachedImage(requestId, index))
       .then(result => result ? convertFileSrc(result.token, "askhuman-image") : "")
       .finally(() => pendingImages.delete(key));
     pendingImages.set(key, pending);

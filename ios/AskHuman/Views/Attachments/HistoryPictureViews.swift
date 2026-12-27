@@ -86,22 +86,37 @@ private struct GonePictureCell: View {
 /// exchange; one it no longer has says why there is nothing to open. A picture that was only deleted after the thumbnail
 /// came is told apart by the viewer itself ("file unavailable").
 private struct HistoryPictureOpening: ViewModifier {
+    private struct PresentedGallery: Identifiable {
+        let start: AssetRef
+        let pictures: [AssetRef]
+        let readonlyMarksByAssetId: [String: [ImageMark]]
+        var id: String { start.assetId }
+    }
+
     let macId: String
     let pictures: [AssetRef]
     let readonlyMarksByAssetId: [String: [ImageMark]]
     @Binding var tapped: AssetRef?
+    @State private var presented: PresentedGallery?
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(
-                get: { tapped.flatMap { $0.gone ? nil : $0 } },
-                set: { if $0 == nil { tapped = nil } }
-            )) { picture in
+            .onChange(of: tapped) { _, start in
+                guard let start, !start.gone else { return }
+                // The Mac's exchange can replace the saved pictures while the gallery is open.
+                let available = pictures.filter { !$0.gone }
+                guard available.contains(where: { $0.assetId == start.assetId }) else {
+                    tapped = nil
+                    return
+                }
+                presented = PresentedGallery(start: start, pictures: available, readonlyMarksByAssetId: readonlyMarksByAssetId)
+            }
+            .sheet(item: $presented, onDismiss: { tapped = nil }) { gallery in
                 ImageGalleryViewer(
                     macId: macId,
-                    images: pictures.filter { !$0.gone },
-                    start: picture.assetId,
-                    readonlyMarksByAssetId: readonlyMarksByAssetId
+                    images: gallery.pictures,
+                    start: gallery.start.assetId,
+                    readonlyMarksByAssetId: gallery.readonlyMarksByAssetId
                 )
                 .coversFind()
             }
@@ -168,15 +183,23 @@ struct HistoryPictureStrip: View {
 struct HistoryPictureGrid: View {
     let pictures: [AssetRef]
     var idPrefix = "session-picture"
+    var isInteractive: (AssetRef) -> Bool = { _ in true }
     let open: (AssetRef) -> Void
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
-            ForEach(Array(pictures.enumerated()), id: \.offset) { index, picture in
-                Button { open(picture) } label: { HistoryPictureCell(picture: picture) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(pictureLabel(picture))
-                    .accessibilityIdentifier(picture.gone ? "\(idPrefix)-grid-gone-\(index)" : "\(idPrefix)-grid-\(index)")
+            ForEach(Array(pictures.enumerated()), id: \.element.assetId) { index, picture in
+                Group {
+                    if isInteractive(picture) {
+                        Button { open(picture) } label: { HistoryPictureCell(picture: picture) }
+                            .buttonStyle(.plain)
+                    } else {
+                        HistoryPictureCell(picture: picture)
+                            .accessibilityElement(children: .ignore)
+                    }
+                }
+                .accessibilityLabel(pictureLabel(picture))
+                .accessibilityIdentifier(picture.gone ? "\(idPrefix)-grid-gone-\(index)" : "\(idPrefix)-grid-\(index)")
             }
         }
     }

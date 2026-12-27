@@ -6,6 +6,7 @@ import com.naituw.humaninloop.transport.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 internal const val COMPUTER_OFFLINE = "Computer offline"
@@ -108,7 +109,9 @@ class PhoneEngine(
     // A cancellation can overtake a queued staging or resume command.
     internal val cancelledUploads = ConcurrentHashMap.newKeySet<Pair<String, String>>()
     internal val uploadBytes = mutableMapOf<String, ByteArray>()
+    internal data class ExchangeRead(val requestId: String, val deferred: CompletableDeferred<SessionExchange?>)
     internal val links = mutableMapOf<Pair<String, String>, CompletableDeferred<AssetRef?>>()
+    internal val exchangeReads = mutableMapOf<Pair<String, String>, ExchangeRead>()
     internal val historyReads = mutableMapOf<String, HistoryRead>()
     internal val taskOwners = mutableMapOf<String, String>()
     internal var watchingTodos: String? = null
@@ -254,6 +257,9 @@ class PhoneEngine(
         }
         return try {
             withTimeout(10_000) { response.await() }
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("Request timed out", timeout)
         } finally {
             post { links.remove(key) }
         }
@@ -311,15 +317,60 @@ class PhoneEngine(
 
     override suspend fun fetchSessionHistory(macId: String, agentKey: String, beforeId: String?) =
         command { readHistory(AgentKey(macId, agentKey), beforeId, titlesOnly = false) }
+    override suspend fun fetchHistoryExchange(macId: String, requestId: String): SessionExchange? {
+        val (key, response) = command {
+            val mac = current.macs[macId]
+            check(mac != null && mac.online && !mac.syncDeferred) { "Mac offline" }
+            check(mac.caps.sessionHistory) { "Session history unavailable" }
+            val read = HistoryExchangeGet(
+                randomMsgId(),
+                requestId,
+                inlineAssets = mac.caps.inlineAssets,
+                refs = mac.caps.messageRefs,
+            )
+            check(send(macId, read) != null) { "Mac offline" }
+            val k = macId to read.reqId
+            val deferred = CompletableDeferred<SessionExchange?>()
+            exchangeReads[k] = ExchangeRead(requestId, deferred)
+            k to deferred
+        }
+        return try {
+            withTimeout(10_000) { response.await() }
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw IOException("Request timed out", timeout)
+        } finally {
+            post { exchangeReads.remove(key) }
+        }
+    }
     override suspend fun fetchSessionTitleHistory(macId: String, agentKey: String) =
         command { readHistory(AgentKey(macId, agentKey), null, titlesOnly = true) }
     override suspend fun deleteLocalHistory(id: String) = command {
+        val removed = current.history.find { it.id == id }
+        if (removed != null) {
+            for (key in exchangeReads.keys.filter { it.first == removed.macId && exchangeReads[it]?.requestId == removed.request.id }) {
+                exchangeReads.remove(key)?.deferred?.complete(null)
+            }
+        }
         store.removeHistory(id)
-        current = current.copy(history = store.history())
+        current = current.copy(
+            history = store.history(),
+            historyExchanges = if (removed != null) {
+                current.historyExchanges - RequestKey(removed.macId, removed.request.id)
+            } else current.historyExchanges,
+        )
     }
     override suspend fun clearLocalHistory() = command {
+        for (key in exchangeReads.keys.toList()) {
+            exchangeReads.remove(key)?.deferred?.complete(null)
+        }
         store.clearHistory()
         historyReads.clear()
-        current = current.copy(history = emptyList(), titleTimelines = emptyList(), sessionHistory = emptyMap())
+        current = current.copy(
+            history = emptyList(),
+            titleTimelines = emptyList(),
+            sessionHistory = emptyMap(),
+            historyExchanges = emptyMap(),
+        )
     }
 }

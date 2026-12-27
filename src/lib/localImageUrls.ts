@@ -2,6 +2,8 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { localImageCreateScope, localImagePrepare, localImageReleaseAsset, localImageReleaseScope } from "./ipc";
 
+export const IMAGE_FILE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?|svg|ico|avif|tga|pnm|ppm|pgm|pbm|pam|icns)$/i;
+
 interface ImageRead {
   promise: Promise<string>;
   scope: Promise<string>;
@@ -9,7 +11,7 @@ interface ImageRead {
 }
 
 /** Keep display resources independent of file paths and image bytes used for submission. */
-export function createLocalImageLoader() {
+export function createLocalImageLoader(options?: { thumbnail?: boolean }) {
   let generation = 0;
   let disposed = false;
   let scope: Promise<string> | null = null;
@@ -27,7 +29,7 @@ export function createLocalImageLoader() {
     const current = () => !disposed && epoch === generation && reads.get(path) === record;
     const promise = owner.then(id => {
       if (!current()) throw "stale";
-      return localImagePrepare(id, path);
+      return options?.thumbnail ? localImagePrepare(id, path, undefined, undefined, true) : localImagePrepare(id, path);
     }).then(image => {
       if (!current()) { release(owner, image.token); throw "stale"; }
       record.token = image.token;
@@ -53,10 +55,13 @@ export function createLocalImageLoader() {
 }
 
 /** Selected files load immediately; long read-only history waits for visible thumbnail targets. */
-export function useLocalImageUrls(paths: Readonly<Ref<readonly string[]>>, options: { owner?: Readonly<Ref<unknown>>; lazy?: boolean } = {}) {
+export function useLocalImageUrls(
+  paths: Readonly<Ref<readonly string[]>>,
+  options: { owner?: Readonly<Ref<unknown>>; lazy?: boolean; thumbnail?: boolean } = {},
+) {
   const urls = ref<Record<string, string>>({});
   const failed = ref<Record<string, boolean>>({});
-  const loader = createLocalImageLoader();
+  const loader = createLocalImageLoader(options);
   const jobs = new Map<string, Promise<string>>();
   const targets = new Map<Element, string>();
   let allowed = new Set<string>();

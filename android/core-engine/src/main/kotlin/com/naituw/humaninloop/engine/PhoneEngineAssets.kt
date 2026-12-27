@@ -74,6 +74,9 @@ internal fun PhoneEngine.failLinks(mac: String?) {
     for (key in links.keys.filter { mac == null || it.first == mac }) {
         links.remove(key)?.completeExceptionally(IOException(COMPUTER_OFFLINE))
     }
+    for (key in exchangeReads.keys.filter { mac == null || it.first == mac }) {
+        exchangeReads.remove(key)?.deferred?.completeExceptionally(IOException("Mac offline"))
+    }
 }
 
 internal fun PhoneEngine.failTransfers(mac: String?) {

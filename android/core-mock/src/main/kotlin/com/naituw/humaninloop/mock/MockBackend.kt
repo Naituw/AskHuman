@@ -102,6 +102,7 @@ class MockBackend(
             macs = data.macs - macId, agents = data.agents - macId, follows = data.follows - macId,
             watches = data.watches.filterKeys { it.macId != macId }, interjects = data.interjects.filterKeys { it.macId != macId },
             todos = data.todos - TodoSource.Mac(macId), history = store.history(), titleTimelines = store.titleTimelines(),
+            historyExchanges = data.historyExchanges.filterKeys { it.macId != macId },
             taskOptions = data.taskOptions - macId, taskSkills = data.taskSkills - macId, taskTodos = data.taskTodos - macId,
             uploads = data.uploads.filterValues { it.macId != macId }, outbox = data.outbox.filterNot { it.macId == macId },
         )
@@ -271,9 +272,12 @@ class MockBackend(
     }
 
     override suspend fun fetchAsset(macId: String, assetId: String, variant: String?) =
-        checkNotNull(MockScenarios.files[assetId] ?: uploads[assetId]).copyOf()
-    override suspend fun fetchAttachmentLink(macId: String, assetId: String, refKey: String, image: Boolean) =
-        MockScenarios.trace.takeIf { assetId == "report" && refKey == MockScenarios.traceKey }
+        (MockScenarios.files[assetId] ?: uploads[assetId])?.copyOf() ?: throw java.io.IOException("notFound")
+    override suspend fun fetchAttachmentLink(macId: String, assetId: String, refKey: String, image: Boolean) = when {
+        assetId == "report" && refKey == MockScenarios.traceKey && !image -> MockScenarios.trace
+        assetId == "report" && refKey == MockScenarios.launchKey && image -> MockScenarios.launchImage
+        else -> null
+    }
 
     override suspend fun stageUpload(macId: String, fileName: String, mime: String, bytes: ByteArray, scope: UploadScope?): String {
         require(bytes.size <= MAX_ASSET_BYTES)
@@ -364,16 +368,51 @@ class MockBackend(
         val previous = if (beforeId == null) emptyList() else data.sessionHistory[key].orEmpty()
         data = data.copy(sessionHistory = data.sessionHistory + (key to (previous + page)))
     }
+    override suspend fun fetchHistoryExchange(macId: String, requestId: String): SessionExchange? {
+        check(data.macs[macId]?.online == true) { "Mac offline" }
+        val entry = data.history.find { it.macId == macId && it.request.id == requestId } ?: return null
+        val ask = entry.request.ask
+        val pictures = ask?.message?.files.orEmpty()
+            .filter { it.isImage && it.mime != "image/svg+xml" }
+            .mapIndexed { index, asset ->
+                val histId = "hist:$requestId:$index"
+                if (histId in MockScenarios.files) asset.copy(assetId = histId) else asset
+            }
+        val exchange = SessionExchange(
+            id = entry.request.id,
+            at = entry.finishedAtMs,
+            channel = "phone",
+            message = ask?.message?.text.orEmpty(),
+            qs = entry.answers.map { SessionQuestion("Answer", input = it.text) },
+            markdown = ask?.isMarkdown != false,
+            pictures = pictures,
+            inlineAssets = entry.request.inlineAssets,
+            refs = entry.request.refs,
+        )
+        data = data.copy(historyExchanges = data.historyExchanges + (RequestKey(macId, requestId) to exchange))
+        return exchange
+    }
     override suspend fun fetchSessionTitleHistory(macId: String, agentKey: String) {
         data = data.copy(titleTimelines = store.titleTimelines())
     }
     override suspend fun deleteLocalHistory(id: String) {
+        val removed = data.history.find { it.id == id }
         store.removeHistory(id)
-        data = data.copy(history = store.history())
+        data = data.copy(
+            history = store.history(),
+            historyExchanges = if (removed != null) {
+                data.historyExchanges - RequestKey(removed.macId, removed.request.id)
+            } else data.historyExchanges,
+        )
     }
     override suspend fun clearLocalHistory() {
         store.clearHistory()
-        data = data.copy(history = emptyList(), titleTimelines = emptyList(), sessionHistory = emptyMap())
+        data = data.copy(
+            history = emptyList(),
+            titleTimelines = emptyList(),
+            sessionHistory = emptyMap(),
+            historyExchanges = emptyMap(),
+        )
     }
 }
 

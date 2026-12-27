@@ -282,7 +282,7 @@ class AndroidNotificationPresenter(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = Notification.Builder(app, channel)
-            .setSmallIcon(R.drawable.ic_mark_chat)
+            .setSmallIcon(R.drawable.ic_notification_askhuman)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(title)
             .setContentText(text)

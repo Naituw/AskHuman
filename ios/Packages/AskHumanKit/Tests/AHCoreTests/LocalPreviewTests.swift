@@ -20,11 +20,11 @@ final class LocalPreviewTests: XCTestCase {
     }
 
     func testOnlyExplicitLoopbackTargetsAndPreservesURLBytes() throws {
-        for host in ["127.0.0.1", "[::1]", "localhost", "LOCALHOST"] {
+        for host in ["127.0.0.1", "[::1]", "localhost", "LOCALHOST", LocalPreviewTarget.proxyHost] {
             let raw = "http://\(host):4173/a%20b/%2F?x=1+2%26&y=%23#section"
             let target = try XCTUnwrap(LocalPreviewTarget(try XCTUnwrap(URL(string: raw))))
             XCTAssertEqual(target.port, 4173)
-            XCTAssertEqual(target.url.absoluteString, raw.replacingOccurrences(of: host, with: "localhost"))
+            XCTAssertEqual(target.url.absoluteString, raw.replacingOccurrences(of: host, with: LocalPreviewTarget.proxyHost))
         }
         XCTAssertEqual(LocalPreviewTarget(URL(string: "https://localhost/")!)?.port, 443)
         XCTAssertEqual(LocalPreviewTarget(URL(string: "http://localhost/")!)?.port, 80)
@@ -75,12 +75,14 @@ final class LocalPreviewTests: XCTestCase {
                 }
             }
         }
-        let bad = await response("localhost:3000")
+        let bad = await response("\(LocalPreviewTarget.proxyHost):3000")
         let other = await response("example.com:3000", password: proxy.password)
+        let bare = await response("localhost:3000", password: proxy.password)
         XCTAssertTrue(bad.contains("407 Proxy Authentication Required"))
         XCTAssertTrue(other.contains("403 Forbidden"))
+        XCTAssertTrue(bare.contains("403 Forbidden"))
         XCTAssertTrue(asked.isEmpty)
-        let denied = await response("localhost:3001", password: proxy.password)
+        let denied = await response("\(LocalPreviewTarget.proxyHost):3001", password: proxy.password)
         XCTAssertTrue(denied.contains("403 Forbidden"))
         XCTAssertEqual(asked, [3001])
     }

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, toRefs, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
-import { useLocalImageUrls } from "../../lib/localImageUrls";
+import { IMAGE_FILE_EXT, useLocalImageUrls } from "../../lib/localImageUrls";
 import { primaryModifierPressed } from "../../lib/platform";
 import { fileToDataUrl } from "../../lib/theme";
 import type { ImageAttachment } from "../../lib/types";
@@ -21,7 +21,6 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const IMAGE_FILE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?|svg)$/i;
 const INLINE_MIN_PX = 20;
 const INLINE_MAX_PX = 112;
 
@@ -55,7 +54,7 @@ onMounted(() => {
 const projectOwner = computed(() => props.project);
 const imagePreviews = useLocalImageUrls(
   computed(() => files.value.filter((path) => IMAGE_FILE_EXT.test(path))),
-  { owner: projectOwner }
+  { owner: projectOwner, thumbnail: true }
 );
 const fileThumbs = imagePreviews.urls;
 

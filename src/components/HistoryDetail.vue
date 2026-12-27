@@ -460,7 +460,7 @@ const imagePaths = computed(() => remote.value ? [] : [
   ...props.entry.message.files.filter(file => file.isImage).map(file => file.path),
   ...(noteReply.value?.attachments ?? []).filter(file => file.isImage).map(file => file.path),
 ]);
-const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true });
+const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true, thumbnail: true });
 const thumbs = computed(() => {
   if (!remote.value) return images.urls.value;
   const { hostId, attachmentThumbs } = remote.value;

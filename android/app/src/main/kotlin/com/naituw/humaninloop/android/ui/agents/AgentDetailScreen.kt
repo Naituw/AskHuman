@@ -7,10 +7,18 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -18,8 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Terminal
@@ -29,8 +38,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -47,9 +58,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.MediaHelper
+import com.naituw.humaninloop.android.ui.common.AskHumanMotion
+import com.naituw.humaninloop.android.ui.common.CalmTopBar
+import com.naituw.humaninloop.android.ui.common.GroupedListCard
+import com.naituw.humaninloop.android.ui.common.GroupedListDivider
 import com.naituw.humaninloop.android.ui.common.SoftDivider
-import com.naituw.humaninloop.android.ui.common.TonalPillChip
-import com.naituw.humaninloop.android.ui.common.TonalSectionCard
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
@@ -116,22 +129,23 @@ fun AgentDetailScreen(
         }
     }
 
-    Column(modifier.fillMaxSize().imePadding()) {
-        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Row(
-                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+        CalmTopBar(
+            title = {
+                Text(
+                    agent?.title?.ifBlank { agent.spawnLabel ?: agent.kindLabel } ?: stringResource(R.string.agent_detail_title),
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            },
+            navigationIcon = {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
-                Text(stringResource(R.string.agent_detail_title), style = MaterialTheme.typography.titleLarge)
-            }
-        }
+            },
+        )
         if (mac == null || agent == null) {
             Text(
                 stringResource(if (mac != null && mac.macId !in state.agents) R.string.agent_detail_waiting_list
                     else R.string.agent_detail_gone),
-                Modifier.padding(16.dp),
+                Modifier.navigationBarsPadding().padding(16.dp),
             )
             return@Column
         }
@@ -141,42 +155,61 @@ fun AgentDetailScreen(
         val model = listOfNotNull(
             frame.field("model") ?: info?.model,
             frame.field("reasoning") ?: info?.reasoning,
-            frame.field("speed") ?: info?.speed?.name?.lowercase(),
-            if (info?.maxMode == true) stringResource(R.string.new_task_model) + " ↑" else null,
+            when (val speed = frame.field("speed") ?: info?.speed?.name?.lowercase()) {
+                "fast" -> stringResource(R.string.history_speed_fast)
+                "standard" -> stringResource(R.string.history_speed_standard)
+                else -> speed
+            },
+            if (info?.maxMode == true) stringResource(R.string.session_info_max_mode) else null,
         ).joinToString(" · ")
-        val elapsed = frame.field("activeElapsedSecs")?.toULongOrNull() ?: agent.activeElapsedSecs
+        val baseElapsed = frame.field("activeElapsedSecs")?.toULongOrNull() ?: agent.activeElapsedSecs
+        val ticking = agent.state == "working" && mac.online && state.foreground && (!canWatch || watch?.active == true)
+        var displayedElapsed by remember(agentKey) { mutableStateOf(baseElapsed) }
+        LaunchedEffect(baseElapsed) { displayedElapsed = baseElapsed }
+        LaunchedEffect(agentKey, ticking) {
+            while (ticking) {
+                delay(1_000)
+                displayedElapsed += 1uL
+            }
+        }
         val followed = state.isFollowing(agentKey, agent)
         val edit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf { it.isNotBlank() }) }
 
         sessions.SaveableStateProvider("${agentKey.macId}|${agentKey.agentKey}") {
             Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TonalSectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AgentIdentity(mac, agent, false, Modifier.weight(1f).clickable(onClick = edit))
-                        FilledTonalIconButton(onClick = edit) { Icon(Icons.Outlined.Edit, stringResource(R.string.inbox_edit_mark)) }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        PhasePill(agent.state)
-                        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(DateUtils.formatElapsedTime(elapsed.toLong()), style = MaterialTheme.typography.labelLarge)
+                GroupedListCard {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.inbox_edit_mark), onClick = edit)
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AgentIdentity(mac, agent, false, Modifier.weight(1f))
+                            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(agent.turnSteps.toString(), style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(phaseLabel(agent.state), color = phaseColor(agent.state), style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(DateUtils.formatElapsedTime(displayedElapsed.toLong()), style = MaterialTheme.typography.labelLarge)
+                            }
+                            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(agent.turnSteps.toString(), style = MaterialTheme.typography.labelLarge)
+                            }
                         }
+                        if (model.isNotBlank()) {
+                            Text(model, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        AgentBadges(agent)
+                        RequestChip(mac.macId, agent, onOpenRequest)
                     }
-                    if (model.isNotBlank()) {
-                        Text(model, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    AgentBadges(agent)
-                    RequestChip(mac.macId, agent, onOpenRequest)
-                    SoftDivider()
+                    GroupedListDivider()
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                             value = followed, enabled = mac.online, role = Role.Switch,
@@ -186,7 +219,7 @@ fun AgentDetailScreen(
                                     agentAction({ actionError = it }) { backend.setFollow(mac.macId, agent.key, on) }
                                 }
                             },
-                        ),
+                        ).padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -194,13 +227,16 @@ fun AgentDetailScreen(
                         Text(stringResource(R.string.agent_detail_follow_completion), Modifier.weight(1f))
                         Switch(checked = followed, enabled = mac.online, onCheckedChange = null)
                     }
-                    if (mac.caps.away) SessionAway(mac, agent) { mode ->
-                        scope.launch {
-                            actionError = null
-                            agentAction({ actionError = it }) { backend.setSessionAway(mac.macId, agent.key, mode) }
+                    if (mac.caps.away) {
+                        GroupedListDivider()
+                        SessionAway(mac, agent) { mode ->
+                            scope.launch {
+                                actionError = null
+                                agentAction({ actionError = it }) { backend.setSessionAway(mac.macId, agent.key, mode) }
+                            }
                         }
                     }
-                    actionError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                    actionError?.let { Text(stringResource(it), Modifier.padding(14.dp), color = MaterialTheme.colorScheme.error) }
                 }
                 LiveWatchPanel(watch, frame, agent, when {
                     !mac.online -> stringResource(R.string.mac_offline_banner)
@@ -209,7 +245,7 @@ fun AgentDetailScreen(
                     else -> watchError?.let { stringResource(it) } ?: watch?.reason
                 })
             }
-            SteerComposer(controller, state, mac, agent, agentKey)
+            InterjectBar(controller, state, mac, agent, agentKey)
         }
     }
 }
@@ -221,11 +257,12 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
         "normal" to R.string.agent_detail_mode_normal, "mute" to R.string.agent_detail_mode_mute,
     )
     val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode ?: "follow"
-    var expanded by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    var expanded by remember(mac.online) { mutableStateOf(false) }
+    Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.agent_detail_askhuman_mode), Modifier.weight(1f))
         Box {
-            FilledTonalButton(
+            TextButton(
                 enabled = mac.online,
                 onClick = { expanded = true },
                 contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
@@ -257,80 +294,89 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
     val text = latest.field("text") ?: frame.field("text")
     val steps = frame.objects("steps")
     val todos = frame.objects("todos")
-    TonalSectionCard(
-        title = stringResource(R.string.agent_detail_live_watch),
-        trailing = {
-            if (frame != null) {
-                TonalPillChip(
-                    selected = expanded,
-                    onClick = { expanded = !expanded },
-                    label = stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
-                    leadingIcon = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                )
-            }
-        },
-    ) {
-        when {
-            notice != null -> Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            watch?.active != true -> Text(stringResource(R.string.status_connecting))
-            frame == null -> Text(stringResource(R.string.request_waiting_mac))
+    GroupedListCard(Modifier.animateContentSize()) {
+        val action = stringResource(if (expanded) R.string.action_collapse else R.string.action_expand)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable(enabled = frame != null, onClickLabel = action) { expanded = !expanded }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            WatchStatusDot(agent.state, active = watch?.active == true && notice == null)
+            Text(stringResource(R.string.agent_detail_live_watch), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (frame != null) Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                action, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        if (text != null) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
-                        Text(
-                            if (latest.field("kind") == "thinking") stringResource(R.string.agents_phase_working) else agent.kindLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    SelectionContainer {
-                        Text(
-                            text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = if (expanded) Int.MAX_VALUE else 5,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (latest.field("truncated") == "true") {
-                        Text("…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+        Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                notice != null -> Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                watch?.active != true -> Text(stringResource(R.string.status_connecting))
+                frame == null -> Text(stringResource(R.string.request_waiting_mac))
+            }
+            if (text != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (latest.field("kind") == "thinking") stringResource(R.string.agents_phase_working) else agent.kindLabel,
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                SelectionContainer {
+                    Text(
+                        text, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace,
+                        maxLines = if (expanded) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (latest.field("truncated") == "true") {
+                    Text("…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-        agent.currentTool?.let { AgentPill(Icons.Rounded.Terminal, it, MaterialTheme.colorScheme.primary) }
-        if (steps.isNotEmpty()) {
-            val omitted = (frame.field("stepsOmitted")?.toIntOrNull() ?: 0) + if (expanded) 0 else (steps.size - 3).coerceAtLeast(0)
-            if (omitted > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp))
-                    Text("… +$omitted", style = MaterialTheme.typography.bodySmall)
+            val tool = agent.currentTool
+            if (tool != null && tool.isNotBlank() && (text == null || !text.trim().equals(tool.trim(), ignoreCase = true))) {
+                AgentPill(Icons.Rounded.Terminal, tool, MaterialTheme.colorScheme.primary)
+            }
+            if (steps.isNotEmpty()) {
+                val omitted = (frame.field("stepsOmitted")?.toIntOrNull() ?: 0) + if (expanded) 0 else (steps.size - 3).coerceAtLeast(0)
+                if (omitted > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Terminal, null, Modifier.size(18.dp))
+                        Text("… +$omitted", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                for (step in if (expanded) steps else steps.takeLast(3)) {
+                    val name = step.field("name") ?: step.field("kind")?.replaceFirstChar { it.uppercase() } ?: agent.kindLabel
+                    WatchRow(step.field("state") ?: "done", listOfNotNull(name, step.field("object")).joinToString(" · "), expanded)
                 }
             }
-            for (step in if (expanded) steps else steps.takeLast(3)) {
-                val name = step.field("name") ?: step.field("kind")?.replaceFirstChar { it.uppercase() } ?: agent.kindLabel
-                WatchRow(step.field("state") ?: "done", listOfNotNull(name, step.field("object")).joinToString(" · "), expanded)
+            if (todos.isNotEmpty()) {
+                val done = todos.count { it.field("state") == "completed" }
+                Text("${stringResource(R.string.tab_todos)} · $done/${todos.size}", style = MaterialTheme.typography.titleSmall)
+                for (todo in if (expanded) todos else todos.take(3)) {
+                    WatchRow(todo.field("state") ?: "pending", todo.field("content") ?: continue, expanded)
+                }
+                if (!expanded && todos.size > 3) Text("+${todos.size - 3}", style = MaterialTheme.typography.bodySmall)
             }
-        }
-        if (todos.isNotEmpty()) {
-            val done = todos.count { it.field("state") == "completed" }
-            Text("${stringResource(R.string.tab_todos)} · $done/${todos.size}", style = MaterialTheme.typography.titleSmall)
-            for (todo in if (expanded) todos else todos.take(3)) {
-                WatchRow(todo.field("state") ?: "pending", todo.field("content") ?: continue, expanded)
-            }
-            if (!expanded && todos.size > 3) Text("+${todos.size - 3}", style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+@Composable
+private fun WatchStatusDot(phase: String, active: Boolean) {
+    val pulse = if (active && phase == "working" && !AskHumanMotion.reduceMotion()) {
+        rememberInfiniteTransition(label = "watch").animateFloat(
+            initialValue = 1f, targetValue = 0.4f,
+            animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
+            label = "watchDot",
+        )
+    } else null
+    val tint = if (active) phaseColor(phase) else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse?.value ?: 1f }.background(tint, CircleShape))
 }
 
 @Composable
@@ -358,8 +404,9 @@ private fun WatchRow(status: String, label: String, expanded: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SteerComposer(
+private fun InterjectBar(
     controller: AppController,
     state: EngineState,
     mac: MacRuntimeState,
@@ -368,6 +415,7 @@ private fun SteerComposer(
 ) {
     val backend = controller.backend
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val draft = remember(backend, key) { AgentComposerDraftStore.get(controller, key) }
@@ -400,6 +448,7 @@ private fun SteerComposer(
     LaunchedEffect(draft.review) { showReview = draft.review }
 
     fun send() {
+        focusManager.clearFocus()
         working = true
         draft.error = null
         draft.delivery = null
@@ -424,74 +473,76 @@ private fun SteerComposer(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Leave room for Live Watch even with a large draft, attachments and the keyboard open.
         val limit = maxHeight * 0.6f
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(rememberScrollState(), reverseScrolling = true)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val notice = when {
-                    draft.pendingId != null || draft.withdrawing || draft.recalling -> R.string.request_waiting_mac
-                    else -> draft.delivery
-                }
-                if (notice != null) {
-                    Text(
-                        stringResource(notice), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (mac.caps.interject && (pending > 0uL || draft.recallId != null)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium)
-                        TextButton(
-                            enabled = enabled && !busy && (editable > 0uL || draft.recallId != null),
-                            onClick = draft::recall,
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(if (draft.recallId == null) R.string.action_revert else R.string.action_retry))
-                        }
-                        TextButton(enabled = enabled && !busy && editable > 0uL && draft.recallId == null, onClick = draft::withdraw) {
-                            Text(stringResource(R.string.agent_detail_withdraw))
-                        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.heightIn(max = limit).windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
+                SoftDivider()
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val notice = when {
+                        draft.pendingId != null || draft.withdrawing || draft.recalling -> R.string.request_waiting_mac
+                        else -> draft.delivery
                     }
-                }
-                when {
-                    !mac.caps.interject -> Text(stringResource(R.string.agent_detail_cannot_receive))
-                    !agent.canInterject.ok -> Text(stringResource(messageProblem(agent.canInterject.reason)))
-                    !mac.online -> Text(stringResource(R.string.mac_offline_banner))
-                    mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
-                }
-                progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
-                draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                if (draft.review) {
-                    FilledTonalButton(onClick = { showReview = true }) {
-                        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_confirm))
-                    }
-                }
-                if (overLimit) Text("$count / 20000", color = MaterialTheme.colorScheme.error)
-                if (mac.caps.interject && (agent.canInterject.ok || draft.text.isNotEmpty() || draft.files.isNotEmpty())) {
-                    AttachmentPicker(draft.files, !busy, composer = {
-                        TonalTextField(
-                            value = draft.text, onValueChange = { draft.text = it }, enabled = !busy,
-                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                            label = stringResource(
-                                if (agent.state == "working") R.string.agent_detail_interject else R.string.agent_detail_continue_title,
-                            ),
-                            placeholder = stringResource(R.string.agent_detail_message_placeholder),
-                            maxLines = 4, isError = overLimit,
+                    if (notice != null) {
+                        Text(
+                            stringResource(notice), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        FilledIconButton(
-                            onClick = ::send,
-                            enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
-                                (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, stringResource(R.string.action_send), Modifier.size(20.dp))
+                    }
+                    if (mac.caps.interject && (pending > 0uL || draft.recallId != null)) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.align(Alignment.CenterVertically),
+                                style = MaterialTheme.typography.labelMedium)
+                            TextButton(
+                                enabled = enabled && !busy && (editable > 0uL || draft.recallId != null),
+                                onClick = draft::recall,
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(if (draft.recallId == null) R.string.action_revert else R.string.action_retry))
+                            }
+                            TextButton(enabled = enabled && !busy && editable > 0uL && draft.recallId == null, onClick = draft::withdraw) {
+                                Text(stringResource(R.string.agent_detail_withdraw))
+                            }
                         }
-                    }) { draft.files = it }
+                    }
+                    when {
+                        !mac.caps.interject -> Text(stringResource(R.string.agent_detail_cannot_receive))
+                        !agent.canInterject.ok -> Text(stringResource(messageProblem(agent.canInterject.reason)))
+                        !mac.online -> Text(stringResource(R.string.mac_offline_banner))
+                        mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
+                    }
+                    progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
+                    draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                    if (draft.review) {
+                        FilledTonalButton(onClick = { showReview = true }) {
+                            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_confirm))
+                        }
+                    }
+                    if (overLimit) Text("$count / 20000", color = MaterialTheme.colorScheme.error)
+                    if (mac.caps.interject && (agent.canInterject.ok || draft.text.isNotEmpty() || draft.files.isNotEmpty())) {
+                        AttachmentPicker(draft.files, !busy, composer = {
+                            TonalTextField(
+                                value = draft.text, onValueChange = { draft.text = it }, enabled = !busy,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                                shape = RoundedCornerShape(28.dp),
+                                placeholder = stringResource(R.string.agent_detail_message_placeholder),
+                                maxLines = 4, isError = overLimit,
+                            )
+                            FilledIconButton(
+                                onClick = ::send,
+                                modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp),
+                                enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
+                                    (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.action_send), Modifier.size(20.dp))
+                            }
+                        }) { draft.files = it }
+                    }
                 }
             }
         }
@@ -568,7 +619,7 @@ internal fun AttachmentPicker(
         val canPick = enabled && files.size < MAX_REPLY_ATTACHMENTS
         val pick = { picker.launch(arrayOf("*/*")) }
         if (composer != null) {
-            FilledTonalIconButton(enabled = canPick, onClick = pick) {
+            IconButton(enabled = canPick, onClick = pick, modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp)) {
                 Icon(Icons.Outlined.AttachFile, label)
             }
             composer()

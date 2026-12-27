@@ -2,47 +2,50 @@ package com.naituw.humaninloop.android.ui.todos
 
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
-import com.naituw.humaninloop.android.ui.common.SoftDivider
-import com.naituw.humaninloop.android.ui.common.TonalCard
-import com.naituw.humaninloop.android.ui.common.TonalSearchField
-import com.naituw.humaninloop.android.ui.common.TonalTextField
+import com.naituw.humaninloop.android.ui.TabRoot
+import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -51,7 +54,9 @@ import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.TODO_TEXT_MAX_CHARS
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoItem
+import com.naituw.humaninloop.protocol.TodoProjectRow
 import com.naituw.humaninloop.protocol.TodoProjects
+import com.naituw.humaninloop.protocol.TodoSyncInfo
 import com.naituw.humaninloop.protocol.TodoThreadEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -60,12 +65,21 @@ import java.text.DateFormat
 import java.util.Date
 
 private sealed interface Edit {
-    data class Write(val item: TodoItem? = null) : Edit
-    data class Note(val id: String) : Edit
+    data class Write(val item: TodoItem) : Edit
     data class Delete(val item: TodoItem) : Edit
 }
 
+private data class TodoPage(val project: String?, val todo: String?) {
+    val depth get() = when {
+        todo != null -> 2
+        project != null -> 1
+        else -> 0
+    }
+}
+
 private typealias Change = (suspend RemoteBackend.() -> String) -> Unit
+
+private val ProjectTodos.hasFullQueue get() = pending.size.toULong() == pendingTotal
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +90,8 @@ fun TodosScreen(
     initialTodoMacId: String? = null,
     onConsumedInitialTodo: () -> Unit = {},
     isExpanded: Boolean = false,
+    popToRootTick: Int = 0,
+    compactBottomBar: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -94,20 +110,31 @@ fun TodosScreen(
     var todo by rememberSaveable(backend) { mutableStateOf<String?>(null) }
     var sourceChosen by rememberSaveable(backend) { mutableStateOf(false) }
     var search by rememberSaveable(backend, source) { mutableStateOf("") }
-    var completed by rememberSaveable(backend, source, project) { mutableStateOf(false) }
+    val addDraft = rememberSaveable(backend, source, project) { mutableStateOf("") }
+    val noteDraft = rememberSaveable(backend, source, todo) { mutableStateOf("") }
+    val projectsScroll = key(source) { rememberLazyListState() }
+    val queueScroll = key(source) { rememberLazyListState() }
+    var showEmpty by rememberSaveable(backend, source) { mutableStateOf(false) }
+    var showCompleted by rememberSaveable(backend, source) { mutableStateOf(false) }
     var edit by remember(backend, source) { mutableStateOf<Edit?>(null) }
     var error by remember(backend, source) { mutableStateOf<String?>(null) }
     var saving by remember(backend) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val detail = selected.details[todo]
     val projectId = project ?: detail?.project?.id
-    val list = selected.lists[projectId]
     val canWrite = available && !saving
     fun back() {
         error = null
         if (todo != null) todo = null else project = null
     }
-    BackHandler(enabled = todo != null || project != null) { back() }
+    LaunchedEffect(popToRootTick) {
+        if (popToRootTick > 0) {
+            todo = null
+            project = null
+            error = null
+        }
+    }
+    BackHandler(enabled = project != null || todo != null) { back() }
 
     suspend fun read(action: suspend RemoteBackend.() -> Unit) {
         try {
@@ -154,7 +181,7 @@ fun TodosScreen(
         todo = id
         if (available) scope.launch { read { loadTodoDetail(id) } }
     }
-    fun change(action: suspend RemoteBackend.() -> String) {
+    fun change(onSuccess: () -> Unit = {}, action: suspend RemoteBackend.() -> String) {
         if (!canWrite) return
         saving = true
         error = null
@@ -173,6 +200,7 @@ fun TodosScreen(
                     else -> {
                         if (todo != null && (edit as? Edit.Delete)?.item?.id == todo) todo = null
                         edit = null
+                        onSuccess()
                         todo?.let { backend.loadTodoDetail(it) }
                     }
                 }
@@ -205,63 +233,131 @@ fun TodosScreen(
         }
     }
     val editor: (Edit) -> Unit = { error = null; edit = it }
-    val showList = isExpanded || todo == null
-    Column(modifier.fillMaxSize()) {
-        if (!available) {
-            val reason = when {
-                mac?.caps?.todos == false -> R.string.todos_mac_update
-                mac?.syncDeferred == true -> R.string.status_syncing
-                else -> R.string.status_offline
+    val reduceMotion = AskHumanMotion.reduceMotion()
+    val page: @Composable (TodoPage) -> Unit = { destination ->
+        val id = destination.project
+        val threadId = destination.todo
+        val list = selected.lists[id]
+        val thread = selected.details[threadId]
+        var reordering by rememberSaveable(id) { mutableStateOf(false) }
+        val canReorder = available && list != null && list.hasFullQueue && list.pending.size > 1
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
+            if (threadId == null && id == null) {
+                CalmTopBar(title = {
+                    TodoSourceMenu(state, enabled = !saving) { next ->
+                        sourceChosen = true
+                        todo = null
+                        project = null
+                        scope.launch { read { selectTodoSource(next) } }
+                    }
+                })
+            } else {
+                val title = if (threadId != null) {
+                    thread?.project?.name ?: thread?.text?.takeIf(String::isNotBlank) ?: stringResource(R.string.todos_detail_title)
+                } else {
+                    list?.name?.takeIf(String::isNotBlank) ?: selected.projects?.projects?.find { it.id == id }?.name
+                        ?: stringResource(R.string.tab_todos)
+                }
+                CalmTopBar(
+                    title = {
+                        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (threadId == null) { project = null; todo = null; error = null }
+                            else back()
+                        }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
+                    },
+                    actions = {
+                        if (threadId == null && canReorder) {
+                            TextButton(enabled = canWrite, onClick = { reordering = !reordering }) {
+                                Text(stringResource(if (reordering) R.string.todos_done_reordering else R.string.todos_reorder))
+                            }
+                        }
+                    },
+                )
             }
-            Surface(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = MaterialTheme.shapes.medium) {
-                Text(stringResource(R.string.todos_read_only, stringResource(reason)), Modifier.fillMaxWidth().padding(12.dp))
+            if (!available) {
+                val reason = when {
+                    mac?.caps?.todos == false -> R.string.todos_mac_update
+                    mac?.syncDeferred == true -> R.string.status_syncing
+                    else -> R.string.status_offline
+                }
+                CalmNoticeRow(
+                    Icons.Rounded.Info, MaterialTheme.colorScheme.onSurfaceVariant,
+                    stringResource(R.string.todos_read_only, stringResource(reason)), Modifier.padding(horizontal = 12.dp),
+                )
+            }
+            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (edit == null) error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+            PullToRefreshBox(
+                isRefreshing = refreshing, onRefresh = ::refresh,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+            ) {
+                when {
+                    threadId != null && thread == null && !available ->
+                        TodoPlaceholder(message = stringResource(R.string.todos_unavailable))
+                    threadId != null -> ThreadView(thread, canWrite) { change(action = it) }
+                    id == null -> Projects(
+                        selected.projects, cloud, search, { search = it }, available, projectsScroll,
+                        showEmpty, { showEmpty = !showEmpty },
+                    ) {
+                        showCompleted = false
+                        queueScroll.requestScrollToItem(0)
+                        project = it
+                        todo = null
+                    }
+                    list == null -> TodoPlaceholder(loading = available)
+                    !list.found -> TodoPlaceholder(message = stringResource(R.string.todos_project_gone))
+                    else -> ProjectView(
+                        list, queueScroll, showCompleted, { showCompleted = !showCompleted },
+                        canWrite, canReorder && reordering, todo, ::openTodo, editor,
+                    ) { change(action = it) }
+                }
+            }
+            val parent = thread?.project
+            if (available && threadId == null && list?.found == true) {
+                TodoAddBar(addDraft, canWrite) { text ->
+                    change(onSuccess = { addDraft.value = "" }) { addTodo(list.id, text) }
+                }
+            } else if (available && thread?.found == true && parent != null && !thread.isDone) {
+                TodoNoteBar(noteDraft, canWrite) { text ->
+                    change(onSuccess = { noteDraft.value = "" }) { addTodoNote(parent.id, thread.todoId, text) }
+                }
+            } else if (destination.depth > 0) {
+                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
         }
-        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (edit == null) error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-        PullToRefreshBox(isRefreshing = refreshing, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
+    }
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (isExpanded) {
             Row(Modifier.fillMaxSize()) {
-                if (showList) {
-                    Column(Modifier.weight(0.42f).fillMaxHeight().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val title = if (project == null) stringResource(R.string.tab_todos)
-                            else list?.name ?: selected.projects?.projects?.find { it.id == project }?.name.orEmpty()
-                        TodoHeader(title, if (project == null) null else ({
-                            project = null
-                            todo = null
-                            error = null
-                        }), ::refresh)
-                        TodoSourcePicker(state, enabled = !saving) { next ->
-                            sourceChosen = true
-                            todo = null
-                            project = null
-                            scope.launch { read { selectTodoSource(next) } }
-                        }
-                        when {
-                            project == null -> Projects(selected.projects, cloud, search, { search = it }, available) {
-                                project = it
-                                todo = null
-                            }
-                            list == null -> if (available) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            !list.found -> Text(stringResource(R.string.todos_project_gone))
-                            else -> ProjectView(list, completed, { completed = it }, canWrite, todo,
-                                ::openTodo, editor, ::change)
-                        }
-                    }
+                Box(Modifier.weight(0.42f)) { page(TodoPage(project, null)) }
+                VerticalDivider()
+                Box(Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (todo != null) key(todo) { page(TodoPage(project, todo)) }
+                    else Text(
+                        stringResource(R.string.todos_select_placeholder), Modifier.padding(24.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (isExpanded) VerticalDivider()
-                if (todo != null) {
-                    Column(Modifier.weight(0.58f).fillMaxHeight().padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TodoHeader(stringResource(R.string.todos_detail_title), ::back, if (isExpanded) null else ::refresh)
-                        key(todo) { ThreadView(detail, canWrite, editor, ::change) }
-                    }
-                } else if (isExpanded) {
-                    Box(Modifier.weight(0.58f).fillMaxHeight().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.todos_select_placeholder), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            }
+        } else {
+            AnimatedContent(
+                targetState = TodoPage(project, todo),
+                transitionSpec = {
+                    AskHumanMotion.pushPopTransition(
+                        forward = targetState.depth > initialState.depth,
+                        reduceMotion = reduceMotion,
+                        targetDepth = targetState.depth,
+                    )
+                },
+                label = "todos",
+            ) { destination ->
+                if (destination.depth == 0) {
+                    TabRoot(compactBottomBar) { page(destination) }
+                } else {
+                    page(destination)
                 }
             }
         }
@@ -275,9 +371,7 @@ fun TodosScreen(
             if (projectId != null) change {
                 when (current) {
                     is Edit.Delete -> deleteTodo(projectId, current.item.id)
-                    is Edit.Note -> addTodoNote(projectId, current.id, text)
-                    is Edit.Write -> if (current.item == null) addTodo(projectId, text)
-                    else updateTodo(projectId, current.item.id, text)
+                    is Edit.Write -> updateTodo(projectId, current.item.id, text)
                 }
             }
         }
@@ -285,24 +379,45 @@ fun TodosScreen(
 }
 
 @Composable
-private fun TodoSourcePicker(state: EngineState, enabled: Boolean, chooseSource: (TodoSource) -> Unit) {
+private fun TodoSourceMenu(state: EngineState, enabled: Boolean, chooseSource: (TodoSource) -> Unit) {
     val source = state.todoSource
     val cloud = source == TodoSource.ICloud
     val mac = state.macs[(source as? TodoSource.Mac)?.macId ?: state.selectedTodos.proxyMacId]
     var menu by remember { mutableStateOf(false) }
     Box {
-        FilledTonalButton(enabled = enabled, onClick = { menu = true }, shape = CircleShape) {
-            Text(if (cloud) stringResource(R.string.todos_source_icloud) else mac?.displayName ?: stringResource(R.string.todos_choose_mac),
-                Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.width(6.dp))
-            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+        Row(
+            Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button) { menu = true },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(if (cloud) Icons.Rounded.Cloud else Icons.Rounded.Computer, null, Modifier.size(21.dp))
+            Text(
+                if (cloud) "iCloud" else mac?.displayName ?: stringResource(R.string.todos_choose_mac),
+                Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(menu, onDismissRequest = { menu = false }) {
             fun choose(next: TodoSource) {
                 menu = false
                 if (next != source) chooseSource(next)
             }
-            DropdownMenuItem(text = { Text(stringResource(R.string.todos_source_icloud)) }, onClick = { choose(TodoSource.ICloud) })
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(stringResource(R.string.todos_source_icloud))
+                        val proxy = state.macs[state.selectedTodos.proxyMacId]
+                        if (cloud) Text(
+                            if (proxy == null) stringResource(R.string.todos_waiting_proxy)
+                            else stringResource(R.string.todos_via_mac, proxy.displayName),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                leadingIcon = { Icon(Icons.Rounded.Cloud, null) },
+                trailingIcon = { if (cloud) Icon(Icons.Rounded.Check, null) },
+                onClick = { choose(TodoSource.ICloud) },
+            )
             state.macs.values.forEach { device ->
                 val status = when {
                     !device.caps.todos -> stringResource(R.string.todos_mac_update)
@@ -311,83 +426,141 @@ private fun TodoSourcePicker(state: EngineState, enabled: Boolean, chooseSource:
                     else -> stringResource(R.string.status_online)
                 }
                 DropdownMenuItem(text = { Text("${device.displayName} · $status") },
+                    leadingIcon = { Icon(deviceIconVector(device.icon), null) },
+                    trailingIcon = { if (!cloud && device.macId == mac?.macId) Icon(Icons.Rounded.Check, null) },
                     onClick = { choose(TodoSource.Mac(device.macId)) })
             }
         }
     }
-    if (cloud) {
-        Text(if (mac == null) stringResource(R.string.todos_waiting_proxy)
-            else stringResource(R.string.todos_via_mac, mac.displayName), Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
 }
 
+// Keep pull-to-refresh reachable while a source is offline or has no cached data.
 @Composable
-private fun TodoHeader(title: String, back: (() -> Unit)?, refresh: (() -> Unit)?) {
-    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (back != null) IconButton(onClick = back) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back))
-        }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (refresh != null) IconButton(onClick = refresh) {
-            Icon(Icons.Rounded.Refresh, stringResource(R.string.action_refresh))
-        }
+private fun TodoPlaceholder(loading: Boolean = false, message: String? = null) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (loading) item { SkeletonListPlaceholder() }
+        if (message != null) item { Text(message, Modifier.padding(12.dp)) }
     }
 }
 
 @Composable
 private fun Projects(
     catalog: TodoProjects?, cloud: Boolean, search: String, onSearch: (String) -> Unit,
-    available: Boolean, select: (String) -> Unit,
+    available: Boolean, scroll: LazyListState, showEmpty: Boolean, toggleEmpty: () -> Unit,
+    select: (String) -> Unit,
 ) {
-    TonalSearchField(search, onSearch, placeholder = stringResource(R.string.todos_search_projects))
     if (catalog == null) {
-        if (available) LinearProgressIndicator(Modifier.fillMaxWidth())
+        TodoPlaceholder(loading = available)
         return
     }
-    catalog.sync?.let { sync ->
-        val status = stringResource(when (sync.paused) {
-            "accountChanged" -> R.string.todos_sync_account
-            "zoneMissing" -> R.string.todos_sync_zone
-            "notSignedIn" -> R.string.todos_sync_sign_in
-            "quota" -> R.string.todos_sync_quota
-            else -> when {
-                sync.paused != null -> R.string.todos_sync_paused
-                sync.syncing -> R.string.status_syncing
-                sync.helper == "notRunning" -> R.string.todos_sync_stopped
-                sync.helper == "incompatible" -> R.string.todos_mac_update
-                sync.helper == "unsupported" -> R.string.todos_sync_unsupported
-                sync.unsynced > 0uL -> R.string.todos_pending
-                else -> R.string.todos_synced
-            }
-        })
-        BadgeText(stringResource(R.string.todos_sync_summary, status, sync.unsynced.toLong()))
+    val projects = catalog.projects.filter { row ->
+        if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly"
     }
-    val rows = catalog.projects.filter { row ->
-        (if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly") &&
-            listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(search.trim(), ignoreCase = true) }
-    }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (rows.isEmpty()) item { Text(if (search.isBlank()) stringResource(R.string.todos_empty_projects) else stringResource(R.string.todos_no_matches)) }
-        items(rows, key = { it.id }) { row ->
-            TonalCard(onClick = { select(row.id) }) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(row.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        when (row.scope) {
-                            "cloudOnly" -> BadgeText(stringResource(R.string.todos_cloud_only), MaterialTheme.colorScheme.primary)
-                            "synced", "shared" -> BadgeText(stringResource(R.string.todos_synced), successTint())
-                            else -> BadgeText(stringResource(R.string.todos_local))
-                        }
-                    }
-                    Text(listOfNotNull(row.hint, stringResource(R.string.todos_active_tab, row.pending.toLong()),
-                        stringResource(R.string.todos_completed_tab, row.history.toLong()),
-                        row.macs.takeIf { it.isNotEmpty() }?.joinToString()).joinToString(" · "),
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+    val query = search.trim()
+    val (active, empty) = projects.filter { row ->
+        listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(query, ignoreCase = true) }
+    }.partition { it.pending > 0uL }
+    LazyColumn(
+        Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (projects.isNotEmpty()) item {
+            val focusManager = LocalFocusManager.current
+            TonalSearchField(
+                search, onSearch, placeholder = stringResource(R.string.todos_search_projects),
+                onSearch = { focusManager.clearFocus() },
+            )
+        }
+        catalog.sync?.let { sync -> item { SyncSummary(sync) } }
+        if (active.isEmpty() && empty.isEmpty()) item {
+            CalmEmptyState(
+                Icons.Rounded.Checklist,
+                stringResource(if (query.isEmpty()) R.string.todos_empty_projects else R.string.todos_no_matches),
+            )
+        }
+        if (active.isNotEmpty()) item { ProjectRows(active, select) }
+        if (empty.isNotEmpty()) item {
+            CollapsibleSection(
+                "${stringResource(R.string.todos_empty_projects_section)} (${empty.size})", showEmpty || query.isNotEmpty(),
+                toggleEmpty, enabled = query.isEmpty(),
+            ) { ProjectRows(empty, select) }
         }
         if (catalog.truncated) item { Text(stringResource(R.string.todos_partial_projects)) }
+    }
+}
+
+@Composable
+private fun SyncSummary(sync: TodoSyncInfo) {
+    val status = stringResource(when (sync.paused) {
+        "accountChanged" -> R.string.todos_sync_account
+        "zoneMissing" -> R.string.todos_sync_zone
+        "notSignedIn" -> R.string.todos_sync_sign_in
+        "quota" -> R.string.todos_sync_quota
+        else -> when {
+            sync.paused != null -> R.string.todos_sync_paused
+            sync.syncing -> R.string.status_syncing
+            sync.helper == "notRunning" -> R.string.todos_sync_stopped
+            sync.helper == "incompatible" -> R.string.todos_mac_update
+            sync.helper == "unsupported" -> R.string.todos_sync_unsupported
+            sync.unsynced > 0uL -> R.string.todos_pending
+            else -> R.string.todos_synced
+        }
+    })
+    Text(stringResource(R.string.todos_sync_summary, status, sync.unsynced.toLong()), Modifier.padding(horizontal = 6.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ProjectRows(rows: List<TodoProjectRow>, select: (String) -> Unit) {
+    GroupedListCard {
+        rows.forEachIndexed { index, row ->
+            if (index > 0) GroupedListDivider(leadingInset = 48.dp)
+            Row(
+                Modifier.fillMaxWidth().clickable { select(row.id) }.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.Folder, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(row.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val scope = when (row.scope) {
+                        "cloudOnly" -> R.string.todos_cloud_only
+                        "synced", "shared" -> R.string.todos_synced
+                        else -> R.string.todos_local
+                    }
+                    Text(
+                        listOfNotNull(
+                            row.hint, stringResource(scope), row.macs.takeIf { it.isNotEmpty() }?.joinToString(),
+                            stringResource(R.string.todos_completed_tab, row.history.toLong()).takeIf { row.history > 0uL },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (row.pending > 0uL) Text(row.pending.toString(), style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSection(
+    title: String, expanded: Boolean, toggle: () -> Unit, enabled: Boolean = true, content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (enabled) Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
+                Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) content()
     }
 }
 
@@ -405,9 +578,10 @@ private fun BadgeText(text: String, tint: Color = MaterialTheme.colorScheme.onSu
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PendingTodoSummary(item: TodoItem, modifier: Modifier) {
+private fun PendingTodoSummary(item: TodoItem, reordering: Boolean, modifier: Modifier) {
     Column(modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(item.text, style = MaterialTheme.typography.bodyLarge)
+        Text(item.text, style = MaterialTheme.typography.bodyLarge,
+            maxLines = if (reordering) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         if (item.claimedBy != null || item.waiting) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item.claimedBy?.let { BadgeText(stringResource(R.string.todos_claimed_by, it), MaterialTheme.colorScheme.primary) }
@@ -428,15 +602,16 @@ private fun PendingTodoSummary(item: TodoItem, modifier: Modifier) {
 }
 
 @Composable
-private fun ThreadPill(count: ULong) {
-    val label = stringResource(R.string.todos_thread_count, count.toLong())
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-        Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
-        }
+private fun ThreadBadge(count: ULong) {
+    if (count == 0uL) return
+    val description = stringResource(R.string.todos_thread_count, count.toLong())
+    Row(
+        Modifier.background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(Icons.Rounded.ChatBubbleOutline, description, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(count.toString(), style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -448,126 +623,185 @@ private fun LatestFooter(visible: Int, total: Int) {
 
 @Composable
 private fun ProjectView(
-    list: ProjectTodos, completed: Boolean, setCompleted: (Boolean) -> Unit, enabled: Boolean,
-    selected: String?, open: (String) -> Unit, edit: (Edit) -> Unit, change: Change,
+    list: ProjectTodos, scroll: LazyListState, completed: Boolean, toggleCompleted: () -> Unit,
+    enabled: Boolean, reordering: Boolean, selected: String?, open: (String) -> Unit, edit: (Edit) -> Unit, change: Change,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().selectableGroup().background(colors.surfaceContainerHigh, CircleShape).padding(4.dp)) {
-        listOf(
-            stringResource(R.string.todos_active_tab, list.pendingTotal.toLong()),
-            stringResource(R.string.todos_completed_tab, list.historyTotal.toLong()),
-        ).forEachIndexed { index, label ->
-            val active = completed == (index == 1)
-            Box(
-                Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape)
-                    .background(if (active) colors.surfaceContainerLowest else Color.Transparent)
-                    .selectable(active, role = Role.Tab, onClick = { setCompleted(index == 1) })
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
-                    color = if (active) colors.primary else colors.onSurfaceVariant)
-            }
-        }
-    }
-    if (!completed) {
-        Button(onClick = { edit(Edit.Write()) }, enabled = enabled) { Text(stringResource(R.string.todos_add)) }
-    }
-    val full = list.pending.size.toULong() == list.pendingTotal
     fun move(from: Int, to: Int) {
         val ids = list.pending.map { it.id }.toMutableList()
         ids.add(to, ids.removeAt(from))
         change { reorderTodos(list.id, ids) }
     }
-    key(list.id, completed) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            if (completed) {
-                if (list.history.isEmpty()) item { Text(stringResource(R.string.todos_empty_completed)) }
-                items(list.history, key = { it.id }) { done ->
-                    TonalCard(selected = selected == done.id, onClick = { open(done.id) }) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(done.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                                ThreadPill(done.thread)
-                            }
-                            Text(listOfNotNull(date(done.doneAtMs), done.doneBy, done.doneOn).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween) {
-                                BadgeText(stringResource(R.string.action_done), successTint())
-                                FilledTonalButton(enabled = enabled, onClick = { change { restoreTodo(list.id, done.id) } }) {
-                                    Text(stringResource(R.string.todos_restore))
-                                }
-                            }
-                        }
-                    }
-                }
-                if (list.history.size < list.historyTotal.toInt()) item {
-                    LatestFooter(list.history.size, list.historyTotal.toInt())
-                }
-            } else {
-                if (!full) item { Text(stringResource(R.string.todos_partial_queue)) }
-                if (list.pending.isEmpty()) item { Text(stringResource(R.string.todos_empty_active)) }
-                itemsIndexed(list.pending, key = { _, item -> item.id }) { index, item ->
-                    TonalCard(selected = selected == item.id, onClick = { open(item.id) }) {
-                        Column(Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val complete = stringResource(R.string.todos_complete, item.text)
-                                Checkbox(false, { change { completeTodo(list.id, item.id) } }, enabled = enabled,
-                                    modifier = Modifier.semantics { contentDescription = complete })
-                                PendingTodoSummary(item, Modifier.weight(1f))
-                                Box {
-                                    var menu by remember { mutableStateOf(false) }
-                                    IconButton(enabled = enabled, onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.action_more)) }
-                                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.todos_edit)) }, onClick = { menu = false; edit(Edit.Write(item)) })
-                                        if (item.claimedBy != null) {
-                                            DropdownMenuItem(text = { Text(stringResource(R.string.todos_release_claim)) }, onClick = {
-                                                menu = false
-                                                change { releaseTodoClaim(list.id, item.id) }
-                                            })
-                                        }
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.action_delete)) }, onClick = { menu = false; edit(Edit.Delete(item)) })
+    LazyColumn(
+        Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!list.hasFullQueue) item { Text(stringResource(R.string.todos_partial_queue)) }
+        if (list.pending.isEmpty()) item {
+            Text(stringResource(R.string.todos_empty_active), Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else item {
+            GroupedListCard(Modifier.animateContentSize()) {
+                list.pending.forEachIndexed { index, item ->
+                    if (index > 0) GroupedListDivider(leadingInset = 48.dp)
+                    key(item.id) {
+                        val complete = stringResource(R.string.todos_complete, item.text)
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(if (selected == item.id) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                    .combinedClickable(
+                                        onClick = { open(item.id) },
+                                        onLongClickLabel = stringResource(R.string.action_more),
+                                        onLongClick = if (enabled) ({ menu = true }) else null,
+                                    ).padding(end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    false, { change { completeTodo(list.id, item.id) } }, enabled = enabled,
+                                    modifier = Modifier.semantics { contentDescription = complete },
+                                )
+                                PendingTodoSummary(item, reordering, Modifier.weight(1f))
+                                if (reordering) {
+                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index > 0,
+                                        onClick = { move(index, index - 1) }) {
+                                        Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.todos_move_up))
                                     }
-                                }
+                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index < list.pending.lastIndex,
+                                        onClick = { move(index, index + 1) }) {
+                                        Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
+                                    }
+                                } else ThreadBadge(item.thread)
                             }
-                            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(enabled = enabled && full && index > 0, onClick = { move(index, index - 1) }) {
-                                    Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.todos_move_up))
+                            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.action_done)) }, onClick = {
+                                    menu = false
+                                    change { completeTodo(list.id, item.id) }
+                                })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.todos_edit)) }, onClick = {
+                                    menu = false
+                                    edit(Edit.Write(item))
+                                })
+                                if (item.claimedBy != null) {
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.todos_release_claim)) }, onClick = {
+                                        menu = false
+                                        change { releaseTodoClaim(list.id, item.id) }
+                                    })
                                 }
-                                IconButton(enabled = enabled && full && index < list.pending.lastIndex, onClick = { move(index, index + 1) }) {
-                                    Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
-                                }
-                                Spacer(Modifier.weight(1f))
-                                ThreadPill(item.thread)
-                                Spacer(Modifier.width(10.dp))
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; edit(Edit.Delete(item)) },
+                                )
                             }
                         }
                     }
+                }
+            }
+        }
+        if (list.historyTotal > 0uL) item {
+            CollapsibleSection(stringResource(R.string.todos_completed_tab, list.historyTotal.toLong()), completed, toggleCompleted) {
+                GroupedListCard {
+                    list.history.forEachIndexed { index, done ->
+                        if (index > 0) GroupedListDivider()
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (selected == done.id) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .clickable { open(done.id) }.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(done.text, style = MaterialTheme.typography.bodyLarge)
+                                Text(listOfNotNull(date(done.doneAtMs), done.doneBy, done.doneOn).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            ThreadBadge(done.thread)
+                            TextButton(enabled = enabled, onClick = { change { restoreTodo(list.id, done.id) } }) {
+                                Text(stringResource(R.string.todos_restore))
+                            }
+                        }
+                    }
+                    if (list.history.size < list.historyTotal.toInt()) LatestFooter(list.history.size, list.historyTotal.toInt())
                 }
             }
         }
     }
 }
 
+@Composable
+private fun TodoAddBar(draft: MutableState<String>, enabled: Boolean, send: (String) -> Unit) {
+    TodoInputBar(draft, enabled, R.string.todos_add_placeholder, R.string.todos_add, send)
+}
+
+@Composable
+private fun TodoNoteBar(draft: MutableState<String>, enabled: Boolean, send: (String) -> Unit) {
+    TodoInputBar(draft, enabled, R.string.todos_note_placeholder, R.string.action_send, send)
+}
+
+@Composable
+private fun TodoInputBar(
+    draft: MutableState<String>, enabled: Boolean, placeholder: Int, action: Int, send: (String) -> Unit,
+) {
+    val text = draft.value.trim()
+    val count = text.codePointCount(0, text.length)
+    val canSend = enabled && count in 1..TODO_TEXT_MAX_CHARS
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        if (!canSend) return
+        focusManager.clearFocus()
+        send(text)
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
+            SoftDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    TonalTextField(
+                        draft.value, { draft.value = it }, enabled = enabled, maxLines = 4,
+                        shape = RoundedCornerShape(28.dp), placeholder = stringResource(placeholder),
+                        isError = count > TODO_TEXT_MAX_CHARS,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submit() }),
+                    )
+                    if (count > TODO_TEXT_MAX_CHARS) Text(
+                        "$count / $TODO_TEXT_MAX_CHARS", Modifier.align(Alignment.End),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                FilledIconButton(onClick = ::submit, enabled = canSend,
+                    modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp).size(48.dp)) {
+                    Icon(Icons.Rounded.ArrowUpward, stringResource(action))
+                }
+            }
+        }
+    }
+}
+
+private val TodoDetail.isDone get() = doneAtMs != 0uL || state == "done"
+
 private fun date(ms: ULong) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms.toLong()))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Unit, change: Change) {
+private fun ThreadView(detail: TodoDetail?, enabled: Boolean, change: Change) {
     if (detail == null || !detail.found) {
-        Text(if (detail == null) stringResource(R.string.request_waiting_mac) else stringResource(R.string.todos_gone))
+        TodoPlaceholder(message = stringResource(if (detail == null) R.string.request_waiting_mac else R.string.todos_gone))
         return
     }
     val project = detail.project
-    val done = detail.doneAtMs != 0uL || detail.state == "done"
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val done = detail.isDone
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            TonalCard {
+            GroupedListCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(listOfNotNull(project?.name, date(detail.createdAtMs)).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(detail.text, style = MaterialTheme.typography.titleMedium)
+                    if (detail.att > 0uL) Text(
+                        stringResource(R.string.content_file_count, detail.att.toLong()),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when {
                             done -> BadgeText(stringResource(R.string.action_done), successTint())
@@ -584,29 +818,38 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Un
                                 onValueChange = { on -> change { setTodoReminderOnly(project.id, detail.todoId, on) } },
                             ),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(stringResource(R.string.todos_remind_only), Modifier.weight(1f))
                             Switch(checked = detail.reminderOnly, onCheckedChange = null, enabled = enabled)
                         }
                     }
-                    if (detail.claimedBy != null && project != null) {
-                        FilledTonalButton(enabled = enabled, onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) {
-                            Text(stringResource(R.string.todos_release_claim))
+                    if (project != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(enabled = enabled, onClick = {
+                                change {
+                                    if (done) restoreTodo(project.id, detail.todoId) else completeTodo(project.id, detail.todoId)
+                                }
+                            }) {
+                                Icon(if (done) Icons.Rounded.Restore else Icons.Rounded.Check, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(if (done) R.string.todos_restore else R.string.action_done))
+                            }
+                            if (!done && detail.claimedBy != null) {
+                                TextButton(enabled = enabled, onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) {
+                                    Text(stringResource(R.string.todos_release_claim))
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.todos_thread_count, detail.threadTotal.toLong()), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (!done) {
-                    FilledTonalButton(enabled = enabled && project != null, onClick = { edit(Edit.Note(detail.todoId)) }) { Text(stringResource(R.string.todos_add_note)) }
-                }
-            }
+        item { CalmSectionTitle(stringResource(R.string.todos_thread_count, detail.threadTotal.toLong())) }
+        if (detail.thread.isEmpty()) item {
+            Text(stringResource(R.string.todos_no_notes), Modifier.padding(horizontal = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (detail.thread.isEmpty()) item { Text(stringResource(R.string.todos_no_notes)) }
-        items(detail.thread) { ThreadEntry(it) }
+        items(detail.thread, key = { it.id }) { ThreadEntry(it) }
         if (detail.thread.size < detail.threadTotal.toInt()) item {
             LatestFooter(detail.thread.size, detail.threadTotal.toInt())
         }
@@ -615,7 +858,7 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, edit: (Edit) -> Un
 
 @Composable
 private fun ThreadEntry(entry: TodoThreadEntry) {
-    TonalCard {
+    GroupedListCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val author = entry.by ?: stringResource(if (entry.human) R.string.todos_you else R.string.session_info_agent)
             val kind = stringResource(if (entry.kind == "question") R.string.inbox_kind_question else R.string.note_title)
@@ -646,13 +889,12 @@ private fun EditDialog(
     val deletion = edit is Edit.Delete
     val title = when (edit) {
         is Edit.Delete -> stringResource(R.string.todos_delete_title)
-        is Edit.Note -> stringResource(R.string.todos_add_note)
-        is Edit.Write -> if (original == null) stringResource(R.string.todos_add) else stringResource(R.string.todos_edit)
+        is Edit.Write -> stringResource(R.string.todos_edit)
     }
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() }, title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (edit is Edit.Delete) Text(edit.item.text, maxLines = 5, overflow = TextOverflow.Ellipsis)
                 else {
                     val tooLong = count > TODO_TEXT_MAX_CHARS

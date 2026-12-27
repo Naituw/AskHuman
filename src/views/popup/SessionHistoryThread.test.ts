@@ -1,4 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
 import { createI18n } from "vue-i18n";
 import { computed, defineComponent, h, nextTick, ref, shallowRef } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +82,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
   const wrappers: VueWrapper[] = [];
 
   beforeEach(() => {
+    vi.mocked(invoke).mockReset();
     sessionHistoryMock.mockReset();
     remoteHistoryLinkMock.mockReset();
     remoteAttachmentFetchMock.mockClear();
@@ -89,6 +91,7 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
   afterEach(() => {
     wrappers.splice(0).forEach((w) => w.unmount());
+    vi.unstubAllGlobals();
     document.body.innerHTML = "";
   });
 
@@ -345,6 +348,161 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     expect(wrapper.text()).toContain("Start of this session");
   });
 
+  it("releases full reply scopes on navigation and close without releasing list thumbnails", async () => {
+    const path = "/tmp/photo.gif";
+    const entry = makeEntry({
+      id: "photos", timestampMs: 1000,
+      answers: [{ selectedOptions: [], images: [path, "/tmp/other.png"], files: [] }],
+    });
+    sessionHistoryMock.mockResolvedValueOnce({ origin: "local", items: [entry], more: false, historyEnabled: true });
+    let scopes = 0;
+    vi.mocked(invoke).mockImplementation(async cmd => {
+      if (cmd === "local_image_create_scope") return `scope-${++scopes}`;
+      if (cmd === "local_image_prepare") return { token: `token-${scopes}`, width: 800, height: 600 };
+    });
+    const probes: HTMLImageElement[] = [];
+    vi.stubGlobal("Image", function () {
+      const img = document.createElement("img");
+      Object.defineProperties(img, { naturalWidth: { value: 800 }, naturalHeight: { value: 600 } });
+      probes.push(img);
+      return img;
+    });
+    const { history } = mountThread();
+    await history.toggle();
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("local_image_prepare", expect.objectContaining({ path, scope: "scope-1", thumbnail: true }));
+
+    history.openLocalReplyImage(entry, 0, 0);
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("local_image_prepare", { path, scope: "scope-2", requestId: undefined, project: undefined });
+    probes[0].dispatchEvent(new Event("load"));
+    history.previewPanelContext.showPreview(1);
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("local_image_release_scope", { scope: "scope-2" });
+    history.previewPanelContext.showPreview(0);
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("local_image_release_scope", { scope: "scope-3" });
+    expect(probes[2].getAttribute("src")).toBe("asset://token-4");
+    history.stopPreview();
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("local_image_release_scope", { scope: "scope-4" });
+    expect(invoke).not.toHaveBeenCalledWith("local_image_release_scope", { scope: "scope-1" });
+  });
+
+  it("recovers cached and newly downloaded history pictures, skips wire thumbnails and resets failures", async () => {
+    const message = { assetId: "message", name: "shot.png", size: 1200, mime: "image/png", isImage: true };
+    const reply = { ...message, assetId: "reply" };
+    const wire = { ...message, assetId: "wire", thumb: "AAAA" };
+    const turn: RemoteSessionExchange = {
+      id: "rx", at: 1000, channel: "popup", markdown: true, message: "Images",
+      pictures: [message, wire], qs: [{ text: "Reply", pictures: [reply] }],
+    };
+    const page: PopupSessionHistoryPage = { origin: "remote", items: [turn], more: false };
+    const cached = { readyPaths: {}, savedFiles: {}, historyReadyPaths: { message: "/tmp/shot.png", wire: "/tmp/wire.png" } };
+    remoteAttachmentStatesMock.mockResolvedValueOnce(cached);
+    sessionHistoryMock.mockResolvedValueOnce(page);
+    const cachedUrl = "data:image/png;base64,BBBB";
+    const downloadedUrl = "data:image/png;base64,CCCC";
+    vi.mocked(invoke).mockResolvedValueOnce(cachedUrl).mockResolvedValueOnce(downloadedUrl);
+    const { wrapper, history } = mountThread({ isRemote: true });
+    await history.toggle();
+    await flushPromises();
+    const cards = wrapper.findAll(".sh-attachments .att-card-media");
+    const replyThumb = wrapper.get(".sh-reply-thumbs .thumb");
+    expect(cards[0].get("img").attributes("src")).toBe(cachedUrl);
+    expect(cards[1].get("img").attributes("src")).toBe("data:image/jpeg;base64,AAAA");
+    expect(replyThumb.find("img").exists()).toBe(false);
+    await replyThumb.get(".thumb-cloud-action").trigger("click");
+    await flushPromises();
+    expect(replyThumb.get("img").attributes("src")).toBe(downloadedUrl);
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "popup_preview_thumbnail")).toEqual([
+      ["popup_preview_thumbnail", { requestId: "popup-remote-history:req-current::message", index: 0 }],
+      ["popup_preview_thumbnail", { requestId: "popup-remote-history:req-current::reply", index: 0 }],
+    ]);
+    vi.mocked(invoke).mockResolvedValueOnce(cachedUrl);
+    await cards[1].get("img").trigger("error");
+    await flushPromises();
+    expect(cards[1].get("img").attributes("src")).toBe(cachedUrl);
+    await cards[1].get("img").trigger("error");
+    await replyThumb.get("img").trigger("error");
+    expect(cards[1].find("svg").exists()).toBe(true);
+    expect(replyThumb.find(".thumb-preview svg").exists()).toBe(true);
+    expect(history.remoteThumbFor(wire)).toBeNull();
+    expect(history.remoteThumbFor(reply)).toBeNull();
+
+    history.reset();
+    expect(history.remoteThumbFor(message)).toBeNull();
+    expect(history.remoteThumbFor(wire)).toBe("data:image/jpeg;base64,AAAA");
+    sessionHistoryMock.mockResolvedValueOnce(page);
+    remoteAttachmentStatesMock.mockResolvedValueOnce({ ...cached, historyReadyPaths: { reply: "/tmp/reply.png" } });
+    vi.mocked(invoke).mockResolvedValueOnce(downloadedUrl);
+    await history.toggle();
+    await flushPromises();
+    expect(history.remoteThumbFor(reply)).toBe(downloadedUrl);
+  });
+
+  it("replaces a broken wire thumbnail after the original is downloaded", async () => {
+    const pic = { assetId: "shot", name: "shot.png", size: 1200, mime: "image/png", isImage: true, thumb: "AAAA" };
+    sessionHistoryMock.mockResolvedValueOnce({
+      origin: "remote", more: false,
+      items: [{ id: "rx", at: 1000, channel: "popup", markdown: true, message: "Photo", pictures: [pic], qs: [] }],
+    });
+    const { wrapper, history } = mountThread({ isRemote: true });
+    await history.toggle();
+    await flushPromises();
+    const card = wrapper.get(".sh-attachments .att-card-media");
+    await card.get("img").trigger("error");
+    expect(card.find("img").exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("popup_preview_thumbnail", expect.anything());
+
+    const recovered = "data:image/png;base64,BBBB";
+    vi.mocked(invoke).mockResolvedValueOnce(recovered);
+    await card.get(".att-card-dl").trigger("click");
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("popup_preview_thumbnail", { requestId: "popup-remote-history:req-current::shot", index: 0 });
+    expect(card.get("img").attributes("src")).toBe(recovered);
+  });
+
+  it("checks each cached picture once across pages and ignores late thumbnail results after reset", async () => {
+    const pic = { assetId: "first", name: "shot.png", size: 1200, mime: "image/png", isImage: true };
+    const older = { ...pic, assetId: "older" };
+    const turn: RemoteSessionExchange = {
+      id: "first", at: 2000, channel: "popup", markdown: true, message: "Photo", pictures: [pic], qs: [],
+    };
+    sessionHistoryMock
+      .mockResolvedValueOnce({ origin: "remote", items: [turn], more: true })
+      .mockResolvedValueOnce({ origin: "remote", items: [{ ...turn, id: "older", at: 1000, pictures: [older] }], more: false });
+    remoteAttachmentStatesMock.mockResolvedValueOnce({
+      readyPaths: {}, savedFiles: {}, historyReadyPaths: { first: "/tmp/first.png", older: "/tmp/older.png" },
+    });
+    let finish!: (url: string) => void;
+    vi.mocked(invoke).mockResolvedValueOnce(null).mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+    const { history } = mountThread({ isRemote: true });
+    await history.initPreviewListeners();
+    await history.toggle();
+    await flushPromises();
+    await history.loadOlder();
+    await flushPromises();
+    expect(history.remoteThumbFor(pic)).toBeNull();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "popup_preview_thumbnail")).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledWith("popup_preview_thumbnail", { requestId: "popup-remote-history:req-current::older", index: 0 });
+    const ready = (exportPath: string) => eventListeners.get("popup-remote-attachment-ready")!({
+      payload: { requestId: "popup-remote-history:req-current::first", parentRequestId: "req-current", assetId: "first", index: 0, exportPath },
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("missing")).mockResolvedValueOnce("data:image/png;base64,CCCC");
+    ready("/tmp/second.png");
+    await flushPromises();
+    expect(history.remoteThumbFor(pic)).toBeNull();
+    ready("/tmp/third.png");
+    await flushPromises();
+    expect(history.remoteThumbFor(pic)).toBe("data:image/png;base64,CCCC");
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "popup_preview_thumbnail")).toHaveLength(4);
+    history.reset();
+    finish("data:image/png;base64,AAAA");
+    await flushPromises();
+    expect(history.remoteThumbFor(older)).toBeNull();
+  });
+
   it("renders remote Mac SessionExchange turns and routes picture clicks to remote history preview", async () => {
     const remoteTurn: RemoteSessionExchange = {
       id: "rx-1",
@@ -410,7 +568,6 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
     // Right-clicking opens the native remote attachment menu.
     await thumbBtn.trigger("contextmenu");
-    const { invoke } = await import("@tauri-apps/api/core");
     expect(invoke).toHaveBeenCalledWith("popup_preview_menu", {
       requestId: "popup-remote-history:remote/mac-a:r1::hp:rx-1:m:0",
       index: 0,
@@ -510,7 +667,6 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     const pendingLink = history.openRemoteLinkedFile(remoteTurn, "docs/late.md");
     history.collapse();
     await flushPromises();
-    const { invoke } = await import("@tauri-apps/api/core");
     expect(invoke).toHaveBeenCalledWith(
       "popup_preview_cancel_read",
       expect.objectContaining({ requestId: "popup-remote-history:remote/mac-a:r2::hp:rx-reply:q0:0" }),
@@ -1632,7 +1788,6 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const ipc = await import("../../lib/ipc");
-    const { invoke } = await import("@tauri-apps/api/core");
     const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
     vi.mocked(ipc.attachmentsExist).mockImplementation(async (paths: string[]) =>
       paths.map((p) => !p.includes("missing")),
@@ -1841,7 +1996,6 @@ describe("SessionHistoryThread & usePopupSessionHistory", () => {
 
   it("preserves cross-turn reply-file Quick Look across owner switches and cancels drag if owner disappears mid-probe", async () => {
     const ipc = await import("../../lib/ipc");
-    const { invoke } = await import("@tauri-apps/api/core");
     const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
 
     const turnA = makeEntry({

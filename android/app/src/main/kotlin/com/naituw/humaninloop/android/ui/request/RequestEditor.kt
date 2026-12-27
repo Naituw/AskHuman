@@ -49,10 +49,17 @@ internal fun Draft.wireGroups() = attachmentAnnotations.map { group ->
 }
 
 internal class RequestEditor(
-    val controller: AppController, val key: RequestKey, val context: Context, initial: Draft,
+    val controller: AppController,
+    val key: RequestKey,
+    val context: Context,
+    initial: Draft,
+    hasPendingDraft: Boolean = false,
 ) {
     val backend = controller.backend
     private val store = controller.localStore
+    private var dirty = false
+    var draftLoaded by mutableStateOf(!hasPendingDraft)
+        private set
     var draft by mutableStateOf(initial)
         private set
     var directive by mutableStateOf<AnswerDirective?>(null)
@@ -63,7 +70,14 @@ internal class RequestEditor(
     val attachments get() = draft.answers.flatMap { it.attachments }
     val hasRoom get() = attachments.size + preparing < MAX_REPLY_ATTACHMENTS
 
+    fun finishHydration(loaded: Draft?) {
+        // Draft timestamps differ even when both drafts are empty.
+        if (loaded != null && !dirty && !loaded.isEmpty) draft = loaded
+        draftLoaded = true
+    }
+
     fun save(value: Draft) {
+        dirty = true
         if (value == draft) return
         val next = value.copy(updatedAtMs = System.currentTimeMillis())
         draft = next
@@ -83,7 +97,9 @@ internal class RequestEditor(
         save(draft.copy(attachmentAnnotations = if (group.count > 0) remaining + group else remaining))
     }
 
+    // A cached note with a saved reply must not offer an empty acknowledgement during hydration.
     fun ready(state: EngineState) = preparing == 0 && !submitting &&
+        (!draft.isEmpty || state.request(key.macId, key.requestId)?.hasDraft != true) &&
         attachments.all { state.uploads[it.id]?.complete == true }
 
     fun submit(action: suspend RemoteBackend.() -> Unit) {

@@ -382,19 +382,8 @@ struct ReplyAttachmentRow: View {
         .task(id: attachment.id) {
             guard attachment.isImage else { return }
             let url = url
-            thumbnail = await Task.detached { Self.thumbnail(at: url) }.value
+            thumbnail = await Task.detached { attachmentThumbnail(at: url, maxPixelSize: 120) }.value
         }
-    }
-
-    private nonisolated static func thumbnail(at url: URL) -> UIImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 120,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
     }
 }
 

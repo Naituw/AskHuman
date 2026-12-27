@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,6 +45,9 @@ fun AwayModeSheet(
     val eligible = state.macs.values.filter { it.online && it.caps.away }.map { it.macId }
     var selectedMacIds by rememberSaveable { mutableStateOf<Set<String>>(eligible.toSet()) }
     var instruction by rememberSaveable { mutableStateOf("") }
+    val note = instruction.trim()
+    val count = note.codePointCount(0, note.length)
+    val tooLong = count > 500
     var error by remember { mutableStateOf<Int?>(null) }
     var submitting by remember { mutableStateOf(false) }
     val selected = eligible.filter { it in selectedMacIds }
@@ -56,13 +60,13 @@ fun AwayModeSheet(
             agentAction({ error = it }) {
                 val ids = if (start) selected else awayMacs
                 val backend = controller.backend
-                val note = instruction.trim().takeIf { start && it.isNotEmpty() }
-                backend.setAway(ids, start, note)
+                val sentNote = note.takeIf { start && it.isNotEmpty() }
+                backend.setAway(ids, start, sentNote)
                 val confirmed = withTimeoutOrNull(8_000) {
                     backend.state.first { snapshot ->
                         ids.all { id ->
                             val away = snapshot.macs[id]?.away ?: return@all false
-                            if (start) away.global != null && away.global?.note == note else away.global == null
+                            if (start) away.global != null && away.global?.note == sentNote else away.global == null
                         }
                     }
                 }
@@ -80,8 +84,10 @@ fun AwayModeSheet(
             confirmValueChange = { it != SheetValue.Hidden || !submitting },
         ),
     ) {
+        val focusManager = LocalFocusManager.current
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -132,15 +138,17 @@ fun AwayModeSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TonalTextField(
                         value = instruction,
-                        onValueChange = { if (it.codePointCount(0, it.length) <= 500) instruction = it },
+                        onValueChange = { instruction = it },
                         enabled = !submitting,
+                        isError = tooLong,
                         label = stringResource(R.string.away_sheet_instructions),
                         minLines = 3, maxLines = 6,
                     )
                     Text(
-                        "${instruction.codePointCount(0, instruction.length)} / 500",
+                        "$count / 500",
                         modifier = Modifier.align(Alignment.End).padding(end = 12.dp),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (tooLong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -150,8 +158,8 @@ fun AwayModeSheet(
                     color = MaterialTheme.colorScheme.error)
             }
             Button(
-                onClick = { submit(true) },
-                enabled = selected.isNotEmpty() && !submitting,
+                onClick = { focusManager.clearFocus(); submit(true) },
+                enabled = selected.isNotEmpty() && !tooLong && !submitting,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = CircleShape,
             ) {

@@ -8,6 +8,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -18,11 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
@@ -47,7 +51,7 @@ import kotlinx.coroutines.launch
 private fun MarkEntry.view() = MarkView(glyph, color, label)
 
 @Composable
-private fun markName(id: String): String {
+internal fun markName(id: String): String {
     val resource = when (id) {
         "circle" -> R.string.mark_circle
         "square" -> R.string.mark_square
@@ -195,7 +199,8 @@ private fun Editor(
     val scope = rememberCoroutineScope()
     val backend = controller.backend
     val canSubmitOnline = disabled == null
-    val busy = activeSpinners.isNotEmpty() && canSubmitOnline
+    val busy by rememberUpdatedState(activeSpinners.isNotEmpty() && canSubmitOnline)
+    val currentMark by rememberUpdatedState(normalized)
     val scroll = rememberScrollState()
 
     LaunchedEffect(canSubmitOnline) {
@@ -220,7 +225,7 @@ private fun Editor(
             } else when (result.op) {
                 SessionEditOp.SET_MARK -> {
                     val sentMark = submittedMarks.remove(result.clientMsgId)
-                    val stillMatchesDraft = normalized == sentMark
+                    val stillMatchesDraft = currentMark == sentMark
                     savedMark = result.mark
                     if (stillMatchesDraft) setMark(savedMark)
                     markSaved = true
@@ -282,7 +287,10 @@ private fun Editor(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        val focusManager = LocalFocusManager.current
+        val keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+        val keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() })
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.mark_editor_title), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = ::requestDismiss, enabled = !busy) {
@@ -297,7 +305,11 @@ private fun Editor(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TonalTextField(title, { title = it }, enabled = !busy, singleLine = true, label = stringResource(R.string.mark_session_title), isError = invalidTitle)
+                        TonalTextField(
+                            title, { title = it }, enabled = !busy, singleLine = true,
+                            label = stringResource(R.string.mark_session_title), isError = invalidTitle,
+                            keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+                        )
                         FieldHint(if (invalidTitle) stringResource(R.string.mark_title_length, SESSION_TITLE_MAX_CHARS)
                             else stringResource(R.string.mark_title_pin_hint), invalidTitle)
                     }
@@ -326,12 +338,12 @@ private fun Editor(
                             common.forEach { mark ->
                                 val selected = normalized == mark
                                 Surface(
-                                    selected = selected, onClick = { setMark(mark) }, enabled = !busy,
+                                    selected = selected, onClick = { focusManager.clearFocus(); setMark(mark) }, enabled = !busy,
                                     shape = CircleShape,
                                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
@@ -347,6 +359,7 @@ private fun Editor(
                         TonalTextField(
                             if (icon) "" else glyph, { glyph = it }, enabled = !busy, singleLine = true,
                             label = stringResource(R.string.mark_glyph_placeholder), isError = glyphInvalid,
+                            keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
                         )
                         if (glyphInvalid) FieldHint(stringResource(R.string.mark_glyph_invalid), true)
                     }
@@ -360,7 +373,10 @@ private fun Editor(
                                         Box(
                                             Modifier.weight(1f).height(48.dp).clip(MaterialTheme.shapes.small)
                                                 .background(if (selected) markColor(color) else MaterialTheme.colorScheme.surfaceContainer)
-                                                .selectable(selected, enabled = !busy, role = Role.RadioButton, onClick = { glyph = "i:$id" }),
+                                                .selectable(selected, enabled = !busy, role = Role.RadioButton) {
+                                                    focusManager.clearFocus()
+                                                    glyph = "i:$id"
+                                                },
                                             contentAlignment = Alignment.Center,
                                         ) { MarkSymbol(MarkView("i:$id", color), if (selected) Color.White else markColor(color)) }
                                     }
@@ -391,8 +407,11 @@ private fun Editor(
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TonalTextField(label, { label = it }, enabled = !busy, singleLine = true,
-                            label = stringResource(R.string.mark_short_label), isError = labelInvalid)
+                        TonalTextField(
+                            label, { label = it }, enabled = !busy, singleLine = true,
+                            label = stringResource(R.string.mark_short_label), isError = labelInvalid,
+                            keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+                        )
                         FieldHint(stringResource(R.string.mark_short_label_hint), labelInvalid)
                     }
                     TextButton(onClick = { setMark(null) }, enabled = !busy && (glyph.isNotEmpty() || label.isNotEmpty())) {
@@ -417,13 +436,14 @@ private fun Editor(
                 }
                 if (dirty) Button(
                     shape = CircleShape,
-                    enabled = disabled == null && !busy && !invalidTitle && !glyphInvalid && !labelInvalid && (titleChanged || markChanged),
+                    enabled = disabled == null && !busy && !invalidTitle && !glyphInvalid && !labelInvalid && (unsavedTitle || unsavedMark),
                     onClick = {
-                        if (titleChanged) {
+                        focusManager.clearFocus()
+                        if (unsavedTitle) {
                             layers = null
                             submit(SessionEditOp.SET_TITLE) { backend.editSessionTitle(macId, agentKey, name) }
                         }
-                        if (markChanged) {
+                        if (unsavedMark) {
                             markSaved = false
                             submit(SessionEditOp.SET_MARK) { backend.editSessionMark(macId, agentKey, normalized) }
                         }

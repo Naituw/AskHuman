@@ -1,6 +1,9 @@
 //! Bounded readers for attachments already assigned to a preview owner: the current Popup
 //! request, or one entry of the history window.
+mod image_formats;
 pub mod limits;
+
+pub(crate) use image_formats::{ext, is_image_extension, is_system_image_extension};
 
 pub use crate::image_resource::IMAGE_BYTES;
 use crate::image_resource::{checked_pixels, read, SVG_BYTES};
@@ -49,8 +52,6 @@ impl ReadGeneration {
     }
 }
 pub const NATIVE_BYTES: u64 = 100 * 1024 * 1024;
-/// List thumbnails stay cheap whatever the full preview allows.
-const THUMBNAIL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Serialize)]
 #[serde(
     tag = "kind",
@@ -134,80 +135,8 @@ fn decode_text(bytes: &[u8], utf16: bool) -> Result<String, &'static str> {
         Ok(source.strip_prefix('\u{feff}').unwrap_or(source).to_owned())
     }
 }
-fn ext(path: &Path) -> String {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-}
 fn html_extension(ext: &str) -> bool {
     matches!(ext, "html" | "htm")
-}
-fn image_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "svg"
-            | "ico"
-            | "tga"
-            | "pnm"
-            | "ppm"
-            | "pgm"
-            | "pbm"
-            | "pam"
-    ) || (cfg!(target_os = "macos") && system_image_extension(ext))
-}
-fn system_image_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "icns"
-            | "cur"
-            | "tif"
-            | "tiff"
-            | "heic"
-            | "heif"
-            | "avif"
-            | "jp2"
-            | "j2k"
-            | "jpf"
-            | "jpx"
-            | "psd"
-            | "exr"
-            | "jxl"
-            | "hdr"
-            | "sgi"
-            | "dds"
-            | "ktx"
-            | "pict"
-            | "pct"
-            | "raw"
-            | "dng"
-            | "cr2"
-            | "cr3"
-            | "crw"
-            | "nef"
-            | "nrw"
-            | "arw"
-            | "srf"
-            | "sr2"
-            | "orf"
-            | "rw2"
-            | "raf"
-            | "pef"
-            | "srw"
-            | "3fr"
-            | "fff"
-            | "iiq"
-            | "mos"
-            | "kdc"
-            | "dcr"
-            | "mrw"
-    )
 }
 fn system_document_extension(ext: &str) -> bool {
     matches!(
@@ -257,9 +186,6 @@ fn native_content(path: &Path) -> Result<Content, &'static str> {
     }
     Ok(Content::Native { image_count: None })
 }
-fn image_content(bytes: Vec<u8>, extension: &str) -> Result<Content, &'static str> {
-    image_content_with(bytes, extension, &data_image)
-}
 type ImageRenderer<'a> =
     dyn Fn(Vec<u8>, crate::image_resource::ImageInfo) -> Result<Content, &'static str> + 'a;
 fn image_content_with(
@@ -268,8 +194,8 @@ fn image_content_with(
     render: &ImageRenderer<'_>,
 ) -> Result<Content, &'static str> {
     #[cfg(target_os = "macos")]
-    if system_image_extension(extension) || extension == "ico" {
-        return match crate::macos_attachment_preview::decode_image(&bytes, false) {
+    if is_system_image_extension(extension) || extension == "ico" {
+        return match crate::macos_attachment_preview::decode_image(&bytes) {
             Ok(crate::macos_attachment_preview::DecodedImage::Png {
                 bytes,
                 width,
@@ -358,7 +284,7 @@ fn load_with(path: &str, render: &ImageRenderer<'_>, degrade: bool) -> Content {
     if cfg!(target_os = "macos") && system_document_extension(&extension) {
         return native_content(path).unwrap_or_else(unavailable);
     }
-    let image = image_extension(&extension);
+    let image = is_image_extension(&extension);
     let max = match (image, extension.as_str()) {
         (true, "svg") => SVG_BYTES,
         (true, _) => IMAGE_BYTES,
@@ -475,11 +401,11 @@ fn url_image(
 pub fn load_url(path: &str, registry: &crate::local_image::Registry, window: &str) -> Content {
     let source = Path::new(path);
     let extension = ext(source);
-    if !image_extension(&extension) {
+    if !is_image_extension(&extension) {
         return load_with(path, &data_image, true);
     }
     let converts = (cfg!(target_os = "macos")
-        && (system_image_extension(&extension) || extension == "ico"))
+        && (is_system_image_extension(&extension) || extension == "ico"))
         || matches!(
             extension.as_str(),
             "ico" | "tga" | "pnm" | "ppm" | "pgm" | "pbm" | "pam"
@@ -516,31 +442,24 @@ impl Content {
         }
     }
 }
-pub fn thumbnail(path: &str) -> Option<String> {
-    if !image_extension(&ext(Path::new(path))) {
-        return None;
-    }
-    let bytes = read(Path::new(path), THUMBNAIL_SOURCE_BYTES).ok()?;
-    #[cfg(target_os = "macos")]
-    if system_image_extension(&ext(Path::new(path))) || ext(Path::new(path)) == "ico" {
-        return match crate::macos_attachment_preview::decode_image(&bytes, true).ok()? {
-            crate::macos_attachment_preview::DecodedImage::Png {
-                bytes,
-                width,
-                height,
-            } => match render_png(bytes, width, height, &data_image).ok()? {
-                Content::Image { url, .. } => Some(url),
-                _ => None,
-            },
-            _ => None,
-        };
-    }
-    match image_content(bytes, &ext(Path::new(path))).ok()? {
-        Content::Image {
-            url, width, height, ..
-        } if u64::from(width) * u64::from(height) <= 4_000_000 => Some(url),
-        _ => None,
-    }
+pub fn thumbnail(path: impl AsRef<Path>) -> Option<String> {
+    crate::image_thumbnail::render_desktop_thumbnail_data_url(path.as_ref())
+}
+
+pub async fn thumbnail_async(
+    path: impl Into<std::path::PathBuf>,
+) -> Result<Option<String>, String> {
+    let path = path.into();
+    let permit = crate::image_thumbnail::WORKERS
+        .acquire()
+        .await
+        .map_err(|_| "stale")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        thumbnail(path)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -767,7 +686,7 @@ mod tests {
             animation_budget(&bytes, image::ImageFormat::Gif, 50_000_000),
             Err("limit")
         );
-        match image_content(bytes.clone(), "gif").unwrap() {
+        match image_content_with(bytes.clone(), "gif", &data_image).unwrap() {
             Content::Image {
                 url, width, height, ..
             } => {
@@ -821,6 +740,33 @@ mod tests {
             tauri::http::StatusCode::NOT_FOUND
         );
     }
+    #[test]
+    fn phone_screenshot_thumbnail_is_bounded_and_full_preview_keeps_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screenshot.png");
+        image::RgbImage::new(1440, 3120).save(&path).unwrap();
+        let path = path.to_str().unwrap();
+        let url = thumbnail(path).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(url.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
+        assert!(bytes.len() <= crate::image_thumbnail::DESKTOP_MAX_OUTPUT_BYTES);
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(image.height(), crate::image_thumbnail::DESKTOP_MAX_EDGE);
+        assert!(image.width().abs_diff(236) <= 1);
+        let registry = crate::local_image::Registry::default();
+        let full = load_url(path, &registry, "popup");
+        assert!(matches!(
+            full,
+            Content::Image {
+                width: 1440,
+                height: 3120,
+                ..
+            }
+        ));
+        full.release_image(&registry, "popup");
+    }
+
     #[test]
     fn converted_full_images_use_url_pngs_and_keep_thumbnails_separate() {
         let temp = tempfile::tempdir().unwrap();
@@ -1167,6 +1113,12 @@ mod tests {
                 image_count: Some(2)
             }
         ));
+        assert!(thumbnail(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/preview-multipage.tiff"
+        ))
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
         // Missing Image I/O codecs can still delegate to a system preview extension;
         // recognized but corrupt image containers must retain their failure message.
         let path = directory.path().join("provider.pict");
