@@ -7990,9 +7990,9 @@ mod tests {
         assert_eq!(state.interject.pending_count("session"), 0);
     }
 
-    #[tokio::test]
-    async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
-        for whats_next in [false, true] {
+    #[test]
+    fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
+        async fn check(whats_next: bool) {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
             state
@@ -8041,6 +8041,12 @@ mod tests {
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]
             );
+        }
+
+        // The initial snapshot and the async finalizer both filter sessions by the Dev target.
+        let _env = crate::development::testkit::process_env_lock();
+        for whats_next in [false, true] {
+            super::block_on(check(whats_next));
         }
     }
 
