@@ -19,7 +19,7 @@ extension MockBackend {
             await pause(0.1)
             progress(Double(step) / 2)
         }
-        let url = try mockFile(named: asset.assetId + ".preview", data: MockData.previewContents(of: asset))
+        let url = try mockFile(for: asset, preview: true)
         return ViewableAsset(url: url, isPreview: true)
     }
 

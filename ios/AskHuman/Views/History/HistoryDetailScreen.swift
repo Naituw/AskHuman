@@ -42,12 +42,21 @@ struct HistoryDetailScreen: View {
         return map
     }
 
+    private func canOpen(_ picture: AssetRef) -> Bool {
+        exchange != nil || store.cachedAssetURL(for: picture) != nil
+    }
+
     var body: some View {
+        let files = entry.request.ask?.message.files ?? []
+        let cachedIds = Set(files.compactMap { store.cachedAssetURL(for: $0) != nil ? $0.assetId : nil })
+        let layout = HistoryAttachmentLayout.resolve(
+            requestFiles: files, exchange: exchange, cachedAssetIds: cachedIds
+        )
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
                 if let ask = entry.request.ask {
-                    askContent(ask)
+                    askContent(ask, layout: layout)
                 } else if let confirm = entry.request.confirm {
                     confirmContent(confirm)
                 }
@@ -62,10 +71,19 @@ struct HistoryDetailScreen: View {
         .navigationTitle(entry.request.agent.label)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .primaryAction) { FindToolbarButton(session: find) } }
-        .task(id: entry.id) { exchange = await store.historyExchange(for: entry) }
+        .task(id: entry.id) {
+            exchange = nil
+            let result = await store.historyExchange(for: entry)
+            if !Task.isCancelled { exchange = result }
+        }
+        .task(id: entry.id) {
+            for file in files where file.kind == .image {
+                _ = await store.cachedAssetFile(for: file)
+            }
+        }
         .historyPictureOpening(
             macId: entry.macId,
-            pictures: HistoryPictures(exchange).all,
+            pictures: layout.usesSavedFallback ? layout.messagePictures.filter(canOpen) : HistoryPictures(exchange).all,
             readonlyMarksByAssetId: readonlyMarksByAssetId,
             tapped: $tapped
         )
@@ -157,12 +175,10 @@ struct HistoryDetailScreen: View {
     }
 
     @ViewBuilder
-    private func askContent(_ ask: AskView) -> some View {
+    private func askContent(_ ask: AskView, layout: HistoryAttachmentLayout) -> some View {
         let message = ask.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let pictures = HistoryPictures(exchange)
-        // The images the Mac described are shown as pictures; the other files, and any image it did not describe, stay names.
-        let rows = Self.namesLeft(of: ask.message.files, after: pictures.message.count)
-        if ask.isNote || !message.isEmpty || !ask.message.files.isEmpty {
+        if ask.isNote || !message.isEmpty || !ask.message.files.isEmpty || !layout.messagePictures.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 if ask.isNote {
                     ask.noteChip
@@ -175,11 +191,13 @@ struct HistoryDetailScreen: View {
                         FindableText(text: message).textSelection(.enabled)
                     }
                 }
-                if !pictures.message.isEmpty {
-                    HistoryPictureGrid(pictures: pictures.message, idPrefix: "history-picture-m") { tapped = $0 }
+                if !layout.messagePictures.isEmpty {
+                    HistoryPictureGrid(pictures: layout.messagePictures, idPrefix: "history-picture-m", isInteractive: canOpen) {
+                        tapped = $0
+                    }
                 }
-                ForEach(rows, id: \.assetId) { file in FileRow(asset: file).allowsHitTesting(false) }
-                if !rows.isEmpty {
+                ForEach(layout.remainingFiles, id: \.assetId) { file in FileRow(asset: file).allowsHitTesting(false) }
+                if !layout.remainingFiles.isEmpty {
                     Text("Only the file names are kept on this phone.").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -391,17 +409,6 @@ struct HistoryDetailScreen: View {
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
-        }
-    }
-
-    /// The files of the message that stay names once `shown` of its images are shown as pictures: the first `shown` images
-    /// (the Mac describes them in the order they were attached) go, everything else stays in its place.
-    private static func namesLeft(of files: [AssetRef], after shown: Int) -> [AssetRef] {
-        var skip = shown
-        return files.filter { file in
-            guard file.kind == .image, skip > 0 else { return true }
-            skip -= 1
-            return false
         }
     }
 
