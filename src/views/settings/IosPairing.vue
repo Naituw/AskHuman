@@ -48,7 +48,9 @@ const showQr = computed(() => !!pairing.value && (!livePairing.value || livePair
 const pairNoticeText = computed(() => {
   const n = pairNotice.value;
   if (!n) return "";
-  if (n.kind === "done") return t("settings.channels.ios.pairDone", { name: n.name });
+  if (n.kind === "done") {
+    return n.name ? t("settings.channels.ios.pairDone", { name: n.name }) : t("settings.channels.ios.pairDoneUnnamed");
+  }
   if (n.kind === "ended") return t("settings.channels.ios.pairEnded");
   return n.text;
 });

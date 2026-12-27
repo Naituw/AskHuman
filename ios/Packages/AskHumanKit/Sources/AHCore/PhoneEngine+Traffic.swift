@@ -20,7 +20,7 @@ extension PhoneEngine {
     }
 
     func onTrafficSync(_ macId: String, _ sync: TrafficSync) {
-        guard let mac = macs[macId], mac.sync.isHandshaken, mac.caps?.trafficUsage == true,
+        guard !isDirectMac(macId), let mac = macs[macId], mac.sync.isHandshaken, mac.caps?.trafficUsage == true,
               let settings = activeSettings else { return }
         let broker = TrafficRecord.brokerId(settings.host)
         let month = Self.month(clock.now())
@@ -36,7 +36,7 @@ extension PhoneEngine {
             cachePhoneTraffic(own)
         }
         if changed {
-            for (id, peer) in macs where id != macId && peer.caps?.trafficUsage == true {
+            for (id, peer) in macs where id != macId && peer.record.direct == nil && peer.caps?.trafficUsage == true {
                 trafficPending.insert(id)
                 scheduleTraffic(id)
             }
@@ -154,7 +154,7 @@ extension PhoneEngine {
     /// minute ago: the usage page is open. What this phone itself sends, and when, is not touched.
     public func refreshTraffic() async {
         guard foreground else { return }
-        for (id, mac) in macs.sorted(by: { $0.key < $1.key }) where mac.sync.isHandshaken && mac.caps?.trafficUsage == true {
+        for (id, mac) in macs.sorted(by: { $0.key < $1.key }) where mac.record.direct == nil && mac.sync.isHandshaken && mac.caps?.trafficUsage == true {
             if let asked = trafficAskedAt[id], clock.now().timeIntervalSince(asked) < Self.trafficAskInterval { continue }
             trafficAskedAt[id] = clock.now()
             _ = await send(TrafficSync(records: [], want: true), to: id)
@@ -206,7 +206,7 @@ extension PhoneEngine {
                 own.msgsOut = BrokerTraffic.add(own.msgsOut, 1)
             }
         }
-        own.uncertain = own.uncertain || uncertain || macs.values.contains { !($0.caps ?? $0.record.caps).trafficUsage }
+        own.uncertain = own.uncertain || uncertain || macs.values.contains { $0.record.direct == nil && !($0.caps ?? $0.record.caps).trafficUsage }
         own.updatedAt = clock.nowMs()
         own.macName = config.deviceName
         trafficLedger.merge([own], broker: broker, month: month)
@@ -228,7 +228,7 @@ extension PhoneEngine {
     func announcePhoneTraffic() {
         guard let summary = brokerTraffic(), let own = summary.records.first(where: { $0.kind == "phone" && $0.macId == vault.phoneId() }) else { return }
         announcedPhoneTraffic[own.key] = own
-        for (id, mac) in macs where mac.caps?.trafficUsage == true {
+        for (id, mac) in macs where mac.record.direct == nil && mac.caps?.trafficUsage == true {
             trafficPending.insert(id)
             scheduleTraffic(id)
         }

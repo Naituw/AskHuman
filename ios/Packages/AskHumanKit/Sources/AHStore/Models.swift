@@ -1,7 +1,7 @@
 import Foundation
 import AHProtocol
 
-/// Broker credentials and relay address, shared by every paired Mac (spec D3).
+/// Broker credentials and relay address, shared by broker-paired Macs (spec D3).
 public struct BrokerSettings: Codable, Equatable, Sendable {
     public var host: String
     public var port: Int
@@ -40,6 +40,20 @@ public struct BrokerSettings: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectEndpoint: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public var fixedHost: String?
+    public var hosts: [String]
+    public var relayUrl: String
+
+    public init(port: UInt16, fixedHost: String? = nil, hosts: [String] = [], relayUrl: String = "") {
+        self.port = port
+        self.fixedHost = fixedHost
+        self.hosts = hosts
+        self.relayUrl = relayUrl
+    }
+}
+
 /// One paired Mac: identity, display data and the direction keys.
 public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
     public var macId: String
@@ -57,6 +71,9 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
     public var p2m: Data
     public var pairedAt: Date
     public var caps: Caps
+    public var direct: DirectEndpoint?
+    /// Broker Macs paired before per-Mac relay selection inherit the saved broker relay.
+    public var relayUrl: String?
 
     public var id: String { macId }
     public var displayName: String { (alias?.isEmpty == false ? alias : nil) ?? macName }
@@ -64,7 +81,8 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
 
     public init(
         macId: String, macName: String, alias: String? = nil, macIcon: String? = nil, iconOverride: String? = nil,
-        phoneId: String, kid: Int, m2p: Data, p2m: Data, pairedAt: Date, caps: Caps
+        phoneId: String, kid: Int, m2p: Data, p2m: Data, pairedAt: Date, caps: Caps, direct: DirectEndpoint? = nil,
+        relayUrl: String? = nil
     ) {
         self.macId = macId
         self.macName = macName
@@ -77,11 +95,22 @@ public struct PairingRecord: Codable, Equatable, Sendable, Identifiable {
         self.p2m = p2m
         self.pairedAt = pairedAt
         self.caps = caps
+        self.direct = direct
+        self.relayUrl = relayUrl
     }
 }
 
 /// Push registration of this phone with the relay.
 public struct PushRegistration: Codable, Equatable, Sendable {
+    public static func normalizedRelayURL(_ url: String) -> String {
+        var text = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        guard var parts = URLComponents(string: text), let host = parts.host else { return text }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = host.lowercased()
+        return parts.string ?? text
+    }
+
     public var handle: String
     public var env: String
     public var expiresAt: Int64

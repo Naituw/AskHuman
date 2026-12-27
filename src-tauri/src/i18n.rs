@@ -1494,6 +1494,46 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "The username may only contain letters and digits",
             "用户名只能包含字母和数字",
         ),
+        "cmd.iosDirectNoApns" => pick(
+            lang,
+            "The relay answered in {ms} ms but has no APNs key for push notifications.",
+            "中继在 {ms} ms 内响应，但未配置 APNs 密钥，无法发送推送。",
+        ),
+        "cmd.iosDirectRelayFailed" => pick(
+            lang,
+            "Push relay check failed ({error}).",
+            "推送中继检查失败（{error}）。",
+        ),
+        "cmd.iosDirectInvalid" => pick(
+            lang,
+            "Enter a host name or IP without a scheme, port, path or spaces.",
+            "请填写主机名或 IP，不含协议、端口、路径或空格。",
+        ),
+        "cmd.iosDirectFailed" => pick(
+            lang,
+            "Direct TCP bind failed ({error}).",
+            "直连 TCP 端口绑定失败（{error}）。",
+        ),
+        "cmd.iosDirectNoHosts" => pick(
+            lang,
+            "No local address detected. Set a fixed host or connect to a LAN.",
+            "未检测到本地地址，请设置固定主机或连接局域网。",
+        ),
+        "cmd.iosDirectOk" => pick(
+            lang,
+            "Direct TCP port {port} (requested {target}) · {hosts} · Bonjour {bonjour}.",
+            "直连 TCP 端口 {port}（首选 {target}） · {hosts} · Bonjour {bonjour}。",
+        ),
+        "cmd.iosDirectAvailable" => pick(
+            lang,
+            "available",
+            "可用",
+        ),
+        "cmd.iosDirectUnavailable" => pick(
+            lang,
+            "unavailable",
+            "不可用",
+        ),
         "cmd.iosTestOk" => pick(
             lang,
             "Connected via {via} ({ms} ms). The broker accepted the credentials and routed a test message.",

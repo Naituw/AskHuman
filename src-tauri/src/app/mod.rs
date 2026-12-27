@@ -529,6 +529,9 @@ pub(crate) fn is_slack_active(config: &AppConfig) -> bool {
 /// reached right now is runtime state of the daemon's gateway, checked separately.
 pub(crate) fn is_ios_active(config: &AppConfig) -> bool {
     let ios = &config.channels.ios;
+    if ios.mode.is_direct() {
+        return ios.enabled;
+    }
     ios.enabled
         && !ios.host.trim().is_empty()
         && !ios.password.trim().is_empty()

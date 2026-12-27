@@ -89,6 +89,7 @@ data class Caps(
     val inlineAssets: Boolean = false,
     val messageRefs: Boolean = false,
     val sessionMarks: Boolean = false,
+    val localTransfer: Boolean = false,
 )
 
 @Serializable
@@ -166,6 +167,7 @@ data class Hello(
     val macRequestDeflate: Boolean = false,
     val macFullView: Boolean = false,
     val heldRequestIds: List<String> = emptyList(),
+    val foreground: Boolean? = null,
 ) : WireMessage
 
 @Serializable
@@ -177,6 +179,9 @@ data class HelloAck(
     val slot: SlotInfo,
     val syncDeferred: Boolean = false,
     val macIcon: String? = null,
+    val directHosts: List<String>? = null,
+    val directPort: Int? = null,
+    val directFixedHost: String? = null,
 ) : WireMessage
 
 @Serializable
@@ -1513,3 +1518,28 @@ data class HtmlChunk(
     val deflated: Boolean,
     val sha256: String? = null,
 ) : WireMessage
+
+// Direct transfer and localhost preview
+
+@Serializable
+data class DirectRequest(val id: String, val close: Boolean = false) : WireMessage
+
+@Serializable
+data class DirectOffer(
+    val id: String,
+    val hosts: List<String>,
+    val port: Int,
+    val secret: String,
+) : WireMessage
+
+@Serializable
+data class PreviewStart(val id: String, val broker: Boolean) : WireMessage
+
+@Serializable
+data class PreviewReady(val id: String) : WireMessage
+
+@Serializable
+data class PreviewData(val id: String, val seq: ULong) : WireMessage
+
+@Serializable
+data class PreviewEnd(val id: String) : WireMessage

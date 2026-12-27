@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Network
 import AHProtocol
 import AHStore
 import AHTransport
@@ -65,12 +66,30 @@ public actor PhoneEngine: RemoteBackend {
     let stateOut: AsyncStream<EngineState>.Continuation
     let eventOut: AsyncStream<EngineEvent>.Continuation
 
+    var directBrowser: any DirectEndpointBrowsing = DirectBrowser()
+    var browserTask: Task<Void, Never>?
+    var discovered: [String: NWEndpoint] = [:]
+    var remainingTargets: [String: [DirectDialTarget]] = [:]
+    var dialDirect: @Sendable ([DirectDialTarget]) async -> DirectDialResult? = { await DirectSocket.connectDirectMode(endpoints: $0) }
+    var directPeerState: [String: DirectPeerPhase] = [:]
+    var directBackoff: [String: ReconnectBackoff] = [:]
+    var directConnectTasks: [String: Task<Void, Never>] = [:]
+    var pairingTask: Task<Void, Never>?
+    var autoDirect = true
+    var directSockets: [String: DirectSocket] = [:]
+    var directLinkIds: [String: String] = [:]
+    var pendingDirectClose: [String: Task<Void, Never>] = [:]
+    var directAttempts: [String: DirectAttempt] = [:]
+    var unreachable: Set<String> = []
+    var pages: [String: PageSession] = [:]
+
     // MARK: connection state
 
     var started = false
     var foreground = false
     /// Only exports actively requested by another app may keep the transport alive in the background.
-    var assetExports: Set<UUID> = []
+    var assetExports: [UUID: String] = [:]
+    var exportingMacIds: Set<String> { Set(assetExports.values) }
     var phase: ConnectionPhase = .idle
     var settings: BrokerSettings?
     var endpoints: [BrokerEndpoint] = []
@@ -112,7 +131,6 @@ public actor PhoneEngine: RemoteBackend {
     var trafficLedgerDirty = false
     var trafficStorageIssue = false
     enum EventPublication { case normal, trafficOnly, published }
-    var eventPublication = EventPublication.normal
     var priorityRequestKey: String?
     var trafficPending: Set<String> = []
     var trafficInFlight: Set<String> = []
@@ -125,6 +143,7 @@ public actor PhoneEngine: RemoteBackend {
     var trafficAskedAt: [String: Date] = [:]
     var announcedPhoneTraffic: [String: TrafficRecord] = [:]
     var pairingFlow: PairingFlow?
+    var pairDoneWaiters: [CheckedContinuation<Void, Never>] = []
     /// Latest presence of every Mac device seen on this connection (also those not paired yet).
     private static let presenceCacheMax = 512
     private static let updateRecoveryTimeoutSecs: TimeInterval = 90
@@ -134,6 +153,8 @@ public actor PhoneEngine: RemoteBackend {
     var terminalPairing: PairingState?
     var deviceToken: Data?
     var pushStatus: PushStatus = .noToken
+    var relayPushStatuses: [String: PushStatus] = [:]
+    var pushEpoch: UInt64 = 0
     var pushSent: [String: String] = [:]
     var downloads: [DownloadKey: Download] = [:]
     /// Macs whose active downloads survived a probe-driven reconnect and must resume once synced.
@@ -197,6 +218,7 @@ public actor PhoneEngine: RemoteBackend {
     }
 
     deinit {
+        browserTask?.cancel()
         stateOut.finish()
         eventOut.finish()
     }
@@ -215,6 +237,7 @@ public actor PhoneEngine: RemoteBackend {
         }
         // If setForeground(true) ran before start() finished loading vault settings/pairings, connect now.
         if foreground || !assetExports.isEmpty {
+            startDirectPeers()
             startConnecting()
         }
         for item in store.outboxItems() { outbox[item.clientMsgId] = item }
@@ -259,18 +282,29 @@ public actor PhoneEngine: RemoteBackend {
     public func setForeground(_ value: Bool) async {
         // Either way the grace period is over: the app is active again, or it leaves right now.
         cancelTimer("inactive")
-        guard foreground != value else { return }
+        guard foreground != value else {
+            if value { startDirectPeers() }
+            return
+        }
+        if !value, pairingFlow?.isDirect == true { await cancelPairing() }
         foreground = value
         if value {
+            for id in exportingMacIds where isDirectMac(id) && directSockets[id] != nil {
+                await sendHello(id, attempt: 1)
+            }
+            startDirectPeers()
             startConnecting()
             await ensureForegroundPresence()
-            for id in macs.keys where macs[id]?.sync == .synced { await reopenWatches(id) }
+            for id in macs.keys where macs[id]?.sync == .synced {
+                maybeAutoConnectDirect(id)
+                await reopenWatches(id)
+            }
         } else if !assetExports.isEmpty {
             foregroundPublished = false
             exportPresencePublished = false
             flushTrafficLedgerToDisk()
             await suspendWatches()
-            await exportBackgroundPresence()
+            await reconcileBackgroundExports(enteringBackground: true)
         } else {
             flushTrafficLedgerToDisk()
             await goodbye()
@@ -278,13 +312,14 @@ public actor PhoneEngine: RemoteBackend {
             // in the meantime (a system alert, the notification center …), its `startConnecting` found the
             // old link still up and did nothing, and the goodbye then dropped that link: the app would
             // sit there disconnected, in the foreground, until the next change of scene phase.
-            if foreground || !assetExports.isEmpty { startConnecting() }
+            if foreground || !assetExports.isEmpty { startDirectPeers(); startConnecting() }
         }
         publish()
     }
 
     public func refresh() async {
         guard foreground else { return }
+        startDirectPeers()
         switch phase {
         case .backoff, .refused:
             phase = .idle
@@ -295,7 +330,7 @@ public actor PhoneEngine: RemoteBackend {
         case .connecting, .connected:
             break
         }
-        for (id, mac) in macs where mac.online {
+        for (id, mac) in macs where mac.online || (isDirectMac(id) && isTransportReady(for: id)) {
             if mac.sync.isHandshaken {
                 await requestResync(id, stream: "inbox")
                 await requestResync(id, stream: "agents")
@@ -311,19 +346,67 @@ public actor PhoneEngine: RemoteBackend {
     /// Says goodbye (offline presence) and drops the connection.
     func goodbye() async {
         departing = true
+        updateDirectBrowser()
+        for id in macs.keys where isDirectMac(id) {
+            stopDirectPeer(id)
+            resetPeer(id)
+            directPeerState[id] = .idle
+        }
         defer { departing = false }
         flushTrafficLedgerToDisk()
+        cancelTimer("watchdog")
         cancelTimer("connect")
         cancelTimer("reconnect")
-        let wasConnected: Bool
-        if case .connected = phase { wasConnected = true } else { wasConnected = false }
-        if wasConnected, let settings {
+        await publishOfflinePresence()
+        // Pairing completion reconciles MQTT once the in-flight confirmation has settled.
+        guard !finishingBrokerPairing else { return }
+        flushTrafficLedgerToDisk()
+        disconnectBroker()
+        resetConnectionState()
+        phase = .idle
+    }
+
+    private func publishOfflinePresence() async {
+        if case .connected = phase, let settings {
             let presence = Presence(o: 0, t: clock.nowMs() / 1000, r: "phone", fg: 0)
             if let payload = try? AHJSON.encoder.encode(presence) {
                 _ = await publishPayload(topic: Wire.topicPresence(user: settings.username, deviceId: vault.phoneId()), payload: payload, retain: true)
             }
         }
+    }
+
+    func reconcileBackgroundExports(enteringBackground: Bool = false) async {
+        guard !foreground else { return }
+        for id in macs.keys where isDirectMac(id) && !exportingMacIds.contains(id) && directPeerState[id] != .idle {
+            stopDirectPeer(id)
+            resetPeer(id)
+            directPeerState[id] = .idle
+        }
+        updateDirectBrowser()
+        if enteringBackground {
+            for id in exportingMacIds where isDirectMac(id) && directSockets[id] != nil {
+                await sendHello(id, attempt: 1)
+            }
+        }
+        guard !foreground else { return }
+        if wantsBrokerConnection() {
+            await exportBackgroundPresence()
+        } else {
+            await publishOfflinePresence()
+            reconcileBrokerConnection()
+        }
+        publish()
+    }
+
+    private var finishingBrokerPairing: Bool {
+        pairingFlow?.stage == .finishing && pairingFlow?.isDirect == false
+    }
+
+    func reconcileBrokerConnection() {
+        guard !finishingBrokerPairing, !wantsBrokerConnection(), phase != .idle else { return }
         flushTrafficLedgerToDisk()
+        cancelTimer("connect")
+        cancelTimer("reconnect")
         disconnectBroker()
         resetConnectionState()
         phase = .idle
@@ -346,25 +429,30 @@ public actor PhoneEngine: RemoteBackend {
         cancelTimer("probe")
         cancelTimer("traffic.publish")
         cancelTimer("traffic.ledger.save")
-        for id in macs.keys {
-            cancelTimer("traffic." + id)
-            trafficInFlight.remove(id)
-            trafficFlushToken[id] = (trafficFlushToken[id] ?? 0) &+ 1
-            macs[id]?.resetSession()
-            cancelTimer("hello.retry." + id)
+        for id in macs.keys where !isDirectMac(id) {
+            resetPeer(id, preserveTransfers: preserveTransfers)
         }
-        if preserveTransfers {
-            resumeTransfersOnSync.formUnion(downloads.values.map(\.macId))
+    }
+
+    func resetPeer(_ id: String, preserveTransfers: Bool = false) {
+        closeLinks(id)
+        cancelTimer("traffic." + id)
+        trafficInFlight.remove(id)
+        trafficFlushToken[id] = (trafficFlushToken[id] ?? 0) &+ 1
+        macs[id]?.resetSession()
+        cancelTimer("peer.auth." + id)
+        cancelTimer("hello." + id)
+        cancelTimer("hello.retry." + id)
+        if preserveTransfers && downloads.values.contains(where: { $0.macId == id }) {
+            resumeTransfersOnSync.insert(id)
         } else {
-            resumeTransfersOnSync.removeAll()
-            failTransfers(with: .macOffline)
+            resumeTransfersOnSync.remove(id)
+            failTransfers(for: id, with: .macOffline)
         }
-        failInterjects(for: nil, with: .macOffline)
-        failTodos(for: nil, with: .macOffline)
-        watches = [:]
-        watchHealth = [:]
-        cancelTimer("watchdog")
-        interruptTasks()
+        failInterjects(for: id, with: .macOffline)
+        failTodos(for: id, with: .macOffline)
+        dropWatches(of: id)
+        interruptTasks(of: id)
     }
 
     // MARK: timers
@@ -402,15 +490,17 @@ public actor PhoneEngine: RemoteBackend {
 
     // MARK: connecting
 
+    var hasBrokerMac: Bool { macs.values.contains { $0.record.direct == nil } }
     var activeSettings: BrokerSettings? { pairingFlow?.settings ?? settings }
 
-    func wantsConnection() -> Bool {
-        guard foreground || !assetExports.isEmpty, activeSettings != nil else { return false }
-        return !macs.isEmpty || pairingFlow != nil
+    func wantsBrokerConnection() -> Bool {
+        guard activeSettings != nil else { return false }
+        if !foreground { return exportingMacIds.contains { macs[$0] != nil && !isDirectMac($0) } }
+        return hasBrokerMac || pairingFlow?.isDirect == false
     }
 
     func startConnecting() {
-        guard wantsConnection(), let active = activeSettings else { return }
+        guard wantsBrokerConnection(), let active = activeSettings else { return }
         switch phase {
         case .connecting, .connected: return
         case .idle, .backoff, .refused: break
@@ -469,7 +559,7 @@ public actor PhoneEngine: RemoteBackend {
     }
 
     func scheduleReconnect(reason: String) {
-        guard wantsConnection() else {
+        guard wantsBrokerConnection() else {
             phase = .idle
             publish()
             return
@@ -490,7 +580,7 @@ public actor PhoneEngine: RemoteBackend {
     // MARK: broker events
 
     func handle(_ event: BrokerEvent) async {
-        eventPublication = .normal
+        var publication = EventPublication.normal
         switch event {
         case .connected(let via, let attempt):
             await onConnected(via: via, attempt: attempt)
@@ -499,8 +589,12 @@ public actor PhoneEngine: RemoteBackend {
         case .subscribed(let topics, let failed):
             await onSubscribeResult(topics: topics, failed: failed)
         case .message(let topic, let payload, let retained):
-            await onMessage(topic: topic, payload: payload, retained: retained)
+            publication = await onMessage(topic: topic, payload: payload, retained: retained)
         }
+        finishEventPublication(publication)
+    }
+
+    func finishEventPublication(_ eventPublication: EventPublication) {
         switch eventPublication {
         case .trafficOnly:
             // Coalesce traffic-only updates during bulk chunk transfers instead of republishing every packet.
@@ -537,14 +631,14 @@ public actor PhoneEngine: RemoteBackend {
             Wire.topicDown(user: active.username, phoneId: phoneId),
             Wire.topicPresenceFilter(user: active.username),
         ]
-        if let flow = pairingFlow { topics.append(flow.pairTopic) }
+        if let flow = pairingFlow, !flow.isDirect { topics.append(flow.pairTopic) }
         pendingSubscriptions = Set(topics)
         broker.subscribe(topics)
     }
 
     func rememberTransport(_ kind: String) {
-        if pairingFlow != nil {
-            pairingFlow?.settings.lastTransport = kind
+        if pairingFlow?.isDirect == false {
+            pairingFlow?.settings?.lastTransport = kind
         } else if var current = settings {
             current.lastTransport = kind
             settings = current
@@ -563,8 +657,8 @@ public actor PhoneEngine: RemoteBackend {
         let keepTransfers = !authFailed && !assetExports.isEmpty && !downloads.isEmpty && !resumeTransfersOnSync.isEmpty
         resetConnectionState(preserveTransfers: keepTransfers)
         if authFailed {
+            if pairingFlow?.isDirect == false { failPairing(.authFailed) }
             phase = .refused("The broker refused the username or password.")
-            failPairing(.authFailed)
             return
         }
         if wasConnected {
@@ -587,17 +681,17 @@ public actor PhoneEngine: RemoteBackend {
             phase = .refused("The broker refused the subscription (check the broker's access rules).")
             disconnectBroker()
             resetConnectionState()
-            failPairing(.failed("The broker refused the subscription."))
+            if pairingFlow?.isDirect == false { failPairing(.failed("The broker refused the subscription.")) }
             return
         }
         pendingSubscriptions.subtract(topics)
-        if let flow = pairingFlow, topics.contains(flow.pairTopic), !flow.requestSent {
+        if let flow = pairingFlow, !flow.isDirect, topics.contains(flow.pairTopic), !flow.requestSent {
             await sendPairRequest()
         }
         if !subscribed, pendingSubscriptions.isEmpty {
             subscribed = true
             after("settle", 2) { engine in await engine.presenceSettledFired() }
-            for id in macs.keys.sorted() { await evaluateHello(id) }
+            for id in macs.keys.sorted() where !isDirectMac(id) { await evaluateHello(id) }
         }
     }
 
@@ -618,7 +712,7 @@ public actor PhoneEngine: RemoteBackend {
             return
         }
         guard !foregroundPublished else { return }
-        let anySynced = macs.values.contains { $0.sync == .synced }
+        let anySynced = macs.values.contains { $0.record.direct == nil && $0.sync == .synced }
         guard anySynced || presenceSettled else { return }
         foregroundPublished = true
         let presence = Presence(o: 1, t: clock.nowMs() / 1000, r: "phone", fg: 1)
@@ -630,27 +724,27 @@ public actor PhoneEngine: RemoteBackend {
 
     // MARK: inbound
 
-    func onMessage(topic: String, payload: Data, retained: Bool) async {
-        guard let active = activeSettings else { return }
+    func onMessage(topic: String, payload: Data, retained: Bool) async -> EventPublication {
+        guard let active = activeSettings else { return .normal }
         count(received: payload.count)
         if let device = Wire.presenceDevice(user: active.username, topic: topic) {
             announcePhoneTraffic()
             await onPresence(device: device, payload: payload)
-            return
+            return .normal
         }
         if topic == Wire.topicDown(user: active.username, phoneId: vault.phoneId()) {
             // The link probe publishes to this very topic: when it comes back, the connection works.
             if let token = probeToken, payload == token {
                 probeToken = nil
                 cancelTimer("probe")
-                return
+                return .normal
             }
-            await onDown(topic: topic, payload: payload)
-            return
+            return await onDown(topic: topic, payload: payload)
         }
-        if let flow = pairingFlow, topic == flow.pairTopic {
+        if let flow = pairingFlow, !flow.isDirect, topic == flow.pairTopic {
             await onPairTopic(payload: payload)
         }
+        return .normal
     }
 
     func onPresence(device: String, payload: Data) async {
@@ -658,7 +752,7 @@ public actor PhoneEngine: RemoteBackend {
         if presenceCache.count < Self.presenceCacheMax || presenceCache[device] != nil || macs[device] != nil {
             presenceCache[device] = presence
         }
-        guard var mac = macs[device] else { return }
+        guard var mac = macs[device], mac.record.direct == nil else { return }
         let wasOnline = mac.online
         let wasUpdating = mac.recoveringUpdate
         let updateInProgress = presence.u == "updating" || presence.u == "recovering"
@@ -672,6 +766,7 @@ public actor PhoneEngine: RemoteBackend {
             for item in outbox.values where item.macId == device { cancelTimer("ack." + item.clientMsgId) }
         }
         if presence.o != 1 {
+            closeLinks(device)
             if wasOnline {
                 if !mac.recoveringUpdate { failTransfers(for: device, with: .macOffline) }
                 failInterjects(for: device, with: .macOffline)
@@ -706,18 +801,21 @@ public actor PhoneEngine: RemoteBackend {
             markFailed(item.clientMsgId, reason: "timeout")
         }
         if !mac.online {
+            closeLinks(device)
             failTransfers(for: device, with: .macOffline)
         }
         publish()
     }
 
-    /// Opens a message from a paired Mac, in either wire format. Returns `nil` for anything that must be dropped
-    /// silently: unknown sender, wrong key id, failed authentication, stale clock, duplicate. A blob frame comes back as
-    /// its header message with the raw `blob` bytes (only a chunk of an asset travels that way); any other message has no
-    /// `blob`.
-    func openFromMac(topic: String, payload: Data) -> (macId: String, plain: Plain, blob: Data?)? {
-        guard let frame = try? AHEnvelope.parseFrame(payload), var mac = macs[frame.sender], frame.kid == mac.record.kid else { return nil }
-        guard let opened = try? AHEnvelope.openMessage(key: mac.record.m2p, scope: .topic(topic), frame: frame) else { return nil }
+    enum MacMessage {
+        case ok(String, Plain, Data?)
+        case duplicate, invalid
+    }
+
+    func openFromMac(topic: String, payload: Data, expected: String? = nil) -> MacMessage {
+        guard let frame = try? AHEnvelope.parseFrame(payload), expected == nil || frame.sender == expected,
+              var mac = macs[frame.sender], expected != nil || mac.record.direct == nil, frame.kid == mac.record.kid else { return .invalid }
+        guard let opened = try? AHEnvelope.openMessage(key: mac.record.m2p, scope: .topic(topic), frame: frame) else { return .invalid }
         let plain: Plain
         var blob: Data?
         switch opened {
@@ -725,7 +823,7 @@ public actor PhoneEngine: RemoteBackend {
             plain = message
         case .blob(let head, let bytes):
             // The bytes ride behind the header: a header that also says them is two messages in one.
-            guard (head.t == AssetChunk.type || head.t == HtmlChunk.type), head.b["data"] == nil else { return nil }
+            guard (head.t == AssetChunk.type || head.t == HtmlChunk.type || head.t == PreviewData.type), head.b["data"] == nil else { return .invalid }
             plain = head
             blob = bytes
         }
@@ -736,25 +834,33 @@ public actor PhoneEngine: RemoteBackend {
             } else if let error = try? plain.body(as: ErrorBody.self), error.code == "clock_skew" {
                 markClockSkew(frame.sender, hello: error.ref)
             }
-            return nil
+            return .invalid
         }
-        guard mac.dedup.insert(plain.i, now: clock.now()) else { return nil }
+        // Preview replay protection uses the page ID and sequence. Bulk frames must not fill the session window.
+        if plain.t != PreviewData.type, !mac.dedup.insert(plain.i, now: clock.now()) { return .duplicate }
         mac.lastSeenAt = clock.now()
         macs[frame.sender] = mac
-        return (frame.sender, plain, blob)
+        return .ok(frame.sender, plain, blob)
     }
 
-    func onDown(topic: String, payload: Data) async {
+    func onDown(topic: String, payload: Data) async -> EventPublication {
         // The message that completes a pairing arrives with keys that are not stored yet.
-        if pairingFlow != nil, await onPairAcceptCandidate(topic: topic, payload: payload) { return }
-        guard let (macId, plain, blob) = openFromMac(topic: topic, payload: payload) else { return }
+        if pairingFlow?.isDirect == false, await onPairAcceptCandidate(topic: topic, payload: payload) { return .normal }
+        guard case let .ok(macId, plain, blob) = openFromMac(topic: topic, payload: payload) else { return .normal }
         if plain.t != TrafficSync.type { announcePhoneTraffic() }
-        await dispatch(macId: macId, plain: plain, blob: blob)
+        if plain.t == PreviewData.type {
+            receivePage(macId, plain, blob, broker: true, length: payload.count)
+            return .trafficOnly
+        }
+        return await dispatch(macId: macId, plain: plain, blob: blob)
     }
 
-    func dispatch(macId: String, plain: Plain, blob: Data?) async {
+    func dispatch(macId: String, plain: Plain, blob: Data?) async -> EventPublication {
         do {
             switch plain.t {
+            case DirectOffer.type: acceptOffer(macId, offer: try plain.body(as: DirectOffer.self))
+            case PreviewReady.type: readyPage(macId, id: try plain.body(as: PreviewReady.self).id)
+            case PreviewEnd.type: finishPage(macId, id: try plain.body(as: PreviewEnd.self).id)
             case Wire.T.helloAck: try await onHelloAck(macId, plain.body(as: HelloAck.self))
             case Wire.T.error: await onError(macId, try plain.body(as: ErrorBody.self))
             case Wire.T.pong: break
@@ -765,7 +871,7 @@ public actor PhoneEngine: RemoteBackend {
             case RequestNew.type: await onRequestNew(macId, try plain.body(as: RequestNew.self))
             case RequestFull.type: await onRequestFull(macId, try plain.body(as: RequestFull.self))
             case RequestResolved.type: await onRequestResolved(macId, try plain.body(as: RequestResolved.self))
-            case NoteAckBatchAck.type: await onNoteAckBatchAck(macId, try plain.body(as: NoteAckBatchAck.self))
+            case NoteAckBatchAck.type: return await onNoteAckBatchAck(macId, try plain.body(as: NoteAckBatchAck.self))
             case AnswerAck.type: await onAnswerAck(macId, try plain.body(as: AnswerAck.self))
             case ConfirmAck.type: await onConfirmAck(macId, try plain.body(as: ConfirmAck.self))
             case SlotState.type: onSlotState(macId, try plain.body(as: SlotState.self))
@@ -779,7 +885,7 @@ public actor PhoneEngine: RemoteBackend {
             case WatchFrame.type: await onWatchFrame(macId, try plain.body(as: WatchFrame.self))
             case WatchClosed.type: onWatchClosed(macId, try plain.body(as: WatchClosed.self))
             case InterjectAck.type: onInterjectAck(macId, try plain.body(as: InterjectAck.self))
-            case InterjectState.type: onInterjectState(macId, try plain.body(as: InterjectState.self))
+            case InterjectState.type: return onInterjectState(macId, try plain.body(as: InterjectState.self))
             case InterjectConsumed.type: onInterjectConsumed(macId, try plain.body(as: InterjectConsumed.self))
             case TaskOptions.type: onTaskOptions(macId, try plain.body(as: TaskOptions.self))
             case TaskSkills.type: await onTaskSkills(macId, try plain.body(as: TaskSkills.self))
@@ -799,17 +905,18 @@ public actor PhoneEngine: RemoteBackend {
                 let answer = try plain.body(as: AssetLink.self)
                 deliverTodo(.attachmentLink(answer), key: Self.attachmentLinkKey(macId, answer.reqId), from: macId)
             case AssetChunk.type:
-                eventPublication = .trafficOnly
                 await onAssetChunk(macId, try plain.body(as: AssetChunk.self), blob: blob)
+                return .trafficOnly
             case AssetError.type: await onAssetError(macId, try plain.body(as: AssetError.self))
             case UploadAck.type:
-                eventPublication = .trafficOnly
                 onUploadAck(macId, try plain.body(as: UploadAck.self))
+                return .trafficOnly
             default: break
             }
         } catch {
             // A body that does not decode is dropped; the stream resyncs on the next snapshot.
         }
+        return .normal
     }
 
     // MARK: outbound
@@ -822,33 +929,98 @@ public actor PhoneEngine: RemoteBackend {
     }
 
     struct PreparedSend: Sendable {
+        let macId: String
+        let sessionSeq: UInt64
         let topic: String
         let bytes: Data
-        let wait: TimeInterval
+        enum Route: Sendable {
+            case direct
+            case broker(wait: TimeInterval)
+        }
+        let route: Route
+        let allowDirect: Bool
+        let directPriority: DirectPriority
+        let transferKey: DirectTransferKey?
         let announce: Bool
     }
 
-    /// Synchronously seals one message and reserves its send-rate bucket slot in caller order.
+    /// Synchronously seals one message and reserves any broker slot in caller order.
     func prepareSend<M: WireMessage>(_ body: M, to macId: String) -> PreparedSend? {
         guard let plain = try? Plain(body, nowMs: clock.nowMs()) else { return nil }
         return prepareSend(plain, to: macId)
     }
 
     func prepareSend(_ plain: Plain, to macId: String) -> PreparedSend? {
-        guard let mac = macs[macId], let active = activeSettings, case .connected = phase else { return nil }
-        let topic = Wire.topicUp(user: active.username, macId: macId)
-        let format: WireFormat = mac.takesBinary ? .binary : .json
+        guard let mac = macs[macId], let user = topicUser(for: macId), isTransportReady(for: macId) else { return nil }
+        let topic = Wire.topicUp(user: user, macId: macId)
+        let allowDirect = isDirectMac(macId) || (plain.t != Wire.T.hello && plain.t != DirectRequest.type)
+        let direct = allowDirect && directSockets[macId] != nil
+        let format: WireFormat = direct || mac.takesBinary ? .binary : .json
         guard let bytes = try? plain.sealed(
             key: mac.record.p2m, scope: .topic(topic), sender: mac.record.phoneId, kid: mac.record.kid, format: format
         ), bytes.count <= Wire.maxEnvelopeBytes
         else { return nil }
-        let wait = bucket.take(now: clock.now().timeIntervalSince1970)
-        return PreparedSend(topic: topic, bytes: bytes, wait: wait, announce: plain.t != TrafficSync.type)
+        let route: PreparedSend.Route
+        if direct {
+            route = .direct
+        } else if plain.t == DirectRequest.type {
+            // A single rendezvous must not queue behind all the snapshot's request.get reservations.
+            route = .broker(wait: 0)
+        } else {
+            route = .broker(wait: bucket.take(now: clock.now().timeIntervalSince1970))
+        }
+        return PreparedSend(
+            macId: macId, sessionSeq: mac.sessionSeq, topic: topic, bytes: bytes, route: route,
+            allowDirect: allowDirect, directPriority: plain.t == UploadChunk.type ? .bulk : .high,
+            transferKey: DirectTransferKey(plain), announce: plain.t != TrafficSync.type
+        )
     }
 
-    func publishPrepared(_ prepared: PreparedSend) async -> Bool {
-        if prepared.wait > 0 { try? await clock.sleep(seconds: prepared.wait) }
-        return await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
+    /// A fallback result means the broker slot is ready for the caller's final ownership checks.
+    func tryDirectOrWaitForBroker(_ prepared: PreparedSend, canPromote: () -> Bool = { true }) async -> DirectSendResult {
+        let id = prepared.macId
+        func canSendDirect() -> Bool {
+            prepared.allowDirect && directSockets[id] != nil && macs[id]?.takesBinary == true
+        }
+        func sendDirect() async -> DirectSendResult {
+            await sendDirectOrDrop(id, frame: prepared.bytes, priority: prepared.directPriority,
+                                   sessionSeq: prepared.sessionSeq, transferKey: prepared.transferKey)
+        }
+
+        let wait: TimeInterval
+        switch prepared.route {
+        case .direct:
+            let result = await sendDirect()
+            guard result == .fallback else { return result }
+            wait = bucket.take(now: clock.now().timeIntervalSince1970)
+        case .broker(let reserved):
+            if canSendDirect() {
+                let result = await sendDirect()
+                guard result == .fallback else { return result }
+            }
+            wait = reserved
+        }
+        if wait > 0 {
+            try? await clock.sleep(seconds: wait)
+            guard liveSession(id, prepared.sessionSeq) else { return .aborted }
+            if canSendDirect() {
+                guard canPromote() else { return .aborted }
+                let result = await sendDirect()
+                guard result == .fallback else { return result }
+            }
+        }
+        await pendingDirectClose[id]?.value
+        return liveSession(id, prepared.sessionSeq) ? .fallback : .aborted
+    }
+
+    func publishPrepared(_ prepared: PreparedSend, isCurrent: () -> Bool = { true }) async -> Bool {
+        switch await tryDirectOrWaitForBroker(prepared, canPromote: isCurrent) {
+        case .sent: return true
+        case .aborted: return false
+        case .fallback:
+            guard isCurrent() else { return false }
+            return await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
+        }
     }
 
     func send(_ plain: Plain, to macId: String) async -> Bool {
@@ -860,23 +1032,21 @@ public actor PhoneEngine: RemoteBackend {
     /// bytes raw behind it. Any other Mac, or a frame that cannot be built (`AHEnvelope.sealBlob`), gets the JSON message
     /// with the bytes in base64, which every Mac reads.
     func sendUploadChunk(_ uploadId: String, index: UInt64, bytes: Data, to macId: String) async -> Bool {
-        if let mac = macs[macId], mac.takesBinary, let active = activeSettings, case .connected = phase,
+        if let mac = macs[macId], mac.takesBinary, let user = topicUser(for: macId), isTransportReady(for: macId),
            let head = try? Plain(blobHeader: UploadChunk(uploadId: uploadId, index: index, data: ""), nowMs: clock.nowMs()) {
-            let topic = Wire.topicUp(user: active.username, macId: macId)
+            let topic = Wire.topicUp(user: user, macId: macId)
             if let frame = AHEnvelope.sealBlob(
                 key: mac.record.p2m, scope: .topic(topic), sender: mac.record.phoneId, kid: mac.record.kid, head: head, bytes: bytes
             ), frame.count <= Wire.maxEnvelopeBytes {
-                return await publishThrottled(frame, topic: topic, announce: true)
+                let route: PreparedSend.Route = directSockets[macId] != nil
+                    ? .direct : .broker(wait: bucket.take(now: clock.now().timeIntervalSince1970))
+                return await publishPrepared(PreparedSend(
+                    macId: macId, sessionSeq: mac.sessionSeq, topic: topic, bytes: frame,
+                    route: route, allowDirect: true, directPriority: .bulk, transferKey: .upload(uploadId), announce: true
+                ))
             }
         }
         return await send(UploadChunk(uploadId: uploadId, index: index, data: Bytes.b64u(bytes)), to: macId)
-    }
-
-    /// Publishes sealed bytes once the send-rate bucket has room for them.
-    private func publishThrottled(_ bytes: Data, topic: String, announce: Bool) async -> Bool {
-        let wait = bucket.take(now: clock.now().timeIntervalSince1970)
-        if wait > 0 { try? await clock.sleep(seconds: wait) }
-        return await publishPayload(topic: topic, payload: bytes, retain: false, announce: announce)
     }
 
     // MARK: traffic
@@ -896,6 +1066,11 @@ public actor PhoneEngine: RemoteBackend {
     // MARK: state publication
 
     func link(of mac: MacRuntime) -> MacLink {
+        if mac.record.direct != nil {
+            let id = mac.record.macId
+            if directSockets[id] != nil { return mac.sync == .synced ? .online : .connecting }
+            return directPeerState[id] == .connecting ? .connecting : .macOffline
+        }
         switch phase {
         case .idle, .connecting: return .connecting
         case .backoff, .refused: return .brokerDown
@@ -918,7 +1093,8 @@ public actor PhoneEngine: RemoteBackend {
                 macIcon: mac.record.macIcon, iconOverride: mac.record.iconOverride,
                 link: link(of: mac), caps: mac.caps ?? mac.record.caps, slot: mac.slot, pairedAt: mac.record.pairedAt,
                 lastSeenAt: mac.lastSeenAt, pendingCount: pending[mac.record.macId] ?? 0, pushStatus: mac.pushStatus,
-                away: mac.away, update: mac.recoveringUpdate ? (mac.presence?.u == "updating" ? "updating" : "recovering") : mac.presence?.u
+                away: mac.away, update: mac.recoveringUpdate ? (mac.presence?.u == "updating" ? "updating" : "recovering") : mac.presence?.u,
+                directConnected: directSockets[mac.record.macId] != nil, isDirectMode: mac.record.direct != nil
             )
         }
         let inbox = listed.compactMap { runtime -> InboxItem? in

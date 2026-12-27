@@ -4,8 +4,59 @@ import XCTest
 @testable import AHTransport
 @testable import AHCore
 
+private extension PhoneEngine {
+    func simulateLegacyBrokerRecord(_ macId: String) throws {
+        var record = try XCTUnwrap(macs[macId]?.record)
+        record.relayUrl = nil
+        try vault.savePairing(record)
+        macs[macId]?.record = record
+    }
+}
+
 final class PushTests: XCTestCase {
     private let token = Data(repeating: 0xcd, count: 32)
+
+    func testUnapprovedPairingRelayNeverReceivesTheToken() async throws {
+        let h = Harness()
+        await h.engine.start()
+        let code = h.mac.startPairing(relayUrl: "https://unapproved.example.invalid", password: "pw")
+        await h.engine.startPairing(code: code)
+        await eventually { await h.state().pairing?.stage == .waitingForMac }
+        await h.engine.updatePushToken(token)
+        XCTAssertEqual(h.relay.calls, 0)
+        await h.engine.cancelPairing()
+    }
+
+    func testBrokerMacsKeepTheirOwnRelaysAfterMigrationAndReconnect() async throws {
+        let h = Harness()
+        let a = "https://a.example.invalid", b = "https://b.example.invalid"
+        await h.pair(relayUrl: a)
+        XCTAssertEqual(h.vault.pairing(macId: h.mac.macId)?.relayUrl, a)
+        try await h.engine.simulateLegacyBrokerRecord(h.mac.macId)
+        await h.engine.updatePushToken(token)
+        await eventually { h.mac.count(PushRegister.type) == 1 }
+
+        let second = TestMac(broker: h.broker, user: "u1", clock: h.clock, macName: "Studio")
+        defer { second.stop() }
+        await second.start(password: "pw")
+        await h.engine.startPairing(code: second.startPairing(relayUrl: b, password: "pw"))
+        await eventually { second.sas != nil }
+        await second.allow()
+        await eventually { second.count(PushRegister.type) == 1 }
+        XCTAssertEqual(h.vault.broker?.relayUrl, b)
+        XCTAssertEqual(h.vault.pairing(macId: h.mac.macId)?.relayUrl, a)
+        XCTAssertEqual(h.vault.pairing(macId: second.macId)?.relayUrl, b)
+        await h.engine.updatePushToken(token)
+        await h.engine.setForeground(false)
+        await h.engine.setForeground(true)
+        await eventually { h.mac.count(PushRegister.type) >= 2 && second.count(PushRegister.type) >= 2 }
+        XCTAssertEqual(h.relay.calls, 2)
+        for (mac, expected) in [(h.mac, "v1.handle-1"), (second, "v1.handle-2")] {
+            let handles = try mac.received(PushRegister.type).map { try $0.body(as: PushRegister.self).handle }
+            XCTAssertEqual(handles, [expected, expected])
+        }
+        await h.engine.setForeground(false)
+    }
 
     func testTheTokenIsRegisteredAtTheRelayAndTheHandleReachesTheMac() async throws {
         let h = Harness()
@@ -158,5 +209,66 @@ final class PushTests: XCTestCase {
         await h.pair(relayUrl: "https://relay.test")
         await h.mac.sendDown(PushState(status: "ok"), to: h.mac.pairedPhones[0])
         await eventually("status") { await h.state().macs.first?.pushStatus == "ok" }
+    }
+
+    func testPushTokenArrivingWhilePairDoneIsInFlightStillRegisters() async throws {
+        let h = Harness()
+        await h.mac.start(password: "pw")
+        await h.engine.start()
+
+        actor Gate {
+            var held = false
+            var waiter: CheckedContinuation<Void, Never>?
+            func holdOnce() async {
+                guard !held else { return }
+                held = true
+                await withCheckedContinuation { waiter = $0 }
+            }
+            func release() {
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+        let gate = Gate()
+        let upTopic = Wire.topicUp(user: "u1", macId: h.mac.macId)
+        h.phone.beforePublish = { topic in
+            if topic == upTopic { await gate.holdOnce() }
+        }
+
+        await h.engine.startPairing(code: h.mac.startPairing(relayUrl: "https://relay.test", password: "pw"))
+        await eventually("knock") { h.mac.sas != nil }
+        await h.mac.allow()
+        await eventually("pair.done held") { await gate.held }
+
+        // Token arrives after the initial registration check, while PairDone is still in flight.
+        await h.engine.updatePushToken(token)
+        XCTAssertEqual(h.relay.calls, 0, "uninstalled pairing flow does not register on token arrival")
+
+        await gate.release()
+        await eventually("handle registered and delivered after install") { h.mac.count(Wire.T.pushRegister) == 1 }
+        XCTAssertEqual(h.relay.calls, 1)
+        let status = await h.state().push
+        XCTAssertEqual(status, .registered(expiresAt: Date(timeIntervalSince1970: 1_900_000_000)))
+    }
+
+    func testMixedRelayFailureIsNotHiddenByASucceedingRelay() async throws {
+        let h = Harness()
+        let a = "https://a.example.invalid", b = "https://b.example.invalid"
+        await h.pair(relayUrl: a)
+        let second = TestMac(broker: h.broker, user: "u1", clock: h.clock, macName: "Studio")
+        defer { second.stop() }
+        await second.start(password: "pw")
+        await h.engine.startPairing(code: second.startPairing(relayUrl: b, password: "pw"))
+        await eventually("second knock") { second.sas != nil }
+        await second.allow()
+        await eventually("both online") { await h.state().macs.count == 2 }
+
+        h.relay.fail(url: a, with: TestFailure(message: "relay a down"))
+        await h.engine.updatePushToken(token)
+        await eventually("second mac got its handle") { second.count(Wire.T.pushRegister) == 1 }
+
+        let status = await h.state().push
+        XCTAssertEqual(status, .failed("relay a down"))
+        XCTAssertEqual(h.mac.count(Wire.T.pushRegister), 0)
     }
 }

@@ -99,6 +99,12 @@ object WireType {
     const val UPLOAD_CANCEL = "upload.cancel"
     const val HTML_GET = "asset.html.get"
     const val HTML_CHUNK = "asset.html.chunk"
+    const val DIRECT_REQUEST = "direct.request"
+    const val DIRECT_OFFER = "direct.offer"
+    const val PREVIEW_START = "preview.start"
+    const val PREVIEW_READY = "preview.ready"
+    const val PREVIEW_DATA = "preview.data"
+    const val PREVIEW_END = "preview.end"
     const val TRAFFIC_USAGE = "traffic.usage"
 }
 
@@ -212,6 +218,12 @@ object WireCodec {
         entry<UploadCancel>(WireType.UPLOAD_CANCEL),
         entry<HtmlGet>(WireType.HTML_GET),
         entry<HtmlChunk>(WireType.HTML_CHUNK),
+        entry<DirectRequest>(WireType.DIRECT_REQUEST),
+        entry<DirectOffer>(WireType.DIRECT_OFFER),
+        entry<PreviewStart>(WireType.PREVIEW_START),
+        entry<PreviewReady>(WireType.PREVIEW_READY),
+        entry<PreviewData>(WireType.PREVIEW_DATA),
+        entry<PreviewEnd>(WireType.PREVIEW_END),
         entry<TrafficUsage>(WireType.TRAFFIC_USAGE),
     )
 

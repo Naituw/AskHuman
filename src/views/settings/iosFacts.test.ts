@@ -95,7 +95,7 @@ describe("the figures of the hosted services", () => {
       en: { username: "username", number: "number" },
     };
     for (const locale of LOCALES) {
-      for (const preset of IOS_BROKERS.filter((p) => p.id !== "custom")) {
+      for (const preset of IOS_BROKERS.filter((p) => p.hostSuffixes.length > 0)) {
         const topic = `ah/<${text(`guide.word.${preset.aclWord}`, locale)}>/#`;
         expect(topic).toBe(`ah/<${words[locale][preset.aclWord]}>/#`);
         expect(WIKI[locale], `${locale} wiki: ${topic}`).toContain(topic);

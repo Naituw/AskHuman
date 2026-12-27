@@ -42,6 +42,8 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public var iconOverride: String?
     public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
     public var link: MacLink
+    public var isDirectMode: Bool = false
+    public var directConnected: Bool = false
     public var caps: Caps
     public var slot: SlotInfo?
     public var pairedAt: Date
@@ -56,7 +58,7 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public init(
         id: String, name: String, macName: String, alias: String?, macIcon: String? = nil, iconOverride: String? = nil,
         link: MacLink, caps: Caps, slot: SlotInfo?, pairedAt: Date, lastSeenAt: Date?, pendingCount: Int,
-        pushStatus: String?, away: AwayState? = nil, update: String? = nil
+        pushStatus: String?, away: AwayState? = nil, update: String? = nil, directConnected: Bool = false, isDirectMode: Bool = false
     ) {
         self.update = update
         self.id = id
@@ -66,6 +68,8 @@ public struct MacState: Identifiable, Sendable, Equatable {
         self.macIcon = macIcon
         self.iconOverride = iconOverride
         self.link = link
+        self.directConnected = directConnected
+        self.isDirectMode = isDirectMode
         self.caps = caps
         self.slot = slot
         self.pairedAt = pairedAt
@@ -103,7 +107,9 @@ public enum ListReadiness: Sendable, Equatable {
 
 extension EngineState {
     public var syncStatus: SyncStatus {
-        guard !macs.isEmpty else { return .upToDate }
+        if macs.allSatisfy(\.isDirectMode) {
+            return macs.contains { $0.link == .connecting } ? .updating : .upToDate
+        }
         switch phase {
         case .refused: return .refused
         case .backoff: return .reconnecting
@@ -275,12 +281,15 @@ public struct PairingState: Sendable, Equatable {
     /// Six-digit check code, to compare with the one on the Mac.
     public var sas: String?
     public var expiresAt: Date
+    /// False while the irreversible pairing confirmation is being sent.
+    public var canCancel: Bool
 
-    public init(stage: PairingStage, macName: String, sas: String?, expiresAt: Date) {
+    public init(stage: PairingStage, macName: String, sas: String?, expiresAt: Date, canCancel: Bool = true) {
         self.stage = stage
         self.macName = macName
         self.sas = sas
         self.expiresAt = expiresAt
+        self.canCancel = canCancel
     }
 }
 

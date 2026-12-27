@@ -452,6 +452,9 @@ pub(crate) fn test(args: &[String], lang: Lang) -> Result<(), String> {
             }
             "ios" => {
                 crate::commands::ios_test(crate::commands::IosTestArgs {
+                    mode: cfg.channels.ios.mode,
+                    direct_host: cfg.channels.ios.direct_host.clone(),
+                    direct_port: cfg.channels.ios.direct_port,
                     host: cfg.channels.ios.host.clone(),
                     port: cfg.channels.ios.port,
                     ws_port: cfg.channels.ios.ws_port,
@@ -835,9 +838,10 @@ pub(crate) fn is_configured(cfg: &AppConfig, name: &str) -> bool {
                 && cfgio::secret_is_set(ACCOUNT_SLACK_APP_TOKEN)
         }
         "ios" => {
-            !cfg.channels.ios.host.trim().is_empty()
-                && !cfg.channels.ios.username.trim().is_empty()
-                && cfgio::secret_is_set(ACCOUNT_IOS_BROKER_PASSWORD)
+            cfg.channels.ios.mode.is_direct()
+                || !cfg.channels.ios.host.trim().is_empty()
+                    && !cfg.channels.ios.username.trim().is_empty()
+                    && cfgio::secret_is_set(ACCOUNT_IOS_BROKER_PASSWORD)
         }
         _ => false,
     }

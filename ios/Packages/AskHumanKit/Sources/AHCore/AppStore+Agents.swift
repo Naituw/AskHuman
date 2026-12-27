@@ -246,7 +246,7 @@ extension AppStore {
     /// Withdraws the messages still waiting for an Agent.
     public func clearInterject(_ item: AgentItem) async throws {
         let composer = interjectComposer(for: item)
-        guard !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil else {
+        guard !composer.isDraftLocked else {
             throw BackendError.rejected("controlStarting")
         }
         _ = try await backend.clearInterject(macId: item.macId, agentKey: item.agentKey)
@@ -255,12 +255,13 @@ extension AppStore {
     /// Takes editable text back without withdrawing other queued entries on Macs that support atomic recall.
     public func recallInterject(_ item: AgentItem) async throws -> String {
         let composer = interjectComposer(for: item)
-        guard !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil else {
+        guard !composer.isDraftLocked else {
             throw BackendError.rejected("controlStarting")
         }
         composer.isRecalling = true
         defer { composer.isRecalling = false }
 
+        let hadPendingRecall = composer.pendingRecallId != nil
         let recallId = composer.pendingRecallId ?? Bytes.newMsgId()
         setPendingRecallId(recallId, for: item, on: composer)
         do {
@@ -273,6 +274,9 @@ extension AppStore {
         } catch BackendError.rejected(let reason) {
             setPendingRecallId(nil, for: item, on: composer)
             throw BackendError.rejected(reason)
+        } catch let error as BackendError where !hadPendingRecall && (error == .macOffline || error == .unavailable("busy")) {
+            setPendingRecallId(nil, for: item, on: composer)
+            throw error
         }
     }
 

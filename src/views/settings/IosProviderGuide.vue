@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The provider part of step 1: three neutral choices, then the instructions of the chosen service
+// The provider part of step 1: connection choices, then the instructions of the chosen service
 // with copy chips for the strings that have to be typed at the service (docs/specs/ios-setup-experience.md
 // §4). No service is recommended (docs/specs/ios-open-access.md OA3); the facts mirror
 // docs/wiki/ios-broker.md and are held by iosBrokers.ts.
@@ -15,7 +15,7 @@ import type { RichChip } from "./iosRich";
 defineProps<{ folded?: boolean }>();
 
 const { t, locale } = useI18n();
-const { provider, chooseBroker, ios } = injectIosChannel();
+const { provider, chooseBroker, ios, activePhones } = injectIosChannel();
 
 const preset = computed(() => (provider.value ? brokerPreset(provider.value) : null));
 const links = computed(() =>
@@ -91,6 +91,9 @@ function open(url: string) {
         <span>{{ t(`settings.channels.ios.tile.${broker.id}.sub`) }}</span>
       </button>
     </div>
+    <p v-if="activePhones.length" class="card-desc" data-testid="ios-repair-note">
+      {{ t("settings.channels.ios.repairNote") }}
+    </p>
 
     <template v-if="preset">
       <!-- Before anyone registers: what to watch for at this service. -->

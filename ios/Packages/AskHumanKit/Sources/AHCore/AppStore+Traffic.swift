@@ -5,13 +5,15 @@ import AHStore
 // and says nothing about the broker's plan.
 
 extension AppStore {
+    public var brokerMacs: [MacState] { macs.filter { !$0.isDirectMode } }
+
     /// This month's traffic as the reminder counts it: all known devices when the Macs have sent theirs, else this phone's.
     var trafficThisMonth: TrafficStats? { state.brokerTraffic?.stats ?? state.traffic }
 
     /// What the Inbox says about this month's data use now. Nil below the first step, with the step off, and while the
     /// reminder for the multiple the use is at has been closed.
     public var trafficReminder: TrafficReminder? {
-        guard let stats = trafficThisMonth,
+        guard !brokerMacs.isEmpty, let stats = trafficThisMonth,
               let due = TrafficReminder.due(bytes: stats.brokerEstimateBytes, step: trafficReminderStep) else { return nil }
         if let closed = closedTrafficReminder, closed.hides(due, inMonth: stats.month) { return nil }
         return due

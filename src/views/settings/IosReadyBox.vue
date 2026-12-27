@@ -14,7 +14,7 @@ defineProps<{
 const emit = defineEmits<{ toggleSteps: [] }>();
 
 const { t } = useI18n();
-const { activePhones, state } = injectIosChannel();
+const { activePhones, state, isDirectMode } = injectIosChannel();
 const test = useIosTestQuestion();
 
 const online = computed(() => activePhones.value.filter((p) => p.online).length);
@@ -47,7 +47,7 @@ const testText = computed(() => {
       <span class="ios-dot" :class="{ on: connected }"></span>
       <span data-testid="ios-ready-line">{{
         !connected
-          ? t("settings.channels.ios.ready.disconnected", { name })
+          ? t(isDirectMode ? "settings.channels.ios.direct.stopped" : "settings.channels.ios.ready.disconnected", { name })
           : online
             ? t("settings.channels.ios.ready.online", { name, n: online }, online)
             : t("settings.channels.ios.ready.offline", { name })

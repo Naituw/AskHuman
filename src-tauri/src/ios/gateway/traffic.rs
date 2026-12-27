@@ -40,6 +40,12 @@ impl Actor {
         self.dirty = true;
     }
 
+    pub(super) fn count_asset_get(&mut self, part: AssetPart, wire_len: usize) {
+        if wire_len != 0 {
+            self.count_asset_part(part, wire_len);
+        }
+    }
+
     /// Counts one `asset.get` or `asset.chunk` under the part of the attachment traffic it was for (docs/specs/
     /// ios-attachment-traffic.md §6.6). The message is counted by type as well, by [`Self::count_message`]; this is the
     /// same traffic told apart, for the same local diagnostic.

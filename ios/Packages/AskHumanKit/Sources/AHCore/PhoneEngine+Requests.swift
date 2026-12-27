@@ -34,6 +34,7 @@ extension PhoneEngine {
 
     func onInboxSnapshot(_ macId: String, _ snapshot: InboxSnapshot) async {
         guard var mac = macs[macId], snapshot.epoch == mac.epoch else { return }
+        if let last = mac.inboxRev, snapshot.rev < last { return }
         mac.inboxRev = snapshot.rev
         mac.sync = .synced
         let recoveredUpdate = mac.recoveringUpdate && mac.presence?.u != "updating" && mac.presence?.u != "recovering"
@@ -118,6 +119,7 @@ extension PhoneEngine {
         }
         // Publish the updated inbox immediately so SwiftUI renders before any outbound PUBACK RTTs.
         publish()
+        maybeAutoConnectDirect(macId)
         // Prioritize the currently open / notification-tapped request first, then newest-first.
         let orderedFetch = prioritizedFetchOrder(macId: macId, ids: fetch)
         let epoch = macs[macId]?.epoch
@@ -227,8 +229,10 @@ extension PhoneEngine {
                     await self?.resumeTransfers(macId)
                 }
             }
-            group.addTask { [weak self] in
-                await self?.ensureForegroundPresence()
+            if !isDirectMac(macId) {
+                group.addTask { [weak self] in
+                    await self?.ensureForegroundPresence()
+                }
             }
         }
     }
@@ -628,20 +632,26 @@ extension PhoneEngine {
         let plain = Plain(t: current.type, ts: clock.nowMs(), b: current.body)
         let sent: Bool
         if let prepared = prepareSend(plain, to: current.macId) {
-            if prepared.wait > 0 { try? await clock.sleep(seconds: prepared.wait) }
-            // Revalidate live outbox ownership and session epoch after throttling so a reply
-            // discarded while waiting in the rate limiter is never handed to MQTT.
-            guard outbox[id] != nil else { return }
-            if macs[current.macId]?.recoveringUpdate == true {
-                publish()
-                return
+            let result = await tryDirectOrWaitForBroker(prepared) {
+                outbox[id] != nil && macs[current.macId]?.recoveringUpdate != true && macs[current.macId]?.epoch == epoch
             }
-            if macs[current.macId]?.epoch != epoch {
-                markFailed(id, reason: "not sent")
-                publish()
-                return
+            if result == .sent {
+                sent = true
+            } else {
+                // Revalidate live outbox ownership and session epoch after throttling so a reply
+                // discarded while waiting in the rate limiter is never handed to MQTT.
+                guard outbox[id] != nil else { return }
+                if macs[current.macId]?.recoveringUpdate == true {
+                    publish()
+                    return
+                }
+                if result == .aborted || macs[current.macId]?.epoch != epoch {
+                    markFailed(id, reason: "not sent")
+                    publish()
+                    return
+                }
+                sent = await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
             }
-            sent = await publishPayload(topic: prepared.topic, payload: prepared.bytes, retain: false, announce: prepared.announce)
         } else {
             sent = false
         }
@@ -706,8 +716,9 @@ extension PhoneEngine {
 
     // MARK: acknowledgements
 
-    func onNoteAckBatchAck(_ macId: String, _ ack: NoteAckBatchAck) async {
-        guard let item = outbox[ack.clientMsgId], item.macId == macId, item.kind == .noteAckBatch else { return }
+    @discardableResult
+    func onNoteAckBatchAck(_ macId: String, _ ack: NoteAckBatchAck) async -> EventPublication {
+        guard let item = outbox[ack.clientMsgId], item.macId == macId, item.kind == .noteAckBatch else { return .normal }
         let ids = item.requestIds
         var missing = Set(ids)
         let answers = [AnswerItem(q: 0, sel: [0])]
@@ -748,8 +759,7 @@ extension PhoneEngine {
             cancelTimer("ack." + item.id)
             markFailed(item.id, reason: "history write failed")
             publish()
-            eventPublication = .published
-            return
+            return .published
         }
         let finished = entries.map { settleMember($0, preservingOutboxId: item.id) }
         removeSubmission(item.id)
@@ -764,8 +774,8 @@ extension PhoneEngine {
         }
         if !finished.isEmpty { emit(.requestsFinished(finished)) }
         publish()
-        eventPublication = .published
         if needsResync { await requestResync(macId, stream: "inbox") }
+        return .published
     }
 
     func onAnswerAck(_ macId: String, _ ack: AnswerAck) async {

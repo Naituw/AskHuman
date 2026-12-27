@@ -20,7 +20,7 @@ import Foundation
 /// `binary` in `hello` / `hello.ack`; pairing messages and pushes stay JSON, and both formats are always accepted.
 ///
 /// Blob frame (§5.2): a message whose plaintext is `0x01 | header_len (u32 BE) | header | bytes`, where the header is
-/// the JSON of a `Plain` without the bytes it carries (`asset.chunk`, `asset.html.chunk`, `upload.chunk`).
+/// the JSON of a `Plain` without the bytes it carries (`asset.chunk`, `asset.html.chunk`, `upload.chunk`, `preview.data`).
 /// The envelope never compresses a blob. HTML windows may already carry deflated bytes.
 public struct Envelope: Codable, Equatable, Sendable {
     public var v: Int

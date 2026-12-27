@@ -819,7 +819,7 @@ describe("setup wizard", () => {
       expect(text(w, "channel-row-feishu")).toContain("auth failed");
     });
 
-    describe("the iOS App tile", () => {
+    describe("the mobile app tile", () => {
       const tile = (w: VueWrapper) => get(w, "channel-row-ios");
       const stepClasses = (w: VueWrapper, n: number) => get(w, `ios-tile-step-${n}`).classes();
       const stepText = (w: VueWrapper, n: number) => text(w, `ios-tile-step-${n}`);
@@ -907,15 +907,13 @@ describe("setup wizard", () => {
 
       it("lays the road out for a fresh setup: what to prepare, the guide, the three steps", async () => {
         const w = await mountWizard("remote");
-        expect(text(w, "ios-tile-needs")).toContain(
-          "Needs an MQTT broker account · iOS 17+ or Android 10+",
-        );
+        expect(text(w, "ios-tile-needs")).toContain("Needs iOS 17+ or Android 10+");
         expect(text(w, "ios-tile-guide")).toContain("Setup guide");
         expect(stepClasses(w, 1)).toContain("current");
         expect(stepClasses(w, 2)).toContain("upcoming");
         expect(stepClasses(w, 3)).toContain("upcoming");
         expect(stepText(w, 1)).toContain(message("settings.channels.ios.step.broker"));
-        expect(stepText(w, 1)).toContain("Create an account");
+        expect(stepText(w, 1)).toContain("Direct or via a broker");
         expect(stepText(w, 2)).toContain(message("settings.channels.ios.step.app"));
         expect(stepText(w, 2)).toContain("Install via TestFlight or APK");
         expect(stepText(w, 3)).toContain(message("settings.channels.ios.step.pair"));
@@ -951,6 +949,16 @@ describe("setup wizard", () => {
         expect(stepText(w, 2)).toContain("Install via TestFlight or APK");
         expect(stepClasses(w, 3)).toContain("upcoming");
         // Once it is set up there is nothing left to prepare.
+        expect(find(w, "ios-tile-needs").exists()).toBe(false);
+      });
+
+      it("shows a Direct listener as connected without broker credentials", async () => {
+        payload = settings({ ios: true });
+        payload.config.channels.ios.mode = "direct";
+        gatewayValue = gateway({ via: "direct", bonjour: true });
+        const w = await mountWizard("remote");
+        expect(stepText(w, 1)).toContain("Direct mode · Connected");
+        expect(stepClasses(w, 2)).toContain("current");
         expect(find(w, "ios-tile-needs").exists()).toBe(false);
       });
 

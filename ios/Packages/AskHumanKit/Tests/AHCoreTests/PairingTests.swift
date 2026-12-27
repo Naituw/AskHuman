@@ -150,4 +150,92 @@ final class PairingTests: XCTestCase {
         await engine2.setForeground(true)
         await eventually("session without pairing") { await engine2.snapshot().macs.first?.link == .online }
     }
+
+    func testCancelDuringDelayedRelayRegistrationAbortsPairing() async throws {
+        let h = Harness()
+        await h.mac.start(password: "pw")
+        await h.engine.start()
+        await h.engine.updatePushToken(Data(repeating: 0xab, count: 32))
+
+        actor Gate {
+            var entered = false
+            var waiter: CheckedContinuation<Void, Never>?
+            func wait() async {
+                entered = true
+                await withCheckedContinuation { waiter = $0 }
+            }
+            func release() {
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+        let gate = Gate()
+        h.relay.beforeRegister = { _ in await gate.wait() }
+
+        await h.engine.startPairing(code: h.mac.startPairing(relayUrl: "https://slow.example.invalid", password: "pw"))
+        await eventually("knock") { h.mac.sas != nil }
+        await h.mac.allow()
+        await eventually("relay registration started") { await gate.entered }
+
+        let mid = await h.state().pairing
+        XCTAssertEqual(mid?.stage, .finishing)
+        XCTAssertEqual(mid?.canCancel, true)
+
+        await h.engine.cancelPairing()
+        let cleared = await h.state().pairing
+        XCTAssertNil(cleared)
+
+        await gate.release()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(h.vault.pairings().isEmpty)
+        XCTAssertNil(h.vault.broker)
+        XCTAssertEqual(h.mac.count(Wire.T.pairDone), 0)
+        let macs = await h.state().macs
+        XCTAssertTrue(macs.isEmpty)
+    }
+
+    func testForgetAllWaitsForInFlightPairDoneAndLeavesNoMac() async throws {
+        let h = Harness()
+        await h.mac.start(password: "pw")
+        await h.engine.start()
+
+        actor Gate {
+            var held = false
+            var waiter: CheckedContinuation<Void, Never>?
+            func holdOnce() async {
+                guard !held else { return }
+                held = true
+                await withCheckedContinuation { waiter = $0 }
+            }
+            func release() {
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+        let gate = Gate()
+        let upTopic = Wire.topicUp(user: "u1", macId: h.mac.macId)
+        h.phone.beforePublish = { topic in
+            if topic == upTopic { await gate.holdOnce() }
+        }
+
+        await h.engine.startPairing(code: h.mac.startPairing(password: "pw"))
+        await eventually("knock") { h.mac.sas != nil }
+        await h.mac.allow()
+        await eventually("pair.done held in flight") { await gate.held }
+
+        let mid = await h.state().pairing
+        XCTAssertEqual(mid?.stage, .finishing)
+        XCTAssertEqual(mid?.canCancel, false)
+
+        let forgetTask = Task { await h.engine.forgetAll() }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await gate.release()
+        await forgetTask.value
+
+        XCTAssertTrue(h.vault.pairings().isEmpty)
+        XCTAssertNil(h.vault.broker)
+        let state = await h.state()
+        XCTAssertTrue(state.macs.isEmpty)
+        XCTAssertNil(state.pairing)
+    }
 }

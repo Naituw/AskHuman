@@ -1045,6 +1045,10 @@ impl InterjectStore {
         map.sessions.get(session_id).map_or(0, Entry::pending)
     }
 
+    pub fn revision(&self, session_id: &str) -> u64 {
+        self.inner.lock().unwrap().revision(session_id)
+    }
+
     /// 有待送达条目的 session 集合（AgentsState 快照注入 `pendingInterject` 徽标）。
     pub fn pending_sessions(&self) -> Vec<String> {
         let map = self.inner.lock().unwrap();
@@ -1664,6 +1668,21 @@ mod tests {
         // 第二个 poll（并发工具调用）拿不到 → 放行。
         assert!(matches!(s.poll("s1"), PollOutcome::None));
         assert_eq!(s.pending_count("s1"), 0);
+    }
+
+    #[test]
+    fn replacing_one_message_advances_only_its_queue_revision() {
+        let store = InterjectStore::new();
+        assert_eq!(store.revision("chat"), 0);
+        store.submit("chat", "first", vec![]);
+        let first = store.revision("chat");
+        assert!(first > 0);
+        assert_eq!(store.pending_count("chat"), 1);
+
+        store.submit("chat", "replacement", vec![]);
+        assert_eq!(store.pending_count("chat"), 1);
+        assert!(store.revision("chat") > first);
+        assert_eq!(store.revision("other"), 0);
     }
 
     #[test]

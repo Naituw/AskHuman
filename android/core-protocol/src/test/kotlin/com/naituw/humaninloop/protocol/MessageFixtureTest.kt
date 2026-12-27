@@ -33,8 +33,8 @@ class MessageFixtureTest {
     @Test
     fun registryCoversTheCatalog() {
         assertEquals(PROTO_VERSION, root.int("version"))
-        assertTrue(samples.size >= 233)
-        assertEquals(90, WireCodec.registeredTypes.size)
+        assertTrue(samples.size >= 245)
+        assertEquals(96, WireCodec.registeredTypes.size)
         assertEquals(WireCodec.registeredTypes, samples.map { it.string("type") }.toSet())
         assertEquals(3, traffic.size)
     }

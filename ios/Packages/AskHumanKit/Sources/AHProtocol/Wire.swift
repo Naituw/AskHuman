@@ -4,6 +4,7 @@ import Foundation
 /// `src-tauri/src/ios/wire.rs`; `ios/Fixtures/wire-v1` holds the cross-language samples.
 public enum Wire {
     public static let proto = 1
+    public static let directUser = "direct"
     /// Key id of the pairing-channel ticket key.
     public static let kidTicket = 0
     /// Key id of the long-lived pair keys.
@@ -199,7 +200,34 @@ public struct PairCode: Codable, Equatable, Sendable {
     /// Expiry, unix seconds.
     public var x: Int64
 
+    public var dm: Bool?
+    public var dh: [String]?
+    public var dp: UInt16?
+    public var df: String?
+    public var isDirect: Bool { dm == true }
+
     public static let prefix = "ahpair1."
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(v, forKey: .v)
+        try c.encode(h, forKey: .h)
+        try c.encode(p, forKey: .p)
+        try c.encode(w, forKey: .w)
+        try c.encode(u, forKey: .u)
+        try c.encode(pw, forKey: .pw)
+        try c.encode(r, forKey: .r)
+        try c.encode(m, forKey: .m)
+        try c.encode(mn, forKey: .mn)
+        try c.encode(t, forKey: .t)
+        try c.encode(ts, forKey: .ts)
+        try c.encode(ek, forKey: .ek)
+        try c.encode(x, forKey: .x)
+        if isDirect { try c.encode(true, forKey: .dm) }
+        if let dh, !dh.isEmpty { try c.encode(dh, forKey: .dh) }
+        if let dp, dp != 0 { try c.encode(dp, forKey: .dp) }
+        if let df, !df.isEmpty { try c.encode(df, forKey: .df) }
+    }
 
     public func encode() -> String {
         let json = try! AHJSON.encoder.encode(self)

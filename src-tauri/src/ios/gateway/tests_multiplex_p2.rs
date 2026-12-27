@@ -1333,6 +1333,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
         defer_sync: false,
         displayed_request_ids: Vec::new(),
         displayed_overflow: false,
+        foreground: None,
         device_kind: Some("mac".into()),
         mac_full_view: true,
         mac_request_deflate: true,

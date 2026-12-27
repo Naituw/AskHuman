@@ -38,6 +38,7 @@ import type {
   IosOp,
   IosResult,
   IosTestResult,
+  IosTransportMode,
   NewTaskInit,
   NewTaskOptions,
   NewTaskProject,
@@ -383,6 +384,9 @@ export const permissionRulesPanel = (op: PermissionRulesOp) =>
 /** iOS 渠道管理：配对 / 设备列表 / 撤销 / 改名，全部经 daemon 的网关完成。 */
 export const iosOp = (op: IosOp) => invoke<IosResult>("ios_op", { op });
 export const iosTest = (args: {
+  mode?: IosTransportMode;
+  directHost?: string;
+  directPort?: number;
   host: string;
   port: number;
   wsPort: number;

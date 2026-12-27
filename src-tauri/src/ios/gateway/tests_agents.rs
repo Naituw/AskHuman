@@ -1492,6 +1492,7 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
             defer_sync: false,
             displayed_request_ids: Vec::new(),
             displayed_overflow: false,
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,

@@ -302,6 +302,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   const ios = at("remote", "ios");
   add(ios, "channel-ios", t("settings.channels.ios.title"), [
     t("settings.channels.ios.step.broker"),
+    t("settings.channels.ios.tile.direct.name"),
     t("settings.channels.ios.step.app"),
     t("settings.channels.ios.step.pair"),
     "iOS App",

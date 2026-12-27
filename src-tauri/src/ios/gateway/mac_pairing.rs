@@ -103,6 +103,9 @@ impl Actor {
     }
 
     pub(super) async fn start_invite(&mut self) -> Result<InviteCode, String> {
+        if self.cfg.mode.is_direct() {
+            return Err("Mac pairing requires broker mode".into());
+        }
         self.expire_mac_pairings().await;
         if self.cfg.host.trim().is_empty() || self.user.trim().is_empty() {
             return Err("configure the broker first".into());
@@ -156,6 +159,9 @@ impl Actor {
     }
 
     pub(super) async fn start_join(&mut self, encoded: &str) -> Result<JoinRecord, String> {
+        if self.cfg.mode.is_direct() {
+            return Err("Mac pairing requires broker mode".into());
+        }
         self.expire_mac_pairings().await;
         let code = InviteCode::decode(encoded)?;
         let now = self.now();
@@ -318,7 +324,7 @@ impl Actor {
             self.forget_mac_session(&id);
         }
         self.refresh_status();
-        if self.connected {
+        if self.connected && self.cfg.mode.is_broker() {
             for topic in before.iter().filter(|t| !after.contains(t)) {
                 self.failed_subscriptions.remove(topic);
                 let result = self.transport.unsubscribe(topic).await;

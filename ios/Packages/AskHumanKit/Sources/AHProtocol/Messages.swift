@@ -75,6 +75,7 @@ public struct Caps: Codable, Equatable, Sendable {
     /// `session.edit` for the mark and the title of a session (docs/specs/session-marks.md). A Mac without it has no
     /// marks to show and takes no edit, so the phone offers none for it. Left out of the wire when false.
     @OmitFalse public var sessionMarks: Bool
+    @OmitFalse public var localTransfer: Bool
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
@@ -84,7 +85,7 @@ public struct Caps: Codable, Equatable, Sendable {
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
         batchNoteAck: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
-        bgMqttPush: Bool = false, pushProbe: Bool = false
+        bgMqttPush: Bool = false, pushProbe: Bool = false, localTransfer: Bool = false
     ) {
         self.bgMqttPush = bgMqttPush
         self.pushProbe = pushProbe
@@ -95,6 +96,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.attachmentImages = attachmentImages
         self.inlineAssets = inlineAssets
         self.messageRefs = messageRefs
+        self.localTransfer = localTransfer
         self.binary = binary
         self.leanAgents = leanAgents
         self.trafficUsage = trafficUsage
@@ -146,6 +148,7 @@ public struct Caps: Codable, Equatable, Sendable {
         inlineAssets = try c.decodeIfPresent(Bool.self, forKey: .inlineAssets) ?? false
         messageRefs = try c.decodeIfPresent(Bool.self, forKey: .messageRefs) ?? false
         sessionMarks = try c.decodeIfPresent(Bool.self, forKey: .sessionMarks) ?? false
+        localTransfer = try c.decodeIfPresent(Bool.self, forKey: .localTransfer) ?? false
     }
 }
 
@@ -254,6 +257,7 @@ public struct Hello: WireMessage {
     public var appVer: String
     public var deviceName: String
     public var deviceIcon: String?
+    public var foreground: Bool?
     @OmitFalse public var trafficUsage: Bool
     @OmitFalse public var lifecycleResults: Bool
     @OmitFalse public var trafficSync: Bool
@@ -284,7 +288,7 @@ public struct Hello: WireMessage {
 
     public init(
         nonce: String, proto: Int = Wire.proto, appVer: String, deviceName: String, deviceIcon: String? = nil,
-        lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
+        foreground: Bool? = nil, lifecycleResults: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanWatch: Bool = false, leanAgents: Bool = false, compression: Bool = false, binary: Bool = false,
         inlineSnapshot: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
         platform: String? = nil, bgMqttPush: Bool = false, deferSync: Bool = false,
@@ -305,6 +309,7 @@ public struct Hello: WireMessage {
         self.appVer = appVer
         self.deviceName = deviceName
         self.deviceIcon = deviceIcon
+        self.foreground = foreground
         self.lifecycleResults = lifecycleResults
         self.trafficUsage = trafficUsage
         self.trafficSync = trafficSync
@@ -324,6 +329,9 @@ public struct HelloAck: WireMessage {
     public var macIcon: String?
     public var caps: Caps
     public var slot: SlotInfo
+    public var directHosts: [String]?
+    public var directPort: UInt16?
+    public var directFixedHost: String?
 }
 
 public struct ErrorBody: WireMessage {
@@ -3292,7 +3300,9 @@ public enum MessageRegistry {
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
         HistoryExchangeGet.self, HistoryExchange.self, AssetLinkGet.self, AssetLink.self,
-        HtmlGet.self, HtmlChunk.self, AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
+        HtmlGet.self, HtmlChunk.self,
+        DirectRequest.self, DirectOffer.self, PreviewStart.self, PreviewReady.self, PreviewData.self, PreviewEnd.self,
+        AssetGet.self, AssetChunk.self, AssetError.self, UploadBegin.self, UploadChunk.self,
         UploadAck.self, UploadCancel.self,
     ]
 

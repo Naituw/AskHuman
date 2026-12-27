@@ -38,6 +38,10 @@ mod tests {
     #[test]
     fn a_pairing_code_fits_into_a_qr_code() {
         let code = PairCode {
+            dm: false,
+            dh: vec![],
+            dp: 0,
+            df: None,
             v: 1,
             h: "abcdef.ala.us-east-1.broker.example.com".into(),
             p: 8883,

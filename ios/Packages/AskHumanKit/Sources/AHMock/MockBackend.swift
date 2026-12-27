@@ -169,6 +169,7 @@ public actor MockBackend: RemoteBackend {
     /// Makes the next new task fail with this reason (a one-shot).
     public var failNextTask: String?
     public var failNextInterject: String?
+    var failNextInterjectQuery: BackendError?
     /// Whether the Macs list models for the new task form; `false` is a Mac that is too old to.
     public var offersModels = true
     public internal(set) var lastTaskOptionsRequest: TaskOptionsGet?

@@ -96,6 +96,39 @@ describe("local console messages", () => {
     wrapper.unmount();
   });
 
+  it("offers review without a draft when a remote session goes offline and loses send capability", async () => {
+    const remote = { ...record, hostId: "peer" };
+    const { wrapper } = composer(remote);
+    await wrapper.setProps({
+      hostOnline: false,
+      record: { ...remote, state: "ended", canInterject: { ok: false } },
+      savedSendState: {
+        draft: "", attachments: { paths: [], pasted: [], pastedSequence: 0 },
+        busy: false, error: "Timed out", pending: null, direct: null, localPending: null, remoteUnknown: true,
+      },
+    });
+    const review = wrapper.get(".pending-revoke");
+    expect(review.text()).toBe(i18n.global.t("desktop.checked"));
+    await review.trigger("click");
+    expect(wrapper.emitted("clearRemoteReview")).toEqual([["peer::session-1"]]);
+    expect(wrapper.find(".pending-revoke").exists()).toBe(false);
+    expect(wrapper.find("textarea").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("drops the queued receipt if the hook drained the queue before the local refresh", async () => {
+    const { wrapper, input, send, localSend } = composer();
+    localSend.mockResolvedValueOnce({
+      status: "accepted", delivery: { status: "hookQueued", tier: "losslessHook", pending: 1 },
+    });
+    await input.setValue("already consumed");
+    await send.trigger("click");
+    await flushPromises();
+    expect(input.element.value).toBe("");
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   describe.each(["localSend", "sendDirect"])("%s receipts", (path) => {
     const direct = path === "sendDirect";
     const session: AgentRecord = direct ? { ...record, state: "idle", canMessage: true } : record;
@@ -112,12 +145,31 @@ describe("local console messages", () => {
       const receipt: AgentMessageReceipt = { status: "accepted", delivery };
       if (direct) vi.mocked(agentsMessage).mockResolvedValueOnce(receipt);
       else localSend.mockResolvedValueOnce(receipt);
+      const queued = !direct && delivery.status === "hookQueued";
+      if (queued) await wrapper.setProps({ pendingCount: 1, pendingText: "continue" });
       await input.setValue("continue");
       await send.trigger("click");
       await flushPromises();
       expect(wrapper.get('[role="status"]').text()).toBe(expected);
       expect(input.element.value).toBe("");
-      expect(wrapper.find(".ij-pending").exists()).toBe(false);
+      expect(wrapper.find(".ij-pending").exists()).toBe(queued);
+      wrapper.unmount();
+    });
+
+    it("never reports a consumed hook receipt as queued even if another message is pending", async () => {
+      const { wrapper, input, send, localSend } = composer(session);
+      const receipt: AgentMessageReceipt = {
+        status: "accepted", delivery: { status: "hookQueued", tier: "losslessHook", pending: 0 },
+      };
+      if (direct) vi.mocked(agentsMessage).mockResolvedValueOnce(receipt);
+      else localSend.mockResolvedValueOnce(receipt);
+      await wrapper.setProps({ pendingCount: 1, pendingText: "another message" });
+      await input.setValue("replayed");
+      await send.trigger("click");
+      await flushPromises();
+      expect(input.element.value).toBe("");
+      expect(wrapper.text()).not.toContain(i18n.global.t("console.receiptHookQueued"));
+      expect(wrapper.get(".pending-text").text()).toBe("another message");
       wrapper.unmount();
     });
 
@@ -502,12 +554,12 @@ describe("InteractSlot composer", () => {
       global: { plugins: [i18n] },
     });
     await wrapper.get("textarea").setValue("hold on");
+    await wrapper.setProps({ pendingCount: 1, pendingText: "hold on" });
     await wrapper.get(".send").trigger("click");
     await flushPromises();
     expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
 
     // Revoking immediately clears the queued receipt and emits revoke.
-    await wrapper.setProps({ pendingCount: 1, pendingText: "hold on" });
     await wrapper.get(".pending-revoke").trigger("click");
     expect(wrapper.emitted("revoke")).toHaveLength(1);
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
@@ -515,10 +567,9 @@ describe("InteractSlot composer", () => {
     // Draining pendingCount 1 -> 0 externally (e.g. consumed by a hook) also clears it.
     await wrapper.setProps({ pendingCount: 0, pendingText: "" });
     await wrapper.get("textarea").setValue("second");
+    await wrapper.setProps({ pendingCount: 1, pendingText: "second" });
     await wrapper.get(".send").trigger("click");
     await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
-    await wrapper.setProps({ pendingCount: 1, pendingText: "second" });
     expect(wrapper.get('[role="status"]').text()).toBe("Queued for the next hook.");
     await wrapper.setProps({ pendingCount: 0, pendingText: "" });
     expect(wrapper.find('[role="status"]').exists()).toBe(false);

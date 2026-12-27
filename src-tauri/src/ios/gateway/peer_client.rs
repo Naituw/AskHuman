@@ -493,6 +493,7 @@ impl Actor {
                 defer_sync: false,
                 displayed_request_ids: Vec::new(),
                 displayed_overflow: false,
+                foreground: None,
                 device_kind: Some("mac".into()),
                 receive_paused: paused,
                 mac_request_deflate: true,

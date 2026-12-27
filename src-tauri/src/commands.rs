@@ -7512,9 +7512,15 @@ pub async fn ios_op(op: crate::ipc::IosOp) -> Result<crate::ipc::IosResult, Stri
     crate::client::ios_op(op).await
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IosTestArgs {
+    #[serde(default)]
+    pub mode: crate::config::IosTransportMode,
+    #[serde(default)]
+    pub direct_host: String,
+    #[serde(default)]
+    pub direct_port: u16,
     pub host: String,
     pub port: u16,
     pub ws_port: u16,
@@ -7631,12 +7637,13 @@ fn describe_probe_error(
     }
 }
 
-/// Tests the settings of the form (not yet saved): connects to the broker, subscribes and sends a
-/// message to itself through it, checks the account stays inside its own namespace; then asks the
-/// relay in effect for its health.
+/// Checks the selected transport and push relay before saving the form.
 #[tauri::command]
 pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> {
     let lang = crate::i18n::Lang::current();
+    if args.mode.is_direct() {
+        return test_direct(args, lang).await;
+    }
     if args.host.trim().is_empty()
         || args.username.trim().is_empty()
         || (args.port == 0 && args.ws_port == 0)
@@ -7681,36 +7688,194 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
     if report.isolation == crate::ios::transport::Isolation::Leaks {
         warnings.push(crate::i18n::tr(lang, "cmd.iosIsolationLeak").to_string());
     }
-    let relay_url = crate::config::effective_relay_url(&args.relay_url);
+    probe_relay(lang, &args.relay_url, args.mode, broker, warnings).await
+}
+
+async fn probe_relay(
+    lang: crate::i18n::Lang,
+    url: &str,
+    mode: crate::config::IosTransportMode,
+    message: String,
+    warnings: Vec<String>,
+) -> Result<IosTestResult, IosTestError> {
+    let tr = |key| crate::i18n::tr(lang, key);
+    let mut result = IosTestResult {
+        apns: None,
+        fcm: None,
+        message,
+        warnings,
+    };
+    let relay_url = crate::config::effective_relay_url(url);
     if relay_url.is_empty() {
-        return Ok(IosTestResult {
-            apns: None,
-            fcm: None,
-            message: format!("{broker} {}", crate::i18n::tr(lang, "cmd.iosRelayNone")),
-            warnings,
-        });
+        result
+            .message
+            .push_str(&format!(" {}", tr("cmd.iosRelayNone")));
+        return Ok(result);
     }
     match crate::ios::push::check_health(&relay_url).await {
         Ok(health) => {
-            let relay = if health.apns || health.fcm {
-                crate::i18n::tr(lang, "cmd.iosRelayOk")
-                    .replace("{ms}", &health.elapsed_ms.to_string())
+            result.apns = Some(health.apns);
+            result.fcm = Some(health.fcm);
+            let ms = health.elapsed_ms.to_string();
+            if mode.is_direct() && !health.apns {
+                result
+                    .warnings
+                    .push(tr("cmd.iosDirectNoApns").replace("{ms}", &ms));
             } else {
-                format!("MQTT ✓ · HTTP {} ms", health.elapsed_ms)
-            };
-            Ok(IosTestResult {
-                apns: Some(health.apns),
-                fcm: Some(health.fcm),
-                message: format!("{broker} {relay}"),
-                warnings,
-            })
+                let relay = if health.apns || health.fcm {
+                    tr("cmd.iosRelayOk").replace("{ms}", &ms)
+                } else {
+                    format!("MQTT ✓ · HTTP {ms} ms")
+                };
+                result.message.push_str(&format!(" {relay}"));
+            }
         }
-        Err(error) => Err(IosTestError::new(
-            "relay",
-            crate::i18n::tr(lang, "cmd.iosRelayFailed").replace("{error}", &error),
-        )
-        .with_warnings(warnings)),
+        Err(error) if mode.is_direct() => {
+            result
+                .warnings
+                .push(tr("cmd.iosDirectRelayFailed").replace("{error}", &error));
+        }
+        Err(error) => {
+            return Err(IosTestError::new(
+                "relay",
+                tr("cmd.iosRelayFailed").replace("{error}", &error),
+            )
+            .with_warnings(result.warnings));
+        }
     }
+    Ok(result)
+}
+
+#[test]
+fn ios_direct_host_accepts_only_bare_endpoints() {
+    for host in [
+        "",
+        "mac.example",
+        "vpn-1.example",
+        "192.0.2.1",
+        "2001:db8::1",
+        "fd00::1",
+    ] {
+        assert!(valid_direct_host(host, false));
+    }
+    for host in ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"] {
+        assert!(!valid_direct_host(host, false));
+        assert!(valid_direct_host(host, true));
+    }
+    for host in [
+        "0.0.0.0",
+        "224.0.0.1",
+        "239.255.255.255",
+        "::",
+        "ff00::1",
+        "::ffff:224.0.0.1",
+    ] {
+        assert!(!valid_direct_host(host, false));
+        assert!(!valid_direct_host(host, true));
+    }
+    for host in [
+        " mac",
+        "mac host",
+        "https://mac",
+        "mac/path",
+        "mac:123",
+        "mac?",
+        "bad..host",
+        "127.1",
+        "999.0.0.1",
+        "127.0.0.1.",
+    ] {
+        assert!(!valid_direct_host(host, false));
+    }
+}
+
+fn valid_direct_host(host: &str, insecure_local: bool) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let ip = ip.to_canonical();
+        return !ip.is_unspecified() && !ip.is_multicast() && (insecure_local || !ip.is_loopback());
+    }
+    host.is_empty()
+        || (host.len() <= 253
+            && host.bytes().any(|b| b.is_ascii_alphabetic())
+            && host
+                .strip_suffix('.')
+                .unwrap_or(host)
+                .split('.')
+                .all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }))
+}
+
+async fn test_direct(
+    args: IosTestArgs,
+    lang: crate::i18n::Lang,
+) -> Result<IosTestResult, IosTestError> {
+    use crate::ios::gateway::local_transfer::{addresses, bind_direct_port};
+    use crate::ipc::{IosOp, IosResult};
+    let tr = |key| crate::i18n::tr(lang, key);
+    if !valid_direct_host(&args.direct_host, args.insecure_local) {
+        return Err(IosTestError::new("input", tr("cmd.iosDirectInvalid")));
+    }
+    let target = crate::config::IosChannelConfig {
+        direct_port: args.direct_port,
+        ..Default::default()
+    }
+    .effective_direct_port();
+    let live = match crate::client::ios_op_if_running(IosOp::State).await {
+        Ok(Some(IosResult::State { state: Some(state) })) => state
+            .direct_port
+            .filter(|&port| {
+                port == target
+                    || AppConfig::load_without_secrets()
+                        .channels
+                        .ios
+                        .effective_direct_port()
+                        == target
+            })
+            .map(|port| (port, state.direct_hosts, state.bonjour)),
+        _ => None,
+    };
+    let (port, mut hosts, bonjour) = if let Some(live) = live {
+        live
+    } else {
+        let bind_error = |e: std::io::Error| {
+            IosTestError::new(
+                "other",
+                tr("cmd.iosDirectFailed").replace("{error}", &e.to_string()),
+            )
+        };
+        let listener = bind_direct_port(target).await.map_err(bind_error)?;
+        let addr = listener.local_addr().map_err(bind_error)?;
+        let bonjour =
+            crate::ios::bonjour::BonjourGuard::register(&crate::ios::crypto::new_id(), addr.port())
+                .is_some();
+        (addr.port(), addresses(addr.is_ipv6()), bonjour)
+    };
+    if !args.direct_host.is_empty() {
+        hosts.insert(0, args.direct_host);
+    }
+    let mut warnings = Vec::new();
+    if hosts.is_empty() {
+        warnings.push(tr("cmd.iosDirectNoHosts").into());
+    }
+    let message = tr("cmd.iosDirectOk")
+        .replace("{target}", &target.to_string())
+        .replace("{port}", &port.to_string())
+        .replace("{hosts}", &hosts.join(", "))
+        .replace(
+            "{bonjour}",
+            tr(if bonjour {
+                "cmd.iosDirectAvailable"
+            } else {
+                "cmd.iosDirectUnavailable"
+            }),
+        );
+    probe_relay(lang, &args.relay_url, args.mode, message, warnings).await
 }
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).

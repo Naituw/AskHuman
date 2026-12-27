@@ -650,6 +650,31 @@ final class AgentTests: XCTestCase {
         return (h, store, try XCTUnwrap(agents.first))
     }
 
+    func testClearResetsCachedQueueCountsWithoutAnAgentDelta() async throws {
+        let h = Harness()
+        var agent = sampleAgent(pending: 1)
+        agent.editableInterject = 1
+        h.mac.agents = [agent.key: agent]
+        h.mac.interjectQueue = ["First"]
+        await h.pair()
+        await eventually("the queued message") { await h.state().agents.first?.view.pendingInterject == 1 }
+
+        _ = try await h.engine.clearInterject(macId: h.mac.macId, agentKey: agent.key)
+        let view = await h.state().agents.first?.view
+        XCTAssertEqual(view?.pendingInterject, 0)
+        XCTAssertEqual(view?.editableInterject, 0, "clear omits the editable count")
+    }
+
+    @MainActor
+    func testAtomicRecallUpdatesCachedQueueCountsWithoutAnAgentDelta() async throws {
+        let (h, _, item) = try await recallFixture(atomic: true)
+        let info = try await h.engine.queryInterject(macId: item.macId, agentKey: item.agentKey, editable: true, take: true)
+        XCTAssertEqual(info.text, "First")
+        let view = await h.state().agents.first?.view
+        XCTAssertEqual(view?.pendingInterject, 0)
+        XCTAssertEqual(view?.editableInterject, 0, "the reply supplied a count missing from the snapshot")
+    }
+
     @MainActor
     func testStoreRecallRejectsLegacyMacWithoutClearing() async throws {
         let (h, store, item) = try await recallFixture(atomic: false)
@@ -662,6 +687,23 @@ final class AgentTests: XCTestCase {
         XCTAssertNil(store.interjectComposer(for: item).pendingRecallId)
         XCTAssertEqual(h.mac.count(InterjectClear.type), 0)
         XCTAssertEqual(h.mac.lock.withLock { h.mac.interjectQueue }, ["First"])
+    }
+
+    @MainActor
+    func testDisconnectAfterTheMacTakesTheDraftKeepsTheRecallId() async throws {
+        let (h, store, item) = try await recallFixture(atomic: true, dropReplies: 1)
+        defer { store.dismissPendingRecall(item) }
+        let composer = store.interjectComposer(for: item)
+        let recall = Task { try await store.recallInterject(item) }
+        await eventually("the Mac took the text") { h.mac.lock.withLock { h.mac.interjectQueue.isEmpty } }
+        await eventually("waiting for the reply") { await h.engine.interjectStateByIdBoxes.values.first?.waiter != nil }
+        let id = try XCTUnwrap(composer.pendingRecallId)
+        await h.mac.publishPresence(online: false)
+        do {
+            _ = try await recall.value
+            XCTFail("Expected a lost reply")
+        } catch BackendError.timedOut {}
+        XCTAssertEqual(composer.pendingRecallId, id)
     }
 
     @MainActor

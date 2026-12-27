@@ -75,6 +75,7 @@ extension PhoneEngine {
 
     func onAgentsSnapshot(_ macId: String, _ snapshot: AgentsSnapshot) async {
         guard var mac = macs[macId], snapshot.epoch == mac.epoch else { return }
+        if let last = mac.agentsRev, snapshot.rev < last { return }
         mac.agents = Dictionary(snapshot.agents.map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
         mac.agentsRev = snapshot.rev
         macs[macId] = mac
@@ -340,18 +341,33 @@ extension PhoneEngine {
         interjectBoxes[ack.clientMsgId]?.deliver(ack)
     }
 
-    func onInterjectState(_ macId: String, _ state: InterjectState) {
+    @discardableResult
+    func onInterjectState(_ macId: String, _ state: InterjectState) -> EventPublication {
         let id: String
         if let echoed = state.clientMsgId {
             id = echoed
         } else {
             // An untagged reply cannot disambiguate overlapping requests.
             guard let ids = interjectStateBoxes[AgentItem.key(macId, state.agentKey)],
-                  ids.count == 1, let only = ids.first else { return }
+                  ids.count == 1, let only = ids.first else { return .normal }
             id = only
         }
-        guard interjectStateByIdBoxes[id]?.owner == macId else { return }
-        interjectStateByIdBoxes[id]?.deliver(state)
+        guard interjectStateByIdBoxes[id]?.owner == macId else { return .normal }
+        defer { interjectStateByIdBoxes[id]?.deliver(state) }
+
+        // The queue reply can arrive without a corresponding agents.delta.
+        guard let cached = macs[macId]?.agents[state.agentKey] else { return .normal }
+        var view = cached
+        view.pendingInterject = state.pending
+        if let editable = state.editable {
+            view.editableInterject = editable
+        } else if state.pending == 0 && view.editableInterject != nil {
+            view.editableInterject = 0
+        }
+        guard view != cached else { return .normal }
+        macs[macId]?.agents[state.agentKey] = view
+        publish()
+        return .published
     }
 
     func onInterjectConsumed(_ macId: String, _ message: InterjectConsumed) {
@@ -499,7 +515,8 @@ extension PhoneEngine {
             interjectBoxes[id]?.fail(error)
         }
         for (id, box) in interjectStateByIdBoxes where macId == nil || box.owner == macId {
-            interjectStateByIdBoxes[id]?.fail(error)
+            // A waiter means the request went out. Losing the reply must keep the recall ID.
+            interjectStateByIdBoxes[id]?.fail(error == .macOffline ? BackendError.timedOut : error)
         }
     }
 }
