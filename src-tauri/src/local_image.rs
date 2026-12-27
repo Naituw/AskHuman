@@ -1,5 +1,6 @@
 //! Window-scoped image URLs. Only registered, bounded images can be served by this protocol.
 use crate::image_resource::{self, ImageInfo};
+use crate::image_thumbnail;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -118,6 +119,8 @@ impl GeneratedStore {
 pub struct Stamp {
     bytes: u64,
     modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
 }
 impl Stamp {
     pub fn read(path: &Path) -> Result<Self, &'static str> {
@@ -131,6 +134,16 @@ impl Stamp {
         Ok(Self {
             bytes: metadata.len(),
             modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (
+                    metadata.dev(),
+                    metadata.ino(),
+                    metadata.ctime(),
+                    metadata.ctime_nsec(),
+                )
+            },
         })
     }
 }
@@ -140,8 +153,21 @@ struct Asset {
     stamp: Stamp,
     info: ImageInfo,
     references: usize,
+    thumbnail: bool,
     generated: Option<Arc<tempfile::NamedTempFile>>,
+    inline_bytes: Option<Arc<Vec<u8>>>,
     byte_length: u64,
+}
+impl Asset {
+    fn prepared(&self, token: String) -> Prepared {
+        Prepared {
+            token,
+            width: self.info.width,
+            height: self.info.height,
+            byte_length: self.byte_length,
+            display_pixels: self.info.display_pixels,
+        }
+    }
 }
 // Revocation is synchronous. Dropping the last NamedTempFile unlinks it, so transfer
 // generated files to the blocking pool after releasing the registry lock.
@@ -158,6 +184,16 @@ struct Scope {
     remote_request: Option<String>,
     assets: HashMap<String, Asset>,
     pixels: u64,
+}
+impl Scope {
+    fn reuse(&mut self, path: &Path, stamp: Stamp, thumbnail: bool) -> Option<Prepared> {
+        let (token, asset) = self
+            .assets
+            .iter_mut()
+            .find(|(_, a)| a.path == path && a.thumbnail == thumbnail && a.stamp == stamp)?;
+        asset.references += 1;
+        Some(asset.prepared(token.clone()))
+    }
 }
 #[derive(Clone)]
 pub struct Registry {
@@ -237,24 +273,48 @@ impl Registry {
         window: &str,
         request_id: &str,
         path: PathBuf,
+        thumbnail: bool,
     ) -> Result<Prepared, String> {
         let registry = self.for_remote_request(request_id);
         let scope = registry.scope(window, true)?;
-        let window = window.to_owned();
-        let permit = registry
-            .workers
-            .clone()
-            .acquire_owned()
+        registry
+            .prepare_async(window.to_owned(), scope, path, None, thumbnail)
             .await
-            .map_err(|_| "stale")?;
+    }
+
+    async fn prepare_async(
+        self,
+        window: String,
+        scope: String,
+        path: PathBuf,
+        project: Option<PathBuf>,
+        thumbnail: bool,
+    ) -> Result<Prepared, String> {
+        let thumbnail = thumbnail && project.is_none();
+        let workers = if thumbnail {
+            image_thumbnail::WORKERS.clone()
+        } else {
+            self.workers.clone()
+        };
+        let permit = workers.acquire_owned().await.map_err(|_| "stale")?;
         tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            registry
-                .prepare(&window, &scope, &path)
-                .map_err(str::to_owned)
+            if thumbnail {
+                self.prepare_thumbnail(&window, &scope, &path)
+            } else {
+                self.prepare_in(&window, &scope, &path, project.as_deref(), false)
+            }
+            .map_err(|reason| {
+                // Only a missing cache file is a miss. Preserve errors for existing images.
+                if self.remote_request.is_some() && !path.is_file() {
+                    "notFound".to_owned()
+                } else {
+                    reason.to_owned()
+                }
+            })
         })
         .await
-        .map_err(|_| "readFailed".to_owned())?
+        .map_err(|e| e.to_string())?
     }
 
     pub fn release_scope(
@@ -314,7 +374,16 @@ impl Registry {
             .is_some_and(|s| s.window == window)
     }
     pub fn prepare(&self, window: &str, id: &str, path: &Path) -> Result<Prepared, &'static str> {
-        self.prepare_in(window, id, path, None)
+        self.prepare_in(window, id, path, None, false)
+    }
+
+    pub fn prepare_thumbnail(
+        &self,
+        window: &str,
+        id: &str,
+        path: &Path,
+    ) -> Result<Prepared, &'static str> {
+        self.prepare_in(window, id, path, None, true)
     }
 
     fn prepare_in(
@@ -323,6 +392,7 @@ impl Registry {
         id: &str,
         path: &Path,
         project: Option<&Path>,
+        thumbnail: bool,
     ) -> Result<Prepared, &'static str> {
         if !self.active(window, id) {
             return Err("stale");
@@ -340,66 +410,82 @@ impl Registry {
                 return Err("readFailed");
             }
         }
+        let stamp = Stamp::read(&path)?;
         {
             let mut scopes = self.scopes.lock().unwrap();
             let scope = scopes
                 .get_mut(id)
                 .filter(|s| s.window == window)
                 .ok_or("stale")?;
-            if let Some((token, asset)) = scope.assets.iter_mut().find(|(_, a)| a.path == path) {
-                asset.references = asset.references.saturating_add(1);
-                return Ok(Prepared {
-                    token: token.clone(),
-                    width: asset.info.width,
-                    height: asset.info.height,
-                    byte_length: asset.byte_length,
-                    display_pixels: asset.info.display_pixels,
-                });
+            if let Some(prepared) = scope.reuse(&path, stamp, thumbnail) {
+                return Ok(prepared);
             }
         }
-        let stamp = Stamp::read(&path)?;
-        let bytes = image_resource::read(&path, image_resource::IMAGE_BYTES)?;
-        let extension = path
-            .extension()
-            .and_then(|v| v.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let info = image_resource::inspect(&bytes, &extension)?;
+        let (info, inline_bytes) = if thumbnail {
+            let thumb = image_thumbnail::render_desktop_thumbnail(&path).ok_or("imageFailed")?;
+            let info = ImageInfo {
+                mime: thumb.mime,
+                width: thumb.width,
+                height: thumb.height,
+                display_pixels: u64::from(thumb.width) * u64::from(thumb.height),
+            };
+            // Large validated SVGs can be served directly from their source file.
+            let inline = (thumb.bytes.len() <= image_thumbnail::DESKTOP_MAX_OUTPUT_BYTES)
+                .then(|| Arc::new(thumb.bytes));
+            (info, inline)
+        } else {
+            let bytes = image_resource::read(&path, image_resource::IMAGE_BYTES)?;
+            (
+                image_resource::inspect(&bytes, &crate::attachment_preview::ext(&path))?,
+                None,
+            )
+        };
         if Stamp::read(&path)? != stamp {
             return Err("readFailed");
         }
-        // Scope cancellation can race disk inspection; never recreate a released scope.
-        let mut scopes = self.scopes.lock().unwrap();
-        let scope = scopes
-            .get_mut(id)
-            .filter(|s| s.window == window)
-            .ok_or("stale")?;
-        if scope.assets.len() >= MAX_IMAGES_PER_SCOPE
-            || scope.pixels.saturating_add(info.display_pixels) > MAX_SCOPE_PIXELS
-        {
-            return Err("limit");
-        }
-        let token = uuid::Uuid::new_v4().to_string();
-        scope.pixels += info.display_pixels;
-        scope.assets.insert(
-            token.clone(),
+        let byte_length = inline_bytes
+            .as_ref()
+            .map_or(stamp.bytes, |bytes| bytes.len() as u64);
+        self.register(
+            window,
+            id,
             Asset {
                 path,
                 stamp,
                 info,
                 references: 1,
+                thumbnail,
                 generated: None,
-                byte_length: stamp.bytes,
+                inline_bytes,
+                byte_length,
             },
-        );
-        Ok(Prepared {
-            token,
-            width: info.width,
-            height: info.height,
-            byte_length: stamp.bytes,
-            display_pixels: info.display_pixels,
-        })
+        )
     }
+
+    fn register(&self, window: &str, id: &str, asset: Asset) -> Result<Prepared, &'static str> {
+        // A scope can be released or another worker can finish the same file during I/O.
+        let mut scopes = self.scopes.lock().unwrap();
+        let scope = scopes
+            .get_mut(id)
+            .filter(|s| s.window == window)
+            .ok_or("stale")?;
+        if asset.thumbnail {
+            if let Some(prepared) = scope.reuse(&asset.path, asset.stamp, true) {
+                return Ok(prepared);
+            }
+        }
+        if scope.assets.len() >= MAX_IMAGES_PER_SCOPE
+            || scope.pixels.saturating_add(asset.info.display_pixels) > MAX_SCOPE_PIXELS
+        {
+            return Err("limit");
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        let prepared = asset.prepared(token.clone());
+        scope.pixels += asset.info.display_pixels;
+        scope.assets.insert(token, asset);
+        Ok(prepared)
+    }
+
     pub fn prepare_generated(
         &self,
         window: &str,
@@ -429,37 +515,20 @@ impl Registry {
         if Stamp::read(&source)? != stamp {
             return Err("readFailed");
         }
-        let byte_length = bytes.len() as u64;
-        let mut scopes = self.scopes.lock().unwrap();
-        let scope = scopes
-            .get_mut(id)
-            .filter(|s| s.window == window)
-            .ok_or("stale")?;
-        if scope.assets.len() >= MAX_IMAGES_PER_SCOPE
-            || scope.pixels.saturating_add(info.display_pixels) > MAX_SCOPE_PIXELS
-        {
-            return Err("limit");
-        }
-        let token = uuid::Uuid::new_v4().to_string();
-        scope.pixels += info.display_pixels;
-        scope.assets.insert(
-            token.clone(),
+        self.register(
+            window,
+            id,
             Asset {
                 path: source,
                 stamp,
                 info,
                 references: 1,
+                thumbnail: false,
                 generated: Some(Arc::new(file)),
-                byte_length,
+                inline_bytes: None,
+                byte_length: bytes.len() as u64,
             },
-        );
-        Ok(Prepared {
-            token,
-            width: info.width,
-            height: info.height,
-            byte_length,
-            display_pixels: info.display_pixels,
-        })
+        )
     }
     fn asset(&self, window: &str, token: &str) -> Option<Asset> {
         self.scopes
@@ -487,6 +556,9 @@ impl Registry {
             if request.method() == Method::HEAD {
                 return Ok(Vec::new());
             }
+            if let Some(bytes) = &asset.inline_bytes {
+                return Ok(bytes.as_ref().clone());
+            }
             let content_path = asset
                 .generated
                 .as_ref()
@@ -508,15 +580,14 @@ impl Registry {
             {
                 return Err("readFailed");
             }
-            // Recheck ownership after I/O, so an unmounted document cannot start a late decode.
-            if self.asset(window, token).is_none() {
-                return Err("stale");
-            }
             Ok(bytes)
         };
+        // Recheck ownership after I/O for every source, including inline images and HEAD.
         match content() {
-            Ok(bytes) => response(StatusCode::OK, asset.info.mime, bytes, asset.byte_length),
-            Err(_) => response(StatusCode::NOT_FOUND, "text/plain", Vec::new(), 0),
+            Ok(bytes) if self.asset(window, token).is_some() => {
+                response(StatusCode::OK, asset.info.mime, bytes, asset.byte_length)
+            }
+            _ => response(StatusCode::NOT_FOUND, "text/plain", Vec::new(), 0),
         }
     }
 }
@@ -565,28 +636,19 @@ pub async fn prepare_for_window(
     scope: String,
     path: String,
     project: Option<String>,
+    thumbnail: bool,
 ) -> Result<Prepared, String> {
-    let window = window.label().to_owned();
-    let registry = registry.inner().clone();
-    let permit = registry
-        .workers
+    registry
+        .inner()
         .clone()
-        .acquire_owned()
+        .prepare_async(
+            window.label().to_owned(),
+            scope,
+            path.into(),
+            project.map(PathBuf::from),
+            thumbnail,
+        )
         .await
-        .map_err(|_| "stale")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
-        registry
-            .prepare_in(
-                &window,
-                &scope,
-                Path::new(&path),
-                project.as_deref().map(Path::new),
-            )
-            .map_err(str::to_owned)
-    })
-    .await
-    .map_err(|_| "readFailed".to_owned())?
 }
 
 pub fn serve(
@@ -643,7 +705,7 @@ mod tests {
         let registry = Registry::default();
         let scope = registry.create_scope("popup").unwrap();
         registry.prepare("popup", &scope, &outside).unwrap();
-        let load = |path: &Path| registry.prepare_in("popup", &scope, path, Some(&root));
+        let load = |path: &Path| registry.prepare_in("popup", &scope, path, Some(&root), false);
         assert!(load(&inside).is_ok());
         assert!(load(&outside).is_err());
         #[cfg(unix)]
@@ -685,6 +747,197 @@ mod tests {
             "stale"
         );
     }
+    #[test]
+    fn thumbnail_scope_charges_only_rendered_pixels_for_large_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.png");
+        image::RgbImage::new(1440, 3120).save(&source).unwrap();
+        let registry = Registry::default();
+        let scope = registry.create_scope("history").unwrap();
+        let mut pixels = 0;
+        for i in 0..21 {
+            let path = dir.path().join(format!("screenshot-{i}.png"));
+            std::fs::copy(&source, &path).unwrap();
+            let thumb = registry
+                .prepare_thumbnail("history", &scope, &path)
+                .unwrap();
+            assert_eq!(thumb.height, image_thumbnail::DESKTOP_MAX_EDGE);
+            assert!(thumb.width.abs_diff(236) <= 1);
+            assert_eq!(
+                thumb.display_pixels,
+                u64::from(thumb.width) * u64::from(thumb.height)
+            );
+            pixels += thumb.display_pixels;
+        }
+        let scopes = registry.scopes.lock().unwrap();
+        assert_eq!(scopes[&scope].assets.len(), 21);
+        assert_eq!(scopes[&scope].pixels, pixels);
+        assert!(pixels < 1440 * 3120);
+    }
+
+    #[tokio::test]
+    async fn thumbnail_and_original_tokens_are_separate_and_document_images_stay_full_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        image::RgbImage::new(1024, 512).save(&path).unwrap();
+        let registry = Registry::default();
+        let scope = registry.create_scope("popup").unwrap();
+        let prepare = |project| {
+            registry.clone().prepare_async(
+                "popup".into(),
+                scope.clone(),
+                path.clone(),
+                project,
+                true,
+            )
+        };
+        let (first, second) = tokio::join!(prepare(None), prepare(None));
+        let thumb = first.unwrap();
+        assert_eq!(thumb.token, second.unwrap().token);
+        assert_eq!((thumb.width, thumb.height), (512, 256));
+        let full = prepare(Some(dir.path().to_owned())).await.unwrap();
+        assert_eq!((full.width, full.height), (1024, 512));
+        assert_ne!(thumb.token, full.token);
+        assert_eq!(
+            full.token,
+            registry.prepare("popup", &scope, &path).unwrap().token
+        );
+        assert_eq!(
+            registry.respond("popup", &get(&full.token)).body(),
+            &std::fs::read(&path).unwrap()
+        );
+        let asset = registry.asset("popup", &thumb.token).unwrap();
+        assert!(asset.generated.is_none());
+        assert!(asset.inline_bytes.is_some());
+        registry.release_asset("popup", &scope, &thumb.token);
+        let mut request = get(&thumb.token);
+        let response = registry.respond("popup", &request);
+        assert_eq!(response.headers()["Content-Type"], "image/jpeg");
+        assert_eq!(response.body().len() as u64, thumb.byte_length);
+        assert_eq!(
+            registry.respond("other", &request).status(),
+            StatusCode::NOT_FOUND
+        );
+        *request.method_mut() = Method::HEAD;
+        let head = registry.respond("popup", &request);
+        assert!(head.body().is_empty());
+        assert_eq!(
+            head.headers()["Content-Length"],
+            thumb.byte_length.to_string()
+        );
+
+        png(&path, 4, 3);
+        assert_eq!(
+            registry.respond("popup", &request).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            registry.respond("popup", &get(&thumb.token)).status(),
+            StatusCode::NOT_FOUND
+        );
+        let replacement = registry.prepare_thumbnail("popup", &scope, &path).unwrap();
+        assert_ne!(replacement.token, thumb.token);
+        assert_eq!((replacement.width, replacement.height), (4, 3));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            registry.respond("popup", &get(&replacement.token)).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn same_size_replacement_with_preserved_mtime_revokes_urls_and_refreshes_the_lru() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.svg");
+        let replacement = dir.path().join("replacement.svg");
+        let original = b"<svg width='10' height='8' fill='red'/>";
+        let updated = b"<svg width='10' height='8' fill='tan'/>";
+        std::fs::write(&path, original).unwrap();
+        let registry = Registry::default();
+        let scope = registry.create_scope("history").unwrap();
+        let full = registry.prepare("history", &scope, &path).unwrap();
+        let thumb = registry
+            .prepare_thumbnail("history", &scope, &path)
+            .unwrap();
+        assert_eq!(
+            registry.respond("history", &get(&thumb.token)).body(),
+            original
+        );
+
+        let before = Stamp::read(&path).unwrap();
+        let mut file = std::fs::File::create(&replacement).unwrap();
+        file.write_all(updated).unwrap();
+        file.set_modified(before.modified.unwrap()).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        let after = Stamp::read(&path).unwrap();
+        assert_eq!(
+            (before.bytes, before.modified),
+            (after.bytes, after.modified)
+        );
+        assert_ne!(before, after);
+        for token in [&full.token, &thumb.token] {
+            assert_eq!(
+                registry.respond("history", &get(token)).status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            image_thumbnail::render_desktop_thumbnail(&path)
+                .unwrap()
+                .bytes,
+            updated
+        );
+        let fresh = registry
+            .prepare_thumbnail("history", &scope, &path)
+            .unwrap();
+        assert_ne!(fresh.token, thumb.token);
+        assert_eq!(
+            registry.respond("history", &get(&fresh.token)).body(),
+            updated
+        );
+    }
+
+    #[test]
+    fn thumbnails_support_icons_tga_and_large_validated_svg_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        let scope = registry.create_scope("todos").unwrap();
+        let tga = dir.path().join("transparent.tga");
+        png(&tga, 16, 8);
+        let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.ico");
+        for path in [&tga, &ico] {
+            let thumb = registry.prepare_thumbnail("todos", &scope, path).unwrap();
+            let result = registry.respond("todos", &get(&thumb.token));
+            assert_eq!(result.status(), StatusCode::OK);
+            assert_eq!(result.headers()["Content-Type"], "image/png");
+            assert!(image::load_from_memory(result.body()).is_ok());
+        }
+        let svg = dir.path().join("large.svg");
+        let source = format!(
+            "<svg width='20' height='7'>{}</svg>",
+            " ".repeat(image_thumbnail::DESKTOP_MAX_OUTPUT_BYTES)
+        );
+        std::fs::write(&svg, &source).unwrap();
+        let thumb = registry.prepare_thumbnail("todos", &scope, &svg).unwrap();
+        assert!(registry
+            .asset("todos", &thumb.token)
+            .unwrap()
+            .inline_bytes
+            .is_none());
+        let result = registry.respond("todos", &get(&thumb.token));
+        assert_eq!(result.headers()["Content-Type"], "image/svg+xml");
+        assert_eq!(result.body(), source.as_bytes());
+        assert_eq!(thumb.display_pixels, 140);
+        registry.release_scope("todos", &scope);
+        assert_eq!(
+            registry
+                .prepare_thumbnail("todos", &scope, &svg)
+                .unwrap_err(),
+            "stale"
+        );
+    }
+
     #[test]
     fn rejects_arbitrary_paths_replaced_files_and_non_images() {
         let temp = tempfile::tempdir().unwrap();

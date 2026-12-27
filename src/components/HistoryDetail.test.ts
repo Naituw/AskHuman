@@ -322,7 +322,7 @@ describe("HistoryDetail", () => {
     await flushPromises();
     expect(wrapper.get(".att-image-card img").attributes("src")).toBe("askhuman-image://localhost//tmp/a.png");
     expect(readImageDataUrl).not.toHaveBeenCalled();
-    expect(localImagePrepare).toHaveBeenCalledWith("history-scope", "/tmp/a.png");
+    expect(localImagePrepare).toHaveBeenCalledWith("history-scope", "/tmp/a.png", undefined, undefined, true);
 
     const attachment = wrapper.get(".attachment");
     expect(attachment.attributes("data-attachment-index")).toBe("0");

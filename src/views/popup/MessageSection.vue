@@ -30,6 +30,7 @@ const {
   attachments,
   selectedFile,
   thumbs,
+  failThumb,
   missing,
   refusedDrag,
   setAttRef,
@@ -174,7 +175,7 @@ function attachmentSizeText(file: { path: string; size: number }, index: number)
           @contextmenu="onAttachmentContextMenu(file, i, $event)"
         >
           <span v-if="file.isImage || isRemotePending(i)" :class="file.isImage ? 'att-card-media' : 'att-file-action'" data-find-skip>
-            <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" draggable="false" />
+            <img v-if="file.isImage && thumbs[file.path]" :src="thumbs[file.path]" alt="" draggable="false" @error="failThumb(file.path, $event)" />
             <svg v-else-if="file.isImage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
               <rect x="3" y="5" width="18" height="14" rx="2" />
               <circle cx="9" cy="10" r="1.5" />
@@ -201,7 +202,7 @@ function attachmentSizeText(file: { path: string; size: number }, index: number)
             </button>
           </span>
           <span v-else class="att-icon" :class="{ 'is-image': thumbs[file.path] }" data-find-skip>
-            <img v-if="thumbs[file.path]" :src="thumbs[file.path]" alt="" />
+            <img v-if="thumbs[file.path]" :src="thumbs[file.path]" alt="" @error="failThumb(file.path, $event)" />
             <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 3v4a1 1 0 0 0 1 1h4" />
               <path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z" />

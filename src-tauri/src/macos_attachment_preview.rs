@@ -5,13 +5,10 @@ use serde::Serialize;
 use std::{cell::RefCell, collections::HashMap, ffi::CString};
 use tauri::Emitter;
 
+mod decoder;
+pub use decoder::{decode_image, decode_thumbnail, DecodedImage};
+
 unsafe extern "C" {
-    fn ah_preview_decode_image(
-        bytes: *const u8,
-        length: usize,
-        thumbnail: bool,
-        callback: extern "C" fn(*const u8, usize, u32, u32, i32),
-    );
     fn ah_preview_update_view(
         window: *mut std::ffi::c_void,
         request: *const std::ffi::c_char,
@@ -39,19 +36,7 @@ unsafe extern "C" {
         callback: extern "C" fn(*const std::ffi::c_char, usize, u64, usize, isize, i32),
     ) -> bool;
 }
-#[derive(Debug)]
-pub enum DecodedImage {
-    Png {
-        bytes: Vec<u8>,
-        width: u32,
-        height: u32,
-    },
-    Multipage {
-        count: u32,
-    },
-}
 thread_local! {
-    static IMAGE_RESULT: RefCell<Option<Result<DecodedImage, &'static str>>> = const { RefCell::new(None) };
     /// The attachment each window's native view currently shows, by owner id. Native callbacks
     /// carry only the owner id, so this is how they find their window.
     static TARGETS: RefCell<HashMap<String, (tauri::Window, usize)>> = RefCell::new(HashMap::new());
@@ -59,30 +44,6 @@ thread_local! {
 
 fn target_of(owner_id: &str) -> Option<(tauri::Window, usize)> {
     TARGETS.with(|targets| targets.borrow().get(owner_id).cloned())
-}
-extern "C" fn image_result(bytes: *const u8, length: usize, width: u32, height: u32, status: i32) {
-    let result = match status {
-        0 if !bytes.is_null() && length <= crate::attachment_preview::IMAGE_BYTES => {
-            // Swift owns this buffer until the callback returns. Copy only the bounded PNG.
-            let bytes = unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec();
-            Ok(DecodedImage::Png {
-                bytes,
-                width,
-                height,
-            })
-        }
-        2 => Ok(DecodedImage::Multipage { count: width }),
-        3 => Err("limit"),
-        4 => Err("unsupported"),
-        _ => Err("imageFailed"),
-    };
-    IMAGE_RESULT.with(|r| *r.borrow_mut() = Some(result));
-}
-pub fn decode_image(bytes: &[u8], thumbnail: bool) -> Result<DecodedImage, &'static str> {
-    unsafe {
-        ah_preview_decode_image(bytes.as_ptr(), bytes.len(), thumbnail, image_result);
-    }
-    IMAGE_RESULT.with(|r| r.borrow_mut().take().unwrap_or(Err("imageFailed")))
 }
 use crate::attachment_preview::{ViewFrame, ViewRect};
 #[derive(Serialize, Clone)]
@@ -323,10 +284,56 @@ mod tests {
         .is_none());
     }
     #[test]
-    fn native_decoder_rejects_invalid_bytes_and_decodes_real_icons() {
-        assert!(decode_image(b"not an image", false).is_err());
+    fn multipage_tiff_keeps_full_preview_and_renders_one_thumbnail() {
+        let tiff = include_bytes!("../tests/fixtures/preview-multipage.tiff");
         assert!(matches!(
-            decode_image(b"icns\x00\x00\x00\x20broken", false),
+            decode_image(tiff),
+            Ok(DecodedImage::Multipage { count: 2 })
+        ));
+        let DecodedImage::Png {
+            bytes,
+            width,
+            height,
+        } = decode_thumbnail(tiff, 1).unwrap()
+        else {
+            panic!("expected a thumbnail");
+        };
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::Png
+        );
+    }
+
+    #[test]
+    fn animation_thumbnail_uses_only_the_first_frame_even_above_the_frame_limit() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for i in 0..501 {
+                let pixel = if i == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                encoder
+                    .encode(&pixel, 1, 1, image::ExtendedColorType::Rgba8)
+                    .unwrap();
+            }
+        }
+        assert!(matches!(decode_image(&gif), Err("limit")));
+        let DecodedImage::Png { bytes, .. } = decode_thumbnail(&gif, 512).unwrap() else {
+            panic!("expected a thumbnail");
+        };
+        let frame = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(frame.get_pixel(0, 0).0, [255, 0, 0]);
+    }
+
+    #[test]
+    fn native_decoder_rejects_invalid_bytes_and_decodes_real_icons() {
+        assert!(decode_image(b"not an image").is_err());
+        assert!(matches!(
+            decode_image(b"icns\x00\x00\x00\x20broken"),
             Err("imageFailed")
         ));
         for name in ["icon.icns", "icon.ico"] {
@@ -336,7 +343,7 @@ mod tests {
                     .join(name),
             )
             .unwrap();
-            match decode_image(&bytes, false).unwrap() {
+            match decode_image(&bytes).unwrap() {
                 DecodedImage::Png {
                     bytes,
                     width,
@@ -347,6 +354,14 @@ mod tests {
                 }
                 _ => panic!("icons are representations, not separate pages"),
             }
+            assert!(matches!(
+                decode_thumbnail(&bytes, 224),
+                Ok(DecodedImage::Png {
+                    width: 224,
+                    height: 224,
+                    ..
+                })
+            ));
         }
     }
 }

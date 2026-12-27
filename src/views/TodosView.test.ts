@@ -155,6 +155,8 @@ describe("TodosView new-todo clipboard attachments", () => {
 
     input.element.dispatchEvent(pasteEvent(imageItems));
     await flushPromises();
+    await wrapper.get(".thumb img").trigger("error");
+    expect(wrapper.find(".thumb svg").exists()).toBe(true);
 
     await input.setValue("Create from clipboard");
     await wrapper.get(".td-btn-add").trigger("click");
@@ -229,6 +231,7 @@ describe("TodosView new-todo clipboard attachments", () => {
       "askhuman-image://localhost//tmp/a.png", "askhuman-image://localhost//tmp/b.png",
     ]);
     expect(ipc.readImageDataUrl).not.toHaveBeenCalled();
+    expect(ipc.localImagePrepare).toHaveBeenCalledWith("todo-scope", "/tmp/a.png", undefined, undefined, true);
     await wrapper.findAll(".thumb img")[0].trigger("error");
     await flushPromises();
     expect(wrapper.findAll(".thumb")).toHaveLength(1);
@@ -1477,13 +1480,15 @@ describe("TodosView neutral open and All todos inline add", () => {
     const origElementFromPoint = document.elementFromPoint;
     document.elementFromPoint = vi.fn(() => dropEl);
     try {
-      tauriEvents.dragDrop?.({ payload: { type: "drop", position: { x: 10, y: 10 }, paths: ["/tmp/drop.txt"] } });
+      tauriEvents.dragDrop?.({ payload: { type: "drop", position: { x: 10, y: 10 }, paths: ["/tmp/drop.txt", "/tmp/photo.heic"] } });
       await flushPromises();
     } finally {
       document.elementFromPoint = origElementFromPoint;
     }
     const cardB = wrapper.get(`[data-all-project="${B}"]`);
     expect(cardB.get(".reply-files").text()).toContain("drop.txt");
+    expect(ipc.localImagePrepare).toHaveBeenCalledWith("todo-scope", "/tmp/photo.heic", undefined, undefined, true);
+    expect(cardB.get(".thumb img").attributes("src")).toContain("photo.heic");
 
     // Project A kept its draft while project B opened.
     await cardA.get(".td-all-textarea").setValue("with attachments");

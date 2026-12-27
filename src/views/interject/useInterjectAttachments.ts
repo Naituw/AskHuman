@@ -1,10 +1,8 @@
 import { computed, ref, type Ref } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fileToDataUrl } from "../../lib/theme";
-import { useLocalImageUrls } from "../../lib/localImageUrls";
+import { IMAGE_FILE_EXT, useLocalImageUrls } from "../../lib/localImageUrls";
 import type { ImageAttachment, InterjectAttachment } from "../../lib/types";
-
-const IMAGE_FILE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?|svg)$/i;
 
 interface PathDraft {
   path: string;
@@ -34,7 +32,10 @@ export function useInterjectAttachments(
   const paths = computed(() => draft.value.paths);
   const pasted = computed(() => draft.value.pasted);
   const owner = ref(0);
-  const previews = useLocalImageUrls(computed(() => paths.value.filter(item => item.isImage && item.available).map(item => item.path)), { owner });
+  const previews = useLocalImageUrls(
+    computed(() => paths.value.filter(item => item.isImage && item.available).map(item => item.path)),
+    { owner, thumbnail: true },
+  );
   const thumbnails = previews.urls;
   const error = ref("");
   const busy = ref(false);

@@ -8,7 +8,7 @@ import QuartzCore
 typealias ImageCallback = @convention(c) (UnsafePointer<UInt8>?, Int, UInt32, UInt32, Int32) -> Void
 
 @_cdecl("ah_preview_decode_image")
-func decodePreviewImage(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ thumbnail: Bool,
+func decodePreviewImage(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ maxEdge: Int32,
                         _ callback: ImageCallback) {
     autoreleasepool {
         let data = Data(bytes: bytes, count: length)
@@ -18,9 +18,9 @@ func decodePreviewImage(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ thumbnai
             // A system preview extension may support formats absent from Image I/O.
             callback(nil, 0, 0, 0, 4); return
         }
-        let count = CGImageSourceGetCount(source)
         let icon = type == "com.apple.icns" || type == "com.microsoft.ico" || type == "com.microsoft.cur"
-        // Preserve multipage and sequence semantics in Quick Look instead of flattening them.
+        // A list thumbnail only needs frame zero. Icons still need representation selection.
+        let count = maxEdge > 0 && !icon ? 1 : CGImageSourceGetCount(source)
         guard count > 0 else { callback(nil, 0, 0, 0, 1); return }
         guard count <= 500 else { callback(nil, 0, 0, 0, 3); return }
         var total: UInt64 = 0
@@ -43,7 +43,7 @@ func decodePreviewImage(_ bytes: UnsafePointer<UInt8>, _ length: Int, _ thumbnai
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: thumbnail ? min(maxDimension, 192) : maxDimension,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge > 0 ? min(maxDimension, Int(maxEdge)) : maxDimension,
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, selected, options as CFDictionary) else {

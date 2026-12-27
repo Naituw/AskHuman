@@ -3,10 +3,11 @@
 // SessionExchange via history.session.get), manages pagination and message folding, and owns a
 // shared read-only attachment preview controller that plugs cleanly into the window's right-side
 // AttachmentPreviewPanel.
-import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from "vue";
+import { computed, reactive, ref, shallowRef, watch, type ComputedRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { widenLocaleToFull } from "../../i18n";
 import { draftOf, shownReplies } from "../../lib/history";
+import { remoteThumbDataUrl } from "../../lib/inlineImageLayout";
 import {
   classifyBrowserOpenError,
   fileNameOfPath,
@@ -163,6 +164,10 @@ function remoteGroupsForAsset(
   return groups;
 }
 
+function remotePictures(exchange: RemoteSessionExchange) {
+  return [...(exchange.pictures ?? []), ...exchange.qs.flatMap(q => q.pictures ?? [])];
+}
+
 function remoteHtmlBlockGroups(exchange: RemoteSessionExchange): AttachmentAnnotationGroup[] {
   const groups: AttachmentAnnotationGroup[] = [];
   for (const ann of exchange.attachmentAnnotations ?? []) {
@@ -295,6 +300,10 @@ export function usePopupSessionHistory(deps: {
 
   // Per-asset cached export paths, in-flight silent fetches, and off-preview notices for remote history assets.
   const remoteReadyPaths = shallowRef<Readonly<Record<string, string>>>({});
+  const remoteHistoryThumbs = ref<Record<string, string>>({});
+  const failedWireThumbs = reactive(new Set<string>());
+  // One attempt per export path covers pending reads, cache misses and failed decodes.
+  const attemptedRemoteThumbs = new Map<string, string>();
   const remoteFetching = shallowRef<ReadonlySet<string>>(new Set());
   const remoteSavedNotice = ref<{ exchangeId: string; assetId: string; fileName: string; path: string } | null>(null);
   const remoteErrorNotice = ref<{ exchangeId: string; assetId: string; name: string; reason: string } | null>(null);
@@ -391,13 +400,8 @@ export function usePopupSessionHistory(deps: {
     for (const turn of turns.value) {
       if (turn.kind !== "remote") continue;
       const ex = turn.exchange;
-      for (const pic of ex.pictures ?? []) {
+      for (const pic of remotePictures(ex)) {
         if (pic.assetId === assetId) return { exchange: ex, asset: pic };
-      }
-      for (const q of ex.qs ?? []) {
-        for (const pic of q.pictures ?? []) {
-          if (pic.assetId === assetId) return { exchange: ex, asset: pic };
-        }
       }
       for (const inline of ex.inlineAssets ?? []) {
         if (inline.asset?.assetId === assetId) return { exchange: ex, asset: inline.asset };
@@ -523,6 +527,43 @@ export function usePopupSessionHistory(deps: {
     mayCancelRead: () => deps.mayCancelPreviewRead?.() ?? true,
     replyImages: previewReplyImages,
     replyResolve: (image) => imageLoader.load(image.data),
+    replyRelease: imageLoader.reset,
+  });
+
+  function remoteThumbFor(pic: RemoteAttachmentRef): string | null {
+    const wire = !failedWireThumbs.has(pic.assetId) && remoteThumbDataUrl(pic.thumb);
+    return wire || remoteHistoryThumbs.value[pic.assetId] || null;
+  }
+
+  function failRemoteThumb(assetId: string, event: Event) {
+    const pic = findRemoteTurnAsset(assetId)?.asset;
+    if (!pic || (event.target instanceof HTMLImageElement && event.target.getAttribute("src") !== remoteThumbFor(pic))) return;
+    if (pic.thumb && !failedWireThumbs.has(assetId)) failedWireThumbs.add(assetId);
+    else delete remoteHistoryThumbs.value[assetId];
+  }
+
+  async function loadRemoteHistoryThumb(assetId: string, exportPath: string) {
+    if (attemptedRemoteThumbs.get(assetId) === exportPath) return;
+    attemptedRemoteThumbs.set(assetId, exportPath);
+    const thumbs = remoteHistoryThumbs.value;
+    const requestId = popupRemoteHistoryOwnerId(deps.requestId.value, assetId);
+    try {
+      const url = await invoke<string | null>("popup_preview_thumbnail", { requestId, index: 0 });
+      if (url && !disposed && thumbs === remoteHistoryThumbs.value && remoteReadyPaths.value[assetId] === exportPath) {
+        thumbs[assetId] = url;
+      }
+    } catch { /* Keep the placeholder. */ }
+  }
+
+  watch([turns, remoteReadyPaths, failedWireThumbs], ([items, paths]) => {
+    for (const turn of items) {
+      if (turn.kind !== "remote") continue;
+      for (const pic of remotePictures(turn.exchange)) {
+        const { assetId } = pic;
+        if (!pic.isImage || !paths[assetId] || remoteHistoryThumbs.value[assetId]) continue;
+        if (!pic.thumb || failedWireThumbs.has(assetId)) void loadRemoteHistoryThumb(assetId, paths[assetId]);
+      }
+    }
   });
 
   function markHistoryRemoteReady(assetId: string, exportPath: string) {
@@ -1307,6 +1348,9 @@ export function usePopupSessionHistory(deps: {
     localBrowserError.value = null;
     localLinkedByKey.clear();
     remoteReadyPaths.value = {};
+    remoteHistoryThumbs.value = {};
+    attemptedRemoteThumbs.clear();
+    failedWireThumbs.clear();
     remoteFetching.value = new Set();
     remoteSavedNotice.value = null;
     remoteErrorNotice.value = null;
@@ -1393,6 +1437,8 @@ export function usePopupSessionHistory(deps: {
     openRemoteInlineBlock,
     openTodoRef,
     remoteReadyPaths,
+    remoteThumbFor,
+    failRemoteThumb,
     remoteSavedNotice,
     remoteErrorNotice,
     remoteAssetState,

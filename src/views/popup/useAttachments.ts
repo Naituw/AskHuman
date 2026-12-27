@@ -14,7 +14,7 @@ import {
   type RemoteSavedInfo,
 } from "../../lib/ipc";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import type { FileAttachment, ImageAttachment, RemoteAttachmentRef } from "../../lib/types";
+import type { FileAttachment, ImageAttachment, InlineAssetRef, RemoteAttachmentRef } from "../../lib/types";
 import { cachedRemoteImageUrl } from "../../lib/markdownImages";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -106,6 +106,7 @@ export function useAttachments(deps: {
   remote?: Readonly<Ref<boolean>>;
   /** Explicit attachments followed by unique inline assets in wire order. */
   remoteAttachments?: Readonly<Ref<readonly RemoteAttachmentRef[]>>;
+  remoteInlineAssets?: Readonly<Ref<ReadonlyMap<string, InlineAssetRef>>>;
   /** Optional listeners for remote session history events sharing this window's subscription. */
   onRemoteHistoryAssetReady?: (parentRequestId: string, assetId: string, exportPath: string) => void;
   onRemoteHistoryQuickLook?: (parentRequestId: string, assetId: string) => void;
@@ -124,6 +125,7 @@ export function useAttachments(deps: {
   replyImages?: Readonly<Ref<ImageAttachment[][]>>;
   /** Maps a reply image to the URL to display (History keeps paths, not data URLs). */
   replyResolve?: (image: ImageAttachment) => Promise<string>;
+  replyRelease?: () => void;
   replyImageElement?: (qIndex: number, index: number) => HTMLElement | null;
 }) {
   const { attachments } = deps;
@@ -160,7 +162,7 @@ export function useAttachments(deps: {
       if (index !== null) return;
       linked.forgetReply();
       if (isReplyPreview.value) stopPreview();
-    }, deps.replyResolve);
+    }, deps.replyResolve, deps.replyRelease);
   const attachmentVisualOrder = computed(() =>
     deps.attachmentOrder ? deps.attachmentOrder.value : visualAttachmentIndices(attachments.value));
   const previewIndex = computed(() => isReplyPreview.value ? reply.index.value : selectedFile.value);
@@ -244,9 +246,8 @@ export function useAttachments(deps: {
   }
 
   function markRemoteReady(index: number, exportPath: string) {
-    if (remoteReadyPaths.value[index] !== exportPath) {
-      remoteReadyPaths.value = { ...remoteReadyPaths.value, [index]: exportPath };
-    }
+    // A new ready event can replace a failed thumbnail even at the same export path.
+    remoteReadyPaths.value = { ...remoteReadyPaths.value, [index]: exportPath };
     if (remoteFetching.value.has(index)) {
       const next = new Set(remoteFetching.value);
       next.delete(index);
@@ -285,7 +286,10 @@ export function useAttachments(deps: {
   }
 
   const remoteCachedImageUrls = shallowRef<Record<string, string>>({});
-  const fetchingUrls = new Set<number>();
+  const requestedImages = new Set<string>();
+  const inlineAssetIds = computed(() => new Set(
+    Array.from(deps.remoteInlineAssets?.value.values() ?? [], item => item.asset?.assetId),
+  ));
   const assetIndices = computed(() => {
     const indices = new Map<string, number>();
     deps.remoteAttachments?.value.forEach(({ assetId }, index) => indices.set(assetId, index));
@@ -308,7 +312,7 @@ export function useAttachments(deps: {
       if (id !== oldId || !isRemote) {
         remoteStatesToken++;
         remoteOpGen++;
-        fetchingUrls.clear();
+        requestedImages.clear();
         remoteCachedImageUrls.value = {};
         remoteReadyPaths.value = {};
         remoteFetching.value = new Set();
@@ -475,22 +479,43 @@ export function useAttachments(deps: {
   );
   const stopBrowserWatch = watch(deps.requestId, () => { browserToken++; browserOpening.value = false; }, { flush: "sync" });
   const thumbs = ref<Record<string, string>>({});
-  const stopImageWatch = watch([remoteReadyPaths, assetIndices], ([paths, indices]) => {
+  function failThumb(path: string, event?: Event) {
+    const url = thumbs.value[path];
+    if (!url || (event?.target instanceof HTMLImageElement && event.target.getAttribute("src") !== url)) return;
+    delete thumbs.value[path];
+    if (!deps.remote?.value) return;
+    const index = attachments.value.findIndex(file => file.path === path);
+    const assetId = deps.remoteAttachments?.value[index]?.assetId;
+    if (!assetId) return;
+    requestedImages.delete(index + ":thumb");
+    if (remoteCachedImageUrls.value[assetId] === url) {
+      requestedImages.delete(index + ":full");
+      const next = { ...remoteCachedImageUrls.value };
+      delete next[assetId];
+      remoteCachedImageUrls.value = next;
+    }
+  }
+  const stopImageWatch = watch([remoteReadyPaths, assetIndices, inlineAssetIds], ([paths, indices, inline]) => {
     const id = deps.requestId.value;
     if (!deps.remote?.value || parseRemoteHistoryOwner(id)) return;
     const generation = remoteOpGen;
-    for (const [assetId, index] of indices) {
-      if (!paths[index] || fetchingUrls.has(index) || remoteCachedImageUrls.value[assetId]) continue;
-      if (!(deps.remoteAttachments?.value[index] ?? fileAt(index))?.isImage) continue;
-      fetchingUrls.add(index);
-      void cachedRemoteImageUrl(id, index).then(url => {
-        if (!url || disposed || generation !== remoteOpGen || id !== deps.requestId.value) return;
-        remoteCachedImageUrls.value = { ...remoteCachedImageUrls.value, [assetId]: url };
-        const file = attachments.value[index];
-        if (file) thumbs.value[file.path] = url;
-      }).catch(() => { /* Keep the wire thumbnail. */ }).finally(() => {
-        if (generation === remoteOpGen) fetchingUrls.delete(index);
+    function prepare(assetId: string, index: number, card?: FileAttachment) {
+      const key = index + (card ? ":thumb" : ":full");
+      if (requestedImages.has(key)) return;
+      requestedImages.add(key);
+      void cachedRemoteImageUrl(id, index, !!card).catch(() => "").then(url => {
+        if (disposed || generation !== remoteOpGen || id !== deps.requestId.value) return;
+        if (!url) { requestedImages.delete(key); return; }
+        if (card) thumbs.value[card.path] = url;
+        else remoteCachedImageUrls.value = { ...remoteCachedImageUrls.value, [assetId]: url };
       });
+    }
+    for (const [assetId, index] of indices) {
+      if (!paths[index] || !(deps.remoteAttachments?.value[index] ?? fileAt(index))?.isImage) continue;
+      // A card and an inline Markdown image can share an index but need different resolutions.
+      const card = attachments.value[index];
+      if (card) prepare(assetId, index, card);
+      if (!card || inline.has(assetId)) prepare(assetId, index);
     }
   });
   const attRefs = ref<HTMLElement[]>([]);
@@ -898,7 +923,7 @@ export function useAttachments(deps: {
       : isReplyPreview.value ? reply.content.value : content.previewContent.value),
     panelLoading: computed(() => !isInlineBlockPreview.value && (isReplyPreview.value ? reply.loading.value : content.previewLoading.value)),
     panelReadingState: computed(() => blockItem.value?.reading ?? (isReplyPreview.value ? reply.readingState.value : content.currentReadingState.value)),
-    thumbs, draggingOut, missing, refusedDrag, setAttRef, selectFile, openFile, openBrowser, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, browserErrorFile, onBackgroundClick,
+    thumbs, failThumb, draggingOut, missing, refusedDrag, setAttRef, selectFile, openFile, openBrowser, openPreviewFile, primaryBrowser, browserOpening, browserActionError, browserErrorIndex, browserErrorFile, onBackgroundClick,
     handleAttachmentKey, formatBytes, loadThumbs, onAttachmentPointerDown, onAttachmentContextMenu, onAttachmentDragStart,
     initAttachmentPreviewListeners, disposeAttachments,
   };

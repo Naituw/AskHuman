@@ -494,6 +494,14 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub(super) fn remote_request_pending(&self, id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .requests
+            .get(id)
+            .is_some_and(|show| matches!(show.origin, Some(crate::ipc::PopupOrigin::Remote(_))))
+    }
     pub(super) fn register_document_asset(
         &self,
         id: &str,
@@ -823,6 +831,10 @@ impl Inbox {
     #[cfg(test)]
     pub(super) fn insert_for_test(&self, show: ShowPayload) {
         self.inner.lock().unwrap().insert(show);
+    }
+    #[cfg(test)]
+    pub(super) fn finish_for_test(&self, id: &str) {
+        self.inner.lock().unwrap().finish(id, "popup").unwrap();
     }
     /// Makes `id` the active request. `page` names the other requests shown on the same page: they
     /// are active with it until another request is activated. A request that is no longer pending

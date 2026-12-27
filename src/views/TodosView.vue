@@ -35,7 +35,7 @@ import {
   isCloudKey,
   limitRows,
 } from "./todos/todoProjects";
-import { useLocalImageUrls } from "../lib/localImageUrls";
+import { IMAGE_FILE_EXT, useLocalImageUrls } from "../lib/localImageUrls";
 import {
   clipboardImageFiles,
   nextTodoSelection,
@@ -305,8 +305,10 @@ interface PastedImageDraft {
   image: ImageAttachment;
 }
 const newPastedImages = ref<PastedImageDraft[]>([]);
-const IMAGE_FILE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?|svg)$/i;
-const newImagePreviews = useLocalImageUrls(computed(() => newFiles.value.filter(path => IMAGE_FILE_EXT.test(path))), { owner: selected });
+const newImagePreviews = useLocalImageUrls(
+  computed(() => newFiles.value.filter(path => IMAGE_FILE_EXT.test(path))),
+  { owner: selected, thumbnail: true },
+);
 const newFileThumbs = newImagePreviews.urls;
 const newAttachmentBusy = ref(false);
 let pastedImageDraftSequence = 0;
