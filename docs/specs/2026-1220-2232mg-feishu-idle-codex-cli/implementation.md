@@ -1,8 +1,34 @@
 # Implementation record for Feishu continuation
 
-> The [specification](spec.md) describes the final behavior. This chronological record includes superseded approaches and interim failures. Run and job numbers refer to the contributor's fork. The [automated results](#event-96) and [real Mac acceptance](#event-99) cover the same source revision.
+> The [specification](spec.md) describes the final behavior. This chronological record includes superseded approaches and interim failures. Run and job numbers refer to the contributor's fork unless labeled upstream. The [automated results](#event-96) and [real Mac acceptance](#event-99) cover the same source revision.
 
 ## Integration checks
+
+### Latest integration
+
+[`70083dc9`](https://github.com/Zts0hg/AskHuman/commit/70083dc92d21e1ed80369aa5f969e16e137e0a5f) incorporates upstream [`3f6d67c0`](https://github.com/Naituw/AskHuman/commit/3f6d67c05aaf1c1be020dacd7dc158a08b8bb8b1). The only textual conflict was in the regression test for interjections during `ask` and `whats_next`. The test now takes the upstream process environment lock across both cases. Each case checks that the answer records the correct input IDs, issues no read receipt before completion, issues one receipt after completion and leaves the restored queue empty.
+
+The first run exposed a separate interaction with upstream’s title test. Its new assertion checks for `agents.json`, while the default registry in these tests is in memory. The persistence test now loads a file-backed registry after pinning its temporary target. This retains the file assertion and leaves production registry initialization unchanged.
+
+All 380 targeted Rust tests passed after the fix at `70083dc9`. The preceding merge at `90fc8ee9` passed 202 desktop tests and 21 repository script tests. Only the Rust test fixture changed between those commits. The recovery test ran alongside two tests that change the Dev target. Other cases covered device attribution, gateway startup, Feishu dispatch, idle expiry and pending input. The local Rust test build omitted `SpeechBridge.swift` and `SpeechEngine.swift` because the installed SDK lacks the macOS 26 speech APIs. The full build and live results below apply to the preceding revision.
+
+### Installed Dev build and live Feishu on 04951a9a
+
+The [arm64 fork workflow](https://github.com/Zts0hg/AskHuman/actions/runs/52124413538) built [`04951a9a`](https://github.com/Zts0hg/AskHuman/commit/04951a9ab61b011500dea154a2d98eda9ec583dd) with the macOS 26.5 SDK, including the speech sources. All three jobs passed across attempts. The Rust main binary passed 6,226 tests with 15 ignored. The library passed 15 tests. Clippy, 5,457 frontend tests, 423 script tests and three installed process checks passed. The script suite skipped 25 tests.
+
+On December 28, 2026, the operator used the verified Dev binary on macOS 14.6.1 with Codex CLI 0.180.0. Two open terminals each held a different random word. The resumed tmux session retained its original thread ID. Only its isolated registration time was moved back by 3,601 seconds. The normal sweep retired that registration at age 3,610 seconds. The daemon, both loaded threads and the fresh terminal's registration stayed unchanged.
+
+| Observation | Resumed tmux | Fresh regular terminal |
+| --- | --- | --- |
+| User inputs and turns before and after `/status` | 2 → 2 | 1 → 1 |
+| After one numbered Feishu message | 3 | 2 |
+| After one more local input | 4 | 3 |
+
+Both numbers appeared in the private status response. Each message omitted both words. Each terminal showed progress without a keystroke, and Feishu reported submission followed by a confirmed start. The original threads retained their histories and recalled only their own words on both the remote and local turns. A model connection timeout on the resumed thread recovered without a duplicate turn. Both clients returned to idle.
+
+The [PR audit on `04951a9a`](https://github.com/Naituw/AskHuman/actions/runs/52121697851/job/161167834952), [upstream at `46bd33ea`](https://github.com/Naituw/AskHuman/actions/runs/52110595457/job/161132447625) and [upstream at `3f6d67c0`](https://github.com/Naituw/AskHuman/actions/runs/52150813167/job/161261066245) all report `RUSTSEC-2026-0724` for `zbus` 4.4.0 and 5.17.0. The merged branch uses the upstream lockfile and audit settings unchanged.
+
+### Earlier integration
 
 The integration commit [03149ea6](https://github.com/Zts0hg/AskHuman/commit/03149ea6dcefd30df2673a73bc056e4f11e1a947) includes [upstream 46bd33ea](https://github.com/Naituw/AskHuman/commit/46bd33ea32f223175120716194da6d0415204c7a). It uses the upstream `AgentMessenger` plan, per-entry queue claims and single-response hooks. An explicit Feishu number selects the original CLI thread. The review covered queue revisions and agent-specific counts, profile ownership, pending human requests, restart recovery and the boundary between idle starts and working interjections.
 
@@ -14,7 +40,7 @@ The merge retained upstream’s queue revision accessor alongside agent-specific
 - **Earlier integration at `7df1bddf` on `e0115cc7`.** All nine jobs in the [fork workflow](https://github.com/Zts0hg/AskHuman/actions/runs/52055468698) passed across attempts for this commit. The [Apple Silicon job](https://github.com/Zts0hg/AskHuman/actions/runs/52055468698/job/161092089079) passed 6,185 main Rust tests with 15 ignored, Clippy, a release build and three process checks. Linux and Windows ran native checks. The Intel Mac build was cross-compiled.
 - **Before integration at `6baebf71`.** The [automated checks](#event-96) and [installed Mac exercise](#event-99) below cover that revision only.
 
-The local Rust test build used an isolated copy without `SpeechBridge.swift` and `SpeechEngine.swift` because the installed macOS 15.2 SDK lacks the speech APIs introduced in macOS 26. The repository retains both files. Full build verification and the live Feishu exercise remain open for the integrated revision. Setting the last activity on an isolated test registration can establish expiry. Delivery, recall, visible progress and further local input still require the original terminals.
+The earlier local Rust test build used an isolated copy without `SpeechBridge.swift` and `SpeechEngine.swift` because the installed macOS 15.2 SDK lacks the speech APIs introduced in macOS 26. The repository retains both files.
 
 ## Pre-integration status
 
