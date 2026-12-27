@@ -201,7 +201,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
 
     func testHtmlOnlyRequestsUncachedBlocksAndVerifiesTheResult() async throws {
         try XCTSkipIf(environment.usesRealServices, "local broker only")
-        try await pair()
+        try await pairForBrokerTraffic()
         let bytes = Data((0..<1_400_000).map { _ in UInt8.random(in: .min ... .max) })
         let body = Data("<img src=\"data:image/png;base64,\(bytes.base64EncodedString())\">".utf8)
         let first = Data("<title>One</title>".utf8) + body
@@ -232,7 +232,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
         let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "html" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertFalse(files.isEmpty)
-        try await pair()
+        try await pairForBrokerTraffic()
         var numbers: [String: Any] = [:]
         for (i, file) in files.enumerated() {
             numbers["v\(i)"] = try await transferHtml(Data(contentsOf: file), name: "sample-\(i).html")
@@ -241,7 +241,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     func testAScreenshotComesAsAPreviewAndTheOriginalOnRequest() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         try await requirePreviews()
         let (original, ext) = picture
         XCTAssertGreaterThan(original.count, 400 * 1024)
@@ -306,7 +306,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     func testTheSameScreenshotInALaterRequestIsNotFetchedAgain() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         try await requirePreviews()
         let (original, ext) = picture
 
@@ -372,7 +372,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     func testPicturesThatAreNotPreviewedComeAsTheFile() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         try await requirePreviews()
 
         // Small: the Mac does not offer a preview, and the phone does not ask for one.
@@ -416,7 +416,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     func testAFileChangedAfterTheRequestIsServedAsTheFileAndKeptOnlyUnderItsAssetId() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         try await requirePreviews()
         // Two files of the same size that differ in a comment of the PNG: the preview could be made of either, and only
         // the hash tells which one the request was built with.
@@ -441,7 +441,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     }
 
     func testWhateverTheMacOffersTheFileArrivesIntact() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         let caps = try unwrap(await phone.state().macs.first).caps
         let (original, ext) = picture
         let file = try write(original, as: "screenshot.\(ext)")
@@ -486,7 +486,7 @@ final class AttachmentTrafficE2ETests: E2ECase {
     /// much CPU. Measured, not asserted, except for a tripwire that catches the dependencies being built without
     /// optimisation (about 5 s a picture instead of about 0.3 s).
     func testThePreviewIsMadeInTimeAndDoesNotCostMuchCPU() async throws {
-        try await pair()
+        try await pairForBrokerTraffic()
         try await requirePreviews()
         let (original, ext) = picture
         let (cmd, item, asset) = try await ask(about: try write(original, as: "screenshot.\(ext)"))

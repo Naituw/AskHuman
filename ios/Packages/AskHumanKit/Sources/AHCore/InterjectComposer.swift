@@ -29,7 +29,7 @@ public final class InterjectComposer {
     public var uploadProgress: Double?
     /// Set while a send may or may not have reached the Mac: sending again reuses it so the Mac
     /// does not deliver the message twice.
-    @ObservationIgnored public var pendingMessageId: String?
+    public var pendingMessageId: String?
     public var needsDeliveryReview = false
 
     /// Stable upload IDs per attachment within one submission attempt; rotated for fresh attempts.
@@ -65,7 +65,9 @@ public final class InterjectComposer {
     public var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var overLimit: Bool { trimmedText.count > Self.maxChars }
     public var hasContent: Bool { !trimmedText.isEmpty || !attachments.isEmpty }
-    public var canSend: Bool { hasContent && !overLimit && !isSending && !isRecalling && !isPreparingAttachments }
+    /// A retry must send the same text and attachments under the pending message ID.
+    public var isDraftLocked: Bool { isSending || isRecalling || pendingMessageId != nil }
+    public var canSend: Bool { hasContent && !overLimit && !isSending && !isRecalling && !isPreparingAttachments && !needsDeliveryReview }
     public var canAttachMore: Bool { attachments.count < Wire.maxReplyAttachments }
 
     // MARK: attachments

@@ -1487,6 +1487,7 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
     let (fx, mut phone) = away_follower().await;
     phone
         .send(&wire::Hello {
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,

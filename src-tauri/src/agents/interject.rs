@@ -1879,6 +1879,10 @@ impl InterjectStore {
         self.pending_for(session_id, QueueScope::Codex)
     }
 
+    pub fn revision(&self, session_id: &str) -> u64 {
+        self.inner.lock().unwrap().revision(session_id)
+    }
+
     /// Sessions with pending messages for the AgentsState badge.
     #[cfg(test)]
     pub fn pending_sessions(&self) -> Vec<String> {
@@ -2870,6 +2874,21 @@ mod tests {
         // A concurrent tool poll finds nothing left to deliver.
         assert!(matches!(s.poll("s1"), PollOutcome::None));
         assert_eq!(s.pending_count("s1"), 0);
+    }
+
+    #[test]
+    fn replacing_one_message_advances_only_its_queue_revision() {
+        let store = InterjectStore::new();
+        assert_eq!(store.revision("chat"), 0);
+        store.submit("chat", "first", vec![]);
+        let first = store.revision("chat");
+        assert!(first > 0);
+        assert_eq!(store.pending_count("chat"), 1);
+
+        store.submit("chat", "replacement", vec![]);
+        assert_eq!(store.pending_count("chat"), 1);
+        assert!(store.revision("chat") > first);
+        assert_eq!(store.revision("other"), 0);
     }
 
     #[test]

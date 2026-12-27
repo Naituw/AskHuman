@@ -25,11 +25,12 @@ public enum MockData {
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
-        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false, homeDirectMode: Bool = false
     ) -> [MacState] {
         [
             MacState(
-                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, macIcon: DeviceIcon.macbook.rawValue, link: link,
+                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, macIcon: DeviceIcon.macbook.rawValue,
+                link: homeDirectMode && link == .brokerDown ? .macOffline : link,
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
@@ -39,7 +40,8 @@ public enum MockData {
                     sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
-                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
+                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok",
+                directConnected: link == .online, isDirectMode: homeDirectMode
             ),
             MacState(
                 id: officeMacId, name: "Office iMac", macName: "dev's iMac", alias: "Office iMac", macIcon: DeviceIcon.imac.rawValue, link: link,

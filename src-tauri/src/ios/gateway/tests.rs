@@ -31,7 +31,10 @@ async fn pairing_rejection_forgets_everything() {
     phone.knock(&info.code).await;
     phone.recv_pair(t::PAIR_PENDING).await;
 
-    fx.gateway.pair_decision(&info.ticket_id, false);
+    fx.gateway
+        .pair_decision(&info.ticket_id, false)
+        .await
+        .unwrap();
     let reject = phone.recv_pair(t::PAIR_REJECT).await;
     assert_eq!(reject.b["reason"], "rejected");
     fx.settle().await;
@@ -92,7 +95,10 @@ async fn a_ticket_serves_one_phone_only() {
         "no second pending"
     );
     // Only the first phone's decision creates a pairing.
-    fx.gateway.pair_decision(&info.ticket_id, true);
+    fx.gateway
+        .pair_decision(&info.ticket_id, true)
+        .await
+        .unwrap();
     first.finish_pairing().await;
     fx.settle().await;
     let state = fx.gateway.state().await.unwrap();
@@ -116,7 +122,10 @@ async fn an_accepted_pairing_that_never_completes_is_forgotten() {
     let info = fx.gateway.pair_start().await.unwrap();
     phone.knock(&info.code).await;
     phone.recv_pair(t::PAIR_PENDING).await;
-    fx.gateway.pair_decision(&info.ticket_id, true);
+    fx.gateway
+        .pair_decision(&info.ticket_id, true)
+        .await
+        .unwrap();
     phone.recv(t::PAIR_ACCEPT).await;
 
     let state = fx.gateway.state().await.unwrap();
@@ -139,7 +148,10 @@ async fn a_half_made_pairing_cannot_use_other_messages() {
     let info = fx.gateway.pair_start().await.unwrap();
     phone.knock(&info.code).await;
     phone.recv_pair(t::PAIR_PENDING).await;
-    fx.gateway.pair_decision(&info.ticket_id, true);
+    fx.gateway
+        .pair_decision(&info.ticket_id, true)
+        .await
+        .unwrap();
     phone.recv(t::PAIR_ACCEPT).await;
 
     // Before pair.done the phone may not do anything else.
@@ -492,6 +504,7 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
     phone.set_presence(true, true).await;
     phone
         .send(&wire::Hello {
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,

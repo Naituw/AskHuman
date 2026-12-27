@@ -19,7 +19,12 @@ final class VaultTests: XCTestCase {
             macId: "mac-a", macName: "Home", phoneId: "p", kid: 1, m2p: Data(repeating: 1, count: 32),
             p2m: Data(repeating: 2, count: 32), pairedAt: Date(timeIntervalSince1970: 200), caps: caps
         )
+        let legacy = try JSONEncoder().encode(a)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("\"direct\""))
+        XCTAssertNil(try JSONDecoder().decode(PairingRecord.self, from: legacy).direct)
         var b = a
+        b.direct = DirectEndpoint(port: 45210, fixedHost: "mac.example.invalid", hosts: ["fd00::1"], relayUrl: "https://relay.example.invalid")
+        XCTAssertEqual(try JSONDecoder().decode(PairingRecord.self, from: JSONEncoder().encode(b)), b)
         b.macId = "mac-b"
         b.macName = "Office"
         b.pairedAt = Date(timeIntervalSince1970: 100)
@@ -54,6 +59,23 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(vault.push, reg)
         vault.push = nil
         XCTAssertNil(vault.push)
+    }
+
+    func testLegacyPushRegistrationBelongsOnlyToTheOriginalBrokerRelay() throws {
+        let secrets = MemorySecretStore()
+        let vault = Vault(secrets: secrets)
+        var broker = BrokerSettings(host: "broker.example.invalid", port: 8883, wsPort: 8084,
+                                    username: "user", password: "example", relayUrl: "https://a.example.invalid/Relay/")
+        vault.broker = broker
+        let legacy = PushRegistration(handle: "old", env: "dev", expiresAt: 1_900_000_000, tokenDigest: "digest")
+        try secrets.set(JSONEncoder().encode(legacy), for: "push")
+        let first = " HTTPS://A.EXAMPLE.INVALID/Relay/// "
+        XCTAssertEqual(vault.pushRegistration(forRelay: first), legacy)
+        XCTAssertNil(vault.pushRegistration(forRelay: first.lowercased()))
+        broker.relayUrl = "https://b.example.invalid"
+        vault.broker = broker
+        XCTAssertNil(vault.pushRegistration(forRelay: broker.relayUrl))
+        XCTAssertEqual(Vault(secrets: secrets).pushRegistration(forRelay: first), legacy)
     }
 
     func testPairCodeBecomesBrokerSettings() {

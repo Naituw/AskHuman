@@ -336,6 +336,35 @@ final class AskHumanLiveUITests: XCTestCase {
         XCTAssertTrue(rowGone("inbox-row-", timeout: 50))
     }
 
+    func testLocalPreviewFromMessage() throws {
+        try launchAndPairLocally()
+        _ = rendezvous("ask-page")
+        requireRow("inbox-row-", timeout: 60).tap()
+        let link = app.links["Open local site"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 20))
+        link.tap()
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        shot("confirm-local")
+        open.tap()
+        let connect = app.buttons["Connect to API"].firstMatch
+        XCTAssertTrue(connect.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["/app?mode=test#anchor"].exists)
+        shot("direct-page")
+        connect.tap()
+        let allow = app.alerts.buttons["Allow"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        shot("confirm-extra-port")
+        allow.tap()
+        XCTAssertTrue(app.staticTexts["API connected · API connected"].waitForExistence(timeout: 20))
+        shot("api-connected")
+        requireElement("local-preview-close", timeout: 5).tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        shot("back-to-message")
+        _ = rendezvous("page-closed")
+        sendForm()
+    }
+
     /// A picture on the real app, over a throwaway Mac and the local broker (`SimulatorLiveTests`, the second test; there is no
     /// relay behind that broker, so no notifications): it opens as the preview, the original comes when asked for, and the same
     /// screenshot in a later request is already on the phone. After each step the host reads what the Mac sent.

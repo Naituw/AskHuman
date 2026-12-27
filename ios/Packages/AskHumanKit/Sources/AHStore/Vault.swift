@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import AHProtocol
 
 /// Everything secret about this phone: its id, the broker account, the pairing keys and the push
@@ -52,7 +53,14 @@ public final class Vault: @unchecked Sendable {
 
     public var broker: BrokerSettings? {
         get { read(BrokerSettings.self, Account.broker) }
-        set { write(newValue, Account.broker) }
+        set {
+            // Bind a legacy handle to its original broker before changing accounts.
+            if let legacy = read(PushRegistration.self, Account.push) {
+                if let url = broker?.relayUrl { setPushRegistration(legacy, forRelay: url) }
+                secrets.delete(Account.push)
+            }
+            write(newValue, Account.broker)
+        }
     }
 
     // MARK: pairings
@@ -78,9 +86,39 @@ public final class Vault: @unchecked Sendable {
 
     // MARK: push
 
+    private func pushAccount(_ url: String) -> String {
+        Account.push + "." + SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func pushRegistration(forRelay url: String) -> PushRegistration? {
+        let key = PushRegistration.normalizedRelayURL(url)
+        guard !key.isEmpty else { return nil }
+        if let cached = read(PushRegistration.self, pushAccount(key)) { return cached }
+        guard let broker, PushRegistration.normalizedRelayURL(broker.relayUrl) == key else { return nil }
+        return read(PushRegistration.self, Account.push)
+    }
+
+    public func setPushRegistration(_ registration: PushRegistration?, forRelay url: String) {
+        let key = PushRegistration.normalizedRelayURL(url)
+        guard !key.isEmpty else { return }
+        write(registration, pushAccount(key))
+        if let broker, PushRegistration.normalizedRelayURL(broker.relayUrl) == key { secrets.delete(Account.push) }
+    }
+
+    public func clearPushRegistrations() {
+        secrets.delete(Account.push)
+        for account in secrets.accounts(prefix: Account.push + ".") { secrets.delete(account) }
+    }
+
     public var push: PushRegistration? {
-        get { read(PushRegistration.self, Account.push) }
-        set { write(newValue, Account.push) }
+        get {
+            if let url = broker?.relayUrl, !url.isEmpty { return pushRegistration(forRelay: url) }
+            return read(PushRegistration.self, Account.push)
+        }
+        set {
+            if let url = broker?.relayUrl, !url.isEmpty { setPushRegistration(newValue, forRelay: url) }
+            else { write(newValue, Account.push) }
+        }
     }
 
     // MARK: helpers

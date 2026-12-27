@@ -74,7 +74,7 @@ fn status_json_value(
             if let Some(code) = value.pointer_mut("/pairing/code") {
                 *code = serde_json::Value::String("<redacted>".into());
             }
-            if let Some(obj) = value.as_object_mut() {
+            if let Some(obj) = value.as_object_mut().filter(|_| s.direct_port.is_none()) {
                 let host = host.trim();
                 let username = username.trim();
                 if !host.is_empty() {
@@ -121,48 +121,74 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
         state.mac_name,
         state.mac_id
     ));
-    let broker_detail = match (broker_host.is_empty(), broker_user.is_empty()) {
-        (false, false) => format!(" · {broker_host} / {broker_user}"),
-        (false, true) => format!(" · {broker_host}"),
-        _ => String::new(),
-    };
-    print_line(&format!(
-        "{}: {}",
-        cfgio::t(lang, "Broker", "Broker"),
-        if state.connected {
-            cfgio::t(
-                lang,
-                &format!(
-                    "connected via {}{broker_detail}",
-                    state.via.as_deref().unwrap_or("?")
-                ),
-                &format!(
-                    "已连接（{}{broker_detail}）",
-                    state.via.as_deref().unwrap_or("?")
-                ),
-            )
-        } else {
-            cfgio::t(
-                lang,
-                &format!(
-                    "disconnected{}{broker_detail}",
-                    state
-                        .last_error
-                        .as_deref()
-                        .map(|e| format!(" ({e})"))
-                        .unwrap_or_default()
-                ),
-                &format!(
-                    "未连接{}{broker_detail}",
-                    state
-                        .last_error
-                        .as_deref()
-                        .map(|e| format!("（{e}）"))
-                        .unwrap_or_default()
-                ),
-            )
+    if let Some(port) = state.direct_port {
+        let mut hosts = state.direct_hosts.clone();
+        if let Some(host) = cfg.channels.ios.fixed_host() {
+            hosts.insert(0, host);
         }
-    ));
+        let bonjour = crate::i18n::tr(
+            lang,
+            if state.bonjour {
+                "cmd.iosDirectAvailable"
+            } else {
+                "cmd.iosDirectUnavailable"
+            },
+        );
+        print_line(&format!(
+            "{} TCP {port} · {} · Bonjour {bonjour}",
+            cfgio::t(lang, "Direct", "直连"),
+            hosts.join(", ")
+        ));
+    } else if cfg.channels.ios.mode.is_direct() {
+        print_line(&format!(
+            "{} · {}",
+            cfgio::t(lang, "Direct listener offline", "直连监听未启动"),
+            state.last_error.as_deref().unwrap_or_default()
+        ));
+    } else {
+        let broker_detail = match (broker_host.is_empty(), broker_user.is_empty()) {
+            (false, false) => format!(" · {broker_host} / {broker_user}"),
+            (false, true) => format!(" · {broker_host}"),
+            _ => String::new(),
+        };
+        print_line(&format!(
+            "{}: {}",
+            cfgio::t(lang, "Broker", "Broker"),
+            if state.connected {
+                cfgio::t(
+                    lang,
+                    &format!(
+                        "connected via {}{broker_detail}",
+                        state.via.as_deref().unwrap_or("?")
+                    ),
+                    &format!(
+                        "已连接（{}{broker_detail}）",
+                        state.via.as_deref().unwrap_or("?")
+                    ),
+                )
+            } else {
+                cfgio::t(
+                    lang,
+                    &format!(
+                        "disconnected{}{broker_detail}",
+                        state
+                            .last_error
+                            .as_deref()
+                            .map(|e| format!(" ({e})"))
+                            .unwrap_or_default()
+                    ),
+                    &format!(
+                        "未连接{}{broker_detail}",
+                        state
+                            .last_error
+                            .as_deref()
+                            .map(|e| format!("（{e}）"))
+                            .unwrap_or_default()
+                    ),
+                )
+            }
+        ));
+    }
     print_line(&cfgio::t(
         lang,
         &format!(
@@ -1073,6 +1099,27 @@ fn pair_options(args: &[String], lang: Lang) -> Result<PairOptions, String> {
     Ok(options)
 }
 
+fn completed_phone_name(
+    state: &GatewayState,
+    ticket_id: &str,
+    known: &HashSet<String>,
+) -> Option<String> {
+    if let Some(completed) = state.last_paired_ticket.as_deref() {
+        return (completed == ticket_id).then(|| {
+            state
+                .last_paired_phone_name
+                .clone()
+                .unwrap_or_else(|| "iPhone".into())
+        });
+    }
+    // Older daemons report only the device list.
+    state
+        .phones
+        .iter()
+        .find(|p| p.state == "active" && !known.contains(&p.phone_id))
+        .map(display_name)
+}
+
 fn pair(args: &[String], lang: Lang) -> Result<(), String> {
     let options = pair_options(args, lang)?;
     crate::development::routing::require_config_writes()?;
@@ -1169,17 +1216,12 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
             }
             Some(_) => {}
             None => {
-                let added: Vec<&PhoneView> = state
-                    .phones
-                    .iter()
-                    .filter(|p| !known.contains(&p.phone_id))
-                    .collect();
-                return match added.first() {
-                    Some(phone) => {
+                return match completed_phone_name(&state, &ticket_id, &known) {
+                    Some(name) => {
                         print_line(&cfgio::t(
                             lang,
-                            &format!("paired: {}", display_name(phone)),
-                            &format!("配对成功：{}", display_name(phone)),
+                            &format!("paired: {name}"),
+                            &format!("配对成功：{name}"),
                         ));
                         Ok(())
                     }
@@ -1424,6 +1466,7 @@ mod tests {
             state: "active".into(),
             online: true,
             foreground: false,
+            direct: false,
             created_at: 0,
             last_seen_at: 0,
             push: None,
@@ -1433,6 +1476,11 @@ mod tests {
 
     fn state(phones: Vec<PhoneView>) -> GatewayState {
         GatewayState {
+            last_paired_ticket: None,
+            last_paired_phone_name: None,
+            direct_port: None,
+            direct_hosts: vec![],
+            bonjour: false,
             failed_subscriptions: Default::default(),
             mac_peers: Vec::new(),
             mac_invites: Vec::new(),
@@ -1698,6 +1746,19 @@ mod tests {
             parse_mac_approve_args(&["claim1".into(), "--deny".into()], Lang::En).unwrap(),
             ("claim1".into(), true)
         );
+    }
+
+    #[test]
+    fn pairing_completion_uses_the_ticket_even_for_a_known_phone() {
+        let mut state = state(vec![phone("device", "Old", None)]);
+        let known = HashSet::from(["device".to_string()]);
+        state.last_paired_ticket = Some("done".into());
+        state.last_paired_phone_name = Some("New".into());
+        assert_eq!(
+            completed_phone_name(&state, "done", &known).as_deref(),
+            Some("New")
+        );
+        assert_eq!(completed_phone_name(&state, "other", &known), None);
     }
 
     #[test]

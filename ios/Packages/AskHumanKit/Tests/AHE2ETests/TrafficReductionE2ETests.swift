@@ -59,7 +59,7 @@ final class TrafficReductionE2ETests: E2ECase {
 
     func testTheForegroundCostsOneCompressedRoundAndUnwatchedStepsCostNothing() async throws {
         let sessions = 12, working = 4
-        try await pair()
+        try await pairForBrokerTraffic()
         let macState = await phone.state().macs.first
         XCTAssertEqual(macState?.caps.leanAgents, true, "the Mac offers the lean list to a phone that asked for it")
 

@@ -42,6 +42,9 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
             let request = waiting.iter().find(|(s, _, _)| s == sid);
             let pending = counts.get(sid).copied().unwrap_or_default();
             let child = supervised.iter().find(|(s, ..)| s == sid);
+            rec["pendingInterjectRevision"] = state.interject.revision(sid).into();
+            rec["pendingInterject"] = (count > 0).into();
+            rec["pendingInterjectCount"] = count.into();
             if let Some((_, rid, preview, _, _)) = child {
                 rec["waitingSupervisor"] = true.into();
                 rec["waitingSupervisorRequestId"] = serde_json::json!(rid);
@@ -50,8 +53,6 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
             if pending > 0 {
                 rec["pendingInboxCount"] = pending.into();
             }
-            rec["pendingInterject"] = (count > 0).into();
-            rec["pendingInterjectCount"] = count.into();
             if let Some((_, rid, preview)) = request {
                 rec["waitingRequestId"] = serde_json::json!(rid);
                 if !preview.is_empty() {
@@ -850,6 +851,25 @@ mod numbered_tests {
 mod tests {
     use super::remote_tray_preview;
     use crate::daemon::request::TRAY_PREVIEW_MAX_CHARS;
+
+    #[test]
+    fn gui_interject_revision_changes_when_one_message_replaces_another() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(directory.path());
+        state
+            .agents
+            .upsert_working(crate::agents::AgentKind::Claude, "chat", None, None);
+        let replace = |text| {
+            state.interject.submit("chat", text, vec![]);
+            let rows = super::agents_snapshot_for_gui(&state);
+            assert_eq!(rows[0]["pendingInterjectCount"], 1);
+            let revision = rows[0]["pendingInterjectRevision"].as_u64().unwrap();
+            assert_eq!(revision, state.interject.revision("chat"));
+            revision
+        };
+        let first = replace("first");
+        assert!(replace("replacement") > first);
+    }
 
     #[test]
     fn tray_and_gui_hide_notices_and_claimed_messages() {

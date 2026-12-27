@@ -1394,6 +1394,7 @@ export interface AgentRecord {
   /** 有待送达的插话消息（daemon 注入；驱动「待送达」徽标与撤回按钮）。 */
   pendingInterject?: boolean;
   pendingInterjectCount?: number;
+  pendingInterjectRevision?: number;
   /** 在途 AskHuman 提问的请求 id（daemon 注入，spec gui-agent-console C7/R2）：
    *  🙋 徽标 + 「去回答」精确聚焦对应弹窗。 */
   waitingRequestId?: string | null;
@@ -1700,8 +1701,12 @@ export interface SlackChannelConfig {
   userId: string;
 }
 
-/** iOS 渠道（docs/specs/ios-channel.md）：自备 MQTT broker + 推送中继。 */
+export type IosTransportMode = "broker" | "direct";
+
 export interface IosChannelConfig {
+  mode?: IosTransportMode;
+  directHost?: string;
+  directPort?: number;
   enabled: boolean;
   host: string;
   port: number;
@@ -2134,6 +2139,7 @@ export interface SecretActions {
 
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */
 export interface IosPhone {
+  direct?: boolean;
   phoneId: string;
   name: string;
   aliasName?: string;
@@ -2235,8 +2241,11 @@ export interface IosMacJoin {
 
 export interface IosGatewayState {
   connected: boolean;
-  /** `tls` | `wss` | `tcp` */
+  /** `tls` | `wss` | `tcp` | `direct` */
   via?: string;
+  directPort?: number;
+  directHosts?: string[];
+  bonjour?: boolean;
   lastError?: string;
   macId: string;
   macName: string;
@@ -2247,6 +2256,8 @@ export interface IosGatewayState {
   macInvites?: IosMacInvite[];
   macJoins?: IosMacJoin[];
   pairing?: IosPairing;
+  lastPairedTicket?: string;
+  lastPairedPhoneName?: string;
   traffic?: IosTraffic;
   trafficRecords?: IosTrafficRecord[];
   usageRecords?: IosTrafficRecord[];

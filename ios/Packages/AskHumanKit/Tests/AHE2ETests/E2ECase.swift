@@ -76,8 +76,18 @@ class E2ECase: XCTestCase {
         XCTAssertEqual(status, 0, cmd.stderr, file: file, line: line)
     }
 
+    /// Exercise broker traffic accounting even when both ends run on the same machine.
+    func pairForBrokerTraffic() async throws {
+        await phone.engine.useBrokerOnly()
+        try await pair()
+    }
+
     func pair() async throws {
         let code = try await mac.startPairing()
         try await phone.pair(with: mac, code: code)
     }
+}
+
+private extension PhoneEngine {
+    func useBrokerOnly() { autoDirect = false }
 }

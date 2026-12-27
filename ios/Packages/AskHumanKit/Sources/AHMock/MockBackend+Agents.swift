@@ -192,6 +192,10 @@ extension MockBackend {
 
     public func queryInterject(macId: String, agentKey: String, editable: Bool, take: Bool, clientMsgId: String? = nil) async throws -> InterjectInfo {
         try requireOnline(macId)
+        if let error = failNextInterjectQuery {
+            failNextInterjectQuery = nil
+            throw error
+        }
         let key = AgentItem.key(macId, agentKey)
         if take, let clientMsgId, let previous = recallJournal[key]?[clientMsgId] { return previous }
         let queue = interjectQueues[key] ?? []
@@ -446,6 +450,10 @@ extension MockBackend {
 
     public func setNextInterjectFailure(_ reason: String?) {
         failNextInterject = reason
+    }
+
+    public func setNextInterjectQueryFailure(_ error: BackendError) {
+        failNextInterjectQuery = error
     }
 
     /// The Agent disappears from the list (its session was cleaned up on the Mac).

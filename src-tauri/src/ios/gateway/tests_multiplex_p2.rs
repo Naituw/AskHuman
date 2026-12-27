@@ -1328,6 +1328,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
     .unwrap();
     let origin_epoch = origin_presence["e"].as_str().unwrap().to_string();
     let legacy_hello = wire::Hello {
+        foreground: None,
         device_kind: Some("mac".into()),
         mac_full_view: true,
         mac_request_deflate: true,

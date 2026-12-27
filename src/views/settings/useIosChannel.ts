@@ -13,7 +13,7 @@ import {
 } from "../../lib/ipc";
 import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosTestError } from "../../lib/types";
 import { useSettingsContext } from "./context";
-import { brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
+import { IOS_DIRECT_DEFAULT_PORT, brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
 
 const IDLE_POLL_MS = 3000;
 const PAIRING_POLL_MS = 1000;
@@ -55,9 +55,12 @@ export function useIosChannel() {
   // name decides until the user picks one here, and then the pick stands. With no pick and no host
   // there is no service yet (`null`: no tile is selected), and "custom" is only what hints fall back to.
   const brokerPick = ref<IosBrokerId | null>(null);
-  const provider = computed<IosBrokerId | null>(
-    () => brokerPick.value ?? (ios.value.host.trim() ? detectBroker(ios.value.host) : null),
-  );
+  const isDirectMode = computed(() => ios.value.mode === "direct");
+  const provider = computed<IosBrokerId | null>(() => {
+    if (isDirectMode.value) return "direct";
+    if (brokerPick.value && brokerPick.value !== "direct") return brokerPick.value;
+    return ios.value.host.trim() ? detectBroker(ios.value.host) : null;
+  });
   const broker = computed<IosBrokerId>(() => provider.value ?? "custom");
 
   /** A password is typed now or already stored: either way the connection has one. */
@@ -68,12 +71,19 @@ export function useIosChannel() {
   /** Picking a service fills in its ports (and its host when it has one for everybody). */
   async function chooseBroker(id: IosBrokerId) {
     brokerPick.value = id;
-    const fill = brokerFill(id);
-    if (!fill) return;
-    if (fill.host) ios.value.host = fill.host;
-    ios.value.port = fill.port;
-    ios.value.wsPort = fill.wsPort;
+    const wasDirect = isDirectMode.value;
+    if (id === "direct") {
+      ios.value.mode = "direct";
+      ios.value.directPort ||= IOS_DIRECT_DEFAULT_PORT;
+    } else {
+      ios.value.mode = "broker";
+      const returningToSaved = wasDirect && ios.value.host.trim() !== "" && detectBroker(ios.value.host) === id;
+      const fill = returningToSaved ? null : brokerFill(id);
+      if (!fill && !wasDirect) return;
+      if (fill) Object.assign(ios.value, fill);
+    }
     await persist();
+    if (id === "direct" || wasDirect) refreshSoon();
   }
 
   const state = ref<IosGatewayState | null>(null);
@@ -201,18 +211,20 @@ export function useIosChannel() {
     refreshSoon();
   }
 
-  /** The gateway dropped the session this window started: success when a new phone showed up. */
+  /** A completed ticket also identifies a successful re-pair with an existing phone. */
   function settlePairing() {
     const local = pairing.value;
     if (!local || state.value?.pairing?.ticketId === local.ticketId) return;
+    const completed = state.value?.lastPairedTicket === local.ticketId;
     // A poll that was already in flight when the session started may predate it.
-    if (Date.now() - pairStartedAt < 2000) return;
+    if (!completed && Date.now() - pairStartedAt < 2000) return;
     const added = (state.value?.phones ?? []).find(
       (p) => p.state === "active" && !knownPhones.has(p.phoneId),
     );
     pairing.value = null;
-    pairNotice.value = added
-      ? { kind: "done", name: added.aliasName || added.name }
+    const pairedName = completed ? state.value?.lastPairedPhoneName : undefined;
+    pairNotice.value = completed || added
+      ? { kind: "done", name: pairedName || added?.aliasName || added?.name || "" }
       : { kind: "ended" };
   }
 
@@ -438,6 +450,12 @@ export function useIosChannel() {
   // A hint for the service the test ran against, for the failures a wrong setting causes there.
   const testHint = ref<{ broker: IosBrokerId; kind: IosTestHintKind } | null>(null);
 
+  watch(isDirectMode, () => {
+    testMessage.value = null;
+    testWarnings.value = [];
+    testHint.value = null;
+  });
+
   /** A failed test arrives as an `IosTestError`; anything else (a transport failure) is just its text. */
   function asTestError(e: unknown): IosTestError {
     if (e && typeof e === "object" && typeof (e as IosTestError).message === "string") {
@@ -455,8 +473,12 @@ export function useIosChannel() {
     const c = ios.value;
     // The service is read now: the form may change while the test runs.
     const service = broker.value;
+    const mode = c.mode ?? "broker";
     try {
       const result = await iosTest({
+        mode,
+        directHost: c.directHost ?? "",
+        directPort: c.directPort ?? 0,
         host: c.host,
         port: c.port,
         wsPort: c.wsPort,
@@ -464,16 +486,18 @@ export function useIosChannel() {
         password: c.password,
         relayUrl: c.relayUrl,
       });
+      if (mode !== (ios.value.mode ?? "broker")) return;
       testMessage.value = result.message;
       testWarnings.value = result.warnings ?? [];
       testError.value = false;
       // The gateway is about to connect with these settings: do not wait for the next poll to say so.
       refreshSoon();
     } catch (e) {
+      if (mode !== (ios.value.mode ?? "broker")) return;
       const failure = asTestError(e);
       testMessage.value = failure.message;
       testWarnings.value = failure.warnings;
-      testHint.value = isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
+      testHint.value = service !== "direct" && isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
       testError.value = true;
     } finally {
       testing.value = false;
@@ -516,6 +540,7 @@ export function useIosChannel() {
 
   return {
     ios,
+    isDirectMode,
     provider,
     broker,
     chooseBroker,

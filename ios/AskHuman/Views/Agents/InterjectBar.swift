@@ -4,12 +4,9 @@ import AHProtocol
 
 /// The message field at the bottom of a working Agent's page.
 struct InterjectBar: View {
-    let item: AgentItem
     let composer: InterjectComposer
-    var onSent: (InterjectOutcome) -> Void
-    var onProblem: (String) -> Void
+    var onSend: () -> Void
 
-    @Environment(AppStore.self) private var store
     @State private var focused = false
     @State private var dropHighlight = DropHighlightState()
 
@@ -21,7 +18,7 @@ struct InterjectBar: View {
         AttachmentIntake(
             state: composer.attachmentPreparation,
             remaining: { Wire.maxReplyAttachments - composer.attachments.count },
-            isEnabled: { !composer.isSending },
+            isEnabled: { !composer.isDraftLocked },
             preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) }
         ) { name, mime, data, isImage in
             try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage)
@@ -63,7 +60,7 @@ struct InterjectBar: View {
                     }) { name, mime, data, isImage in
                         try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage)
                     }
-                    .disabled(!composer.canAttachMore || composer.isSending)
+                    .disabled(!composer.canAttachMore || composer.isDraftLocked)
                     CaretTextView(
                         placeholder: String(localized: "Message to the Agent"),
                         text: $composer.text,
@@ -73,9 +70,12 @@ struct InterjectBar: View {
                         attachmentBridge: attachmentBridge
                     )
                     .barFieldBox(focus: $focused)
-                    .disabled(composer.isSending)
-                    BarSendButton(label: "Send message", identifier: "interject-send", sending: composer.isSending, action: send)
-                        .disabled(!composer.canSend)
+                    .disabled(composer.isDraftLocked)
+                    BarSendButton(label: "Send message", identifier: "interject-send", sending: composer.isSending) {
+                        focused = false
+                        onSend()
+                    }
+                    .disabled(!composer.canSend)
                 }
                 if composer.trimmedText.count > InterjectComposer.maxChars - 1_000 {
                     Text("\(composer.trimmedText.count) / \(InterjectComposer.maxChars)")
@@ -107,6 +107,7 @@ struct InterjectBar: View {
                     ReplyAttachmentRow(attachment: attachment, url: composer.url(of: attachment)) {
                         composer.removeAttachment(id: attachment.id)
                     }
+                    .disabled(composer.isDraftLocked)
                 }
             }
         }
@@ -125,20 +126,6 @@ struct InterjectBar: View {
         if let progress = composer.uploadProgress {
             ProgressView(value: progress)
                 .accessibilityLabel("Uploading attachments")
-        }
-    }
-
-    private func send() {
-        let composer = composer
-        let item = item
-        focused = false
-        Task {
-            do {
-                let outcome = try await store.send(composer, to: item)
-                onSent(outcome)
-            } catch {
-                onProblem(error.userMessage)
-            }
         }
     }
 }

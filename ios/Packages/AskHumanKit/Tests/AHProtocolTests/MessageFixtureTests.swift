@@ -136,6 +136,24 @@ final class MessageFixtureTests: XCTestCase {
         let text = code.encode()
         XCTAssertTrue(text.hasPrefix("ahpair1."))
         XCTAssertEqual(PairCode.decode(text), code)
+        let json = Bytes.b64uDecode(String(text.dropFirst(PairCode.prefix.count)))!
+        let fields = try! JSONSerialization.jsonObject(with: json) as! [String: Any]
+        XCTAssertEqual(Set(fields.keys), Set(["v", "h", "p", "w", "u", "pw", "r", "m", "mn", "t", "ts", "ek", "x"]))
+        var empty = code
+        empty.dm = false
+        empty.dh = []
+        empty.dp = 0
+        empty.df = ""
+        XCTAssertEqual(PairCode.decode(empty.encode()), code)
+        var direct = code
+        direct.dm = true
+        direct.u = Wire.directUser
+        direct.h = ""
+        direct.dh = ["fd00::1"]
+        direct.dp = 45210
+        direct.df = "mac.example.invalid"
+        XCTAssertTrue(direct.isDirect)
+        XCTAssertEqual(PairCode.decode(direct.encode()), direct)
         XCTAssertEqual(PairCode.decode("  \(text)\n"), code)
         XCTAssertNil(PairCode.decode("ahpair1.@@@"))
         XCTAssertNil(PairCode.decode("other"))

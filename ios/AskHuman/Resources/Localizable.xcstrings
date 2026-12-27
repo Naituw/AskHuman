@@ -1400,6 +1400,16 @@
         }
       }
     },
+    "Allow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许"
+          }
+        }
+      }
+    },
     "Allow Max" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1416,6 +1426,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "允许通知后，即使 AskHuman 已关闭，新提问也能送达你。通知内容经过端到端加密，只有这部手机能读取。"
+          }
+        }
+      }
+    },
+    "Allow port %@ on %@?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问 %2$@ 的 %1$@ 端口吗？"
           }
         }
       }
@@ -1959,6 +1979,36 @@
         }
       }
     },
+    "Cannot connect to this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接这台 Mac"
+          }
+        }
+      }
+    },
+    "Cannot identify the Mac or local service" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确定来源 Mac 或本地服务"
+          }
+        }
+      }
+    },
+    "Cannot prepare this preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备网页预览"
+          }
+        }
+      }
+    },
     "Card" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1995,6 +2045,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对话"
+          }
+        }
+      }
+    },
+    "Check Local Network access and your connection. Using the broker counts page traffic and live updates toward your quota." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查网络连接和本地网络权限。使用 broker 会消耗流量额度，包括网页加载和实时更新。"
           }
         }
       }
@@ -2385,6 +2445,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在连接…"
+          }
+        }
+      }
+    },
+    "Connection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接方式"
           }
         }
       }
@@ -2875,6 +2945,36 @@
         }
       }
     },
+    "Direct" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连"
+          }
+        }
+      }
+    },
+    "Direct connection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连"
+          }
+        }
+      }
+    },
+    "Direct mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直连模式"
+          }
+        }
+      }
+    },
     "Discard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2981,6 +3081,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完成"
+          }
+        }
+      }
+    },
+    "Don’t allow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不允许"
           }
         }
       }
@@ -4624,6 +4734,16 @@
         }
       }
     },
+    "No direct connection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法直连 Mac"
+          }
+        }
+      }
+    },
     "No earlier records" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5416,6 +5536,16 @@
         }
       }
     },
+    "Open port %@ on %@?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要打开 %2$@ 的 %1$@ 端口吗？"
+          }
+        }
+      }
+    },
     "Open request" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5897,6 +6027,16 @@
         }
       }
     },
+    "Preview disconnected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览已断开"
+          }
+        }
+      }
+    },
     "Previous match" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6109,16 +6249,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "运行了"
-          }
-        }
-      }
-    },
-    "Reaching the broker" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在连接 Broker"
           }
         }
       }
@@ -6571,6 +6701,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "结果未知"
+          }
+        }
+      }
+    },
+    "Retry" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
           }
         }
       }
@@ -7955,6 +8095,16 @@
         }
       }
     },
+    "The Mac could not confirm whether your last message was delivered. Check the original chat before sending again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
+          }
+        }
+      }
+    },
     "The Mac could not open a terminal for the Agent." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8087,6 +8237,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 没有确认这次修改，列表显示的是它现在的内容。"
+          }
+        }
+      }
+    },
+    "The Mac did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
           }
         }
       }
@@ -8727,6 +8887,16 @@
         }
       }
     },
+    "This page wants to access another local service. Your choice lasts until you close the preview." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网页请求访问另一项本地服务。你的选择仅在本次预览内有效。"
+          }
+        }
+      }
+    },
     "This phone" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9245,6 +9415,16 @@
         }
       }
     },
+    "Update AskHuman on your Mac to preview local pages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请更新 Mac 上的 AskHuman 以预览本地网页。"
+          }
+        }
+      }
+    },
     "Update pending" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9335,6 +9515,16 @@
         }
       }
     },
+    "Use broker for this preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次通过 broker 打开"
+          }
+        }
+      }
+    },
     "User" : {
       "localizations" : {
         "en" : {
@@ -9357,6 +9547,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "版本"
+          }
+        }
+      }
+    },
+    "Via broker" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "经 Broker"
           }
         }
       }

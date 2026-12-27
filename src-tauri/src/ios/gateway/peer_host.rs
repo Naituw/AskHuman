@@ -12,9 +12,10 @@ pub(super) fn recipient(id: &str) -> String {
 
 impl Actor {
     pub(super) fn active_pair(&self, id: &str) -> bool {
-        self.store.mesh.peers.get(id).is_some_and(|p| {
-            p.state == mesh::PeerState::Active && p.broker_fingerprint == self.fingerprint()
-        })
+        self.cfg.mode.is_broker()
+            && self.store.mesh.peers.get(id).is_some_and(|p| {
+                p.state == mesh::PeerState::Active && p.broker_fingerprint == self.fingerprint()
+            })
     }
 
     pub(super) fn has_mac_target(&self) -> bool {
@@ -155,6 +156,9 @@ impl Actor {
         let receiver = self.receiver_mut(key).unwrap();
         receiver.advertised_delay = delay;
         let ack = wire::HelloAck {
+            direct_hosts: None,
+            direct_port: None,
+            direct_fixed_host: None,
             nonce: receiver.nonce.clone(),
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),
@@ -612,7 +616,7 @@ impl Actor {
             | t::TASK_TODOS_GET
             | t::TASK_CREATE
             | t::SESSION_EDIT
-            | t::HISTORY_SESSION_GET => self.dispatch(&key, plain, blob, wire_len).await,
+            | t::HISTORY_SESSION_GET => self.dispatch(&key, plain, blob, wire_len, true).await,
             _ => self.send_error(&key, &plain.i, "unknown_type", None),
         }
     }

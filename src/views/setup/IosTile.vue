@@ -24,6 +24,7 @@ const ios = computed(() => config.value!.channels.ios);
 const setup = computed(() =>
   deriveIosSetup({
     enabled: ios.value.enabled,
+    mode: ios.value.mode,
     host: ios.value.host,
     username: ios.value.username,
     // The password is typed in Settings only; here it is known only as "stored".
@@ -75,6 +76,7 @@ const fresh = computed(() => kind.value === "off" || kind.value === "incomplete"
 const showSteps = computed(() => kind.value !== "paired");
 
 const providerName = computed(() => {
+  if (ios.value.mode === "direct") return t("settings.channels.ios.tile.direct.name");
   const id = detectBroker(ios.value.host);
   if (id === "custom") return ios.value.host.trim() || t("settings.channels.ios.brokerFallback");
   return t(`settings.channels.ios.tile.${id}.name`);
@@ -99,7 +101,7 @@ function caption(n: IosStepNumber, key: string): string {
 
 const issueText = computed(() =>
   kind.value === "issue"
-    ? `${t("settings.channels.ios.statusDisconnected")}: ${iosGateway.value?.lastError ?? ""}`
+    ? `${t(ios.value.mode === "direct" ? "settings.channels.ios.direct.stopped" : "settings.channels.ios.statusDisconnected")}: ${iosGateway.value?.lastError ?? ""}`
     : "",
 );
 const phoneNames = computed(() =>

@@ -20,6 +20,13 @@ import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform
 const { t } = useI18n();
 const submitShortcut = primaryShortcutLabel("enter");
 
+export interface RemoteSendResult {
+  ok: boolean;
+  error?: string;
+  unresolved?: boolean;
+  retryable?: boolean;
+}
+
 const props = defineProps<{
   record: AgentRecord;
   /** 裸 Enter 发送（popupSubmitKey=enter）；否则 ⌘/Ctrl+Enter。 */
@@ -46,7 +53,7 @@ const props = defineProps<{
     text: string,
     filePaths: string[],
     pastedImages: ImageAttachment[],
-  ) => Promise<{ ok: boolean; error?: string; unresolved?: boolean }>;
+  ) => Promise<RemoteSendResult>;
 }>();
 
 const emit = defineEmits<{
@@ -79,6 +86,7 @@ export interface ComposerSendState {
   direct: { id: string; kind: AgentKind; sessionId: string; text: string; files: string[]; unknown: boolean } | null;
   localPending: { id: string; text: string; filePaths: string[]; unknown: boolean } | null;
   remoteUnknown: boolean;
+  remoteRetryable?: boolean;
 }
 
 function initialState(): ComposerSendState {
@@ -101,7 +109,15 @@ const receiptText = computed(() => {
     ? t(current.key, { mac: current.mac })
     : t(current.key);
 });
-const needsReview = computed(() => state.value.remoteUnknown || state.value.localPending?.unknown || state.value.direct?.unknown);
+const hasPendingSend = computed(() => {
+  const { pending, direct, localPending, remoteUnknown } = state.value;
+  return !!(pending || direct || localPending || remoteUnknown);
+});
+// An acknowledgement timeout permits resending the locked draft under its original operation ID.
+const needsReview = computed(() =>
+  (state.value.remoteUnknown && !state.value.remoteRetryable) ||
+  state.value.localPending?.unknown || state.value.direct?.unknown,
+);
 let stopId: string | null = null;
 
 function clearReview(key: string) {
@@ -111,12 +127,12 @@ function clearReview(key: string) {
   current.direct = null;
   current.localPending = null;
   current.remoteUnknown = false;
+  current.remoteRetryable = false;
   current.error = "";
 }
 
 function editable() {
-  const { busy, pending, direct, localPending, remoteUnknown } = state.value;
-  return !busy && !pending && !direct && !localPending && !remoteUnknown;
+  return !state.value.busy && !hasPendingSend.value;
 }
 function paste(event: ClipboardEvent) { if (editable()) attachments.onPaste(event); }
 
@@ -134,8 +150,8 @@ watch(() => props.savedSendState, saved => {
 watch(
   () => {
     const current = state.value;
-    return current.draft || attachments.hasAttachments.value || current.busy || current.error ||
-      current.pending || current.direct || current.localPending || current.remoteUnknown ? current : null;
+    return current.draft || attachments.hasAttachments.value || current.busy || current.error || hasPendingSend.value
+      ? current : null;
   },
   current => emit("update:sendState", recordSelectionKey(props.record), current),
 );
@@ -176,7 +192,7 @@ function hasUnsentDraft(): boolean {
 }
 
 function showComposer(): boolean {
-  if (canSend()) return true;
+  if (canSend() || hasPendingSend.value) return true;
   if (hasUnsentDraft()) return true;
   return isRemote() && props.hostOnline === false && interjectAllowed();
 }
@@ -204,7 +220,9 @@ function placeholder(): string {
 }
 
 function deliveryReceipt(delivery: AgentDeliveryOutcome | undefined): ReceiptNotice | null {
-  if (delivery?.status === "hookQueued") return { key: "console.receiptHookQueued" };
+  if (delivery?.status === "hookQueued") {
+    return delivery.pending > 0 ? { key: "console.receiptHookQueued" } : null;
+  }
   if (delivery?.status === "delivered" || delivery?.status === "nativeQueued") {
     if (delivery.tier === "rexTerminal") return { key: "console.receiptTerminalSent" };
     if (delivery.tier === "nativeProtocol") {
@@ -219,15 +237,7 @@ function deliveryReceipt(delivery: AgentDeliveryOutcome | undefined): ReceiptNot
   return null;
 }
 
-const canRevoke = computed(
-  () =>
-    !state.value.busy &&
-    !needsReview.value &&
-    !state.value.pending &&
-    !state.value.direct &&
-    !state.value.localPending &&
-    !props.revokeDisabled,
-);
+const canRevoke = computed(() => editable() && !props.revokeDisabled);
 
 function revokePending(): void {
   if (!canRevoke.value) return;
@@ -254,8 +264,9 @@ async function send(): Promise<void> {
   try {
     if (remote) {
       const result = await remote(text, paths, images);
+      current.remoteUnknown = !!result.unresolved;
+      current.remoteRetryable = !!result.retryable;
       if (!result.ok) {
-        current.remoteUnknown = !!result.unresolved;
         current.error = t("console.macs.interjectFailed", {
           mac: record.hostName || record.hostId,
           reason: result.error || "unknown error",
@@ -300,6 +311,7 @@ async function send(): Promise<void> {
         }
         current.localPending = null;
         notice = deliveryReceipt(result?.delivery);
+        if (notice?.key === "console.receiptHookQueued" && props.pendingCount === 0) notice = null;
       }
     } else {
       if (!record.desktop?.connected) {
@@ -446,7 +458,7 @@ onBeforeUnmount(() => unlistenDrop?.());
         </p>
         <p v-if="state.error" class="attachment-error" role="alert">{{ state.error }}</p>
         <p v-else-if="receiptText" class="interact-hint" role="status">{{ receiptText }}</p>
-        <button v-if="(state.pending || state.direct || state.localPending || state.remoteUnknown) && !state.busy" class="pending-revoke" type="button" @click="clearReview(recordSelectionKey(record))">{{ t('desktop.checked') }}</button>
+        <button v-if="hasPendingSend && !state.busy" class="pending-revoke" type="button" @click="clearReview(recordSelectionKey(record))">{{ t('desktop.checked') }}</button>
       </div>
     </template>
     <template v-else>

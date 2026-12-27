@@ -49,7 +49,7 @@ struct TrafficSection: View {
             } else {
                 Text("Waiting for Mac usage")
             }
-            ForEach(store.macs.filter { !$0.caps.trafficUsage }) { mac in
+            ForEach(store.brokerMacs.filter { !$0.caps.trafficUsage }) { mac in
                 Text("Update \(mac.name) to include its usage.").foregroundStyle(.secondary)
             }
             if let traffic = store.state.traffic {

@@ -15,6 +15,7 @@ const { t } = useI18n();
 const agentOpen = ref(false);
 const {
   state,
+  isDirectMode,
   now,
   activeMacs,
   activeMacInvites,
@@ -87,7 +88,7 @@ function peerMeta(peer: IosMacPeer): string {
       {{ t("settings.channels.ios.mac.title") }}
       <SInfo :text="t('settings.channels.ios.mac.desc')" />
     </template>
-    <template #action>
+    <template v-if="!isDirectMode" #action>
       <button class="btn" type="button" data-testid="mac-agent-toggle" @click="agentOpen = !agentOpen">
         {{ t("settings.channels.ios.agentButton") }}
       </button>
@@ -102,14 +103,14 @@ function peerMeta(peer: IosMacPeer): string {
       </button>
     </template>
 
-    <IosAgentBox v-if="agentOpen" />
+    <IosAgentBox v-if="!isDirectMode && agentOpen" />
 
     <p v-if="macNotice" class="result" :class="macNotice.kind === 'error' ? 'err' : 'ok'" data-testid="mac-notice">
       {{ macNotice.text }}
     </p>
 
     <!-- Pending Mac approvals (6-digit SAS verification) -->
-    <div v-if="pendingApprovals.length" class="ios-mac-approvals" data-testid="mac-approvals">
+    <div v-if="!isDirectMode && pendingApprovals.length" class="ios-mac-approvals" data-testid="mac-approvals">
       <p class="ios-pair-title">{{ t("settings.channels.ios.mac.approvalsTitle") }}</p>
       <div
         v-for="item in pendingApprovals"
@@ -143,7 +144,7 @@ function peerMeta(peer: IosMacPeer): string {
     </div>
 
     <!-- Daemon-owned active 24h invites -->
-    <ul v-if="activeMacInvites.length" class="ios-devices" data-testid="mac-invites-list">
+    <ul v-if="!isDirectMode && activeMacInvites.length" class="ios-devices" data-testid="mac-invites-list">
       <li v-for="inv in activeMacInvites" :key="inv.ticketId" class="ios-device" data-testid="mac-invite-row">
         <div class="ios-device-main">
           <p class="ios-device-name">
@@ -180,7 +181,7 @@ function peerMeta(peer: IosMacPeer): string {
     </ul>
 
     <!-- Join another Mac -->
-    <div class="sx-join" data-testid="mac-join-form">
+    <div v-if="!isDirectMode" class="sx-join" data-testid="mac-join-form">
       <input
         v-model="macJoinInput"
         class="input"
@@ -204,7 +205,7 @@ function peerMeta(peer: IosMacPeer): string {
     </div>
 
     <!-- Active outgoing joins -->
-    <ul v-if="activeMacJoins.length" class="ios-devices" data-testid="mac-joins-list">
+    <ul v-if="!isDirectMode && activeMacJoins.length" class="ios-devices" data-testid="mac-joins-list">
       <li v-for="join in activeMacJoins" :key="join.ticketId" class="ios-device" data-testid="mac-join-row">
         <div class="ios-device-main">
           <p class="ios-device-name">

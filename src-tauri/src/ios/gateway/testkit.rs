@@ -552,6 +552,7 @@ impl Host for TestHost {
             inline_assets: true,
             message_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),
+            local_transfer: true,
         }
     }
 
@@ -1274,6 +1275,7 @@ pub fn test_config() -> IosChannelConfig {
         insecure_local: false,
         // The gateway reads the push timing from the host (`TestHost::set_alert_after`), not here.
         alert_after_secs: 0,
+        ..Default::default()
     }
 }
 
@@ -1624,7 +1626,10 @@ impl TestPhone {
             Some(self.sas.as_str()),
             "check codes match"
         );
-        fx.gateway.pair_decision(&info.ticket_id, true);
+        fx.gateway
+            .pair_decision(&info.ticket_id, true)
+            .await
+            .unwrap();
         self.finish_pairing().await;
         fx.settle().await;
     }
@@ -1821,6 +1826,7 @@ impl TestPhone {
         // A handshake starts from "the Mac does not take binary", whatever the last one said.
         self.mac_binary = false;
         self.send(&wire::Hello {
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,

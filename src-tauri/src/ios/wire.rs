@@ -174,6 +174,12 @@ pub mod t {
     pub const HELLO_ACK: &str = "hello.ack";
     pub const ERROR: &str = "error";
     pub const RESYNC: &str = "resync";
+    pub const DIRECT_REQUEST: &str = "direct.request";
+    pub const DIRECT_OFFER: &str = "direct.offer";
+    pub const PREVIEW_START: &str = "preview.start";
+    pub const PREVIEW_READY: &str = "preview.ready";
+    pub const PREVIEW_DATA: &str = "preview.data";
+    pub const PREVIEW_END: &str = "preview.end";
     pub const PING: &str = "ping";
     pub const PONG: &str = "pong";
     pub const MAC_INFO: &str = "mac.info";
@@ -289,6 +295,10 @@ macro_rules! msg {
     };
 }
 
+fn is_none_or_empty(v: &Option<String>) -> bool {
+    v.as_deref().is_none_or(str::is_empty)
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -396,6 +406,9 @@ pub struct Caps {
     /// it, and the device then shows no marks and offers no way to edit one. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_marks: bool,
+    /// Authenticated local transfer and optional, session-scoped localhost forwarding.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_transfer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,6 +494,8 @@ msg!(PairDone, t::PAIR_DONE);
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_kind: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub receive_paused: bool,
@@ -539,6 +554,12 @@ msg!(Hello, t::HELLO);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloAck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_hosts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_none_or_empty")]
+    pub direct_fixed_host: Option<String>,
     pub nonce: String,
     /// Gateway epoch (16 hex chars); changes on every Mac gateway start.
     pub epoch: String,
@@ -2650,6 +2671,55 @@ msg!(HtmlChunk, t::HTML_CHUNK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DirectRequest {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close: bool,
+}
+msg!(DirectRequest, t::DIRECT_REQUEST);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectOffer {
+    pub id: String,
+    pub hosts: Vec<String>,
+    pub port: u16,
+    pub secret: String,
+}
+msg!(DirectOffer, t::DIRECT_OFFER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewStart {
+    pub id: String,
+    pub broker: bool,
+}
+msg!(PreviewStart, t::PREVIEW_START);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewReady {
+    pub id: String,
+}
+msg!(PreviewReady, t::PREVIEW_READY);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewData {
+    pub id: String,
+    pub seq: u64,
+}
+msg!(PreviewData, t::PREVIEW_DATA);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEnd {
+    pub id: String,
+}
+msg!(PreviewEnd, t::PREVIEW_END);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetChunk {
     pub asset_id: String,
     pub index: u64,
@@ -2838,6 +2908,12 @@ registry!(
     AssetLink,
     HtmlGet,
     HtmlChunk,
+    DirectRequest,
+    DirectOffer,
+    PreviewStart,
+    PreviewReady,
+    PreviewData,
+    PreviewEnd,
     AssetGet,
     AssetChunk,
     AssetError,
@@ -2888,6 +2964,14 @@ pub struct RelayPush {
 /// `ahpair1.` + base64url(JSON): everything a phone needs to pair (also shown as a QR code).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairCode {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dm: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dh: Vec<String>,
+    #[serde(default, skip_serializing_if = "crate::config::is_zero_u16")]
+    pub dp: u16,
+    #[serde(default, skip_serializing_if = "is_none_or_empty")]
+    pub df: Option<String>,
     pub v: u32,
     /// Broker host.
     pub h: String,
@@ -2915,6 +2999,7 @@ pub struct PairCode {
     pub x: i64,
 }
 
+pub const DIRECT_USER: &str = "direct";
 pub const PAIR_CODE_PREFIX: &str = "ahpair1.";
 
 impl PairCode {
@@ -2932,6 +3017,33 @@ impl PairCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_ack_only_advertises_direct_fields_when_set() {
+        let mut ack: HelloAck = serde_json::from_value(serde_json::json!({
+            "nonce":"n","epoch":"e","macName":"Mac",
+            "caps":{"newTask":false,"interject":false,"watch":false},
+            "slot":{"active":true,"autoActivation":false}
+        }))
+        .unwrap();
+        let broker = serde_json::to_value(&ack).unwrap();
+        for key in ["directHosts", "directPort", "directFixedHost"] {
+            assert!(broker.get(key).is_none());
+        }
+        ack.direct_port = Some(48791);
+        ack.direct_hosts = Some(vec!["192.0.2.1".into()]);
+        ack.direct_fixed_host = Some(String::new());
+        assert!(serde_json::to_value(&ack)
+            .unwrap()
+            .get("directFixedHost")
+            .is_none());
+        ack.direct_fixed_host = Some("mac.example".into());
+        let direct = serde_json::to_value(&ack).unwrap();
+        assert_eq!(direct["directHosts"][0], "192.0.2.1");
+        assert_eq!(direct["directPort"], 48791);
+        assert_eq!(direct["directFixedHost"], "mac.example");
+        assert_eq!(serde_json::from_value::<HelloAck>(direct).unwrap(), ack);
+    }
 
     #[test]
     fn agent_silent_defaults_to_false_and_round_trips_when_true() {
@@ -2974,6 +3086,10 @@ mod tests {
     #[test]
     fn pair_code_round_trip() {
         let code = PairCode {
+            dm: false,
+            dh: vec![],
+            dp: 0,
+            df: None,
             v: PROTO,
             h: "broker.example".into(),
             p: 8883,
@@ -2988,6 +3104,25 @@ mod tests {
             ek: super::super::crypto::b64u(&[2u8; 32]),
             x: 1_800_000_000,
         };
+        let broker = serde_json::to_value(&code).unwrap();
+        for key in ["dm", "dh", "dp", "df"] {
+            assert!(broker.get(key).is_none());
+        }
+        let mut direct = PairCode {
+            dm: true,
+            dh: vec!["192.0.2.1".into()],
+            dp: 48791,
+            df: Some("mac.example".into()),
+            u: DIRECT_USER.into(),
+            h: String::new(),
+            pw: String::new(),
+            p: 0,
+            w: 0,
+            ..code.clone()
+        };
+        assert_eq!(PairCode::decode(&direct.encode()), Some(direct.clone()));
+        direct.df = Some(String::new());
+        assert!(serde_json::to_value(&direct).unwrap().get("df").is_none());
         let text = code.encode();
         assert!(text.starts_with("ahpair1."));
         assert_eq!(PairCode::decode(&text), Some(code.clone()));
@@ -3016,6 +3151,7 @@ mod tests {
     #[test]
     fn the_lean_watch_bit_of_a_hello_is_additive_in_both_directions() {
         let hello = |lean_watch: bool| Hello {
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3051,6 +3187,18 @@ mod tests {
         }))
         .unwrap();
         assert!(!old.lean_watch);
+        assert_eq!(old.foreground, None);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("foreground")
+            .is_none());
+        let background = Hello {
+            foreground: Some(false),
+            ..old
+        };
+        let body = serde_json::to_value(&background).unwrap();
+        assert_eq!(body["foreground"], false);
+        assert_eq!(serde_json::from_value::<Hello>(body).unwrap(), background);
         let new: Hello =
             serde_json::from_value(serde_json::to_value(hello(true)).unwrap()).unwrap();
         assert!(new.lean_watch);
@@ -3142,6 +3290,7 @@ mod tests {
     #[test]
     fn the_traffic_reduction_bits_are_additive_in_both_directions() {
         let hello = |lean_agents: bool, compression: bool| Hello {
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3206,6 +3355,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3333,6 +3483,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3499,6 +3650,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3772,6 +3924,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3930,6 +4083,7 @@ mod tests {
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()

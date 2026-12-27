@@ -67,7 +67,7 @@ import AdoptModal from "./console/AdoptModal.vue";
 import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
-import InteractSlot, { type ComposerSendState } from "./console/InteractSlot.vue";
+import InteractSlot, { type ComposerSendState, type RemoteSendResult } from "./console/InteractSlot.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
   connectDesktopV7,
@@ -201,7 +201,7 @@ type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unkn
 const interjectWaiters = new Map<string, (result: InterjectResult) => void>();
 const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
 const sendStateByKey = reactive<Record<string, ComposerSendState>>({});
-const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[] }>());
+const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[]; timedOut?: boolean }>());
 
 function hasUnresolvedSend(key: string): boolean {
   const saved = sendStateByKey[key];
@@ -955,55 +955,74 @@ const pendingCount = ref(0);
 const pendingAttachmentCount = ref(0);
 
 let pendingGeneration = 0;
-async function refreshPending(): Promise<void> {
+function resetPending() {
+  // Invalidate any peek that started before the queue was emptied.
+  pendingGeneration++;
+  pendingText.value = "";
+  pendingCount.value = 0;
+  pendingAttachmentCount.value = 0;
+}
+
+function remoteAgentKey(record: AgentRecord): string {
+  return record.agentKey || `${record.kind}:${record.sessionId}`;
+}
+
+async function remoteInterject(
+  record: AgentRecord,
+  operation: { kind: "query" | "clear" } | { kind: "send"; text: string; files: string[] },
+  opId: string = crypto.randomUUID(),
+): Promise<InterjectResult | undefined> {
+  const client = v7Client;
+  if (!client) throw new Error("Remote host unavailable");
+  let timer: number | undefined;
+  try {
+    return await new Promise<InterjectResult | undefined>((resolve, reject) => {
+      interjectWaiters.set(opId, resolve);
+      timer = window.setTimeout(() => resolve(undefined), operation.kind === "send" ? 15_000 : 10_000);
+      client.send({
+        op: "consoleInterject",
+        targetHost: record.hostId,
+        agentKey: remoteAgentKey(record),
+        opId,
+        operation,
+      }).catch(reject);
+    });
+  } finally {
+    window.clearTimeout(timer);
+    interjectWaiters.delete(opId);
+  }
+}
+
+async function updateRemotePending(record: AgentRecord, kind: "query" | "clear"): Promise<void> {
   const gen = ++pendingGeneration;
+  try {
+    const result = await remoteInterject(record, { kind });
+    if (gen !== pendingGeneration || selectedId.value !== recordSelectionKey(record)) return;
+    if (!result?.ok || !result.body) return;
+    const { body } = result;
+    const items = Array.isArray(body.items) ? (body.items as Array<{ text?: string; attachments?: number }>) : [];
+    pendingCount.value =
+      typeof body.pending === "number"
+        ? body.pending
+        : typeof body.count === "number"
+        ? body.count
+        : items.length;
+    pendingText.value = typeof body.text === "string" ? body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
+    pendingAttachmentCount.value = items.reduce((sum, i) => sum + (i.attachments ?? 0), 0);
+  } catch (err) {
+    if (kind === "clear") console.warn("remote interject revoke failed", err);
+  }
+}
+
+async function refreshPending(): Promise<void> {
   const current = sel.value;
   const key = selectedId.value;
   if (!key || !current) return;
   if (current.hostId && current.hostId !== "local") {
     if (!v7Client || !hostById.value.get(current.hostId)?.online) return;
-    const opId = crypto.randomUUID();
-    const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
-    try {
-      const res = await new Promise<{ ok: boolean; body?: Record<string, unknown> }>((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          interjectWaiters.delete(opId);
-          reject(new Error("timeout"));
-        }, 10_000);
-        interjectWaiters.set(opId, (r) => {
-          window.clearTimeout(timer);
-          resolve(r);
-        });
-        v7Client!
-          .send({
-            op: "consoleInterject",
-            targetHost: current.hostId,
-            agentKey,
-            opId,
-            operation: { kind: "query" },
-          })
-          .catch((err) => {
-            window.clearTimeout(timer);
-            interjectWaiters.delete(opId);
-            reject(err);
-          });
-      });
-      if (gen === pendingGeneration && selectedId.value === key && res.body) {
-        const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string; attachments?: number }>) : [];
-        pendingCount.value =
-          typeof res.body.pending === "number"
-            ? res.body.pending
-            : typeof res.body.count === "number"
-            ? res.body.count
-            : items.length;
-        pendingText.value = typeof res.body.text === "string" ? res.body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
-        pendingAttachmentCount.value = items.reduce((sum, i) => sum + (i.attachments ?? 0), 0);
-      }
-    } catch {
-      /* Remote unreachable; keep empty */
-    }
-    return;
+    return updateRemotePending(current, "query");
   }
+  const gen = ++pendingGeneration;
   try {
     const pending = await interjectPeek(current.sessionId);
     if (gen === pendingGeneration && selectedId.value === key) {
@@ -1058,13 +1077,12 @@ async function onRemoteSend(
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<{ ok: boolean; error?: string; unresolved?: boolean }> {
+): Promise<RemoteSendResult> {
   const a = sel.value;
   if (!a || !a.hostId || a.hostId === "local" || !v7Client) {
     return { ok: false, error: "Remote host unavailable" };
   }
   const key = recordSelectionKey(a);
-  const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
   const sig = JSON.stringify({
     text,
     filePaths,
@@ -1080,7 +1098,7 @@ async function onRemoteSend(
   } else {
     try {
       files = filePaths.length || pastedImages.length
-        ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
+        ? await v7Client.uploadFiles(a.hostId, { agentKey: remoteAgentKey(a) }, filePaths, pastedImages)
         : [];
     } catch (error) {
       return { ok: false, error: String(error) };
@@ -1088,39 +1106,31 @@ async function onRemoteSend(
     opId = crypto.randomUUID();
     pendingRemoteSends.set(key, { sig, opId, files });
   }
-  const result = await new Promise<InterjectResult>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      interjectWaiters.delete(opId);
-      reject(new Error("Interject acknowledgement timed out"));
-    }, 15_000);
-    interjectWaiters.set(opId, (r) => {
-      window.clearTimeout(timer);
-      resolve(r);
-    });
-    v7Client!
-      .send({
-        op: "consoleInterject",
-        targetHost: a.hostId,
-        agentKey,
-        opId,
-        operation: { kind: "send", text, files },
-      })
-      .catch((err) => {
-        window.clearTimeout(timer);
-        interjectWaiters.delete(opId);
-        reject(err);
-      });
-  });
+  let result: InterjectResult | undefined;
+  try {
+    result = await remoteInterject(a, { kind: "send", text, files }, opId);
+  } catch (err) {
+    if (!wasCached && pendingRemoteSends.get(key)?.opId === opId) pendingRemoteSends.delete(key);
+    return { ok: false, error: String(err), unresolved: wasCached, retryable: wasCached };
+  }
+  if (!result) {
+    const entry = pendingRemoteSends.get(key);
+    if (entry?.opId === opId) entry.timedOut = true;
+    return { ok: false, error: "Interject acknowledgement timed out", unresolved: true, retryable: true };
+  }
   // Keep a timed-out operation's ID across subsequent offline/admission errors until Origin settles it.
   const reason = result.ok ? "" : result.error ?? "";
+  const reviewRequired = !result.ok && REVIEW_REQUIRED_REMOTE_REASONS.has(reason);
   const retain = !result.ok && (UNRESOLVED_REMOTE_REASONS.has(reason) || (!result.authoritative && wasCached));
+  const keepLockedRetry = retain && !reviewRequired && Boolean(pendingRemoteSends.get(key)?.timedOut);
   if (pendingRemoteSends.get(key)?.opId === opId && !retain) {
     pendingRemoteSends.delete(key);
   }
-  if (result.ok) {
-    window.setTimeout(() => void refreshPending(), 200);
+  if (result.ok && selectedId.value === key) {
+    if (result.body?.pending === 0) resetPending();
+    else void refreshPending();
   }
-  return { ...result, unresolved: REVIEW_REQUIRED_REMOTE_REASONS.has(reason) };
+  return { ...result, unresolved: reviewRequired || keepLockedRetry, retryable: keepLockedRetry };
 }
 
 // A switch can change both the key and the pending flag in the same snapshot.
@@ -1130,13 +1140,12 @@ watch(
     () => !!sel.value?.pendingInterject,
     selHostOnline,
     () => sel.value?.pendingInterjectCount,
+    () => sel.value?.pendingInterjectRevision,
   ],
-  ([key, , online], [previous]) => {
-    if (key !== previous || !online) {
-      pendingText.value = "";
-      pendingCount.value = 0;
-      pendingAttachmentCount.value = 0;
-    }
+  ([key, pending, online, count], [previous]) => {
+    const empty = !pending && (count ?? 0) === 0;
+    if (key !== previous || !online || empty) resetPending();
+    if (!online || empty) return;
     void refreshPending();
   }
 );
@@ -1149,7 +1158,7 @@ async function onSend(
   operationId?: string,
 ): Promise<AgentMessageReceipt> {
   const receipt = await interjectAppend(sessionId, text, filePaths, pastedImages, operationId);
-  void refreshPending();
+  await refreshPending();
   return receipt;
 }
 
@@ -1157,29 +1166,15 @@ async function onRevoke(): Promise<void> {
   const a = sel.value;
   if (!a) return;
   if (hasUnresolvedSend(recordSelectionKey(a))) return;
-  if (a.hostId && a.hostId !== "local" && v7Client) {
-    const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
-    const opId = crypto.randomUUID();
-    try {
-      await v7Client.send({
-        op: "consoleInterject",
-        targetHost: a.hostId,
-        agentKey,
-        opId,
-        operation: { kind: "clear" },
-      });
-    } catch (err) {
-      console.warn("remote interject revoke failed", err);
-    }
-    window.setTimeout(() => void refreshPending(), 200);
-    return;
+  if (a.hostId && a.hostId !== "local") {
+    return updateRemotePending(a, "clear");
   }
   try {
     await interjectClear(a.sessionId);
+    await refreshPending();
   } catch (err) {
     console.warn("interject revoke failed", err);
   }
-  window.setTimeout(() => void refreshPending(), 200);
 }
 
 // ===== New task: the sidebar's button opens the page with the project to choose (the selected session's by default); a
@@ -1594,9 +1589,8 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
     case "interjectResult": {
       const waiter = interjectWaiters.get(ev.opId);
       if (waiter) {
-        interjectWaiters.delete(ev.opId);
         const status = typeof ev.body.status === "string" ? ev.body.status : "ok";
-        const ok = status === "queued" || status === "delivered" || status === "ok";
+        const ok = status === "queued" || status === "delivered" || status === "ok" || status === "cleared";
         waiter({
           ok,
           error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status,
@@ -1645,7 +1639,6 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       }
       const iw = interjectWaiters.get(ev.opId);
       if (iw) {
-        interjectWaiters.delete(ev.opId);
         iw({ ok: false, error: ev.error, authoritative: false });
       }
       const aw = awayWaiters.get(ev.opId);

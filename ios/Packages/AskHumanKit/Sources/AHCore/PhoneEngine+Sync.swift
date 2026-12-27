@@ -21,7 +21,7 @@ extension PhoneEngine {
     /// Sends `hello` when the connection is subscribed, the Mac is online and no handshake is
     /// running or done for the Mac's current epoch.
     func evaluateHello(_ macId: String) async {
-        guard subscribed, case .connected = phase, let mac = macs[macId], mac.online else { return }
+        guard let mac = macs[macId], isTransportReady(for: macId), isDirectMac(macId) || (subscribed && mac.online) else { return }
         switch mac.sync {
         case .none:
             await sendHello(macId, attempt: 1)
@@ -37,13 +37,19 @@ extension PhoneEngine {
     /// for the next scheduled attempt: the user pulled to refresh, or a notification showed that
     /// the phone and the Mac are out of step. Does nothing for a Mac that answered already.
     func restartHello(_ macId: String) async {
-        guard subscribed, case .connected = phase, let mac = macs[macId], mac.online, !mac.sync.isHandshaken else { return }
+        guard let mac = macs[macId], isTransportReady(for: macId), isDirectMac(macId) || (subscribed && mac.online), !mac.sync.isHandshaken else { return }
         macs[macId]?.helloRounds = 0
         await sendHello(macId, attempt: 1)
     }
 
     func sendHello(_ macId: String, attempt: Int) async {
         guard var mac = macs[macId] else { return }
+        if isDirectMac(macId) {
+            guard wantsDirectPeer(macId), directSockets[macId] != nil else { return }
+        } else {
+            closeLinks(macId)
+        }
+        mac.sessionSeq &+= 1
         let nonce = Bytes.newMsgId()
         mac.sync = .helloSent(nonce: nonce, attempt: attempt)
         mac.helloNonces.append(nonce)
@@ -55,14 +61,15 @@ extension PhoneEngine {
         cancelTimer("hello.retry." + macId)
         // `leanAgents`: a working Agent nobody watches is shown without its live tool, step count and activity time
         // (`AppStore.showsLiveActivity`). `compression`: the list streams may arrive compressed (`AHEnvelope.open`).
-        // `binary`: the phone opens binary envelopes and blob frames; the hello itself is JSON, because only its ack tells
+        // `binary`: the phone opens binary envelopes and blob frames; the broker hello is JSON, because only its ack tells
         // whether the Mac does too (`MacRuntime.takesBinary`). `messageRefs`: the phone opens the links a message holds to
         // a todo (docs/specs/todo-collaboration.md 6.3); a Mac without it writes them out as plain words. `sessionMarks`:
         // the phone draws the marks on sessions and edits them (docs/specs/session-marks.md §4).
         let hello = Hello(
             nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName,
             deviceIcon: DeviceIcon(wireValue: config.deviceIcon)?.rawValue,
-            lifecycleResults: true, trafficUsage: true,
+            foreground: isDirectMac(macId) && !foreground ? false : nil,
+            lifecycleResults: true, trafficUsage: !isDirectMac(macId),
             leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
             messageRefs: true, sessionMarks: true
         )
@@ -71,6 +78,7 @@ extension PhoneEngine {
             plain.i = nonce
             await send(plain, to: macId)
         }
+        guard macs[macId]?.awaitsHelloAck(nonce: nonce) == true else { return }
         after("hello." + macId, Self.helloTimeout) { engine in await engine.helloTimedOut(macId, nonce: nonce) }
     }
 
@@ -78,6 +86,8 @@ extension PhoneEngine {
         guard let mac = macs[macId], case .helloSent(let pending, let attempt) = mac.sync, pending == nonce else { return }
         if attempt < Self.helloAttempts {
             await sendHello(macId, attempt: attempt + 1)
+        } else if isDirectMac(macId), let socket = directSockets[macId] {
+            onUnexpectedDirectLoss(macId, socket: socket)
         } else {
             // The Mac did not answer this round. Its presence changing or the connection being renewed
             // starts the handshake again at once; failing that, a slower round follows by itself, and
@@ -131,10 +141,20 @@ extension PhoneEngine {
         mac.agentsRev = nil
         mac.followRev = nil
         let previousRecord = mac.record
+        if var endpoint = mac.record.direct {
+            cancelTimer("peer.auth." + macId)
+            remainingTargets[macId] = nil
+            directBackoff[macId] = nil
+            if let hosts = ack.directHosts { endpoint.hosts = hosts }
+            if let port = ack.directPort, port != 0 { endpoint.port = port }
+            if ack.directPort != nil || ack.directFixedHost != nil { endpoint.fixedHost = ack.directFixedHost }
+            mac.record.direct = endpoint
+            mac.lastSeenAt = clock.now()
+        }
         mac.record.caps = ack.caps
         if !ack.macName.isEmpty { mac.record.macName = ack.macName }
         if let icon = DeviceIcon(wireValue: ack.macIcon)?.rawValue { mac.record.macIcon = icon }
-        if mac.record != previousRecord { try? vault.savePairing(mac.record) }
+        if mac.record != previousRecord { saveSessionMetadata(mac.record) }
         macs[macId] = mac
         var meta = store.meta(macId: macId)
         meta.lastEpoch = ack.epoch
@@ -147,7 +167,7 @@ extension PhoneEngine {
         // Reserve traffic flush synchronously before detaching post-hello sends so an arriving
         // inbox.snapshot does not schedule a duplicate zero-delay TrafficSync timer.
         let trafficToken: UInt64?
-        if ack.caps.trafficUsage {
+        if !isDirectMac(macId), ack.caps.trafficUsage {
             trafficPending.insert(macId)
             if trafficDue(macId) {
                 cancelTimer("traffic." + macId)
@@ -190,6 +210,12 @@ extension PhoneEngine {
         }
     }
 
+    private func saveSessionMetadata(_ record: PairingRecord) {
+        // During PairDone the previous session still receives updates, but the vault holds the new keys.
+        if let flow = pairingFlow, flow.macId == record.macId, flow.writingPairDone { return }
+        try? vault.savePairing(record)
+    }
+
     func onMacInfo(_ macId: String, _ info: MacInfo) {
         guard var mac = macs[macId] else { return }
         let previous = mac.record
@@ -197,7 +223,7 @@ extension PhoneEngine {
         if let icon = DeviceIcon(wireValue: info.macIcon)?.rawValue { mac.record.macIcon = icon }
         guard mac.record != previous else { return }
         macs[macId] = mac
-        try? vault.savePairing(mac.record)
+        saveSessionMetadata(mac.record)
     }
 
     func onSlotState(_ macId: String, _ state: SlotState) {
@@ -271,6 +297,8 @@ extension PhoneEngine {
 
     /// Forgets a Mac: keys, cached requests, outbox, notes and history.
     func removeMac(_ macId: String) {
+        stopDirectPeer(macId)
+        closeLinks(macId)
         failTransfers(for: macId, with: .unknownMac)
         failInterjects(for: macId, with: .unknownMac)
         failTodos(for: macId, with: .unknownMac)
@@ -303,12 +331,9 @@ extension PhoneEngine {
         pushSent[macId] = nil
         macs[macId] = nil
         historyRevision += 1
-        if macs.isEmpty, pairingFlow == nil {
-            flushTrafficLedgerToDisk()
-            disconnectBroker()
-            resetConnectionState()
-            phase = .idle
-        }
+        refreshPushStatus()
+        updateDirectBrowser()
+        reconcileBrokerConnection()
     }
 
     // MARK: renaming
@@ -318,7 +343,7 @@ extension PhoneEngine {
         let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
         mac.record.alias = (trimmed?.isEmpty ?? true) ? nil : trimmed
         macs[macId] = mac
-        try? vault.savePairing(mac.record)
+        saveSessionMetadata(mac.record)
         publish()
     }
 
@@ -326,7 +351,7 @@ extension PhoneEngine {
         guard var mac = macs[macId] else { return }
         mac.record.iconOverride = DeviceIcon(wireValue: icon)?.rawValue
         macs[macId] = mac
-        try? vault.savePairing(mac.record)
+        saveSessionMetadata(mac.record)
         publish()
     }
 
@@ -340,10 +365,8 @@ extension PhoneEngine {
         let normalized = DeviceIcon(wireValue: icon)?.rawValue
         guard config.deviceIcon != normalized else { return }
         config.deviceIcon = normalized
-        if case .connected = phase {
-            for id in macs.keys.sorted() where macs[id]?.sync == .synced {
-                await restartHello(id)
-            }
+        for id in macs.keys.sorted() where isTransportReady(for: id) && macs[id]?.sync == .synced {
+            await sendHello(id, attempt: 1)
         }
     }
 
@@ -359,16 +382,21 @@ extension PhoneEngine {
     /// gone (the history of answered requests stays until it is cleared).
     public func forgetAll() async {
         flushTrafficLedgerToDisk()
+        pushEpoch &+= 1
+        while pairingFlow?.writingPairDone == true {
+            await withCheckedContinuation { pairDoneWaiters.append($0) }
+        }
         if pairingFlow != nil { await cancelPairing() }
         for macId in Array(macs.keys) {
             if macs[macId]?.sync == .synced { await send(Unpair(), to: macId) }
             removeMac(macId)
         }
         vault.broker = nil
-        vault.push = nil
+        vault.clearPushRegistrations()
         settings = nil
         pushSent = [:]
-        pushStatus = deviceToken == nil ? .noToken : .noRelay
+        relayPushStatuses = [:]
+        refreshPushStatus()
         terminalPairing = nil
         flushTrafficLedgerToDisk()
         disconnectBroker()
