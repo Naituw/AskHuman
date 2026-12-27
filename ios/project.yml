@@ -80,6 +80,11 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSBonjourServices: ["_askhuman._tcp"]
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            localhost:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
         NSLocalNetworkUsageDescription: Connect directly to your paired Mac for attachments and local web previews.
         NSCameraUsageDescription: Scan the pairing QR code shown by AskHuman on your Mac, or take a photo to attach to a reply.
         NSFaceIDUsageDescription: Confirm that it is you before a new Agent task is started on your Mac.

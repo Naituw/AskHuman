@@ -2,12 +2,15 @@ import Foundation
 import AHProtocol
 
 public struct LocalPreviewTarget: Sendable {
+    /// Physical iOS Network.framework hard-bypasses bare `localhost` and numeric loopback
+    /// in `NWProxyConfig`, whereas RFC 6761 `.localhost` subdomains route through HTTP CONNECT.
+    public static let proxyHost = "mac.localhost"
     public let url: URL
     public let port: UInt16
 
     public static func isLoopback(_ url: URL) -> Bool {
         guard let host = url.host(percentEncoded: false)?.lowercased() else { return false }
-        return ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host)
+        return ["localhost", proxyHost, "127.0.0.1", "[::1]", "::1"].contains(host)
     }
 
     public init?(_ url: URL) {
@@ -16,8 +19,7 @@ public struct LocalPreviewTarget: Sendable {
               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.user == nil, parts.password == nil,
               let port = UInt16(exactly: parts.port ?? (scheme == "https" ? 443 : 80)), port > 0 else { return nil }
-        // WebKit bypasses HTTP CONNECT for numeric loopback addresses.
-        parts.host = "localhost"
+        parts.host = Self.proxyHost
         guard let canonical = parts.url else { return nil }
         self.url = canonical
         self.port = port
