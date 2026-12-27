@@ -175,6 +175,7 @@ class WebMarkdownCallbacks(
     val documentThumbnail: suspend (String) -> String? = { null },
     /** Return true once the local cache entry for this authorized image has changed. */
     val loadInlineImage: suspend (String) -> Boolean = { false },
+    val onInlineAssetTap: ((action: LinkAction.LocalFile, isDocumentImage: Boolean) -> Unit)? = null,
 )
 
 /** One controller per document. Queries issued before the page is ready are replayed on attachment. */
@@ -315,6 +316,12 @@ internal object WebHeights {
         return heights[key] ?: heights.keys.lastOrNull { it.sourceHash == key.sourceHash }?.let(heights::get)
     }
 
+    // A previous width or font scale is useful for initial sizing, but cannot reserve space for a diagram.
+    fun mermaidHeightFloor(input: MarkdownInput): Int {
+        if ("```mermaid" !in input.source) return 0
+        return heights[key(input.source, input.width, input.fontScale)] ?: 0
+    }
+
     fun put(height: Int, source: String, widthDp: Int, fontScale: Float) {
         heights[key(source, widthDp, fontScale)] = height
         if (heights.size > CAPACITY) heights.remove(heights.keys.first())
@@ -385,7 +392,7 @@ fun WebMarkdownView(
             AndroidView<View>(
                 modifier = Modifier.fillMaxWidth().height(frameHeight).graphicsLayer { alpha = opacity }
                     .onGloballyPositioned { layout ->
-                        if (options.projectFileLinks) {
+                        if (options.attachmentLinks || options.projectFileLinks) {
                             val bounds = layout.boundsInWindow()
                             val origin = layout.positionInWindow().y
                             viewport = ImageViewport(
@@ -402,10 +409,12 @@ fun WebMarkdownView(
                             MarkdownInput(source, options, widthDp, dark, chinese, fontScale),
                             annotations, viewport, findController, callbacks,
                             height = { measured, settled ->
-                                // Resize while still transparent so Chromium rasterizes the final frame before fading in.
+                                // Commit the first layout while transparent and animate later diagram and image resizes.
                                 height = measured
-                                WebHeights.put(measured, source, widthDp, fontScale)
-                                if (phase == WebPhase.Loading && settled) phase = WebPhase.Shown
+                                if (settled) {
+                                    WebHeights.put(measured, source, widthDp, fontScale)
+                                    if (phase == WebPhase.Loading) phase = WebPhase.Shown
+                                }
                             },
                             fallback = { phase = WebPhase.Failed },
                         )

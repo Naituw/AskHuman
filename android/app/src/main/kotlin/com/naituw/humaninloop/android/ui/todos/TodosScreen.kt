@@ -13,11 +13,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -76,6 +78,8 @@ private data class TodoPage(val project: String?, val todo: String?) {
 }
 
 private typealias Change = (suspend RemoteBackend.() -> String) -> Unit
+
+private val ProjectTodos.hasFullQueue get() = pending.size.toULong() == pendingTotal
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -236,9 +240,8 @@ fun TodosScreen(
         val list = selected.lists[id]
         val thread = selected.details[threadId]
         var reordering by rememberSaveable(id) { mutableStateOf(false) }
-        val canReorder = available && list != null && list.pending.size > 1
-        val pageModifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-        Column(if (destination.depth > 0) pageModifier.imePadding() else pageModifier) {
+        val canReorder = available && list != null && list.hasFullQueue && list.pending.size > 1
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
             if (threadId == null && id == null) {
                 CalmTopBar(title = {
                     TodoSourceMenu(state, enabled = !saving) { next ->
@@ -292,6 +295,8 @@ fun TodosScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             ) {
                 when {
+                    threadId != null && thread == null && !available ->
+                        TodoPlaceholder(message = stringResource(R.string.todos_unavailable))
                     threadId != null -> ThreadView(thread, canWrite) { change(action = it) }
                     id == null -> Projects(
                         selected.projects, cloud, search, { search = it }, available, projectsScroll,
@@ -451,7 +456,7 @@ private fun Projects(
     val projects = catalog.projects.filter { row ->
         if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly"
     }
-    val query = if (available) search.trim() else ""
+    val query = search.trim()
     val (active, empty) = projects.filter { row ->
         listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(query, ignoreCase = true) }
     }.partition { it.pending > 0uL }
@@ -459,7 +464,7 @@ private fun Projects(
         Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (available && projects.isNotEmpty()) item {
+        if (projects.isNotEmpty()) item {
             val focusManager = LocalFocusManager.current
             TonalSearchField(
                 search, onSearch, placeholder = stringResource(R.string.todos_search_projects),
@@ -544,10 +549,11 @@ private fun CollapsibleSection(
 ) {
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = enabled, onClick = toggle).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (enabled) Icon(
                 if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
@@ -572,9 +578,10 @@ private fun BadgeText(text: String, tint: Color = MaterialTheme.colorScheme.onSu
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PendingTodoSummary(item: TodoItem, modifier: Modifier) {
+private fun PendingTodoSummary(item: TodoItem, reordering: Boolean, modifier: Modifier) {
     Column(modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(item.text, style = MaterialTheme.typography.bodyLarge)
+        Text(item.text, style = MaterialTheme.typography.bodyLarge,
+            maxLines = if (reordering) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         if (item.claimedBy != null || item.waiting) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item.claimedBy?.let { BadgeText(stringResource(R.string.todos_claimed_by, it), MaterialTheme.colorScheme.primary) }
@@ -619,7 +626,6 @@ private fun ProjectView(
     list: ProjectTodos, scroll: LazyListState, completed: Boolean, toggleCompleted: () -> Unit,
     enabled: Boolean, reordering: Boolean, selected: String?, open: (String) -> Unit, edit: (Edit) -> Unit, change: Change,
 ) {
-    val full = list.pending.size.toULong() == list.pendingTotal
     fun move(from: Int, to: Int) {
         val ids = list.pending.map { it.id }.toMutableList()
         ids.add(to, ids.removeAt(from))
@@ -629,7 +635,7 @@ private fun ProjectView(
         Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!full) item { Text(stringResource(R.string.todos_partial_queue)) }
+        if (!list.hasFullQueue) item { Text(stringResource(R.string.todos_partial_queue)) }
         if (list.pending.isEmpty()) item {
             Text(stringResource(R.string.todos_empty_active), Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else item {
@@ -654,12 +660,14 @@ private fun ProjectView(
                                     false, { change { completeTodo(list.id, item.id) } }, enabled = enabled,
                                     modifier = Modifier.semantics { contentDescription = complete },
                                 )
-                                PendingTodoSummary(item, Modifier.weight(1f))
+                                PendingTodoSummary(item, reordering, Modifier.weight(1f))
                                 if (reordering) {
-                                    IconButton(enabled = enabled && full && index > 0, onClick = { move(index, index - 1) }) {
+                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index > 0,
+                                        onClick = { move(index, index - 1) }) {
                                         Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.todos_move_up))
                                     }
-                                    IconButton(enabled = enabled && full && index < list.pending.lastIndex, onClick = { move(index, index + 1) }) {
+                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index < list.pending.lastIndex,
+                                        onClick = { move(index, index + 1) }) {
                                         Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
                                     }
                                 } else ThreadBadge(item.thread)
@@ -735,6 +743,12 @@ private fun TodoInputBar(
     val text = draft.value.trim()
     val count = text.codePointCount(0, text.length)
     val canSend = enabled && count in 1..TODO_TEXT_MAX_CHARS
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        if (!canSend) return
+        focusManager.clearFocus()
+        send(text)
+    }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))) {
             SoftDivider()
@@ -748,14 +762,15 @@ private fun TodoInputBar(
                         shape = RoundedCornerShape(28.dp), placeholder = stringResource(placeholder),
                         isError = count > TODO_TEXT_MAX_CHARS,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { if (canSend) send(text) }),
+                        keyboardActions = KeyboardActions(onSend = { submit() }),
                     )
                     if (count > TODO_TEXT_MAX_CHARS) Text(
                         "$count / $TODO_TEXT_MAX_CHARS", Modifier.align(Alignment.End),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                FilledIconButton(onClick = { send(text) }, enabled = canSend) {
+                FilledIconButton(onClick = ::submit, enabled = canSend,
+                    modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp).size(48.dp)) {
                     Icon(Icons.Rounded.ArrowUpward, stringResource(action))
                 }
             }
@@ -783,6 +798,10 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, change: Change) {
                     Text(listOfNotNull(project?.name, date(detail.createdAtMs)).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(detail.text, style = MaterialTheme.typography.titleMedium)
+                    if (detail.att > 0uL) Text(
+                        stringResource(R.string.content_file_count, detail.att.toLong()),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when {
                             done -> BadgeText(stringResource(R.string.action_done), successTint())
@@ -799,14 +818,28 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, change: Change) {
                                 onValueChange = { on -> change { setTodoReminderOnly(project.id, detail.todoId, on) } },
                             ),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(stringResource(R.string.todos_remind_only), Modifier.weight(1f))
                             Switch(checked = detail.reminderOnly, onCheckedChange = null, enabled = enabled)
                         }
                     }
-                    if (detail.claimedBy != null && project != null) {
-                        TextButton(enabled = enabled, onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) {
-                            Text(stringResource(R.string.todos_release_claim))
+                    if (project != null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(enabled = enabled, onClick = {
+                                change {
+                                    if (done) restoreTodo(project.id, detail.todoId) else completeTodo(project.id, detail.todoId)
+                                }
+                            }) {
+                                Icon(if (done) Icons.Rounded.Restore else Icons.Rounded.Check, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(if (done) R.string.todos_restore else R.string.action_done))
+                            }
+                            if (!done && detail.claimedBy != null) {
+                                TextButton(enabled = enabled, onClick = { change { releaseTodoClaim(project.id, detail.todoId) } }) {
+                                    Text(stringResource(R.string.todos_release_claim))
+                                }
+                            }
                         }
                     }
                 }
@@ -861,7 +894,7 @@ private fun EditDialog(
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() }, title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (edit is Edit.Delete) Text(edit.item.text, maxLines = 5, overflow = TextOverflow.Ellipsis)
                 else {
                     val tooLong = count > TODO_TEXT_MAX_CHARS

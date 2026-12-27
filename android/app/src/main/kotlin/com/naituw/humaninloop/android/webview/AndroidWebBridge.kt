@@ -3,6 +3,7 @@ package com.naituw.humaninloop.android.webview
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.webkit.WebView
 import android.widget.Toast
 import com.naituw.humaninloop.android.R
@@ -50,6 +51,17 @@ internal fun JsonElement?.string() = (this as? JsonPrimitive)?.takeIf { it.isStr
 internal fun JsonElement?.int() = (this as? JsonPrimitive)?.intOrNull
 internal fun JsonElement?.boolean() = (this as? JsonPrimitive)?.booleanOrNull
 
+internal fun WebMarkdownCallbacks.openInlineAsset(options: WebMarkdownOptions, fields: JsonObject) {
+    val href = fields["href"].string() ?: return
+    val action = options.classifyInlineLink(href)
+    if (action is LinkAction.LocalFile) {
+        val isDocImage = options.attachmentLinks && !fields["refKey"].string().isNullOrEmpty()
+        if (onInlineAssetTap != null) return onInlineAssetTap.invoke(action, isDocImage)
+        if (onOpenInlineAsset != null) return onOpenInlineAsset.invoke(action, fields["rect"] as? JsonObject)
+    }
+    onLink(action)
+}
+
 private fun JsonObject.renderId(): RenderId? {
     val lease = (get("lease") as? JsonPrimitive)?.longOrNull ?: return null
     val rev = (get("rev") as? JsonPrimitive)?.longOrNull ?: return null
@@ -78,6 +90,14 @@ internal val bridgeScript = """
               font-family: system-ui, -apple-system, Roboto, sans-serif;
               font-size: calc(12px * var(--ah-font-scale, 1));
             }
+          }
+          .mermaid-block[data-mermaid-pending] > pre,
+          .mermaid-block[data-mermaid-pending] > .code-copy { display: none; }
+          .mermaid-block[data-mermaid-pending] > .mermaid-status {
+            padding: 12px 14px;
+            border: 0.5px solid var(--border);
+            border-radius: 8px;
+            background: rgba(127, 127, 127, 0.08);
           }`;
         document.head.appendChild(style);
       }, { once: true });
@@ -137,6 +157,8 @@ internal class AndroidWebBridge(
     private val scope = MainScope()
     private val diagrams = IsolatedMermaidRenderer(view.context)
     private var current: RenderId? = null
+    private var firstDiagramId: Int? = null
+    private var boundAtUptimeMs = 0L
     private var imageVersion = 0
     private var selection: MarkdownSelection? = null
     private var htmlSelected = false
@@ -162,6 +184,8 @@ internal class AndroidWebBridge(
 
     fun bind(render: RenderId?) {
         current = render
+        firstDiagramId = null
+        boundAtUptimeMs = if (render != null) SystemClock.uptimeMillis() else 0L
         scope.coroutineContext.cancelChildren()
         selection = null
         htmlSelected = false
@@ -245,13 +269,7 @@ internal class AndroidWebBridge(
             }
             "expand" -> fields?.let(callbacks.onExpand)
             "openLink" -> body.string()?.let { callbacks.onLink(LinkPolicy.classify(it, options.allowedRefKeys)) }
-            "openInlineAsset" -> {
-                val href = fields?.get("href").string() ?: return
-                val action = options.classifyInlineLink(href)
-                val open = callbacks.onOpenInlineAsset
-                if (open != null && action is LinkAction.LocalFile) open(action, fields?.get("rect") as? JsonObject)
-                else callbacks.onLink(action)
-            }
+            "openInlineAsset" -> fields?.let { callbacks.openInlineAsset(options, it) }
             "loadInlineImage" -> {
                 val assetId = fields?.get("assetId").string() ?: return
                 if (assetId !in client.inlineAccess.authorizedAssetIds) return
@@ -290,7 +308,9 @@ internal class AndroidWebBridge(
         val source = request["source"].string() ?: return null
         val id = request["id"].int() ?: return null
         val dark = request["dark"].boolean() ?: return null
-        return diagrams.draw(source, id, dark)
+        // render.js keeps incrementing IDs across pool leases. SVG IDs only need to be unique within this render.
+        val first = firstDiagramId ?: id.also { firstDiagramId = it }
+        return diagrams.draw(source, id - first + 1, dark, deferColdRenderUntilMs = boundAtUptimeMs + COLD_DIAGRAM_DEFER_MS)
     }
 
     private fun JavaScriptReplyProxy.complete(id: Int, value: String?) {
@@ -303,3 +323,4 @@ internal class AndroidWebBridge(
 
 internal const val BLOCK_LIMIT = 1_000_000
 private const val MAX_CLIPBOARD_BYTES = 256 * 1024
+private const val COLD_DIAGRAM_DEFER_MS = 300L

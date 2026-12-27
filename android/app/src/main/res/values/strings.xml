@@ -450,4 +450,9 @@
     <string name="attachment_image_position">Image %1$d of %2$d</string>
     <string name="attachment_pdf_page">Page %1$d of %2$d</string>
     <string name="attachment_tap_to_toggle_controls">Toggle viewer controls</string>
+    <string name="attachment_format_unsupported">This device cannot preview this image format.</string>
+    <string name="attachment_open_other_app">Open in another app</string>
+    <string name="attachment_loading_original_fallback">Loading original image…</string>
+    <string name="attachment_pdf_zoom_reset">Reset zoom</string>
+    <string name="history_only_filenames_kept">Only the file names are kept on this phone.</string>
 </resources>

@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -154,8 +155,12 @@ fun AgentDetailScreen(
         val model = listOfNotNull(
             frame.field("model") ?: info?.model,
             frame.field("reasoning") ?: info?.reasoning,
-            frame.field("speed") ?: info?.speed?.name?.lowercase(),
-            if (info?.maxMode == true) stringResource(R.string.new_task_model) + " ↑" else null,
+            when (val speed = frame.field("speed") ?: info?.speed?.name?.lowercase()) {
+                "fast" -> stringResource(R.string.history_speed_fast)
+                "standard" -> stringResource(R.string.history_speed_standard)
+                else -> speed
+            },
+            if (info?.maxMode == true) stringResource(R.string.session_info_max_mode) else null,
         ).joinToString(" · ")
         val baseElapsed = frame.field("activeElapsedSecs")?.toULongOrNull() ?: agent.activeElapsedSecs
         val ticking = agent.state == "working" && mac.online && state.foreground && (!canWatch || watch?.active == true)
@@ -178,7 +183,8 @@ fun AgentDetailScreen(
                 GroupedListCard {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.inbox_edit_mark), onClick = edit),
+                            Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.inbox_edit_mark), onClick = edit)
+                                .heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AgentIdentity(mac, agent, false, Modifier.weight(1f))
@@ -251,8 +257,9 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
         "normal" to R.string.agent_detail_mode_normal, "mute" to R.string.agent_detail_mode_mute,
     )
     val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode ?: "follow"
-    var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    var expanded by remember(mac.online) { mutableStateOf(false) }
+    Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.agent_detail_askhuman_mode), Modifier.weight(1f))
         Box {
             TextButton(
@@ -296,7 +303,7 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            WatchStatusDot(agent.state)
+            WatchStatusDot(agent.state, active = watch?.active == true && notice == null)
             Text(stringResource(R.string.agent_detail_live_watch), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             if (frame != null) Icon(
                 if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -330,7 +337,10 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
                     Text("…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            agent.currentTool?.let { AgentPill(Icons.Rounded.Terminal, it, MaterialTheme.colorScheme.primary) }
+            val tool = agent.currentTool
+            if (tool != null && tool.isNotBlank() && (text == null || !text.trim().equals(tool.trim(), ignoreCase = true))) {
+                AgentPill(Icons.Rounded.Terminal, tool, MaterialTheme.colorScheme.primary)
+            }
             if (steps.isNotEmpty()) {
                 val omitted = (frame.field("stepsOmitted")?.toIntOrNull() ?: 0) + if (expanded) 0 else (steps.size - 3).coerceAtLeast(0)
                 if (omitted > 0) {
@@ -357,15 +367,16 @@ private fun LiveWatchPanel(watch: WatchState?, frame: JsonObject?, agent: AgentV
 }
 
 @Composable
-private fun WatchStatusDot(phase: String) {
-    val pulse = if (phase == "working" && !AskHumanMotion.reduceMotion()) {
+private fun WatchStatusDot(phase: String, active: Boolean) {
+    val pulse = if (active && phase == "working" && !AskHumanMotion.reduceMotion()) {
         rememberInfiniteTransition(label = "watch").animateFloat(
             initialValue = 1f, targetValue = 0.4f,
             animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
             label = "watchDot",
         )
     } else null
-    Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse?.value ?: 1f }.background(phaseColor(phase), CircleShape))
+    val tint = if (active) phaseColor(phase) else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse?.value ?: 1f }.background(tint, CircleShape))
 }
 
 @Composable
@@ -393,6 +404,7 @@ private fun WatchRow(status: String, label: String, expanded: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InterjectBar(
     controller: AppController,
@@ -403,6 +415,7 @@ private fun InterjectBar(
 ) {
     val backend = controller.backend
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val draft = remember(backend, key) { AgentComposerDraftStore.get(controller, key) }
@@ -435,6 +448,7 @@ private fun InterjectBar(
     LaunchedEffect(draft.review) { showReview = draft.review }
 
     fun send() {
+        focusManager.clearFocus()
         working = true
         draft.error = null
         draft.delivery = null
@@ -478,8 +492,8 @@ private fun InterjectBar(
                         )
                     }
                     if (mac.caps.interject && (pending > 0uL || draft.recallId != null)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.weight(1f),
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(stringResource(R.string.macs_pending_count, pending.toLong()), Modifier.align(Alignment.CenterVertically),
                                 style = MaterialTheme.typography.labelMedium)
                             TextButton(
                                 enabled = enabled && !busy && (editable > 0uL || draft.recallId != null),
@@ -521,6 +535,7 @@ private fun InterjectBar(
                             )
                             FilledIconButton(
                                 onClick = ::send,
+                                modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp),
                                 enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
                                     (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
                             ) {
@@ -604,7 +619,7 @@ internal fun AttachmentPicker(
         val canPick = enabled && files.size < MAX_REPLY_ATTACHMENTS
         val pick = { picker.launch(arrayOf("*/*")) }
         if (composer != null) {
-            IconButton(enabled = canPick, onClick = pick) {
+            IconButton(enabled = canPick, onClick = pick, modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp)) {
                 Icon(Icons.Outlined.AttachFile, label)
             }
             composer()

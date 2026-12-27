@@ -5,11 +5,14 @@ import android.app.NotificationManager
 import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -19,10 +22,13 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
 import com.naituw.humaninloop.android.push.NotificationOutcome
 import com.naituw.humaninloop.engine.EngineEvent
@@ -361,20 +367,33 @@ class AppFlowsE2EInstrumentedTest {
             composeRule.onAllNodesWithTag("image_gallery_pager").fetchSemanticsNodes().isEmpty()
         }
 
-        // 5. Open PDF attachment and verify native PdfRenderer actually draws page 1's bitmap.
+        // 5. Open multi-page PDF attachment, verify page 1 bitmap, double-tap zoom + reset, and multi-page scroll.
         composeRule.onNodeWithText("summary.pdf").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("pdf_page_image_0").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("Page 1 of 1").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("Page 1 of 3").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("pdf_page_image_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("pdf_page_image_0").performTouchInput { doubleClick() }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Reset zoom").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Reset zoom").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Reset zoom").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("pdf_page_image_0").performTouchInput { swipeUp() }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Page 2 of 3").fetchSemanticsNodes().isNotEmpty() ||
+                composeRule.onAllNodesWithText("Page 3 of 3").fetchSemanticsNodes().isNotEmpty()
+        }
         uiDevice.pressBack()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("pdf_page_image_0").fetchSemanticsNodes().isEmpty()
         }
         uiDevice.pressBack()
 
-        // 6. Verify History detail also renders thumbnail grid, hides bottom bar, and swipes images.
+        // 6. Verify History detail fetches direct exchange (hist:baseline:0/1), avoids duplicates, hides bottom bar, and swipes images.
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("History").fetchSemanticsNodes().isNotEmpty()
         }
@@ -383,11 +402,15 @@ class AppFlowsE2EInstrumentedTest {
             composeRule.onAllNodesWithText("Reduce startup time").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("Reduce startup time").onFirst().performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("asset_thumb_shot-launch").fetchSemanticsNodes().isNotEmpty() &&
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("asset_thumb_hist:baseline:0").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText("Todos").fetchSemanticsNodes().isEmpty()
         }
-        composeRule.onNodeWithTag("asset_thumb_shot-launch").performScrollTo().performClick()
+        assertTrue(
+            "History detail must replace live shot-launch with exchange picture hist:baseline:0 without duplicating",
+            composeRule.onAllNodesWithTag("asset_thumb_shot-launch").fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithTag("asset_thumb_hist:baseline:0").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("1 / 2").fetchSemanticsNodes().isNotEmpty()
         }
@@ -395,6 +418,109 @@ class AppFlowsE2EInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("2 / 2").fetchSemanticsNodes().isNotEmpty()
         }
+        uiDevice.pressBack()
+    }
+
+    @Test
+    fun peerSwitchImageAnnotationAndLiveWatchDedupeWorkEndToEnd() {
+        val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+        // 1. Enter Demo Mode and open first request.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Preview with sample data").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Preview with sample data").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Reduce startup time").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Reduce startup time").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("asset_thumb_shot-launch").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 2. Open results.md attachment, wait for inline image to expand inside WebView, and tap it (image=true -> gallery).
+        composeRule.onNodeWithText("results.md").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Rendered").fetchSemanticsNodes().isNotEmpty()
+        }
+        val webView = uiDevice.wait(Until.findObject(By.clazz("android.webkit.WebView")), 10_000L)
+        assertTrue("Markdown attachment must mount a WebView", webView != null)
+        // Wait for documentThumbnail(image=true) to load cold-launch.png and expand the WebView height past 160 dp.
+        val minExpandedHeightPx = (160f * InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density).toInt()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            val view = uiDevice.findObject(By.clazz("android.webkit.WebView"))
+            view != null && view.visibleBounds.height() > minExpandedHeightPx
+        }
+        val bounds = uiDevice.findObject(By.clazz("android.webkit.WebView"))!!.visibleBounds
+        uiDevice.click(bounds.left + bounds.width() / 4, bounds.top + (bounds.height() * 0.55f).toInt())
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("image_gallery_pager").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("cold-launch.png").fetchSemanticsNodes().isNotEmpty()
+        }
+        uiDevice.pressBack()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("image_gallery_pager").fetchSemanticsNodes().isEmpty()
+        }
+        uiDevice.pressBack()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("asset_thumb_shot-launch").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Open image gallery, place a Pin annotation, save note, and verify annotation persists cleanly.
+        composeRule.onNodeWithTag("asset_thumb_shot-launch").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Pin").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Pin").performClick()
+        composeRule.onNodeWithTag("image_gallery_pager").performTouchInput { click(center) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Save").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Note (optional)").performTextInput("Check startup spike")
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("#1").fetchSemanticsNodes().isNotEmpty()
+        }
+        uiDevice.pressBack()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithContentDescription("Annotations (1)").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 4. Switch to Next request via top bar chevron and switch back without draft bleed.
+        composeRule.onNodeWithContentDescription("Next request").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Allow the integration tests to run?", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(
+            "Annotations from previous request must not bleed into next peer request",
+            composeRule.onAllNodesWithContentDescription("Annotations (1)").fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithContentDescription("Previous request").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("asset_thumb_shot-launch").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithContentDescription("Annotations (1)").fetchSemanticsNodes().isNotEmpty()
+        }
+        uiDevice.pressBack()
+
+        // 4. Open Agents tab -> "Verify offline cache" and verify Live Watch deduplicates "Running unit tests".
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Agents").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Agents").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Verify offline cache").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Verify offline cache").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Live Watch").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Running unit tests").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(
+            "Live Watch must not duplicate identical tool text and currentTool pill",
+            1,
+            composeRule.onAllNodesWithText("Running unit tests").fetchSemanticsNodes().size,
+        )
         uiDevice.pressBack()
     }
 

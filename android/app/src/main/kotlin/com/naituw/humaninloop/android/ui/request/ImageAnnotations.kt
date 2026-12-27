@@ -382,9 +382,9 @@ internal fun ImageAnnotations(
     document: Document, bytes: ByteArray, marks: List<ImageMark>, state: ImageAnnotationState?,
     onToggleChrome: () -> Unit, onSelect: (Int) -> Unit, onZoomChanged: (Boolean, Boolean) -> Unit,
     onDismissOffset: (Float) -> Unit, onDismiss: () -> Unit, imageModifier: Modifier,
+    onDecodeFailed: () -> Unit,
 ) {
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
-    var failed by remember(bytes) { mutableStateOf(false) }
     LaunchedEffect(bytes) {
         try {
             image = withContext(Dispatchers.IO) {
@@ -400,7 +400,7 @@ internal fun ImageAnnotations(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            failed = true
+            onDecodeFailed()
         }
     }
 
@@ -408,8 +408,7 @@ internal fun ImageAnnotations(
     Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }, contentAlignment = Alignment.Center) {
         val bitmap = image
         if (bitmap == null) {
-            if (failed) Text(stringResource(R.string.attachment_no_preview))
-            else rememberThumbnail(document.asset?.thumb)?.let {
+            rememberThumbnail(document.asset?.thumb)?.let {
                 AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
             return@Box

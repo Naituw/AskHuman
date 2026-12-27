@@ -131,7 +131,8 @@ fun RequestDetailScreen(
                 LaunchedEffect(reload, mac.online) {
                     loadError = null
                     try {
-                        controller.webViewPool.prewarm(context)
+                        // A cached body acquires its page immediately. Let the pool refill after the slide.
+                        if (item.view == null) controller.webViewPool.prewarm(context)
                         backend.openRequest(macId, requestId)
                         editor.finishHydration(backend.loadDraft(macId, requestId))
                     } catch (cancelled: CancellationException) {

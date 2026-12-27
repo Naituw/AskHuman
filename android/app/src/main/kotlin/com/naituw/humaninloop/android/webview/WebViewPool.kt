@@ -30,13 +30,17 @@ object WebViewPool : ComponentCallbacks2 {
     private val active = mutableSetOf<MarkdownPage>()
     private var nextLease = 0L
     private var lastNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var lastWidthPx = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val prewarmNext = Runnable { application?.let { prewarm(it, lastWidthPx) } }
 
-    fun prewarm(context: Context) {
+    fun prewarm(context: Context) = prewarm(context, context.resources.displayMetrics.widthPixels)
+
+    private fun prewarm(context: Context, widthPx: Int) {
         if (idle != null || resetting != null || !supportsWebBridge()) return
-        // Use the foreground display for construction without retaining the Activity in the pool.
         val wrapper = MutableContextWrapper(context)
         val page = create(wrapper)
-        page.prewarm(context.resources.displayMetrics.widthPixels)
+        page.prewarm(widthPx)
         idle = page
         wrapper.baseContext = context.applicationContext
     }
@@ -61,6 +65,10 @@ object WebViewPool : ComponentCallbacks2 {
         idle = null
         active.add(page)
         page.attach(context, ++nextLease)
+        // Refill after the slide unless the outgoing page has already returned to the pool.
+        lastWidthPx = context.resources.displayMetrics.widthPixels
+        handler.removeCallbacks(prewarmNext)
+        if (resetting == null && active.size < 6) handler.postDelayed(prewarmNext, 420)
         return page
     }
 
@@ -80,6 +88,7 @@ object WebViewPool : ComponentCallbacks2 {
     }
 
     private fun purgeIdle() {
+        handler.removeCallbacks(prewarmNext)
         idle?.dispose()
         idle = null
         resetting?.dispose()
@@ -88,6 +97,7 @@ object WebViewPool : ComponentCallbacks2 {
 
     fun shutdown() {
         purgeIdle()
+        IsolatedMermaidRenderer.clearCache()
         active.toList().forEach { page ->
             page.fail()
             page.unbind()
@@ -185,6 +195,7 @@ internal class MarkdownPage(
     // A prewarmed or newly checked out page may not yet have a View handler.
     private val handlerForTimeout = Handler(Looper.getMainLooper())
     private val watchdog = Runnable { fail() }
+    private val settleFallback = Runnable { finishSettle() }
     private val bridge = AndroidWebBridge(this, client, ::didLoad, ::reportHeight, ::fail)
     private var lease = 0L
     private var revision = 0L
@@ -195,12 +206,16 @@ internal class MarkdownPage(
     private var awaitingLayout = false
     private var urlLoaded = false
     private var settled = false
-    private var visualRequestId = 0L
+    private var pendingVisualRevision: Long? = null
+    private var measuredHeightDp = 0
+    private var mermaidHeightFloor = 0
     private var onHeight: ((Int, Boolean) -> Unit)? = null
     private var onFailure: (() -> Unit)? = null
     private val slop = ViewConfiguration.get(wrapper).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
+    private var axisLocked = false
+    private var horizontalDrag = false
 
     var failed = false
         private set
@@ -254,6 +269,7 @@ internal class MarkdownPage(
     }
 
     fun unbind() {
+        cancelSettle()
         handlerForTimeout.removeCallbacks(watchdog)
         (parent as? ViewGroup)?.removeView(this)
         finder?.detach(this)
@@ -271,6 +287,7 @@ internal class MarkdownPage(
     fun fail() {
         if (failed) return
         failed = true
+        cancelSettle()
         handlerForTimeout.removeCallbacks(watchdog)
         onFailure?.invoke()
         onBroken(this)
@@ -282,38 +299,42 @@ internal class MarkdownPage(
     }
 
     private fun reportHeight(height: Int, rendered: Boolean) {
-        val clamped = height.coerceIn(1, 20_000)
-        if (!rendered || settled) {
-            onHeight?.invoke(clamped, rendered && settled)
-            return
-        }
-        // Apply the final height while still transparent, then wait for Chromium to rasterize the resized surface.
-        onHeight?.invoke(clamped, false)
-        val activeLease = lease
-        val activeRev = revision
-        val requestId = ++visualRequestId
-        fun finishSettle() {
-            if (lease != activeLease || revision != activeRev || failed || settled) return
-            handlerForTimeout.removeCallbacks(watchdog)
-            settled = true
-            onHeight?.invoke(clamped, true)
-            bridge.callbacks.onSettled()
-        }
-        // Wait one Choreographer frame so Compose applies the resized height to this WebView before requesting a visual commit.
+        if (failed || (height <= 0 && !rendered)) return
+        // The first layout includes diagram placeholders. Only the final measurement can shrink a cached diagram.
+        if (rendered) mermaidHeightFloor = 0
+        measuredHeightDp = height.coerceIn(maxOf(1, mermaidHeightFloor), 20_000)
+        onHeight?.invoke(measuredHeightDp, settled)
+        if (settled || pendingVisualRevision != null) return
+
+        // Give Compose a frame to resize the transparent view, but bound the wait during a slide.
+        val requestId = revision
+        pendingVisualRevision = requestId
+        handlerForTimeout.postDelayed(settleFallback, 48)
         Choreographer.getInstance().postFrameCallback {
-            post {
-                if (lease != activeLease || revision != activeRev || failed || settled) return@post
-                if (isAttachedToWindow) {
-                    postVisualStateCallback(requestId, object : VisualStateCallback() {
-                        override fun onComplete(id: Long) {
-                            if (id == requestId) finishSettle()
-                        }
-                    })
-                } else {
-                    finishSettle()
-                }
+            if (pendingVisualRevision != requestId) return@postFrameCallback
+            if (!isAttachedToWindow) {
+                finishSettle()
+                return@postFrameCallback
             }
+            postVisualStateCallback(requestId, object : VisualStateCallback() {
+                override fun onComplete(id: Long) {
+                    if (pendingVisualRevision == id) finishSettle()
+                }
+            })
         }
+    }
+
+    private fun cancelSettle() {
+        handlerForTimeout.removeCallbacks(settleFallback)
+        pendingVisualRevision = null
+    }
+
+    private fun finishSettle() {
+        cancelSettle()
+        handlerForTimeout.removeCallbacks(watchdog)
+        settled = true
+        onHeight?.invoke(measuredHeightDp, true)
+        bridge.callbacks.onSettled()
     }
 
     fun update(
@@ -353,6 +374,8 @@ internal class MarkdownPage(
     private fun drawIfNeeded() {
         val next = input ?: return
         if (!ready || awaitingLayout || next.width <= 0 || failed) return
+        cancelSettle()
+        mermaidHeightFloor = WebHeights.mermaidHeightFloor(next)
         drawn = next
         val render = RenderId(lease, ++revision)
         bridge.bind(render)
@@ -380,13 +403,23 @@ internal class MarkdownPage(
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                axisLocked = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = abs(event.x - downX)
-                val dy = abs(event.y - downY)
-                if (maxOf(dx, dy) > slop) parent?.requestDisallowInterceptTouchEvent(dx > dy)
+                if (!axisLocked) {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (maxOf(dx, dy) > slop) {
+                        axisLocked = true
+                        horizontalDrag = dx > dy
+                    }
+                }
+                if (axisLocked) parent?.requestDisallowInterceptTouchEvent(horizontalDrag)
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                axisLocked = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return handled
     }

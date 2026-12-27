@@ -96,6 +96,7 @@ interface RemoteBackend {
     suspend fun releaseTodoClaim(projectId: String, todoId: String): String
 
     suspend fun fetchSessionHistory(macId: String, agentKey: String, beforeId: String? = null)
+    suspend fun fetchHistoryExchange(macId: String, requestId: String): SessionExchange?
     suspend fun fetchSessionTitleHistory(macId: String, agentKey: String)
     suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?): String
     suspend fun editSessionTitle(macId: String, agentKey: String, title: String): String

@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android.ui.request
 
 import android.content.Intent
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.text.format.Formatter
 import android.util.LruCache
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.platform.sniffImageMime
 import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
@@ -44,7 +46,17 @@ import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.DraftAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import java.nio.ByteBuffer
+
+internal data class LazyDocImage(
+    val parentAssetId: String,
+    val refKey: String,
+    val displayName: String,
+    val readOnly: Boolean,
+)
 
 internal data class Document(
     val name: String,
@@ -58,13 +70,20 @@ internal data class Document(
     val lines: LongRange? = null,
     val jumpIndex: Int? = null,
     val marks: List<ImageMark> = emptyList(),
+    val lazyDocImage: LazyDocImage? = null,
 ) {
-    val isImage get() = asset?.isImage ?: reply?.isImage ?: false
-    val mime get() = asset?.mime ?: reply?.mime ?: if (html) "text/html" else "text/plain"
+    val isImage get() = asset?.isImage ?: reply?.isImage ?: (lazyDocImage != null)
+    val mime get() = asset?.mime ?: reply?.mime ?: when {
+        lazyDocImage != null -> "image/*"
+        html -> "text/html"
+        else -> "text/plain"
+    }
     val isRasterImage get() = isImage && mime != "image/svg+xml"
 }
 
-private fun AssetRef.document(readOnly: Boolean, marks: List<ImageMark> = emptyList()): Document {
+internal val AssetRef.isRasterImage get() = isImage && mime != "image/svg+xml"
+
+internal fun AssetRef.document(readOnly: Boolean, marks: List<ImageMark> = emptyList()): Document {
     val target = if (readOnly) null else AttachmentAnnotationTarget.Attachment(assetId = assetId, name = name)
     return Document(name, target, asset = this, marks = marks)
 }
@@ -75,6 +94,9 @@ internal class AttachmentBrowser(
     val scope: CoroutineScope,
     val onOpenTodo: (String) -> Unit,
     private val editable: () -> Boolean,
+    val historyRequestId: String? = null,
+    val historyMarks: () -> Map<String, List<ImageMark>> = { emptyMap() },
+    val historyLiveFallback: (String) -> AssetRef? = { null },
 ) {
     private val parents = mutableStateListOf<Pair<List<Document>, Int>>()
     val depth get() = parents.size
@@ -86,9 +108,13 @@ internal class AttachmentBrowser(
     private val known = mutableMapOf<AttachmentAnnotationTarget, Document>()
     private val macId get() = editor.key.macId
 
+    fun remember(document: Document) {
+        document.target?.let { known[it] = document }
+    }
+
     fun open(document: Document, all: List<Document> = listOf(document)) {
         if (gallery.isNotEmpty()) parents.add(gallery to current)
-        document.target?.let { known[it] = document }
+        remember(document)
         gallery = if (document.isRasterImage) all.filter { it.isRasterImage } else listOf(document)
         current = gallery.indexOf(document).coerceAtLeast(0)
     }
@@ -124,7 +150,10 @@ internal class AttachmentBrowser(
 
     fun notice(@StringRes text: Int) = Toast.makeText(editor.context, text, Toast.LENGTH_SHORT).show()
 
-    fun link(action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean) {
+    fun link(
+        action: LinkAction, refs: List<InlineAssetRef>, parent: Document?, readOnly: Boolean,
+        docLinks: DocumentLinks, cachedDocImages: MutableMap<String, AssetRef>, isDocumentImage: Boolean = false,
+    ) {
         when (action) {
             is LinkAction.TodoRef -> {
                 parents.clear()
@@ -138,7 +167,17 @@ internal class AttachmentBrowser(
                 val ref = refs.find { action.refKey in it.refKeys }
                 val parentId = parent?.asset?.assetId
                 val file = when {
-                    parentId != null -> editor.backend.fetchAttachmentLink(macId, parentId, action.refKey)
+                    parentId != null -> cachedDocImages[action.refKey] ?: run {
+                        val image = action.refKey in docLinks.imageRefKeys
+                        val link = action.refKey in docLinks.linkRefKeys
+                        val wantImage = isDocumentImage || (image && !link)
+                        val resolved = editor.backend.fetchAttachmentLink(macId, parentId, action.refKey, image = wantImage)
+                            ?: if (image && link) {
+                                editor.backend.fetchAttachmentLink(macId, parentId, action.refKey, image = !wantImage)
+                            } else null
+                        if (resolved?.isImage == true) cachedDocImages[action.refKey] = resolved
+                        resolved
+                    }
                     readOnly -> ref?.asset
                     else -> editor.backend.fetchInlineAssetLink(macId, request.id, action.refKey)
                 }
@@ -151,14 +190,44 @@ internal class AttachmentBrowser(
                     })
                 } else {
                     val line = action.lineStart
-                    val doc = file.document(readOnly)
+                    val marksByAsset = if (readOnly) historyMarks() else emptyMap()
+                    val doc = file.document(readOnly, marks = marksByAsset[file.assetId].orEmpty())
                     if (doc.isRasterImage) {
-                        val requestFiles = if (readOnly) emptyList() else request.ask?.message?.files.orEmpty()
-                        val available = (refs.mapNotNull { it.asset } + requestFiles)
-                            .filter { it.isImage && it.mime != "image/svg+xml" && !it.gone && !it.tooLarge }
-                        val allImageDocs = (available + file)
-                            .distinctBy { it.assetId }
-                            .map { if (it.assetId == file.assetId) doc else it.document(readOnly) }
+                        val allImageDocs = if (parentId != null) {
+                            val seenAssets = mutableSetOf<String>()
+                            val ordered = mutableListOf<Document>()
+                            for (key in docLinks.imageRefKeys) {
+                                val cached = cachedDocImages[key]
+                                if (cached != null) {
+                                    if (cached.isRasterImage && !cached.gone && !cached.tooLarge && seenAssets.add(cached.assetId)) {
+                                        ordered.add(
+                                            if (cached.assetId == file.assetId) doc
+                                            else cached.document(readOnly, marks = marksByAsset[cached.assetId].orEmpty()),
+                                        )
+                                    }
+                                } else {
+                                    val displayName = docLinks.imageDisplayNames[key]
+                                        ?: editor.context.getString(R.string.history_attachment)
+                                    ordered.add(
+                                        Document(
+                                            name = displayName,
+                                            lazyDocImage = LazyDocImage(parentId, key, displayName, readOnly),
+                                        ),
+                                    )
+                                }
+                            }
+                            if (seenAssets.add(file.assetId)) ordered.add(doc)
+                            ordered
+                        } else {
+                            val requestFiles = if (readOnly) emptyList() else request.ask?.message?.files.orEmpty()
+                            val available = refs.mapNotNull { it.asset } + requestFiles
+                            (available.filter { it.isRasterImage && !it.gone && !it.tooLarge } + file)
+                                .distinctBy { it.assetId }
+                                .map {
+                                    if (it.assetId == file.assetId) doc
+                                    else it.document(readOnly, marks = marksByAsset[it.assetId].orEmpty())
+                                }
+                        }
                         open(doc, allImageDocs)
                     } else {
                         open(doc.copy(lines = line?.let { it..(action.lineEnd ?: it) }))
@@ -188,21 +257,97 @@ internal fun AttachmentDialogs(browser: AttachmentBrowser, mac: MacRuntimeState)
     }
 }
 
+internal data class DocumentLinks(
+    val refs: List<InlineAssetRef>,
+    val imageRefKeys: Set<String>,
+    val linkRefKeys: Set<String>,
+    val imageDisplayNames: Map<String, String> = emptyMap(),
+)
+
+private val nonLocalDocumentImage = Regex("""^(?:[a-z][a-z\d+.-]*:|[~\\?#]|//)""", RegexOption.IGNORE_CASE)
+private val fenceLinePattern = Regex("""^[ ]{0,3}(`{3,}|~{3,})""")
+private val refDefinitionPattern = Regex("""^[ ]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?""")
+private val refImageInTextPattern = Regex("""!\[([^\]]*)\](?:\[([^\]]*)\])?(?!\()""")
+
+private fun isLocalDocumentImagePath(href: String): Boolean {
+    val trimmed = href.trim()
+    return trimmed.isNotEmpty() && !nonLocalDocumentImage.containsMatchIn(trimmed)
+}
+
+private fun displayNameForHref(href: String): String =
+    href.trim().substringBefore('#').substringBefore('?').substringAfterLast('/').ifBlank { href.trim() }
+
 // A document can only ask its owning Mac to resolve links actually present in that document.
-private fun documentRefs(source: String): List<InlineAssetRef> {
-    val keys = mutableSetOf<String>()
-    fun add(href: String) { InlineRefKey.normalize(href)?.let { keys.add(it.refKey) } }
-    fun inline(nodes: Inlines) {
-        nodes.forEach { node ->
-            when (node) {
-                is MarkdownInline.Link -> add(node.href)
-                is MarkdownInline.Image -> add(node.source)
-                is MarkdownInline.Strong -> inline(node.content)
-                is MarkdownInline.Emphasis -> inline(node.content)
-                is MarkdownInline.Strike -> inline(node.content)
-                else -> Unit
+internal fun documentRefs(source: String): DocumentLinks {
+    val parsed = NativeMarkdown.parse(source)
+    val definitions = buildMap {
+        var openFenceChar: Char? = null
+        var openFenceLen = 0
+        for (line in source.lines()) {
+            val fence = fenceLinePattern.find(line)?.groupValues?.get(1)
+            if (fence != null) {
+                if (openFenceChar == null) {
+                    openFenceChar = fence[0]
+                    openFenceLen = fence.length
+                } else if (fence[0] == openFenceChar && fence.length >= openFenceLen && line.trim().all { it == openFenceChar }) {
+                    openFenceChar = null
+                }
+                continue
+            }
+            if (openFenceChar != null) continue
+            refDefinitionPattern.find(line)?.let { match ->
+                putIfAbsent(match.groupValues[1].trim().lowercase(), match.groupValues[2])
             }
         }
+    }
+    val keys = linkedSetOf<String>()
+    val images = linkedSetOf<String>()
+    val links = mutableSetOf<String>()
+    val names = mutableMapOf<String, String>()
+    fun addLink(href: String) {
+        val key = InlineRefKey.normalize(href)?.refKey ?: return
+        keys.add(key)
+        links.add(key)
+    }
+    fun addImage(href: String) {
+        if (!isLocalDocumentImagePath(href)) return
+        val key = InlineRefKey.normalize(href)?.refKey ?: return
+        keys.add(key)
+        images.add(key)
+        names.putIfAbsent(key, displayNameForHref(href))
+    }
+    fun inline(nodes: Inlines) {
+        val pendingText = StringBuilder()
+        fun flushText() {
+            if (pendingText.isEmpty()) return
+            val text = pendingText.toString()
+            pendingText.setLength(0)
+            if (definitions.isNotEmpty() && "![" in text) {
+                refImageInTextPattern.findAll(text).forEach { match ->
+                    val label = match.groupValues[2].ifEmpty { match.groupValues[1] }.trim().lowercase()
+                    definitions[label]?.let(::addImage)
+                }
+            }
+        }
+        nodes.forEach { node ->
+            if (node is MarkdownInline.Text) {
+                pendingText.append(node.text)
+            } else {
+                flushText()
+                when (node) {
+                    is MarkdownInline.Link -> {
+                        addLink(node.href)
+                        inline(node.label)
+                    }
+                    is MarkdownInline.Image -> addImage(node.source)
+                    is MarkdownInline.Strong -> inline(node.content)
+                    is MarkdownInline.Emphasis -> inline(node.content)
+                    is MarkdownInline.Strike -> inline(node.content)
+                    else -> Unit
+                }
+            }
+        }
+        flushText()
     }
     fun visit(blocks: List<MarkdownBlock>) {
         blocks.forEach { block ->
@@ -212,13 +357,30 @@ private fun documentRefs(source: String): List<InlineAssetRef> {
                 is MarkdownBlock.ListBlock -> block.items.forEach { visit(it.blocks) }
                 is MarkdownBlock.Quote -> visit(block.blocks)
                 is MarkdownBlock.Table -> (block.header + block.rows.flatten()).forEach(::inline)
-                is MarkdownBlock.Image -> add(block.source)
+                is MarkdownBlock.Image -> addImage(block.source)
                 else -> Unit
             }
         }
     }
-    visit(NativeMarkdown.parse(source))
-    return keys.map { InlineAssetRef(listOf(it), InlineAssetStatus.FILE) }
+    visit(parsed)
+    return DocumentLinks(keys.map { InlineAssetRef(listOf(it), InlineAssetStatus.FILE) }, images, links, names)
+}
+
+private suspend fun canDecodeRaster(bytes: ByteArray, mime: String): Boolean {
+    if (bytes.isEmpty()) return false
+    if (mime == "image/svg+xml") return true
+    return withContext(Dispatchers.IO) {
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, _, _ ->
+                decoder.setTargetSize(16, 16)
+            }.recycle()
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
 
 private class InlineImages(private val refs: List<InlineAssetRef>) : InlineAssetProvider {
@@ -229,15 +391,21 @@ private class InlineImages(private val refs: List<InlineAssetRef>) : InlineAsset
 
     suspend fun load(id: String, editor: RequestEditor): Boolean {
         val file = refs.firstNotNullOfOrNull { it.asset?.takeIf { asset -> asset.assetId == id } } ?: return false
-        return try {
-            val bytes = editor.backend.fetchAsset(editor.key.macId, id, if (file.preview) "preview" else null)
-            data.put(id, (if (file.preview) "image/jpeg" else file.mime) to bytes)
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            false
+        suspend fun fetchAndVerify(variant: String?): Pair<String, ByteArray>? {
+            val bytes = try {
+                editor.backend.fetchAsset(editor.key.macId, id, variant)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return null
+            }
+            val mime = sniffImageMime(bytes, file.mime)
+            return if (canDecodeRaster(bytes, mime)) mime to bytes else null
         }
+        val decoded = if (file.preview) fetchAndVerify("preview") ?: fetchAndVerify(null) else fetchAndVerify(null)
+        if (decoded == null) return false
+        data.put(id, decoded)
+        return true
     }
 }
 
@@ -253,9 +421,11 @@ internal fun RequestMarkdown(
     val target = parent?.target
     val attachment = parent != null
     val links = attachment && mac.caps.attachmentLinks && parent?.asset != null
-    val assets = remember(inlineAssets, source, links) {
-        if (links && parent?.asset?.projectFileLinks == true) documentRefs(source) else inlineAssets
+    val docLinks = remember(source, links) {
+        if (links) documentRefs(source) else DocumentLinks(emptyList(), emptySet(), emptySet())
     }
+    val resolvedDocImages = remember(parent?.asset?.assetId, source) { mutableMapOf<String, AssetRef>() }
+    val assets = if (links && parent?.asset?.projectFileLinks == true) docLinks.refs else inlineAssets
     val images = remember(assets) { InlineImages(assets) }
     val options = remember(assets, refs, links, parent) {
         WebMarkdownOptions(inlineRefs = assets, assetProvider = images, inlineAutoUpgrade = true,
@@ -290,7 +460,11 @@ internal fun RequestMarkdown(
         annotations = MarkdownAnnotations(enabled, notes, pending, attachment, editor.draft.annotationCount,
             canEdit && message && mac.caps.htmlAnnotations, htmlCounts, inlineCounts),
         callbacks = WebMarkdownCallbacks(
-            onLink = { browser.link(it, assets, parent, readOnly) },
+            onLink = { browser.link(it, assets, parent, readOnly, docLinks, resolvedDocImages) },
+            onInlineAssetTap = { action, isDocImage ->
+                browser.link(action, assets, parent, readOnly, isDocumentImage = isDocImage,
+                    docLinks = docLinks, cachedDocImages = resolvedDocImages)
+            },
             onSettled = onSettled, onFind = find.onResult, onAddAnnotation = { pending = it },
             onNoteTap = { id ->
                 if (canEdit) notes.find { it.id == id }?.let { pending = MarkdownSelection(it.start, it.end, it.quote, id) }
@@ -309,7 +483,10 @@ internal fun RequestMarkdown(
                 val id = parent?.asset?.assetId
                 val link = options.classifyInlineLink(href) as? LinkAction.LocalFile
                 if (mac.caps.attachmentImages && link != null && id != null) {
-                    editor.backend.fetchAttachmentLink(mac.macId, id, link.refKey, image = true)?.thumb
+                    val file = resolvedDocImages[link.refKey]
+                        ?: editor.backend.fetchAttachmentLink(mac.macId, id, link.refKey, image = true)
+                            ?.also { resolvedDocImages[link.refKey] = it }
+                    file?.thumb
                 } else null
             },
             loadInlineImage = { images.load(it, editor) },
@@ -325,7 +502,7 @@ internal fun RequestMarkdown(
 @Composable
 internal fun AssetList(files: List<AssetRef>, browser: AttachmentBrowser, readOnly: Boolean = false,
     annotations: List<SessionAttachmentAnnotation> = emptyList()) {
-    val (images, otherFiles) = files.partition { it.isImage && it.mime != "image/svg+xml" }
+    val (images, otherFiles) = files.partition { it.isRasterImage }
     val imageDocs = images.map { file ->
         file.document(readOnly, annotations.find { it.pictureId == file.assetId }?.marks.orEmpty())
     }
@@ -419,7 +596,7 @@ private fun AssetThumbnail(file: AssetRef, count: Int, modifier: Modifier, onCli
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun RequestAttachmentTile(
-    doc: Document, bytes: Long, subtitle: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit,
+    doc: Document, bytes: Long?, subtitle: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val ext = doc.name.substringAfterLast('.', "").lowercase()
@@ -434,7 +611,7 @@ internal fun RequestAttachmentTile(
         }
         else -> Icons.AutoMirrored.Rounded.InsertDriveFile to colors.secondary
     }
-    val size = Formatter.formatShortFileSize(LocalContext.current, bytes)
+    val size = bytes?.let { Formatter.formatShortFileSize(LocalContext.current, it) }
     val (part, hits, active) = nativeMatches(doc.name)
     if (enabled && hits.isEmpty()) {
         TonalAttachmentTile(icon, doc.name, subtitle, trailing = size, onClick = onClick, modifier = modifier, accent = accent)
@@ -454,7 +631,7 @@ internal fun RequestAttachmentTile(
                 Text(highlightMatches(AnnotatedString(doc.name), hits, active), style = MaterialTheme.typography.bodyMedium)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall)
             }
-            Surface(shape = CircleShape, color = colors.surfaceContainerHigh) {
+            if (size != null) Surface(shape = CircleShape, color = colors.surfaceContainerHigh) {
                 Text(size, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }

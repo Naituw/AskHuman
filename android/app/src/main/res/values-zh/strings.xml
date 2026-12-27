@@ -450,4 +450,9 @@
     <string name="attachment_image_position">第 %1$d 张，共 %2$d 张</string>
     <string name="attachment_pdf_page">第 %1$d / %2$d 页</string>
     <string name="attachment_tap_to_toggle_controls">切换工具栏</string>
+    <string name="attachment_format_unsupported">当前设备暂不支持直接预览此图片格式。</string>
+    <string name="attachment_open_other_app">用其他应用打开</string>
+    <string name="attachment_loading_original_fallback">正在尝试加载原图…</string>
+    <string name="attachment_pdf_zoom_reset">重置缩放</string>
+    <string name="history_only_filenames_kept">仅保留文件名，原文件保存在 Mac 上。</string>
 </resources>

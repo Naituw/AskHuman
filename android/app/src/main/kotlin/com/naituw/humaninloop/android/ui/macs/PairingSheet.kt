@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.android.ui.macs
 
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,16 +10,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -47,6 +52,7 @@ internal fun PairingSheet(controller: AppController, state: EngineState, onDismi
     var error by remember { mutableStateOf<String?>(null) }
 
     fun submit(value: String) {
+        error = null
         submitting = true
         showScanner = false
         code = ""
@@ -77,6 +83,7 @@ internal fun PairingSheet(controller: AppController, state: EngineState, onDismi
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
+        val focusManager = LocalFocusManager.current
         BackHandler(enabled = showScanner) { showScanner = false }
         Column(
             Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState())
@@ -101,22 +108,42 @@ internal fun PairingSheet(controller: AppController, state: EngineState, onDismi
                     else -> {
                         Text(stringResource(R.string.pairing_instructions),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = { showScanner = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
+                        Button(onClick = {
+                            focusManager.clearFocus()
+                            error = null
+                            showScanner = true
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape) {
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.action_scan_qr))
                         }
                         val canSubmit = code.trim().startsWith(PairCode.PREFIX)
                         TonalTextField(
-                            code, { code = it }, label = stringResource(R.string.action_paste_pair_code),
+                            code, { error = null; code = it }, label = stringResource(R.string.action_paste_pair_code),
                             placeholder = "${PairCode.PREFIX}…", singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             isError = code.isNotBlank() && !canSubmit,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { if (canSubmit) submit(code) }),
+                            trailingIcon = {
+                                if (code.isEmpty()) {
+                                    IconButton(onClick = {
+                                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                        code = clipboard?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                        error = if (code.isEmpty()) context.getString(R.string.error_action_failed) else null
+                                    }) { Icon(Icons.Rounded.ContentPaste, stringResource(R.string.action_paste_pair_code)) }
+                                } else {
+                                    IconButton(onClick = { code = "" }) {
+                                        Icon(Icons.Rounded.Close, stringResource(R.string.action_clear_all))
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = {
+                                focusManager.clearFocus()
+                                if (canSubmit) submit(code)
+                            }),
                         )
                         FilledTonalButton(
-                            onClick = { submit(code) },
+                            onClick = { focusManager.clearFocus(); submit(code) },
                             enabled = canSubmit,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = CircleShape,

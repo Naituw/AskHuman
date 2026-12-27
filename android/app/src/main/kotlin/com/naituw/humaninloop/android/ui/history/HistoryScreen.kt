@@ -43,19 +43,24 @@ import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.request.AssetList
 import com.naituw.humaninloop.android.ui.request.AttachmentBrowser
 import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
+import com.naituw.humaninloop.android.ui.request.Document
+import com.naituw.humaninloop.android.ui.request.FindText
 import com.naituw.humaninloop.android.ui.request.LocalPageSearch
 import com.naituw.humaninloop.android.ui.request.PageFindBar
 import com.naituw.humaninloop.android.ui.request.PageSearch
+import com.naituw.humaninloop.android.ui.request.RequestAttachmentTile
 import com.naituw.humaninloop.android.ui.request.RequestEditor
 import com.naituw.humaninloop.android.ui.request.RequestMarkdown
 import com.naituw.humaninloop.android.ui.request.RequestMessageSurface
-import com.naituw.humaninloop.android.ui.request.FindText
+import com.naituw.humaninloop.android.ui.request.isRasterImage
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.RequestKey
+import com.naituw.humaninloop.engine.isDirectAsk
+import com.naituw.humaninloop.engine.messageAreaText
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.AnswerItem
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
@@ -67,11 +72,14 @@ import com.naituw.humaninloop.protocol.SessionAttachmentAnnotation
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.TaskSpeed
+import com.naituw.humaninloop.store.AssetKey
 import com.naituw.humaninloop.store.Draft
 import com.naituw.humaninloop.store.HistoryEntry
 import com.naituw.humaninloop.store.HistoryOutcome
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
@@ -468,7 +476,7 @@ private fun Responses(
                 "${stringResource(R.string.inbox_kind_question)} ${index + 1}",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FindText(question.text, style = MaterialTheme.typography.titleMedium)
+            if (ask?.isDirectAsk != true) FindText(question.text, style = MaterialTheme.typography.titleMedium)
             question.options.forEachIndexed { optionIndex, option ->
                 OptionRow(option.text, optionIndex in answer?.sel.orEmpty())
             }
@@ -569,7 +577,8 @@ private fun HistoryDetail(
     val entry = row.entry
     val request = entry.request
     val pages = state.sessionHistory[row.key].orEmpty()
-    val exchange = pages.firstNotNullOfOrNull { page -> page.items.find { it.id == request.id } }
+    val exchange = state.historyExchanges[RequestKey(entry.macId, request.id)]
+        ?: pages.firstNotNullOfOrNull { page -> page.items.find { it.id == request.id } }
     val inlineRefs = exchange?.inlineAssets?.ifEmpty { null } ?: request.inlineAssets
     val refs = exchange?.refs?.ifEmpty { null } ?: request.refs
     val backend = controller.backend
@@ -578,29 +587,57 @@ private fun HistoryDetail(
     val search = remember { PageSearch() }
     val owner = state.macs[entry.macId]
     val mac = owner ?: MacRuntimeState(entry.macId, entry.macName)
-    val browser = remember(backend, request, refs) {
+    val liveByHistoryId = remember(exchange, request) {
+        if (exchange == null) emptyMap() else buildMap {
+            val liveImages = request.ask?.message?.files.orEmpty().filter { it.isRasterImage }
+            exchange.pictures.forEachIndexed { index, pic ->
+                liveImages.getOrNull(index)?.let { put(pic.assetId, it) }
+            }
+            for (inlineRef in exchange.inlineAssets) {
+                val histAsset = inlineRef.asset ?: continue
+                val liveAsset = request.inlineAssets.find { it.refKeys.any(inlineRef.refKeys::contains) }?.asset
+                if (liveAsset != null) put(histAsset.assetId, liveAsset)
+            }
+        }
+    }
+    val historyIdByLiveId = remember(liveByHistoryId) {
+        liveByHistoryId.entries.associate { (histId, live) -> live.assetId to histId }
+    }
+    val imageAnnotations = remember(exchange, entry.attachmentAnnotations, historyIdByLiveId) {
+        exchange?.attachmentAnnotations?.takeIf { it.isNotEmpty() }
+            ?: entry.attachmentAnnotations.mapNotNull { group ->
+                val imageGroup = group as? AttachmentAnnotationGroup.Image ?: return@mapNotNull null
+                val attachmentTarget = imageGroup.target as? AttachmentAnnotationTarget.Attachment ?: return@mapNotNull null
+                val resolvedId = attachmentTarget.assetId?.let { historyIdByLiveId[it] ?: it }
+                SessionAttachmentAnnotation(
+                    kind = "image",
+                    name = attachmentTarget.name ?: attachmentTarget.path.orEmpty(),
+                    pictureId = resolvedId,
+                    marks = imageGroup.marks,
+                )
+            }
+    }
+    val marksByAssetId by rememberUpdatedState(
+        imageAnnotations.mapNotNull { g -> g.pictureId?.let { it to g.marks } }.toMap(),
+    )
+    val liveFallbackLookup by rememberUpdatedState(liveByHistoryId)
+    val browser = remember(backend, entry.macId, request) {
         val editor = RequestEditor(controller, RequestKey(entry.macId, request.id), context.applicationContext, Draft())
         AttachmentBrowser(
-            editor, request.copy(refs = refs), scope,
+            editor, request, scope,
             onOpenTodo = { controller.postDeepLink(DeepLinkTarget.Todo(it, entry.macId)) },
-            editable = { false },
+            editable = { false }, historyRequestId = request.id, historyMarks = { marksByAssetId },
+            historyLiveFallback = { liveFallbackLookup[it] },
         )
     }
     var info by remember { mutableStateOf(false) }
     BackHandler(search.visible, onBack = search::close)
 
-    val key = row.key
-    // A cached page may predate a newly completed request in this same session.
-    val firstAtOpen = remember(key, request.id) { pages.firstOrNull()?.reqId }
-    val last = pages.lastOrNull()?.takeUnless { pages.firstOrNull()?.reqId == firstAtOpen }
-    val cursor = last?.items?.lastOrNull()?.id
     val canFetch = owner?.online == true && owner.caps.sessionHistory && !owner.syncDeferred
-    // Android receives exchanges in pages. Advance only when a new response supplies a cursor.
-    LaunchedEffect(backend, key, request.id, canFetch, cursor, exchange != null) {
-        if (!canFetch || key == null || exchange != null) return@LaunchedEffect
-        if (last != null && (!last.more || cursor == null)) return@LaunchedEffect
+    LaunchedEffect(backend, entry.macId, request.id, canFetch) {
+        if (!canFetch || exchange != null) return@LaunchedEffect
         try {
-            backend.fetchSessionHistory(key.macId, key.agentKey, beforeId = cursor)
+            backend.fetchHistoryExchange(entry.macId, request.id)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -629,33 +666,31 @@ private fun HistoryDetail(
             HistoryIdentity(row, state) { info = true }
             if (request.truncated) Text(stringResource(R.string.request_truncated_notice),
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
-            val message = row.message.ifBlank { exchange?.message.orEmpty() }
             val ask = request.ask
-            val (liveImages, nonImages) = ask?.message?.files.orEmpty().partition { it.isImage }
-            val inlineImages = inlineRefs.mapNotNull { it.asset }.filter { it.isImage }
-            // Exchange pictures use slot-derived IDs and cover only the first batch of attachments.
-            val pictures = exchange?.pictures.orEmpty()
-            val images = if (pictures.isEmpty()) liveImages + inlineImages else {
-                pictures + (inlineImages + liveImages).filter { image ->
-                    pictures.none { it.assetId == image.assetId || it.name == image.name }
+            val message = ask?.messageAreaText?.ifBlank { null }
+                ?: row.message.ifBlank { exchange?.message.orEmpty() }
+            val renderedInlineMarkdown = message.isNotBlank() && ask?.isMarkdown != false
+            val files = ask?.message?.files.orEmpty()
+            val (basePictures, remainingFiles) = if (exchange == null) {
+                files.partition { it.isRasterImage }
+            } else {
+                // The Mac assigns history IDs to the first raster images, in attachment order.
+                var slot = 0
+                exchange.pictures to files.filterNot { it.isRasterImage && slot++ < exchange.pictures.size }
+            }
+            val orphanedInlineImages = if (renderedInlineMarkdown) emptyList() else {
+                inlineRefs.mapNotNull { it.asset }.filter { it.isRasterImage }
+            }
+            val pictures = (basePictures + orphanedInlineImages).distinctBy { it.assetId }
+            val cachedIds by produceState(emptySet<String>(), entry.macId, remainingFiles) {
+                value = if (remainingFiles.isEmpty()) emptySet() else withContext(Dispatchers.IO) {
+                    remainingFiles.filter { file ->
+                        controller.localStore.asset(AssetKey(entry.macId, file.assetId, null), file.sha256) != null
+                    }.map { it.assetId }.toSet()
                 }
             }
-            val displayFiles = (images + nonImages).distinctBy { it.assetId }
-            val imageAnnotations = remember(exchange, entry.attachmentAnnotations) {
-                exchange?.attachmentAnnotations?.takeIf { it.isNotEmpty() }
-                    ?: entry.attachmentAnnotations.mapNotNull { group ->
-                        val imageGroup = group as? AttachmentAnnotationGroup.Image ?: return@mapNotNull null
-                        val attachmentTarget = imageGroup.target as? AttachmentAnnotationTarget.Attachment ?: return@mapNotNull null
-                        SessionAttachmentAnnotation(
-                            kind = "image",
-                            name = attachmentTarget.name ?: attachmentTarget.path.orEmpty(),
-                            pictureId = attachmentTarget.assetId,
-                            marks = imageGroup.marks,
-                        )
-                    }
-            }
             CompositionLocalProvider(LocalPageSearch provides search) {
-                if (message.isNotBlank() || ask?.isNote == true || displayFiles.isNotEmpty()) {
+                if (message.isNotBlank() || ask?.isNote == true || pictures.isNotEmpty() || remainingFiles.isNotEmpty()) {
                     RequestMessageSurface {
                         if (ask?.isNote == true) Text(
                             stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
@@ -668,7 +703,23 @@ private fun HistoryDetail(
                                 RequestMarkdown(message, browser, mac, inlineRefs, refs, readOnly = true)
                             }
                         }
-                        AssetList(displayFiles, browser, readOnly = true, annotations = imageAnnotations)
+                        AssetList(pictures, browser, readOnly = true, annotations = imageAnnotations)
+                        if (remainingFiles.isNotEmpty()) {
+                            remainingFiles.forEach { file ->
+                                val isCached = file.assetId in cachedIds
+                                val doc = Document(file.name, asset = file)
+                                RequestAttachmentTile(
+                                    doc,
+                                    bytes = if (isCached) file.size.toLong() else null,
+                                    subtitle = null,
+                                    enabled = isCached,
+                                ) { browser.open(doc) }
+                            }
+                            if (remainingFiles.any { it.assetId !in cachedIds }) {
+                                Text(stringResource(R.string.history_only_filenames_kept),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

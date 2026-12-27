@@ -274,7 +274,7 @@ internal fun DeliverySetupSection(
                 Icon(
                     if (!systemReady) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
                     contentDescription = null,
-                    tint = if (!systemReady) colors.error else green,
+                    tint = if (!systemReady) colors.onErrorContainer else green,
                 )
                 Text(if (!systemReady) stringResource(R.string.delivery_health_degraded) else stringResource(R.string.delivery_health_passed), style = MaterialTheme.typography.titleSmall)
             }
@@ -450,10 +450,10 @@ private fun ProbeVerifier(
     var failure by remember(id) { mutableStateOf<String?>(null) }
     var gms by remember { mutableStateOf<Boolean?>(null) }
     var diagnostics by remember { mutableStateOf<PushHealth?>(null) }
-    var registered by remember { mutableStateOf(false) }
+    var registered by remember(id) { mutableStateOf(false) }
     var accepted by remember(id, push?.regGeneration) { mutableStateOf(false) }
     val hasGeneration = push?.regGeneration != null && push.provider == "fcm" && push.status !in setOf("missing", "gone")
-    val canRegister = mac?.online == true && mac.caps.pushProbe && state.deliveryMode.fcm && health.urgent
+    val canRegister = mac?.online == true && mac.caps.pushProbe && state.deliveryMode.fcm && health.urgent && gms == true
     val shown = result == ProbeResult.POSTED
     // A generation can already be verified when the user starts a new test.
     val verified = push?.verified == true && hasGeneration && (phase == "verified" || phase == null)
@@ -468,7 +468,7 @@ private fun ProbeVerifier(
         }
     }
     var expiringSoon by remember { mutableStateOf(false) }
-    LaunchedEffect(transport, push?.regGeneration) {
+    LaunchedEffect(transport, push?.regGeneration, revision) {
         reportErrors(context, { failure = it }) {
             gms = withContext(Dispatchers.IO) { transport.isAvailable() }
             expiringSoon = withContext(Dispatchers.IO) { transport.health().expiringSoon }
@@ -503,7 +503,7 @@ private fun ProbeVerifier(
             fun name(device: MacRuntimeState) = if (device.online) device.displayName
                 else "${device.displayName} · ${context.getString(R.string.status_offline)}"
             TonalChoiceMenu(stringResource(R.string.delivery_probe_mac), mac?.let(::name) ?: stringResource(R.string.todos_choose_mac),
-                capable, ::name) {
+                capable, ::name, enabled = !busy) {
                 selected = it.macId
                 clearHighlight()
             }
@@ -525,7 +525,7 @@ private fun ProbeVerifier(
         if (registered && !hasGeneration) Text(stringResource(R.string.delivery_probe_wait))
         Text(stringResource(R.string.delivery_probe_schedule), style = MaterialTheme.typography.titleSmall)
         Button(
-            enabled = canRegister && hasGeneration && !busy && !testing && gms == true,
+            enabled = canRegister && hasGeneration && !busy && !testing,
             onClick = {
                 selected = id
                 if (id != null) perform {
@@ -571,10 +571,10 @@ private fun ProbeVerifier(
         if (failed) {
             if (direct) {
                 Text(stringResource(R.string.delivery_probe_mqtt_hint))
-                Button(onClick = { choose(DeliveryMode.BG_MQTT) }) { Text(stringResource(R.string.delivery_probe_use_mqtt)) }
+                Button(enabled = !busy, onClick = { choose(DeliveryMode.BG_MQTT) }) { Text(stringResource(R.string.delivery_probe_use_mqtt)) }
             } else {
                 Text(stringResource(R.string.delivery_probe_network_hint))
-                FilledTonalButton(onClick = { choose(DeliveryMode.FOREGROUND_ONLY) }) { Text(stringResource(R.string.delivery_probe_use_foreground)) }
+                FilledTonalButton(enabled = !busy, onClick = { choose(DeliveryMode.FOREGROUND_ONLY) }) { Text(stringResource(R.string.delivery_probe_use_foreground)) }
             }
         }
         TextButton(enabled = !busy, onClick = {
@@ -596,7 +596,7 @@ private fun ProbeVerifier(
 
 @Composable
 private fun ProbeStage(label: String, complete: Boolean, failed: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, Modifier.weight(1f))
         Text(when {
             failed -> stringResource(R.string.status_failed)

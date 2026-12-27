@@ -228,7 +228,12 @@ private fun MacFilterMenu(state: EngineState, filter: String?, choose: (String?)
             )
             state.macs.values.forEach { mac ->
                 DropdownMenuItem(
-                    text = { Text(if (mac.online) mac.displayName else "${mac.displayName} · ${stringResource(R.string.status_offline)}") },
+                    text = {
+                        Column {
+                            Text(mac.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (!mac.online) Text(stringResource(R.string.status_offline), style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
                     modifier = Modifier.semantics { selected = filter == mac.macId },
                     leadingIcon = { Icon(deviceIconVector(mac.icon), null) },
                     trailingIcon = { if (filter == mac.macId) Icon(Icons.Rounded.Check, null) },
@@ -257,7 +262,7 @@ private fun AgentRow(
     ) {
         AgentIdentity(mac, agent, followed, selected = isSelected, compact = true)
         if (agent.state == "waiting") RequestChip(mac.macId, agent, onOpenRequest, Modifier.padding(start = 50.dp))
-        if (agent.state == "working") agent.currentTool?.let {
+        if (agent.state == "working") agent.currentTool?.takeIf(String::isNotBlank)?.let {
             Row(
                 Modifier.padding(start = 50.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -267,7 +272,7 @@ private fun AgentRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        AgentBadges(agent)
+        AgentBadges(agent, maxLines = 2)
     }
 }
 
@@ -302,6 +307,7 @@ internal fun phaseColor(phase: String): Color {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentIdentity(
     mac: MacRuntimeState,
@@ -313,7 +319,7 @@ internal fun AgentIdentity(
 ) {
     val mark = mac.marks[agent.key]
     val cardColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         SessionAvatarWithMark(
             agentKind = agent.kind,
             mark = mark,
@@ -322,16 +328,16 @@ internal fun AgentIdentity(
             cutoutColor = cardColor,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }, Modifier.weight(1f, fill = false),
+                    agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }, Modifier.align(Alignment.CenterVertically),
                     style = MaterialTheme.typography.titleMedium, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 )
-                SessionMarkLabel(mark)
+                SessionMarkLabel(mark, Modifier.align(Alignment.CenterVertically))
             }
             Text(
-                listOfNotNull(agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel,
-                    if (!mac.online) stringResource(R.string.status_offline) else null).filter { it.isNotBlank() }.joinToString(" · "),
+                listOfNotNull(if (!mac.online) stringResource(R.string.status_offline) else null,
+                    agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel).filter { it.isNotBlank() }.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -350,7 +356,7 @@ internal fun RequestChip(
     Row(
         modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.agents_open_request)) {
             onOpenRequest(RequestKey(macId, id))
-        }.padding(vertical = 4.dp),
+        }.heightIn(min = 48.dp).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -366,7 +372,7 @@ internal fun RequestChip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AgentBadges(agent: AgentView) {
+internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE) {
     val result = agent.lastTurnResult
     val outcome = result?.outcome ?: if (agent.lastTurnFailed) "failed" else null
     if (agent.state in listOf("idle", "ended") && outcome in listOf("failed", "incomplete", "interrupted")) {
@@ -381,7 +387,7 @@ internal fun AgentBadges(agent: AgentView) {
         })
         val reason = result?.reason?.takeIf { it.isNotBlank() } ?: result?.summary
         AgentPill(if (outcome == "interrupted") Icons.Rounded.StopCircle else Icons.Rounded.ErrorOutline,
-            listOfNotNull(label, reason).joinToString(" · "), color)
+            listOfNotNull(label, reason).joinToString(" · "), color, maxLines)
     }
     if (agent.silent || agent.waitingSupervisor || agent.supervisorSessionId != null || agent.parentSessionId != null) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -391,7 +397,9 @@ internal fun AgentBadges(agent: AgentView) {
                 agent.supervisorSessionId != null -> AgentPill(Icons.Rounded.AccountTree, stringResource(R.string.agents_badge_supervised))
                 agent.parentSessionId != null -> AgentPill(Icons.Rounded.LinkOff, stringResource(R.string.agents_badge_detached))
             }
-            agent.spawnLabel?.takeIf { it.isNotBlank() }?.let { AgentPill(Icons.Rounded.Terminal, it) }
+            agent.spawnLabel?.takeIf { it.isNotBlank() && agent.title.isNotBlank() && it != agent.title }?.let {
+                AgentPill(Icons.Rounded.Terminal, it, maxLines = maxLines)
+            }
         }
     }
 }

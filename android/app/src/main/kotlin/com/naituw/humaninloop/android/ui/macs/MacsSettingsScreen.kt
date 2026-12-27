@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -143,7 +141,7 @@ private fun MacIdentity(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(8.dp).background(if (mac.online) green else AskHumanColors.MutedSlate, CircleShape))
+                Box(Modifier.size(8.dp).background(if (mac.online) green else colors.onSurfaceVariant, CircleShape))
                 Text("${mac.presence()} · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
             }
@@ -358,6 +356,7 @@ private fun DeliverySetupSubScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacDetailSubScreen(
     controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, close: () -> Unit,
@@ -376,8 +375,22 @@ private fun MacDetailSubScreen(
         error = null
         scope.launch { reportErrors(context, { error = it }, action) }
     }
+    fun saveAlias() {
+        focusManager.clearFocus()
+        alias = alias.trim()
+        if (!dirty) return
+        saving = true
+        run {
+            try {
+                backend.setMacAlias(mac.macId, alias.ifBlank { null })
+            } finally {
+                saving = false
+            }
+        }
+    }
     fun back() {
         if (saving) return
+        focusManager.clearFocus()
         if (dirty) discard = true else close()
     }
     var lastHandledPopTick by remember(mac.macId) { mutableIntStateOf(popToRootTick) }
@@ -403,23 +416,15 @@ private fun MacDetailSubScreen(
                         alias, { alias = it }, enabled = !saving, singleLine = true,
                         label = stringResource(R.string.macs_alias_label), placeholder = mac.name,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        keyboardActions = KeyboardActions(onDone = { saveAlias() }),
                     )
-                    if (dirty) Row(Modifier.align(Alignment.End)) {
+                    if (dirty) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(enabled = !saving, onClick = {
+                            focusManager.clearFocus()
                             alias = mac.aliasName.orEmpty()
                             error = null
                         }) { Text(stringResource(R.string.action_cancel)) }
-                        TextButton(enabled = !saving, onClick = {
-                            saving = true
-                            run {
-                                try {
-                                    backend.setMacAlias(mac.macId, alias.trim().ifBlank { null })
-                                } finally {
-                                    saving = false
-                                }
-                            }
-                        }) { Text(stringResource(R.string.macs_save_alias)) }
+                        TextButton(enabled = !saving, onClick = ::saveAlias) { Text(stringResource(R.string.macs_save_alias)) }
                     }
                 }
                 GroupedListDivider()
@@ -440,8 +445,12 @@ private fun MacDetailSubScreen(
                 }
                 if (!active) {
                     GroupedListDivider()
-                    TextButton(enabled = mac.online, onClick = { run { backend.takeSlot(mac.macId) } }) {
-                        Text(stringResource(R.string.macs_take_channel))
+                    TextButton(
+                        enabled = mac.online, onClick = { run { backend.takeSlot(mac.macId) } },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(stringResource(R.string.macs_take_channel), textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -505,11 +514,14 @@ private fun <T> SettingsChoiceRow(
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(label, Modifier.weight(1f))
-        if (icon != null) Icon(icon(selected), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            display(selected), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        ) {
+            if (icon != null) Icon(icon(selected), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(display(selected), Modifier.weight(1f, fill = false), textAlign = TextAlign.End,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Box {
             Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
@@ -604,38 +616,24 @@ private fun PhoneSection(controller: AppController, prefs: UserPreferences, demo
             }
         }
         GroupedListDivider()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(stringResource(R.string.macs_phone_name), Modifier.weight(1f))
-            BasicTextField(
-                value = name, onValueChange = { name = it }, singleLine = true,
-                modifier = Modifier.weight(1f).onFocusChanged {
-                    if (focused && !it.isFocused) saveName()
-                    focused = it.isFocused
-                },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.End,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                decorationBox = { input ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
-                        if (name.isEmpty()) Text(
-                            stringResource(R.string.device_icon_android_phone), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        input()
-                    }
-                },
-            )
-            if (name.trim() != prefs.phoneName) IconButton(onClick = {
-                if (focused) focusManager.clearFocus() else saveName()
-            }) {
-                Icon(Icons.Rounded.Check, stringResource(R.string.macs_save_name), tint = MaterialTheme.colorScheme.primary)
-            }
-        }
+        TonalTextField(
+            value = name, onValueChange = { name = it }, singleLine = true,
+            label = stringResource(R.string.macs_phone_name),
+            placeholder = stringResource(R.string.device_icon_android_phone),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).onFocusChanged {
+                if (focused && !it.isFocused) saveName()
+                focused = it.isFocused
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            trailingIcon = {
+                if (name.trim() != prefs.phoneName) IconButton(onClick = {
+                    if (focused) focusManager.clearFocus() else saveName()
+                }) {
+                    Icon(Icons.Rounded.Check, stringResource(R.string.macs_save_name), tint = MaterialTheme.colorScheme.primary)
+                }
+            },
+        )
         GroupedListDivider()
         SettingsChoiceRow<DeviceIcon>(
             stringResource(R.string.macs_device_icon), DeviceIcon.normalize(prefs.phoneIcon) ?: DeviceIcon.ANDROID_PHONE,

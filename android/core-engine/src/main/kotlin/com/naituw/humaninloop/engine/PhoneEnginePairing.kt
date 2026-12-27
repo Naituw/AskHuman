@@ -165,7 +165,9 @@ internal suspend fun PhoneEngine.removeMac(id: String, notifyPeer: Boolean, forg
         tasks = current.tasks - removedTasks, uploads = current.uploads.filterValues { it.macId != id },
         todos = current.todos - TodoSource.Mac(id), history = current.history.filterNot { it.macId == id },
         titleTimelines = current.titleTimelines.filterNot { it.macId == id },
-        sessionHistory = current.sessionHistory.filterKeys { it.macId != id }, outbox = current.outbox.filterNot { it.macId == id },
+        sessionHistory = current.sessionHistory.filterKeys { it.macId != id },
+        historyExchanges = current.historyExchanges.filterKeys { it.macId != id },
+        outbox = current.outbox.filterNot { it.macId == id },
     )
     refreshInbox()
     if (current.macs.isEmpty() && pairing == null) {

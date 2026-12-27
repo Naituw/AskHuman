@@ -29,7 +29,7 @@ object MockScenarios {
     )
 
     internal val files = mapOf(
-        "report" to "# Cold launch\n\nFirst display improved by **32%**.\n\nSee [trace](trace.csv) for details.".encodeToByteArray(),
+        "report" to "# Cold launch\n\nFirst display improved by **32%**.\n\n![Cold launch screenshot](cold-launch.png)\n\nSee [trace](trace.csv) for details.".encodeToByteArray(),
         "trace" to "run,before_ms,after_ms\n1,710,480\n2,682,456\n".encodeToByteArray(),
         "chart" to """<svg xmlns="http://www.w3.org/2000/svg" width="320" height="144">
             <rect width="320" height="144" fill="#f6f8ff"/>
@@ -39,10 +39,32 @@ object MockScenarios {
         "shot-launch" to samplePng(180, 120, 0x1D, 0x68, 0xD8, 0x66, 0xA6, 0xFF),
         "shot-flame" to samplePng(180, 120, 0x16, 0x86, 0x6F, 0x4A, 0xDE, 0x80),
         "shot-memory" to samplePng(180, 120, 0xB4, 0x53, 0x09, 0xFB, 0xBF, 0x24),
-        "summary-pdf" to samplePdf("Cold launch benchmark summary"),
+        "hist:baseline:0" to samplePng(180, 120, 0x1D, 0x68, 0xD8, 0x66, 0xA6, 0xFF),
+        "hist:baseline:1" to samplePng(180, 120, 0x16, 0x86, 0x6F, 0x4A, 0xDE, 0x80),
+        "summary-pdf" to samplePdf(
+            listOf(
+                "Cold launch benchmark summary" to listOf(
+                    "First display: 710 ms -> 480 ms (-32%)",
+                    "Ready for input: 820 ms -> 610 ms (-26%)",
+                    "Deferred index warm-up after first paint",
+                ),
+                "Warm cache & memory profile" to listOf(
+                    "Peak RSS during cold launch: 142 MB",
+                    "WebView shell prewarmed at display width",
+                    "Image gallery cache bounded to 3 adjacent pages",
+                ),
+                "Rollout verification checklist" to listOf(
+                    "1. Verify canary devices across API 29 - 35",
+                    "2. Confirm offline queue & draft persistence",
+                    "3. Monitor crash-free sessions for 48 hours",
+                ),
+            ),
+        ),
     )
     internal val traceKey = InlineRefKey.computeRefKey("trace.csv")
     internal val trace = file("trace", "trace.csv", "text/csv")
+    internal val launchKey = InlineRefKey.computeRefKey("cold-launch.png")
+    internal val launchImage = file("shot-launch", "cold-launch.png", "image/png", preview = true)
     private fun file(id: String, name: String, mime: String, preview: Boolean = false): AssetRef {
         val bytes = files.getValue(id)
         val isRasterImage = mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
@@ -101,17 +123,36 @@ object MockScenarios {
         return png.toByteArray()
     }
 
-    // Generates a valid minimal 1-page PDF 1.4 document decodable by Android PdfRenderer.
-    private fun samplePdf(title: String): ByteArray {
-        val safe = title.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        val stream = "BT /F1 18 Tf 48 220 Td ($safe) Tj ET\n"
-        val objects = listOf(
+    // Generates a valid multi-page PDF 1.4 document decodable by Android PdfRenderer.
+    private fun samplePdf(pages: List<Pair<String, List<String>>>): ByteArray {
+        fun escape(text: String) = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        val fontId = 3 + pages.size * 2
+        val kidRefs = pages.indices.joinToString(" ") { "${3 + it * 2} 0 R" }
+        val objects = mutableListOf(
             "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 280] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
-            "4 0 obj\n<< /Length ${stream.length} >>\nstream\n$stream\nendstream\nendobj\n",
-            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [$kidRefs] /Count ${pages.size} >>\nendobj\n",
         )
+        pages.forEachIndexed { index, (heading, lines) ->
+            val pageId = 3 + index * 2
+            val contentId = pageId + 1
+            val stream = buildString {
+                append("0.18 0.24 0.36 rg 36 520 348 2 re f\n")
+                append("0.10 0.12 0.16 rg\n")
+                append("BT /F1 18 Tf 36 536 Td (${escape(heading)}) Tj ET\n")
+                lines.forEachIndexed { lineIdx, line ->
+                    val y = 486 - lineIdx * 28
+                    append("BT /F1 12 Tf 36 $y Td (${escape(line)}) Tj ET\n")
+                }
+                append("0.45 0.48 0.54 rg\n")
+                append("BT /F1 10 Tf 36 32 Td (SampleApp Benchmark Report - Page ${index + 1} of ${pages.size}) Tj ET\n")
+            }
+            objects.add(
+                "$pageId 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents $contentId 0 R " +
+                    "/Resources << /Font << /F1 $fontId 0 R >> >> >>\nendobj\n",
+            )
+            objects.add("$contentId 0 obj\n<< /Length ${stream.length} >>\nstream\n$stream\nendstream\nendobj\n")
+        }
+        objects.add("$fontId 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
         val out = StringBuilder("%PDF-1.4\n")
         val offsets = mutableListOf(0)
         for (obj in objects) {

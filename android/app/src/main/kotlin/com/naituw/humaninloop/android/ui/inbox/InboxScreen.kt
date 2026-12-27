@@ -88,7 +88,7 @@ fun InboxScreen(
 ) {
     var type by rememberSaveable { mutableIntStateOf(0) }
     var selectedMac by rememberSaveable { mutableStateOf<String?>(null) }
-    val macId = selectedMac?.takeIf { it in state.macs }
+    val macId = selectedMac?.takeIf { state.macs.size > 1 && it in state.macs }
     val filtered = type != 0 || macId != null
     val filters = listOf(R.string.inbox_filter_all, R.string.inbox_filter_questions, R.string.inbox_filter_confirmations)
     fun clearFilter() {
@@ -100,7 +100,7 @@ fun InboxScreen(
             title = {
                 SyncTitle(
                     title = stringResource(R.string.tab_inbox),
-                    syncing = state.syncingRequests(null),
+                    syncing = state.syncingRequests(macId),
                     reconnecting = state.connection == ConnectionState.Connecting,
                 )
             },
@@ -192,9 +192,13 @@ fun InboxScreen(
                         actionLabel = stringResource(R.string.action_reconnect),
                         onAction = { scope.launchUi(context) { backend.reconnect() } })
                 }
-                if (groups.isEmpty()) item("empty") {
+                if (groups.isEmpty() && state.connection !is ConnectionState.Error) item("empty") {
                     when {
                         state.syncingRequests(macId) -> SkeletonListPlaceholder(rows = 3, modifier = Modifier.animateItem())
+                        state.macs.values.none { it.online && (macId == null || it.macId == macId) } ->
+                            CalmEmptyState(Icons.Rounded.CloudOff, stringResource(R.string.mac_offline_banner),
+                                Modifier.animateItem(), actionLabel = stringResource(R.string.action_reconnect),
+                                onAction = { scope.launchUi(context) { backend.reconnect() } })
                         filtered -> CalmEmptyState(Icons.Rounded.FilterListOff, stringResource(R.string.history_no_matches),
                             Modifier.animateItem(), actionLabel = stringResource(R.string.filter_clear), onAction = ::clearFilter)
                         else -> CalmEmptyState(Icons.Rounded.CheckCircleOutline, stringResource(R.string.inbox_empty_title),
@@ -242,7 +246,7 @@ fun InboxScreen(
 @Composable
 private fun FilterOption(label: String, checked: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
-        text = { Text(label) },
+        text = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.semantics { selected = checked },
         trailingIcon = { if (checked) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary) },
         onClick = onClick,
@@ -290,6 +294,7 @@ private fun InboxWelcome(onOpenPairing: () -> Unit, onPreview: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InboxRow(
     rows: List<InboxItem>, mac: MacRuntimeState, state: EngineState, selectedRequest: RequestKey?,
@@ -298,7 +303,7 @@ private fun InboxRow(
 ) {
     val first = rows.first()
     val agent = first.view?.agentKey
-    val title = first.view?.sessionTitle ?: first.summary.sessionTitle
+    val title = first.view?.sessionTitle?.takeIf(String::isNotBlank) ?: first.summary.sessionTitle?.takeIf(String::isNotBlank)
     val mark = mac.marks[agent]
     val picked = rows.any { it.key == selectedRequest }
     val colors = MaterialTheme.colorScheme
@@ -306,7 +311,7 @@ private fun InboxRow(
     val secondary = if (picked) colors.onPrimaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant
     val canReceive = first.isNote && mac.online && rows.all(state::canReceiveNote)
     val receiveLabel = stringResource(if (rows.size > 1) R.string.action_all_received else R.string.action_received)
-    val canOpenMenu = agent != null || first.isNote || !mac.online
+    val canOpenMenu = agent != null || canReceive || !mac.online
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
@@ -326,10 +331,11 @@ private fun InboxRow(
             enableDismissFromEndToStart = canReceive || !mac.online,
             backgroundContent = {
                 if (swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-                    Box(Modifier.fillMaxSize().background(if (canReceive) colors.primaryContainer else colors.secondaryContainer)
+                    Box(Modifier.fillMaxSize().background(if (canReceive) colors.primaryContainer else colors.errorContainer)
                         .padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
-                        Icon(if (canReceive) Icons.Rounded.Done else Icons.Rounded.RemoveCircleOutline, null,
-                            tint = if (canReceive) colors.onPrimaryContainer else colors.onSecondaryContainer)
+                        Icon(if (canReceive) Icons.Rounded.Done else Icons.Rounded.RemoveCircleOutline,
+                            if (canReceive) receiveLabel else stringResource(R.string.inbox_temp_remove),
+                            tint = if (canReceive) colors.onPrimaryContainer else colors.onErrorContainer)
                     }
                 } else {
                     Box(Modifier.fillMaxSize())
@@ -358,11 +364,12 @@ private fun InboxRow(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(title ?: first.summary.agent.label, Modifier.weight(1f, fill = false).alignByBaseline(),
+                        FlowRow(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(title ?: first.summary.agent.label, Modifier.align(Alignment.CenterVertically),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall,
                                 color = if (picked) colors.onPrimaryContainer else colors.onSurface)
-                            SessionMarkLabel(mark, Modifier.widthIn(max = 80.dp).alignByBaseline())
+                            SessionMarkLabel(mark, Modifier.align(Alignment.CenterVertically))
                         }
                         RelativeTimeText(first.summary.createdAt, Modifier.alignByBaseline(),
                             style = MaterialTheme.typography.labelSmall, color = secondary)

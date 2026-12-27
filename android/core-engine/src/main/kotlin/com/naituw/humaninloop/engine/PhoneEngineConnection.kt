@@ -330,6 +330,15 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
                 is UploadAck -> uploadAck(id, message)
                 is TodoProjects, is ProjectTodos, is TodoAck, is TodoDetail, is TodoChanged -> todoMessage(id, message)
                 is SessionHistory -> receiveHistory(id, message)
+                is HistoryExchange -> {
+                    val read = exchangeReads.remove(id to message.reqId)
+                    if (read != null) {
+                        message.item?.let { item ->
+                            current = current.copy(historyExchanges = current.historyExchanges + (RequestKey(id, message.id) to item))
+                        }
+                        read.deferred.complete(message.item)
+                    }
+                }
                 else -> agentMessage(id, peer, message)
             }
         }

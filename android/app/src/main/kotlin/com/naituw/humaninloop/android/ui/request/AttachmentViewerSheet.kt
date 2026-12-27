@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android.ui.request
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -11,11 +12,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -25,16 +30,21 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -46,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -56,15 +67,20 @@ import coil.compose.AsyncImage
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.MediaAsset
 import com.naituw.humaninloop.android.platform.MediaHelper
+import com.naituw.humaninloop.android.platform.imageExtensionForMime
+import com.naituw.humaninloop.android.platform.imageFormatLabel
+import com.naituw.humaninloop.android.platform.sniffImageMime
 import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.common.TonalPillChip
 import com.naituw.humaninloop.android.webview.HtmlAnnotatorView
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.markdown.FindMatcher
 import com.naituw.humaninloop.protocol.*
+import com.naituw.humaninloop.store.AssetKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -72,25 +88,103 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val Document.isPdf get() = !isImage && (mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true))
 
-private data class Preview(val media: MediaAsset, val text: String? = null, val kind: PreviewLimits.Kind? = null,
-    val tier: PreviewLimits.Tier = PreviewLimits.Tier.EXTERNAL, val code: Boolean = false)
+private data class Preview(
+    val media: MediaAsset,
+    val text: String? = null,
+    val kind: PreviewLimits.Kind? = null,
+    val tier: PreviewLimits.Tier = PreviewLimits.Tier.EXTERNAL,
+    val code: Boolean = false,
+    val isPreview: Boolean = false,
+)
 
-private suspend fun readDocument(doc: Document, browser: AttachmentBrowser, preview: Boolean): Preview {
+private fun SessionExchange.refreshedAsset(file: AssetRef, browser: AttachmentBrowser): AssetRef? {
+    val inline = inlineAssets.mapNotNull { it.asset }
+    val all = pictures + inline + qs.flatMap { it.pictures }
+    all.find { it.assetId == file.assetId }?.let { return it }
+
+    // Live IDs change when the Mac stores pictures. Restrict recovery to exact slot or inline refKey identity.
+    val slot = browser.request.ask?.message?.files.orEmpty().filter { it.isRasterImage }
+        .indexOfFirst { it.assetId == file.assetId }
+    if (slot >= 0) {
+        return pictures.getOrNull(slot)
+    }
+    val ref = browser.request.inlineAssets.find { it.asset?.assetId == file.assetId }
+    if (ref != null) {
+        return inlineAssets.find { it.refKeys.any(ref.refKeys::contains) }?.asset
+    }
+    return null
+}
+
+private class AssetUnavailable(editor: RequestEditor) : IOException(editor.context.getString(R.string.attachment_unavailable))
+
+private fun Exception.isMissingAsset() = this !is CancellationException &&
+    (message?.contains("notFound", ignoreCase = true) == true || message?.contains("expired", ignoreCase = true) == true)
+
+private suspend fun AttachmentBrowser.fetchBytes(file: AssetRef, mac: MacRuntimeState, preview: Boolean): Pair<ByteArray, Boolean> {
+    val backend = editor.backend
+    val requestId = historyRequestId
+    val variant = if (preview) "preview" else null
+    // The exchange may have arrived after the user opened a live thumbnail.
+    val cached = if (requestId != null) backend.state.value.historyExchanges[editor.key]?.refreshedAsset(file, this) else null
+    val asset = cached ?: file
+    if (asset.gone) throw AssetUnavailable(editor)
+    if (requestId != null) {
+        // Reuse an original previously cached under its live request ID even after history ID replacement or disconnect.
+        val live = historyLiveFallback(asset.assetId)
+        if (live != null) {
+            val localOriginal = withContext(Dispatchers.IO) {
+                editor.controller.localStore.asset(AssetKey(mac.macId, live.assetId, null), live.sha256)
+            }
+            if (localOriginal != null) return localOriginal to false
+        }
+    }
+    val refreshed = try {
+        return backend.fetchAsset(mac.macId, asset.assetId, variant) to preview
+    } catch (e: Exception) {
+        if (requestId == null || !e.isMissingAsset()) throw e
+        if (!mac.online || !mac.caps.sessionHistory) throw AssetUnavailable(editor)
+        backend.fetchHistoryExchange(mac.macId, requestId)?.refreshedAsset(file, this)
+    }
+    if (refreshed == null || refreshed.gone) throw AssetUnavailable(editor)
+    return try {
+        backend.fetchAsset(mac.macId, refreshed.assetId, variant) to preview
+    } catch (e: Exception) {
+        if (e.isMissingAsset()) throw AssetUnavailable(editor)
+        throw e
+    }
+}
+
+private suspend fun resolveDocument(doc: Document, browser: AttachmentBrowser, mac: MacRuntimeState): Document {
+    val lazy = doc.lazyDocImage
+    if (doc.asset != null || lazy == null) return doc
+    val resolved = browser.editor.backend.fetchAttachmentLink(mac.macId, lazy.parentAssetId, lazy.refKey, image = true)
+        ?: throw AssetUnavailable(browser.editor)
+    return resolved.document(
+        lazy.readOnly,
+        marks = if (lazy.readOnly) browser.historyMarks()[resolved.assetId].orEmpty() else emptyList(),
+    ).also(browser::remember)
+}
+
+private suspend fun readDocument(doc: Document, browser: AttachmentBrowser, mac: MacRuntimeState, preview: Boolean): Preview {
+    val resolvedDoc = resolveDocument(doc, browser, mac)
     val editor = browser.editor
-    val bytes = when {
-        doc.asset != null -> editor.backend.fetchAsset(editor.key.macId, doc.asset.assetId, variant = if (preview) "preview" else null)
-        doc.reply != null -> editor.localBytes(doc.reply)
-        else -> doc.source.orEmpty().encodeToByteArray()
+    val effectivePreview = preview && resolvedDoc.asset?.preview == true && mac.caps.assetPreview
+    val (bytes, actualPreview) = when {
+        resolvedDoc.asset != null -> browser.fetchBytes(resolvedDoc.asset, mac, effectivePreview)
+        resolvedDoc.reply != null -> editor.localBytes(resolvedDoc.reply) to false
+        else -> resolvedDoc.source.orEmpty().encodeToByteArray() to false
     }
     return withContext(Dispatchers.Default) {
-        val asset = if (preview) MediaAsset("${doc.name.substringBeforeLast('.')}-preview.jpg", "image/jpeg", bytes)
-            else MediaAsset(doc.name, doc.mime, bytes)
-        if (doc.isRasterImage || doc.isPdf) return@withContext Preview(asset)
+        val mime = sniffImageMime(bytes, resolvedDoc.mime)
+        val name = if (actualPreview) "${resolvedDoc.name.substringBeforeLast('.')}-preview.${imageExtensionForMime(mime)}" else resolvedDoc.name
+        val asset = MediaAsset(name, mime, bytes)
+        if (resolvedDoc.isRasterImage || resolvedDoc.isPdf) return@withContext Preview(asset, isPreview = actualPreview)
         val ext = doc.name.substringAfterLast('.', "").lowercase()
         val kind = when {
             doc.html || doc.mime == "text/html" || ext in listOf("html", "htm") -> PreviewLimits.Kind.HTML
@@ -120,7 +214,7 @@ internal fun AttachmentToolChip(selected: Boolean, onClick: () -> Unit, label: S
     }
 }
 
-private enum class Export { SAVE, SHARE }
+private enum class Export { SAVE, SHARE, OPEN }
 private typealias ExportFile = suspend (Export, MediaAsset, ViewerAction) -> Unit
 
 @Composable
@@ -173,13 +267,25 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
         if (search.visible) search.close() else browser.back()
     }
     suspend fun export(which: Export, original: MediaAsset, action: ViewerAction) {
+        suspend fun shareChooser(view: Intent? = null) =
+            Intent.createChooser(media.shareIntent(original, view?.data), context.getString(R.string.action_share))
         when (which) {
             Export.SAVE -> {
                 saving = original to action
                 saver.launch(media.createDocumentIntent(original))
             }
-            Export.SHARE -> context.startActivity(
-                Intent.createChooser(media.shareIntent(original), context.getString(R.string.action_share)))
+            Export.SHARE -> context.startActivity(shareChooser())
+            Export.OPEN -> {
+                val intent = media.openIntent(original)
+                if (intent.resolveActivity(context.packageManager) == null) {
+                    // Package visibility can hide viewers from our query. Let the chooser offer them alongside sharing.
+                    context.startActivity(shareChooser(intent).putExtra(Intent.EXTRA_ALTERNATE_INTENTS, arrayOf(intent)))
+                } else try {
+                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.attachment_open_other_app)))
+                } catch (_: ActivityNotFoundException) {
+                    context.startActivity(shareChooser(intent))
+                }
+            }
         }
     }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(
@@ -203,6 +309,8 @@ internal fun AttachmentViewerSheet(browser: AttachmentBrowser, mac: MacRuntimeSt
 private class ViewerAction(private val viewerScope: CoroutineScope) {
     var busy by mutableStateOf(false)
         private set
+    var errorText by mutableIntStateOf(R.string.error_action_failed)
+        private set
     var retry by mutableStateOf<(() -> Unit)?>(null)
         private set
 
@@ -214,7 +322,8 @@ private class ViewerAction(private val viewerScope: CoroutineScope) {
                 action()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                errorText = if (e is AssetUnavailable) R.string.attachment_unavailable else R.string.error_action_failed
                 retry = { start(scope, action) }
             } finally {
                 busy = false
@@ -241,12 +350,18 @@ private fun ExportButtons(enabled: Boolean, export: (Export) -> Unit) {
     }
 }
 
+private data class GalleryImage(val media: MediaAsset, val preview: Boolean)
+private enum class DecodeFailure { PREVIEW, ORIGINAL }
+
 @Composable
 private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, mac: MacRuntimeState, export: ExportFile) {
-    val cache = remember(browser.gallery, browser.depth) { mutableStateMapOf<Pair<Int, Boolean>, MediaAsset>() }
+    val cache = remember { mutableStateMapOf<Int, GalleryImage>() }
+    val resolvedDocs = remember { mutableStateMapOf<Int, Document>() }
+    val failures = remember { mutableStateMapOf<Int, DecodeFailure>() }
     val pagerState = rememberPagerState(initialPage = browser.current.coerceIn(0, gallery.lastIndex)) { gallery.size }
     val currentIndex = pagerState.settledPage
-    val doc = gallery[currentIndex]
+    val doc = resolvedDocs[currentIndex] ?: gallery[currentIndex]
+    val unsupported = failures[currentIndex] == DecodeFailure.ORIGINAL
     val editor = browser.editor.takeIf { browser.canAnnotate && mac.caps.attachmentAnnotations && doc.target != null }
     val currentMarks = doc.imageMarks(browser.editor)
     val annotations = remember(currentIndex, editor) { ImageAnnotationState(doc.jumpIndex) }
@@ -258,7 +373,7 @@ private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, ma
     LaunchedEffect(currentIndex, pagerState.isScrollInProgress) {
         browser.current = currentIndex
         if (!pagerState.isScrollInProgress) {
-            cache.keys.removeAll { (page, _) -> abs(page - currentIndex) > 1 }
+            cache.keys.removeAll { page -> abs(page - currentIndex) > 1 }
         }
     }
     LaunchedEffect(browser.current) {
@@ -266,8 +381,18 @@ private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, ma
         if (page != pagerState.settledPage) pagerState.scrollToPage(page)
     }
 
-    fun hasPreview(item: Document) = item.asset?.preview == true && mac.caps.assetPreview
-    fun displayed(index: Int) = cache[index to true] ?: cache[index to false]
+    val action = key(currentIndex) {
+        val scope = rememberCoroutineScope()
+        remember { ViewerAction(scope) }
+    }
+    fun original(exportAs: Export?) {
+        action.start {
+            val media = cache[currentIndex]?.takeUnless { it.preview }?.media
+                ?: readDocument(doc, browser, mac, preview = false).media
+                    .also { cache[currentIndex] = GalleryImage(it, preview = false) }
+            if (exportAs != null) export(exportAs, media, action)
+        }
+    }
 
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(Modifier.fillMaxSize()) {
@@ -276,21 +401,34 @@ private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, ma
             }.background(Color.Black))
             HorizontalPager(
                 state = pagerState, beyondViewportPageCount = 1,
-                userScrollEnabled = tool == ImageTool.Zoom && !currentPageZoomed,
+                userScrollEnabled = unsupported || (tool == ImageTool.Zoom && !currentPageZoomed),
                 modifier = Modifier.fillMaxSize().testTag("image_gallery_pager"),
             ) { index ->
-                val item = gallery[index]
-                val data = displayed(index)
+                val item = resolvedDocs[index] ?: gallery[index]
+                val data = cache[index]
+                val failure = failures[index]
+                val active = index == currentIndex
                 if (data == null) {
-                    val preview = hasPreview(item)
-                    GalleryLoading(item, browser, preview, onToggleChrome = { chromeVisible = !chromeVisible }) {
-                        cache[index to !preview] = it
+                    val wantPreview = failure == null && mac.caps.assetPreview && (item.asset?.preview == true || item.lazyDocImage != null)
+                    GalleryLoading(item, browser, mac, wantPreview, fallback = failure == DecodeFailure.PREVIEW,
+                        onToggleChrome = { chromeVisible = !chromeVisible }) { resolved, media, usedPreview ->
+                        if (resolved != item) resolvedDocs[index] = resolved
+                        cache[index] = GalleryImage(media, usedPreview)
                     }
+                } else if (failure == DecodeFailure.ORIGINAL) {
+                    UnsupportedImage(item, data.media, enabled = active && !action.busy, export = ::original)
                 } else {
-                    val active = index == currentIndex
                     ImageAnnotations(
-                        item, data.bytes, if (active) currentMarks else item.imageMarks(browser.editor),
+                        item, data.media.bytes, if (active) currentMarks else item.imageMarks(browser.editor),
                         annotations.takeIf { active }, onToggleChrome = { chromeVisible = !chromeVisible },
+                        onDecodeFailed = {
+                            if (data.preview) {
+                                failures[index] = DecodeFailure.PREVIEW
+                                cache.remove(index)
+                            } else {
+                                failures[index] = DecodeFailure.ORIGINAL
+                            }
+                        },
                         onSelect = { mark ->
                             chromeVisible = true
                             annotations.select(mark, editor != null)
@@ -310,29 +448,16 @@ private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, ma
                     )
                 }
             }
-            val variants = hasPreview(doc)
-            val showingPreview = cache[currentIndex to false] != null && cache[currentIndex to true] == null
-            key(currentIndex) {
-                val scope = rememberCoroutineScope()
-                val action = remember { ViewerAction(scope) }
-                fun original(exportAs: Export?) {
-                    action.start {
-                        val media = cache[currentIndex to true] ?: readDocument(doc, browser, preview = false).media
-                            .also { cache[currentIndex to true] = it }
-                        if (exportAs != null) export(exportAs, media, action)
-                    }
-                }
-                AnimatedVisibility(chromeVisible, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
-                    GalleryHeader(doc, currentIndex, gallery.size, browser.depth > 0, browser::back,
-                        variants && showingPreview, displayed(currentIndex) != null, action, ::original)
-                }
+            AnimatedVisibility(chromeVisible || unsupported, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
+                GalleryHeader(doc, currentIndex, gallery.size, browser.depth > 0, browser::back,
+                    cache[currentIndex]?.preview == true, cache[currentIndex] != null, action, ::original)
             }
-            if (editor != null || currentMarks.isNotEmpty()) {
+            if (!unsupported && (editor != null || currentMarks.isNotEmpty())) {
                 AnimatedVisibility(chromeVisible, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
                     ImageAnnotationBar(annotations, currentMarks, doc.target, editor)
                 }
             }
-            if (editor != null) {
+            if (!unsupported && editor != null) {
                 ImageMarkDialog(annotations, currentMarks, requireNotNull(doc.target), editor)
             }
         }
@@ -341,7 +466,8 @@ private fun ImageGallery(gallery: List<Document>, browser: AttachmentBrowser, ma
 
 @Composable
 private fun GalleryLoading(
-    doc: Document, browser: AttachmentBrowser, preview: Boolean, onToggleChrome: () -> Unit, loaded: (MediaAsset) -> Unit,
+    doc: Document, browser: AttachmentBrowser, mac: MacRuntimeState, preview: Boolean, fallback: Boolean,
+    onToggleChrome: () -> Unit, loaded: (Document, MediaAsset, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val file = doc.asset
@@ -351,7 +477,10 @@ private fun GalleryLoading(
     LaunchedEffect(preview, retry) {
         if (unavailable) return@LaunchedEffect
         try {
-            loaded(readDocument(doc, browser, preview).media)
+            val resolved = resolveDocument(doc, browser, mac)
+            val wantPreview = preview && resolved.asset?.preview == true && mac.caps.assetPreview
+            val result = readDocument(resolved, browser, mac, wantPreview)
+            loaded(resolved, result.media, result.isPreview)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -369,8 +498,53 @@ private fun GalleryLoading(
                 Text(error ?: stringResource(if (file?.gone == true) R.string.attachment_unavailable else R.string.attachment_too_large))
                 if (!unavailable) TextButton({ retry++ }) { Text(stringResource(R.string.action_retry), color = Color.White) }
             }
+        } else if (fallback) {
+            Row(Modifier.background(Color.Black.copy(alpha = 0.75f), CircleShape)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                Text(stringResource(R.string.attachment_loading_original_fallback), style = MaterialTheme.typography.labelMedium)
+            }
         } else {
             CircularProgressIndicator(Modifier.size(32.dp), color = Color.White.copy(alpha = 0.8f), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun UnsupportedImage(doc: Document, asset: MediaAsset, enabled: Boolean, export: (Export) -> Unit) {
+    val thumb = rememberThumbnail(doc.asset?.thumb)
+    val size = Formatter.formatShortFileSize(LocalContext.current, asset.bytes.size.toLong())
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp).padding(top = 72.dp, bottom = 16.dp),
+        contentAlignment = Alignment.Center) {
+        Surface(Modifier.widthIn(max = 360.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF1A1D24), contentColor = Color.White) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (thumb != null) {
+                    AsyncImage(thumb, null, Modifier.fillMaxWidth().height(112.dp), contentScale = ContentScale.Fit)
+                } else {
+                    Icon(Icons.Rounded.Image, null, Modifier.size(52.dp), tint = Color.White.copy(alpha = 0.48f))
+                }
+                Text(doc.name, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${imageFormatLabel(asset.mime)} · $size", style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.68f))
+                Text(stringResource(R.string.attachment_format_unsupported), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium)
+                Button({ export(Export.SAVE) }, Modifier.fillMaxWidth(), enabled = enabled,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) {
+                    Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_save))
+                }
+                FilledTonalButton({ export(Export.OPEN) }, Modifier.fillMaxWidth(), enabled = enabled,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF343842), contentColor = Color.White)) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.attachment_open_other_app))
+                }
+            }
         }
     }
 }
@@ -414,7 +588,7 @@ private fun GalleryHeader(
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                     Text(stringResource(R.string.attachment_download_original), style = MaterialTheme.typography.labelMedium)
                 } else {
-                    Text(stringResource(R.string.error_action_failed), style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(action.errorText), style = MaterialTheme.typography.labelMedium)
                     TextButton(retry) { Text(stringResource(R.string.action_retry), color = Color.White) }
                 }
             }
@@ -433,7 +607,7 @@ private fun DocumentViewer(
     var error by remember(retry) { mutableStateOf<String?>(null) }
     LaunchedEffect(retry) {
         try {
-            content = readDocument(doc, browser, preview = false)
+            content = readDocument(doc, browser, mac, preview = false)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -444,14 +618,27 @@ private fun DocumentViewer(
     val action = remember { ViewerAction(scope) }
     val data = content
     val editor = browser.editor.takeIf { browser.canAnnotate && doc.target != null }
+    val pdfState = if (doc.isPdf) remember { PdfViewState() } else null
+    val background = when {
+        pdfState == null -> MaterialTheme.colorScheme.background
+        isSystemInDarkTheme() -> Color(0xFF14161B)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
     CompositionLocalProvider(LocalPageSearch provides search, LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()
-            .imePadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large)
-                .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val inset = if (pdfState == null) Modifier.padding(horizontal = 10.dp, vertical = 6.dp) else Modifier
+        Column(Modifier.fillMaxSize().background(background).safeDrawingPadding().imePadding().then(inset)) {
+            val header = if (pdfState != null) Modifier.padding(horizontal = 4.dp)
+                else Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.large)
+            Row(header.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 ViewerBackButton(browser.depth > 0 && !search.visible, back)
-                Text(doc.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Text(doc.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (pdfState != null && pdfState.pageCount > 0) {
+                        Text("${pdfState.currentPage + 1} / ${pdfState.pageCount}", Modifier.testTag("pdf_page_indicator"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"))
+                    }
+                }
                 if (data?.text != null) IconButton(onClick = { search.visible = true }) {
                     Icon(Icons.Rounded.Search, stringResource(R.string.action_find))
                 }
@@ -460,7 +647,7 @@ private fun DocumentViewer(
             PageFindBar(search)
             action.retry?.let { again ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.error_action_failed), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(action.errorText), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
                     TextButton(again) { Text(stringResource(R.string.action_retry)) }
                 }
             }
@@ -474,7 +661,7 @@ private fun DocumentViewer(
                     Text(stringResource(R.string.attachment_loading), Modifier.padding(vertical = 8.dp))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                doc.isPdf -> PdfPreview(data.media.bytes, body)
+                pdfState != null -> PdfPreview(data.media.bytes, pdfState, body)
                 data.text == null -> NoPreview()
                 else -> TextPreview(doc, data, browser, mac, editor, search, body)
             }
@@ -506,8 +693,96 @@ private class PdfPages(val scope: CoroutineScope, private val renderer: PdfRende
     }
 }
 
+private class PdfViewState {
+    val list = LazyListState()
+    var zoom by mutableFloatStateOf(1f)
+        private set
+    var pan by mutableStateOf(Offset.Zero)
+        private set
+    val zoomed by derivedStateOf { zoom > 1.01f }
+    val pageCount by derivedStateOf { list.layoutInfo.totalItemsCount }
+    val currentPage by derivedStateOf {
+        val layout = list.layoutInfo
+        val center = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f - pan.y / zoom
+        // Measure distance to the page bounds so gaps and mixed page sizes work too.
+        layout.visibleItemsInfo.minByOrNull {
+            abs(center - (it.offset + it.size / 2f)) - it.size / 2f
+        }?.index ?: 0
+    }
+
+    private var center = Offset.Zero
+    private var animation: Job? = null
+
+    fun resize(width: Int, height: Int) {
+        center = Offset(width / 2f, height / 2f)
+        pan = clamp(pan)
+    }
+
+    private fun clamp(offset: Offset): Offset {
+        val limit = center * (zoom - 1f)
+        return Offset(offset.x.coerceIn(-limit.x, limit.x), offset.y.coerceIn(-limit.y, limit.y))
+    }
+
+    fun zoomTo(scale: Float, focus: Offset, shift: Offset = Offset.Zero) {
+        val previous = zoom
+        zoom = scale.coerceIn(1f, 4f)
+        val anchor = focus - center
+        val requested = anchor - (anchor - pan) * (zoom / previous) + shift
+        pan = clamp(requested)
+        // Route two-finger vertical overflow to the list just like single-finger panning.
+        if (shift.y != 0f && pan.y != requested.y) list.dispatchRawDelta((pan.y - requested.y) / zoom)
+    }
+
+    fun drag(delta: Offset) {
+        val requested = pan + delta
+        pan = clamp(requested)
+        // Pass only the excess vertical motion to the list, in unscaled pixels.
+        if (pan.y != requested.y) list.dispatchRawDelta((pan.y - requested.y) / zoom)
+    }
+
+    fun cancelAnimation() = animation?.cancel()
+
+    fun animateZoom(scope: CoroutineScope, target: Float, focus: Offset = center) {
+        cancelAnimation()
+        animation = scope.launch {
+            animate(zoom, target, animationSpec = tween(220)) { value, _ -> zoomTo(value, focus) }
+        }
+    }
+}
+
+private fun Modifier.pdfGestures(state: PdfViewState, scope: CoroutineScope) = onSizeChanged {
+    state.resize(it.width, it.height)
+}.pointerInput(state) {
+    detectTapGestures(onDoubleTap = { point -> state.animateZoom(scope, if (state.zoomed) 1f else 2f, point) })
+}.pointerInput(state) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        state.cancelAnimation()
+        var dragging = false
+        while (true) {
+            // Intercept pinches before LazyColumn sees the drag. At 1x it owns single-finger scrolling.
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.none { it.pressed }) break
+            if (event.changes.size > 1) {
+                if (event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                    state.zoomTo(state.zoom * event.calculateZoom(),
+                        event.calculateCentroid(useCurrent = false), event.calculatePan())
+                }
+                dragging = true
+                event.changes.forEach { it.consume() }
+            } else if (state.zoomed) {
+                val change = event.changes.first()
+                if (!dragging && (change.position - down.position).getDistance() <= viewConfiguration.touchSlop) continue
+                dragging = true
+                state.drag(change.positionChange())
+                change.consume()
+            }
+        }
+    }
+}
+
 @Composable
-private fun PdfPreview(bytes: ByteArray, modifier: Modifier) {
+private fun PdfPreview(bytes: ByteArray, state: PdfViewState, modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pages by remember(bytes) { mutableStateOf<PdfPages?>(null) }
@@ -543,31 +818,55 @@ private fun PdfPreview(bytes: ByteArray, modifier: Modifier) {
     when {
         failed -> NoPreview()
         pdf == null -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        else -> BoxWithConstraints(modifier) {
-            val width = constraints.maxWidth.coerceAtMost(1600)
-            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)) {
+        else -> BoxWithConstraints(modifier.clipToBounds()) {
+            val width = minOf((constraints.maxWidth * 1.5f).roundToInt(), 2048)
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().pdfGestures(state, scope).graphicsLayer {
+                    scaleX = state.zoom
+                    scaleY = state.zoom
+                    translationX = state.pan.x
+                    translationY = state.pan.y
+                },
+                state = state.list,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 76.dp),
+            ) {
                 items(pdf.count) { index ->
                     var image by remember(pdf, index, width) { mutableStateOf<ImageBitmap?>(null) }
                     DisposableEffect(pdf, index, width) {
                         val render = pdf.scope.launch { image = pdf.render(index, width) }
                         onDispose { render.cancel() }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
+                        color = Color.White, shadowElevation = 2.dp) {
                         val bitmap = image
                         if (bitmap == null) {
-                            Box(Modifier.fillMaxWidth().aspectRatio(0.71f).background(Color.White),
+                            Box(Modifier.fillMaxWidth().aspectRatio(0.71f),
                                 contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
                         } else {
                             Image(
                                 bitmap, null,
-                                Modifier.fillMaxWidth().testTag("pdf_page_image_$index"),
+                                Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
+                                    .testTag("pdf_page_image_$index"),
                                 contentScale = ContentScale.FillWidth,
                             )
                         }
-                        Text(stringResource(R.string.attachment_pdf_page, index + 1, pdf.count),
-                            Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            val showReset by remember(state) { derivedStateOf { state.zoom > 1.05f } }
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = CircleShape, color = Color(0xDD1A1D24), contentColor = Color.White) {
+                    Text(stringResource(R.string.attachment_pdf_page, state.currentPage + 1, pdf.count),
+                        Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+                }
+                if (showReset) {
+                    Surface(onClick = { state.animateZoom(scope, 1f) }, shape = CircleShape,
+                        color = Color(0xDD1A1D24), contentColor = Color.White) {
+                        Text(stringResource(R.string.attachment_pdf_zoom_reset),
+                            Modifier.padding(horizontal = 14.dp, vertical = 9.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
