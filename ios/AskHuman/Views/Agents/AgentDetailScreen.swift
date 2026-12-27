@@ -30,6 +30,7 @@ private struct AgentDetailContent: View {
         let online = store.isOnline(macId: item.macId)
         let live = online && !gone
         let watch = store.watchState(id: item.id)
+        let composer = store.interjectComposer(for: item)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !online {
@@ -41,9 +42,8 @@ private struct AgentDetailContent: View {
                 if item.view.state == "waiting", let requestId = item.view.waitingRequestId {
                     WaitingCard(item: item) { store.open(macId: item.macId, requestId: requestId) }
                 }
-                let composer = store.interjectComposer(for: item)
-                if item.view.pendingInterject > 0 || composer.pendingRecallId != nil {
-                    PendingCard(item: item, live: live, composer: composer) { recalled in
+                if item.view.pendingInterject > 0 || composer.pendingRecallId != nil || (composer.pendingMessageId != nil && !composer.isSending) {
+                    PendingCard(item: item, live: live, composer: composer, onRetry: { send(composer) }) { recalled in
                         guard !recalled.isEmpty else { return }
                         // The recalled text goes in front of what is already being written.
                         composer.text = composer.trimmedText.isEmpty ? recalled : recalled + "\n\n" + composer.text
@@ -62,7 +62,7 @@ private struct AgentDetailContent: View {
         .navigationTitle(item.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .actionBar {
-            bottomBar(live: live)
+            bottomBar(live: live, composer: composer)
         }
         .overlay(alignment: .bottom) {
             if let notice {
@@ -94,15 +94,22 @@ private struct AgentDetailContent: View {
         .sensoryFeedback(.success, trigger: sentTick)
     }
 
-    @ViewBuilder
-    private func bottomBar(live: Bool) -> some View {
-        if live, item.view.canInterject.ok {
-            InterjectBar(item: item, composer: store.interjectComposer(for: item)) { outcome in
+    private func send(_ composer: InterjectComposer) {
+        Task {
+            do {
+                let outcome = try await store.send(composer, to: item)
                 sentTick += 1
                 show(outcome.notificationRegistered == false ? String(localized: "Message sent. The notification limit has been reached.") : outcome.status == "delivered" ? String(localized: "Message sent.") : String(localized: "Queued. The Agent reads it at its next step."))
-            } onProblem: { message in
-                problem = message
+            } catch {
+                problem = error.userMessage
             }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomBar(live: Bool, composer: InterjectComposer) -> some View {
+        if live, item.view.canInterject.ok {
+            InterjectBar(composer: composer) { send(composer) }
         } else {
             let reason = item.view.canInterject.reason ?? (item.isEnded ? "ended" : "notWorking")
             Text(BackendError.rejected(reason).userMessage)
@@ -256,11 +263,12 @@ private struct WaitingCard: View {
     }
 }
 
-/// Messages the Agent has not picked up yet: they can be taken back.
+/// Unresolved sends and recalls remain actionable even when the queue is empty.
 private struct PendingCard: View {
     let item: AgentItem
     let live: Bool
     let composer: InterjectComposer
+    var onRetry: () -> Void
     var onRecalled: (String) -> Void
     var onProblem: (String) -> Void
 
@@ -269,15 +277,17 @@ private struct PendingCard: View {
 
     private var canEdit: Bool {
         live && item.view.canInterject.ok && (item.view.editableInterject ?? 0) > 0
-            && !composer.isSending && !composer.isRecalling && !composer.needsDeliveryReview
-            && composer.pendingMessageId == nil && composer.pendingRecallId == nil
+            && !composer.isDraftLocked && composer.pendingRecallId == nil
     }
 
     private var canWithdraw: Bool {
-        live && !busy && !composer.isSending && !composer.isRecalling && composer.pendingMessageId == nil
+        live && !busy && !composer.isDraftLocked
     }
 
     var body: some View {
+        if composer.pendingMessageId != nil && !composer.isSending {
+            sendRecovery
+        }
         if composer.pendingRecallId != nil {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your queued draft may have been recalled on the Mac. Retry loading it into the composer.")
@@ -285,7 +295,7 @@ private struct PendingCard: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button("Retry loading draft") { act(recall: true) }
-                        .disabled(busy || !live || composer.isRecalling || composer.isSending)
+                        .disabled(busy || !live || composer.isDraftLocked)
                         .accessibilityIdentifier("interject-recall-retry")
                     Button("Dismiss") { store.dismissPendingRecall(item) }
                         .disabled(busy || composer.isRecalling || composer.isSending)
@@ -298,6 +308,32 @@ private struct PendingCard: View {
         if item.view.pendingInterject > 0 {
             queuedMessages
         }
+    }
+
+    private var sendRecovery: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Group {
+                if composer.needsDeliveryReview {
+                    Text("The Mac could not confirm whether your last message was delivered. Check the original chat before sending again.")
+                } else {
+                    Text("The Mac did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft.")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                if live && item.view.canInterject.ok && composer.canSend {
+                    Button("Retry", action: onRetry)
+                        .accessibilityIdentifier("interject-send-retry")
+                }
+                Button("I checked the original chat") { store.confirmAgentDeliveryReviewed(item) }
+                    .accessibilityIdentifier("interject-send-reviewed")
+            }
+            .buttonStyle(.bordered)
+        }
+        .card()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("interject-send-recovery")
     }
 
     private var queuedMessages: some View {

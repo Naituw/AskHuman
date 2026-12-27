@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import AHProtocol
 import AHStore
 import AHMock
@@ -319,6 +320,7 @@ final class AgentStoreTests: XCTestCase {
         let composer = store.interjectComposer(for: item)
         composer.text = "Draft"
         composer.isSending = true
+        XCTAssertTrue(composer.isDraftLocked)
         do {
             _ = try await store.recallInterject(item)
             XCTFail("Cannot recall during send")
@@ -328,6 +330,7 @@ final class AgentStoreTests: XCTestCase {
         XCTAssertNil(composer.pendingRecallId)
         composer.isSending = false
         composer.isRecalling = true
+        XCTAssertTrue(composer.isDraftLocked)
         XCTAssertFalse(composer.canSend)
         do {
             _ = try await store.send(composer, to: item)
@@ -357,6 +360,8 @@ final class AgentStoreTests: XCTestCase {
             }
             XCTAssertEqual(composer.pendingMessageId, "same-message")
             XCTAssertTrue(store.needsAgentDeliveryReview(item))
+            XCTAssertTrue(composer.isDraftLocked)
+            XCTAssertFalse(composer.canSend)
             do {
                 _ = try await store.send(composer, to: item)
                 XCTFail("expected review to block resending")
@@ -689,11 +694,16 @@ final class AgentStoreTests: XCTestCase {
         await eventually { self.store.macs.first { $0.id == MockData.homeMacId }?.slot?.active == true }
     }
 
-    func testRecallIsBlockedWhileATimedOutSendStillHoldsAPendingMessageId() async throws {
+    func testTimedOutSendAllowsRetryButLocksDraftAndQueueUntilReviewed() async throws {
         await make()
+        await backend.setInterjectConsumeDelay(nil)
         let item = working
+        _ = try await store.interject(item, text: "Queued", files: [], clientMsgId: nil, progress: { _ in })
         let composer = store.interjectComposer(for: item)
+        composer.text = "Draft"
         composer.pendingMessageId = "timed-out-msg"
+        XCTAssertTrue(composer.isDraftLocked)
+        XCTAssertTrue(composer.canSend)
         do {
             _ = try await store.recallInterject(item)
             XCTFail("expected recall to refuse while a timed-out send holds pendingMessageId")
@@ -705,6 +715,41 @@ final class AgentStoreTests: XCTestCase {
             XCTFail("expected withdraw to refuse while a timed-out send holds pendingMessageId")
         } catch BackendError.rejected(let reason) {
             XCTAssertEqual(reason, "controlStarting")
+        }
+
+        let changed = expectation(description: "The pending message ID is observable")
+        withObservationTracking {
+            _ = composer.pendingMessageId
+        } onChange: {
+            changed.fulfill()
+        }
+        store.confirmAgentDeliveryReviewed(item)
+        await fulfillment(of: [changed], timeout: 1)
+        XCTAssertNil(composer.pendingMessageId)
+        XCTAssertFalse(composer.isDraftLocked)
+        XCTAssertEqual(composer.text, "Draft")
+        let recalled = try await store.recallInterject(item)
+        XCTAssertEqual(recalled, "Queued")
+        try await store.clearInterject(item)
+    }
+
+    func testFreshRecallDoesNotPersistAnIdWhenOfflineOrBusy() async throws {
+        let suite = "ah.test.recall.presend.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await make(defaults: defaults)
+        let item = working
+        let composer = store.interjectComposer(for: item)
+        for error in [BackendError.macOffline, .unavailable("busy")] {
+            await backend.setNextInterjectQueryFailure(error)
+            do {
+                _ = try await store.recallInterject(item)
+                XCTFail("Expected the recall to fail before sending")
+            } catch let actual as BackendError {
+                XCTAssertEqual(actual, error)
+            }
+            XCTAssertNil(composer.pendingRecallId)
+            XCTAssertNil(defaults.dictionary(forKey: "ah.agent.pendingRecalls"))
         }
     }
 
@@ -749,6 +794,15 @@ final class AgentStoreTests: XCTestCase {
         let relaunched = AppStore(backend: backend, drafts: MemoryDraftStore(), defaults: sharedDefaults)
         XCTAssertEqual(relaunched.interjectComposer(for: emptiedItem).pendingRecallId, recallId)
 
+        await backend.setLink(.macOffline, for: item.macId)
+        do {
+            _ = try await relaunched.recallInterject(emptiedItem)
+            XCTFail("Expected the retry to fail offline")
+        } catch BackendError.macOffline {}
+        XCTAssertEqual(relaunched.interjectComposer(for: emptiedItem).pendingRecallId, recallId)
+        XCTAssertEqual(sharedDefaults.dictionary(forKey: "ah.agent.pendingRecalls")?[item.id] as? String, recallId)
+
+        await backend.setLink(.online, for: item.macId)
         let recovered = try await relaunched.recallInterject(emptiedItem)
         XCTAssertEqual(recovered, "keep this draft")
         XCTAssertNil(relaunched.interjectComposer(for: emptiedItem).pendingRecallId)

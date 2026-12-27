@@ -1394,6 +1394,7 @@ export interface AgentRecord {
   /** 有待送达的插话消息（daemon 注入；驱动「待送达」徽标与撤回按钮）。 */
   pendingInterject?: boolean;
   pendingInterjectCount?: number;
+  pendingInterjectRevision?: number;
   /** 在途 AskHuman 提问的请求 id（daemon 注入，spec gui-agent-console C7/R2）：
    *  🙋 徽标 + 「去回答」精确聚焦对应弹窗。 */
   waitingRequestId?: string | null;

@@ -352,7 +352,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     await flushPromises();
     mocks.emitTauri("agents-updated", [{
       kind: "claude", sessionId: "local", startedAt: 1, lastActivity: 2,
-      state: "working", waitingRequestId: "question",
+      state: "working", waitingRequestId: "question", pendingInterject: true,
     }]);
     await flushPromises();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -523,6 +523,76 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     expect(w.get(".pending-text").text()).toBe("first second");
   });
 
+  it("refreshes a replacement at count one and discards a late peek when the queue drains", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    const peek = vi.fn()
+      .mockResolvedValueOnce({ text: "first", entries: 1, attachments: [] })
+      .mockResolvedValueOnce({ text: "replacement", entries: 1, attachments: [{}] })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ text: "late", entries: 1, attachments: [{}] });
+      }));
+    mocks.invoke.mockImplementation((cmd: string) => cmd === "interject_peek" ? peek() : invoke(cmd));
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    const snapshot = async (revision: number, count = 1) => {
+      mocks.emitTauri("agents-updated", [{
+        ...localSession, pendingInterject: count > 0, pendingInterjectCount: count, pendingInterjectRevision: revision,
+      }]);
+      await flushPromises();
+    };
+    await snapshot(1);
+    expect(w.get(".pending-text").text()).toBe("first");
+    await snapshot(2);
+    expect(w.get(".pending-text").text()).toBe("replacement");
+    expect(w.get(".pending-attachments").text()).toContain("1");
+    await snapshot(3);
+    await snapshot(4, 0);
+    expect(peek).toHaveBeenCalledTimes(3);
+    expect(w.getComponent(InteractSlot).props()).toMatchObject({
+      pendingText: "", pendingCount: 0, pendingAttachmentCount: 0,
+    });
+    finish();
+    await flushPromises();
+    expect(w.find(".ij-pending").exists()).toBe(false);
+  });
+
+  it("waits for the local peek before showing a hook receipt and refreshes immediately after revoke", async () => {
+    const invoke = mocks.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    const peek = vi.fn()
+      .mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ text: "continue", entries: 1, attachments: [] });
+      }))
+      .mockResolvedValueOnce({ text: "", entries: 0, attachments: [] });
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "interject_peek") return peek();
+      if (cmd === "interject_append") {
+        return { status: "accepted", delivery: { status: "hookQueued", tier: "losslessHook", pending: 1 } };
+      }
+      return invoke(cmd);
+    });
+    const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+    wrappers.push(w);
+    await flushPromises();
+    mocks.emitTauri("agents-updated", [localSession]);
+    await flushPromises();
+    await w.get("textarea").setValue("continue");
+    await w.get("button.send").trigger("click");
+    await flushPromises();
+    expect(peek).toHaveBeenCalledTimes(1);
+    expect(w.get("textarea").element.value).toBe("continue");
+    finish();
+    await flushPromises();
+    expect(w.get('.interact [role="status"]').text()).toBe("Queued for the next hook.");
+    await w.get(".ij-pending .pending-revoke").trigger("click");
+    await flushPromises();
+    expect(calls("interject_clear")).toHaveLength(1);
+    expect(peek).toHaveBeenCalledTimes(2);
+    expect(w.find(".ij-pending").exists()).toBe(false);
+  });
+
   it("keeps unchanged records stable and issues one peek even when switching changes pending state", async () => {
     const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
     wrappers.push(w);
@@ -561,7 +631,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
     }
     mocks.emitTauri("agents-updated", [first, { ...second, pendingInterject: false }]);
     await flushPromises();
-    expect(calls("interject_peek")).toHaveLength(1);
+    expect(calls("interject_peek")).toHaveLength(0);
   });
 
   it("keeps the composer and header in place while a lazy transcript loads and recovers on retry", async () => {
@@ -960,6 +1030,11 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
         expect(w.get('[role="alert"]').text()).toContain("timed out");
         expect(await send(w, button)).toEqual(first);
         expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
+        if (view === "Agents") {
+          await reply(first.opId, { status: "delivered", pending: 0 });
+          expect(w.get("textarea").element.readOnly).toBe(false);
+          expect(w.find(".composer-stack .pending-revoke").exists()).toBe(false);
+        }
       } finally {
         vi.useRealTimers();
       }
@@ -1003,30 +1078,164 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(mocks.uploadFiles).toHaveBeenCalledTimes(1);
     });
 
-    it("blocks pending queue withdrawal while a timed-out remote send retains its operation ID", async () => {
-      const w = await consoleComposer("claude", "working");
-      const hosts = sampleHosts({
-        key: "claude:s-same",
-        kind: "claude",
-        kindLabel: "claude",
-        state: "working",
-        pendingInterject: 1,
-        canInterject: { ok: true },
-      });
-      mocks.emitV7({ event: "consoleState", hosts });
-      await flushPromises();
-      const query = mocks.v7Sent
-        .filter((op) => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === "query")
-        .pop()!;
-      mocks.emitV7({
-        event: "interjectResult",
-        hostId: "mac-a",
-        opId: query.opId as string,
-        body: { pending: 1, text: "queued earlier" },
-      });
-      await flushPromises();
-      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+    function interjectOps(kind: string) {
+      return mocks.v7Sent.filter(op => op.op === "consoleInterject" && (op.operation as { kind: string }).kind === kind);
+    }
 
+    async function reply(opId: string, body: Record<string, unknown>) {
+      mocks.emitV7({ event: "interjectResult", hostId: "mac-a", opId, body });
+      await flushPromises();
+    }
+
+    async function queuedConsole() {
+      const w = await consoleComposer("claude", "working");
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts({ pendingInterject: 1 }) });
+      await flushPromises();
+      const queries = interjectOps("query");
+      expect(queries).toHaveLength(1);
+      await reply(queries[0].opId as string, { pending: 1, text: "queued earlier", items: [{ attachments: 2 }] });
+      expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+      return w;
+    }
+
+    it("uses the matching clear reply for the remote preview without a delayed query", async () => {
+      const w = await queuedConsole();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await w.get(".ij-pending .pending-revoke").trigger("click");
+        const clear = interjectOps("clear")[0];
+        expect(clear).toMatchObject({ targetHost: "mac-a", agentKey: "claude:s-same" });
+        await reply("unrelated", { pending: 0 });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(w.get(".pending-text").text()).toBe("queued earlier");
+        expect(w.get(".pending-attachments").text()).toContain("2");
+        expect(interjectOps("query")).toHaveLength(1);
+        await reply(clear.opId as string, { pending: 1, text: "new arrival" });
+        expect(w.get(".pending-text").text()).toBe("new arrival");
+        expect(w.find(".pending-attachments").exists()).toBe(false);
+        await w.get(".ij-pending .pending-revoke").trigger("click");
+        await reply(interjectOps("clear")[1].opId as string, { pending: 0 });
+        expect(w.find(".ij-pending").exists()).toBe(false);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(interjectOps("query")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores the remote clear reply after selection changes", async () => {
+      const w = await queuedConsole();
+      await w.get(".ij-pending .pending-revoke").trigger("click");
+      const clear = interjectOps("clear")[0];
+      mocks.emitTauri("agents-updated", [localSession]);
+      mocks.emitTauri("agents-goto", { session: localSession.sessionId });
+      await flushPromises();
+      expect(w.get(".ws-head-title").text()).toBe("Local work");
+      await reply(clear.opId as string, { pending: 1, text: "remote only" });
+      expect(w.find(".ij-pending").exists()).toBe(false);
+    });
+
+    it("keeps the preview after a clear times out and ignores its late reply", async () => {
+      const w = await queuedConsole();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await w.get(".ij-pending .pending-revoke").trigger("click");
+        await vi.advanceTimersByTimeAsync(10_000);
+        await reply(interjectOps("clear")[0].opId as string, { pending: 0 });
+        expect(w.get(".pending-text").text()).toBe("queued earlier");
+        expect(interjectOps("query")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("refreshes on a queued send and clears immediately on a zero acknowledgement despite an older query", async () => {
+      const w = await queuedConsole();
+      await w.get("textarea").setValue("first");
+      await reply((await send(w)).opId, { status: "queued", pending: 2 });
+      expect(interjectOps("query")).toHaveLength(2);
+      await w.get("textarea").setValue("second");
+      await reply((await send(w)).opId, { status: "delivered", pending: 0 });
+      expect(w.find(".ij-pending").exists()).toBe(false);
+      expect(interjectOps("query")).toHaveLength(2);
+      await reply(interjectOps("query")[1].opId as string, { pending: 2, text: "stale" });
+      expect(w.find(".ij-pending").exists()).toBe(false);
+    });
+
+    it("locks the draft on acknowledgement timeout and releases Revoke after review", async () => {
+      const w = await queuedConsole();
+      const input = w.get("textarea");
+      await input.setValue("check logs");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = await send(w);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(w.get('[role="alert"]').text()).toContain("Interject acknowledgement timed out");
+        expect(input.element.readOnly).toBe(true);
+        expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeDefined();
+        const review = w.get(".composer-stack .pending-revoke");
+        expect(review.text()).toBe(en.desktop.checked);
+        await review.trigger("click");
+        expect(input.element.readOnly).toBe(false);
+        expect(input.element.value).toBe("check logs");
+        expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeUndefined();
+        const next = await send(w);
+        expect(next.opId).not.toBe(first.opId);
+        await reply(next.opId, { status: "delivered", pending: 0 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps review and idempotent retry available if retrying a timed-out send hits an offline error", async () => {
+      const w = await queuedConsole();
+      const input = w.get("textarea");
+      await input.setValue("check logs");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const first = await send(w);
+        await vi.advanceTimersByTimeAsync(15_000);
+        const retry = await send(w);
+        expect(retry.opId).toBe(first.opId);
+        mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "host offline" });
+        await flushPromises();
+        expect(input.element.readOnly).toBe(true);
+        expect(w.find(".composer-stack .pending-revoke").exists()).toBe(true);
+        expect(w.get(".ij-pending .pending-revoke").attributes("disabled")).toBeDefined();
+        const third = await send(w);
+        expect(third.opId).toBe(first.opId);
+        await reply(third.opId, { status: "delivered", pending: 0 });
+        expect(input.element.readOnly).toBe(false);
+        expect(w.find(".composer-stack .pending-revoke").exists()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([false, true])("keeps a rejected IPC send under review only on retry (cached=%s)", async cached => {
+      const w = await queuedConsole();
+      await w.get("textarea").setValue("check logs");
+      if (cached) {
+        const first = await send(w);
+        mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });
+        await flushPromises();
+      }
+      mocks.sendV7.mockRejectedValueOnce(new Error("IPC write failed"));
+      await w.get("button.send").trigger("click");
+      await flushPromises();
+      expect(w.get('[role="alert"]').text()).toContain("IPC write failed");
+      expect(w.get("textarea").element.readOnly).toBe(cached);
+      expect(w.find(".composer-stack .pending-revoke").exists()).toBe(cached);
+      const revoke = w.get(".ij-pending .pending-revoke");
+      expect((revoke.element as HTMLButtonElement).disabled).toBe(cached);
+      if (cached) {
+        await w.get(".composer-stack .pending-revoke").trigger("click");
+        expect(revoke.attributes("disabled")).toBeUndefined();
+      }
+    });
+
+    it("blocks pending queue withdrawal while a timed-out remote send retains its operation ID", async () => {
+      const w = await queuedConsole();
       await w.get("textarea").setValue("check logs");
       const first = await send(w);
       mocks.emitV7({ event: "operationError", hostId: "mac-a", opId: first.opId, error: "timeout" });

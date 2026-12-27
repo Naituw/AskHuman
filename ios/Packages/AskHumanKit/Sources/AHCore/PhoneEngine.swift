@@ -885,7 +885,7 @@ public actor PhoneEngine: RemoteBackend {
             case WatchFrame.type: await onWatchFrame(macId, try plain.body(as: WatchFrame.self))
             case WatchClosed.type: onWatchClosed(macId, try plain.body(as: WatchClosed.self))
             case InterjectAck.type: onInterjectAck(macId, try plain.body(as: InterjectAck.self))
-            case InterjectState.type: onInterjectState(macId, try plain.body(as: InterjectState.self))
+            case InterjectState.type: return onInterjectState(macId, try plain.body(as: InterjectState.self))
             case InterjectConsumed.type: onInterjectConsumed(macId, try plain.body(as: InterjectConsumed.self))
             case TaskOptions.type: onTaskOptions(macId, try plain.body(as: TaskOptions.self))
             case TaskSkills.type: await onTaskSkills(macId, try plain.body(as: TaskSkills.self))

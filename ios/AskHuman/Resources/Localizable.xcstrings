@@ -6705,6 +6705,16 @@
         }
       }
     },
+    "Retry" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
+        }
+      }
+    },
     "Retry cancellation" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8085,6 +8095,16 @@
         }
       }
     },
+    "The Mac could not confirm whether your last message was delivered. Check the original chat before sending again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
+          }
+        }
+      }
+    },
     "The Mac could not open a terminal for the Agent." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8217,6 +8237,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mac 没有确认这次修改，列表显示的是它现在的内容。"
+          }
+        }
+      }
+    },
+    "The Mac did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
           }
         }
       }
