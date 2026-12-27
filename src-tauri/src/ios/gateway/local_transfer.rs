@@ -60,10 +60,30 @@ pub(crate) async fn bind_direct_port(preferred: u16) -> io::Result<TcpListener> 
 }
 
 async fn bind_listener(port: u16) -> io::Result<TcpListener> {
-    if let Ok(listener) = dual_listener(port) {
-        return Ok(listener);
+    match dual_listener(port) {
+        // Windows can still bind 0.0.0.0 on a port occupied by a dual-stack listener.
+        Err(error) if ipv6_unavailable(&error) => {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+        }
+        result => result,
     }
-    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+}
+
+fn ipv6_unavailable(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    use libc::{EAFNOSUPPORT, ENOPROTOOPT, EPROTONOSUPPORT};
+    #[cfg(windows)]
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAEAFNOSUPPORT as EAFNOSUPPORT, WSAENOPROTOOPT as ENOPROTOOPT,
+        WSAEPROTONOSUPPORT as EPROTONOSUPPORT,
+    };
+    matches!(
+        error.kind(),
+        io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+    ) || matches!(
+        error.raw_os_error(),
+        Some(EAFNOSUPPORT | ENOPROTOOPT | EPROTONOSUPPORT)
+    )
 }
 
 fn advertise(ip: IpAddr) -> bool {
@@ -809,6 +829,22 @@ mod tests {
             advertised_hosts(ips, true),
             ["100.64.0.1", "169.254.1.2", "fd00::1"]
         );
+    }
+
+    #[test]
+    fn ipv4_fallback_is_only_for_unavailable_ipv6() {
+        use io::ErrorKind::*;
+        for kind in [AddrInUse, PermissionDenied, Other] {
+            assert!(!ipv6_unavailable(&kind.into()), "{kind:?}");
+        }
+        for kind in [AddrNotAvailable, Unsupported] {
+            assert!(ipv6_unavailable(&kind.into()), "{kind:?}");
+        }
+        #[cfg(unix)]
+        let unsupported = libc::EAFNOSUPPORT;
+        #[cfg(windows)]
+        let unsupported = windows_sys::Win32::Networking::WinSock::WSAEAFNOSUPPORT;
+        assert!(ipv6_unavailable(&io::Error::from_raw_os_error(unsupported)));
     }
 
     #[tokio::test]
