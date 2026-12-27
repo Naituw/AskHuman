@@ -481,11 +481,14 @@ function rowTitleOf(entry: HistoryEntry): string {
 
 const visibleRows = computed(() => visible.value.map(entry => {
   const row = rows.value.get(entry.id)!;
+  const mobileLabel = entry.channel === "ios"
+    ? (entry.deviceName?.trim() || (entry.platform === "android" ? "Android" : entry.platform === "ios" ? "iOS" : channelName(entry.channel)))
+    : channelName(entry.channel);
   return {
     row,
     agent: agentLabel(row.kind),
     mark: markOf(row.kind, entry.agentSessionId, entry.remote?.hostId),
-    badge: entry.remote ? t(`history.remote.outcome.${entry.remote.outcome}`) : channelName(entry.channel),
+    badge: entry.remote ? t(`history.remote.outcome.${entry.remote.outcome}`) : mobileLabel,
     title: rowTitleOf(entry),
     alias: aliasHits.value.has(entry.id),
   };

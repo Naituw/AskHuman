@@ -238,7 +238,7 @@ impl Actor {
                 self.live.failure_cards.remove(key);
             }
             self.trace(format_args!(
-                "agent list from the Mac: {} now, new [{}], gone [{}]",
+                "agent list from this computer: {} now, new [{}], gone [{}]",
                 agents.len(),
                 names(added),
                 names(gone)
@@ -312,6 +312,9 @@ impl Actor {
     }
 
     pub(super) fn send_agents_delta(&mut self, phone_id: &str) {
+        if self.rt.get(phone_id).is_some_and(|rt| rt.sync_deferred) {
+            return;
+        }
         let views = self.agents_for(phone_id);
         let Some(rt) = self.rt.get_mut(phone_id) else {
             return;
@@ -399,6 +402,13 @@ impl Actor {
     // ------------------------------------------------------------ follow
 
     fn send_follow_state(&mut self, phone_id: &str, error: Option<&str>) {
+        if self
+            .rt
+            .get(phone_id)
+            .is_some_and(|rt| rt.sync_deferred || (rt.bg_mqtt_push && !rt.foreground))
+        {
+            return;
+        }
         let keys = self
             .store
             .state
@@ -793,6 +803,7 @@ impl Actor {
             .filter(|at| *at > 0 && *at <= now)
             .unwrap_or(now);
         let plain = PushPlain {
+            eid: None,
             k: format!("follow.{kind}"),
             rid: Some(agent_key.to_string()),
             mac: self.mac_name(),
@@ -828,7 +839,7 @@ impl Actor {
                     },
                 );
                 self.deliver_follow(&phone_id, agent_key);
-            } else if self.can_push(&phone_id, now) {
+            } else if self.wants_follow_notify(&phone_id, now) {
                 // A newer result replaces an older one that was not pushed yet.
                 self.live.follow_notices.retain(|notice| {
                     !(notice.phone_id == phone_id && notice.agent_key == agent_key)
@@ -850,7 +861,7 @@ impl Actor {
 
     /// The result of `agent_key` reached the phone, or does not need to any more: the follow was
     /// for that one result, so the Agent leaves the phone's follow set.
-    fn deliver_follow(&mut self, phone_id: &str, agent_key: &str) {
+    pub(super) fn deliver_follow(&mut self, phone_id: &str, agent_key: &str) {
         let Some(phone) = self.store.state.phone_mut(phone_id) else {
             return;
         };
@@ -887,7 +898,7 @@ impl Actor {
         };
         let mut waiting = Vec::new();
         let mut dealt = Vec::new();
-        for notice in std::mem::take(&mut self.live.follow_notices) {
+        for mut notice in std::mem::take(&mut self.live.follow_notices) {
             let following = self
                 .store
                 .state
@@ -920,22 +931,35 @@ impl Actor {
                 waiting.push(notice);
                 continue;
             }
-            if !self.can_push(&notice.phone_id, now) {
-                // The push registration vanished while the result waited: nothing can reach the
-                // phone, so it stays a follower.
+            if !self.wants_follow_notify(&notice.phone_id, now) {
                 continue;
             }
-            let mut plain = notice.plain.clone();
-            plain.ts = now;
-            self.spawn_push(
+            // A sent MQTT notice remains here until acknowledged so the normal
+            // invalidation rules also apply during the fallback window.
+            if self.push_pending(&notice.phone_id, notice.plain.eid.as_deref())
+                || !self.can_notify(&notice.phone_id, now)
+            {
+                waiting.push(notice);
+                continue;
+            }
+            notice
+                .plain
+                .eid
+                .get_or_insert_with(crate::ios::crypto::new_msg_id);
+            notice.plain.ts = now;
+            let route = self.notify(
                 &notice.phone_id,
                 "alert",
                 notice.loc_key,
                 &format!("fw-{}", notice.agent_key),
-                &plain,
+                &notice.plain,
                 now,
             );
-            dealt.push(target);
+            if route == Some(super::notifications::Route::Relay) {
+                dealt.push(target);
+            } else {
+                waiting.push(notice);
+            }
         }
         self.live.follow_notices.extend(waiting);
         for (phone_id, agent_key) in dealt {

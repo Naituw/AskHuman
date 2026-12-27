@@ -66,6 +66,18 @@ describe("useInterjectAttachments", () => {
     expect(state.filePaths.value).toEqual(["/tmp/a.png", "/tmp/readme.md", "/tmp/notes.txt"]);
   });
 
+  it("requests thumbnails for supported image paths and keeps the originals for submission", async () => {
+    const state = createState();
+    const paths = ["a.HEIC", "b.heif", "c.tiff", "d.ico", "e.avif", "f.tga", "g.pnm", "h.icns", "i.ppm", "j.pgm", "k.pbm", "l.PAM"];
+    state.appendPaths(paths);
+    await flushPromises();
+    expect(state.composerImages.value).toHaveLength(paths.length);
+    expect(state.filePaths.value).toEqual(paths);
+    for (const path of paths) {
+      expect(mocks.localImagePrepare).toHaveBeenCalledWith("interject-scope", path, undefined, undefined, true);
+    }
+  });
+
   it("keeps unavailable references visible and removable", () => {
     const state = createState();
     state.reset([

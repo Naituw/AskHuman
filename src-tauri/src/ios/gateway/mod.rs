@@ -14,6 +14,7 @@ mod html_blocks;
 pub(crate) mod local_transfer;
 mod mac_pairing;
 mod marks;
+mod notifications;
 mod pairing;
 mod peer_client;
 mod peer_host;
@@ -448,6 +449,10 @@ pub trait Host: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_transport: Option<String>,
     pub phone_id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -638,7 +643,9 @@ pub(crate) enum Cmd {
         done: Option<oneshot::Sender<()>>,
     },
     PushResult {
+        reg_generation: u64,
         phone_id: String,
+        probe_nonce: Option<String>,
         outcome: PushOutcome,
     },
     Shutdown(oneshot::Sender<()>),
@@ -672,9 +679,9 @@ impl IosGateway {
         let (tx, rx) = oneshot::channel();
         self.cmd
             .send(Cmd::Suspend(tx))
-            .map_err(|_| "iOS gateway unavailable".to_string())?;
+            .map_err(|_| "Mobile gateway unavailable".to_string())?;
         rx.await
-            .map_err(|_| "iOS gateway stopped before saving its state".to_string())?
+            .map_err(|_| "Mobile gateway stopped before saving its state".to_string())?
     }
     /// Starts the gateway actor. The transport and its event stream are created by the caller
     /// (the real client in the daemon, the loopback broker in tests).
@@ -810,7 +817,7 @@ impl IosGateway {
     pub fn deliver(&self, request: DeliverRequest) {
         if let Err(err) = self.cmd.send(Cmd::Deliver(Box::new(request))) {
             if let Cmd::Deliver(request) = err.0 {
-                request.sink.surface_lost("iOS gateway retired");
+                request.sink.surface_lost("Mobile gateway retired");
             }
         }
     }
@@ -1004,6 +1011,11 @@ pub(crate) struct PhoneRt {
     /// Time of the last accepted `hello` of the current online session. The phone going offline ends it
     /// (`apply_presence`); this Mac's own broker outage does not (`Actor::on_disconnected`).
     pub hello_at: Option<i64>,
+    pub bg_mqtt_push: bool,
+    pub sync_deferred: bool,
+    pub pending_displayed_reconcile: Option<Vec<String>>,
+    pending_pushes: HashMap<String, notifications::PendingPush>,
+    probe: Option<notifications::Probe>,
     pub traffic_sync: bool,
     /// When this phone was last sent the usage ledger. It outlives the phone's `hello`s: the ledger is not sent at every
     /// session, only when `TRAFFIC_MIN_INTERVAL_MS` has passed (docs/specs/ios-traffic.md). Empty until the first send
@@ -1159,7 +1171,7 @@ fn month_of(ms: i64) -> String {
 }
 
 /// Display names come from the network: keep them short and printable.
-pub(crate) fn sanitize_name(raw: &str) -> String {
+pub(crate) fn sanitize_name(raw: &str, platform: Option<&str>) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|c| !c.is_control())
@@ -1168,7 +1180,11 @@ pub(crate) fn sanitize_name(raw: &str) -> String {
         .trim()
         .to_string();
     if cleaned.is_empty() {
-        "iPhone".to_string()
+        if platform == Some("android") {
+            "Android".into()
+        } else {
+            "iPhone".into()
+        }
     } else {
         cleaned
     }
@@ -1194,10 +1210,17 @@ impl Actor {
             if saved["version"] != 1 {
                 return Err("unsupported mobile checkpoint".into());
             }
-            let deliveries = serde_json::from_value(saved["deliveries"].clone())
-                .map_err(|error| error.to_string())?;
+            let mut deliveries: HashMap<String, HashMap<String, requests::PhoneDelivery>> =
+                serde_json::from_value(saved["deliveries"].clone())
+                    .map_err(|error| error.to_string())?;
             let uploads = Uploads::restore(saved["uploads"].clone(), self.store.dir())
                 .map_err(|error| error.to_string())?;
+            for delivery in deliveries
+                .values_mut()
+                .flat_map(|phones| phones.values_mut())
+            {
+                delivery.alert_attempted |= delivery.pushed;
+            }
             self.recovered_deliveries = deliveries;
             self.uploads = uploads;
         }
@@ -1397,7 +1420,7 @@ impl Actor {
                         break;
                     }
                     Some(Cmd::Retire(done)) => {
-                        self.drop_requests("iOS gateway restarted");
+                        self.drop_requests("Mobile gateway restarted");
                         self.shutdown(&mut events).await;
                         let _ = done.send(());
                         break;
@@ -1501,9 +1524,8 @@ impl Actor {
                 let _ = reply.send(self.revoke(&phone_id).await);
             }
             Cmd::Rename { phone_id, name } => {
-                let name = sanitize_name(&name);
                 if let Some(phone) = self.store.state.phone_mut(&phone_id) {
-                    phone.alias_name = Some(name);
+                    phone.alias_name = Some(sanitize_name(&name, phone.platform.as_deref()));
                     self.store.save_state();
                 }
             }
@@ -1546,7 +1568,12 @@ impl Actor {
                     let _ = done.send(());
                 }
             }
-            Cmd::PushResult { phone_id, outcome } => self.on_push_result(&phone_id, outcome),
+            Cmd::PushResult {
+                phone_id,
+                reg_generation,
+                probe_nonce,
+                outcome,
+            } => self.on_push_result(&phone_id, reg_generation, probe_nonce, outcome),
             Cmd::Run(work) => work(self),
             Cmd::Shutdown(_) | Cmd::Suspend(_) | Cmd::Retire(_) => unreachable!("handled in run"),
         }
@@ -1561,6 +1588,8 @@ impl Actor {
             .map(|p| {
                 let rt = self.rt.get(&p.phone_id);
                 PhoneView {
+                    platform: Some(p.platform.clone().unwrap_or_else(|| "ios".into())),
+                    push_transport: Some(self.push_transport(p).into()),
                     phone_id: p.phone_id.clone(),
                     name: p.name.clone(),
                     alias_name: p.alias_name.clone(),
@@ -1594,14 +1623,18 @@ impl Actor {
             last_paired_phone_name: self.last_paired_phone_name.clone(),
             direct_port: self.server.as_ref().map(|s| s.port),
             direct_hosts: self.server.as_ref().map(|s| s.hosts()).unwrap_or_default(),
-            bonjour: self.server.as_ref().is_some_and(|s| s.bonjour),
+            bonjour: self
+                .server
+                .as_ref()
+                .is_some_and(local_transfer::Server::is_registered),
             connected: self.connected,
             via: self.via.clone(),
             last_error: self
                 .store
                 .mesh_load_error
                 .clone()
-                .or_else(|| self.last_error.clone()),
+                .or_else(|| self.last_error.clone())
+                .or_else(|| self.store.key_error()),
             mac_id: self.mac_id.clone(),
             mac_name: self.mac_name(),
             mac_icon: Some(self.mac_icon().to_string()),
@@ -1757,6 +1790,8 @@ impl Actor {
                 rt.watches.clear();
             }
         }
+        self.flush_follow_notices(self.now());
+        self.tick_notifications(self.now());
         self.disconnect_macs();
         self.presence_cache.clear();
         self.sync_at = None;
@@ -1866,12 +1901,33 @@ impl Actor {
                 ));
             }
         }
+        // Once in the background the phone follows the ordinary idle policy,
+        // even if it left before acknowledging a foreground request.
+        if was_live
+            && self
+                .rt
+                .get(device)
+                .is_some_and(|rt| rt.bg_mqtt_push && !rt.foreground)
+        {
+            for request in &mut self.requests.pending {
+                if let Some(delivery) = request.phones.get_mut(device) {
+                    delivery.mqtt_sent_ms = None;
+                }
+            }
+        }
         // The app reports "foreground" only after its first sync, so a phone that said hello
         // first counts as live only from here on: whatever changed in between (a new request
         // above all) was not sent to it live and its hello snapshots predate it. Send it what
         // differs from what it holds, and nothing when nothing changed.
         if !was_live && self.is_live(device) {
             self.catch_up(device);
+        }
+        if self
+            .rt
+            .get(device)
+            .is_some_and(|rt| before != Some((rt.online, rt.foreground)))
+        {
+            self.on_notification_presence(device);
         }
         self.refresh_status();
     }
@@ -1957,7 +2013,7 @@ impl Actor {
                 phone_id,
                 &plain.i,
                 "clock_skew",
-                Some("check the clocks of the Mac and the phone"),
+                Some("Check the clocks on the computer and the phone"),
             );
             return false;
         }
@@ -2042,6 +2098,10 @@ impl Actor {
                 let reg = body!(wire::PushRegister);
                 self.on_push_register(phone_id, reg);
             }
+            t::PUSH_UNREGISTER => self.on_push_unregister(phone_id, body!(wire::PushUnregister)),
+            t::PUSH_ACK => self.on_push_ack(phone_id, body!(wire::PushAck)),
+            t::PUSH_PROBE => self.on_push_probe(phone_id, body!(wire::PushProbe)),
+            t::PUSH_PROBE_ACK => self.on_push_probe_ack(phone_id, body!(wire::PushProbeAck)),
             t::REQUEST_GET => {
                 let get = body!(wire::RequestGet);
                 self.on_request_get(phone_id, &get.request_id);
@@ -2304,7 +2364,7 @@ impl Actor {
             direct
                 || !matches!(
                     msg_type,
-                    t::DIRECT_OFFER | t::HELLO_ACK | t::UNPAIRED | t::HTML_CHUNK
+                    t::DIRECT_OFFER | t::HELLO_ACK | t::UNPAIRED | t::HTML_CHUNK | t::PUSH_DELIVER
                 ) && self.mac_receiver(phone_id).is_none()
         }) else {
             return !direct && self.queue_down(topic, msg_type, bytes, part);
@@ -2371,7 +2431,7 @@ impl Actor {
         }
         if matches!(
             msg_type,
-            t::NOTE_ACK_BATCH_ACK | t::ANSWER_ACK | t::CONFIRM_ACK
+            t::NOTE_ACK_BATCH_ACK | t::ANSWER_ACK | t::CONFIRM_ACK | t::PUSH_DELIVER
         ) {
             self.outbox.send_priority(topic, bytes, false);
         } else {
@@ -2403,11 +2463,7 @@ impl Actor {
         self.store
             .state
             .active_phones()
-            .filter(|p| {
-                self.rt
-                    .get(&p.phone_id)
-                    .is_some_and(|rt| rt.online && rt.foreground && rt.hello_at.is_some())
-            })
+            .filter(|p| self.is_live(&p.phone_id))
             .map(|p| p.phone_id.clone())
             .collect()
     }
@@ -2433,7 +2489,14 @@ impl Actor {
             return;
         }
         let now = self.now();
+        let caps = self.phone_caps();
+        let bg_mqtt_push = hello.bg_mqtt_push && caps.bg_mqtt_push;
+        let sync_deferred = hello.defer_sync && bg_mqtt_push;
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
+            if hello.platform.is_some() {
+                phone.platform = hello.platform;
+            }
+            phone.bg_mqtt_push = bg_mqtt_push;
             phone.lifecycle_results = hello.lifecycle_results;
             if let Some(icon) = hello
                 .device_icon
@@ -2444,7 +2507,6 @@ impl Actor {
             }
             self.store.save_state();
         }
-        let caps = self.host.caps();
         if let Some(rt) = self.rt.get_mut(phone_id) {
             if self.cfg.mode.is_broker() {
                 rt.direct = None;
@@ -2454,8 +2516,13 @@ impl Actor {
                 rt.foreground = hello.foreground.unwrap_or(true);
             }
             rt.hello_at = Some(now);
-            rt.traffic_sync =
-                self.cfg.mode.is_broker() && hello.traffic_usage && caps.traffic_usage;
+            rt.bg_mqtt_push = bg_mqtt_push;
+            rt.sync_deferred = sync_deferred;
+            rt.pending_displayed_reconcile = (sync_deferred
+                && !hello.displayed_overflow
+                && !hello.displayed_request_ids.is_empty())
+            .then(|| hello.displayed_request_ids.into_iter().take(64).collect());
+            rt.traffic_sync = hello.traffic_usage && caps.traffic_usage;
             rt.lean_watch = hello.lean_watch;
             rt.lean_agents = hello.lean_agents && caps.lean_agents;
             rt.compression = hello.compression;
@@ -2464,7 +2531,13 @@ impl Actor {
             rt.inline_assets = hello.inline_assets && caps.inline_assets;
             rt.message_refs = hello.message_refs && caps.message_refs;
             rt.session_marks = hello.session_marks && caps.session_marks;
-            rt.device_name = sanitize_name(&hello.device_name);
+            rt.device_name = sanitize_name(
+                &hello.device_name,
+                self.store
+                    .state
+                    .phone(phone_id)
+                    .and_then(|p| p.platform.as_deref()),
+            );
             // A hello starts a session: the phone dropped what it held and what it had open. It asks for its live
             // views again after the snapshot it is sent now, and the snapshots below become the baseline that
             // `catch_up` compares with.
@@ -2480,18 +2553,32 @@ impl Actor {
             hello.compression,
             hello.binary
         ));
-        self.send_hello_sync(phone_id, &hello.nonce);
+        self.send_hello_sync(phone_id, &hello.nonce, caps, sync_deferred);
+        // The phone may have been offline while the relay finished its probe.
+        if self.rt[phone_id]
+            .probe
+            .as_ref()
+            .and_then(|p| p.status())
+            .is_some()
+        {
+            self.send_push_state(phone_id);
+        }
+        if self.can_bg_mqtt(phone_id) {
+            self.on_notification_presence(phone_id);
+        }
         self.refresh_status();
     }
 
     fn phone_caps(&self) -> Caps {
         let mut caps = self.host.caps();
         caps.traffic_usage &= self.cfg.mode.is_broker();
+        caps.bg_mqtt_push &= self.cfg.mode.is_broker();
         caps
     }
 
-    fn send_hello_sync(&mut self, phone_id: &str, nonce: &str) {
+    fn send_hello_sync(&mut self, phone_id: &str, nonce: &str, caps: Caps, sync_deferred: bool) {
         let ack = wire::HelloAck {
+            sync_deferred,
             direct_hosts: self.server.as_ref().map(|s| s.hosts()),
             direct_port: self.server.as_ref().map(|s| s.port),
             direct_fixed_host: self.server.as_ref().and_then(|_| self.cfg.fixed_host()),
@@ -2499,10 +2586,13 @@ impl Actor {
             epoch: self.epoch.clone(),
             mac_name: self.mac_name(),
             mac_icon: Some(self.mac_icon().to_string()),
-            caps: self.phone_caps(),
+            caps,
             slot: self.host.slot(),
         };
         self.send(phone_id, &ack);
+        if sync_deferred {
+            return;
+        }
         self.send_snapshots(phone_id);
         // The ledger only goes along when the phone has not had it for a while. Otherwise it waits for the tick (the
         // hello itself already marked it pending), or for the phone to ask.
@@ -2538,6 +2628,9 @@ impl Actor {
 
     /// Sends the state of one stream; with `only_changed`, only when the phone was not already sent exactly this.
     fn sync_stream(&mut self, phone_id: &str, stream: &str, only_changed: bool) {
+        if self.rt.get(phone_id).is_some_and(|rt| rt.sync_deferred) {
+            return;
+        }
         if stream == "inbox" && self.mac_receiver(phone_id).is_some() {
             self.send_mac_snapshot(phone_id);
             return;
@@ -2632,27 +2725,6 @@ impl Actor {
         }
     }
 
-    fn on_push_register(&mut self, phone_id: &str, reg: wire::PushRegister) {
-        if reg.handle.is_empty() || reg.handle.len() > 2048 {
-            return;
-        }
-        if let Some(phone) = self.store.state.phone_mut(phone_id) {
-            phone.push = Some(super::store::PushReg {
-                handle: reg.handle,
-                env: reg.env,
-                expires_at: reg.expires_at,
-                status: "ok".into(),
-            });
-            self.store.save_state();
-        }
-        self.send(
-            phone_id,
-            &wire::PushState {
-                status: "ok".into(),
-            },
-        );
-    }
-
     // ------------------------------------------------------------ phones
 
     /// Drops a pairing for good (the phone asked for it, or the user revoked it).
@@ -2729,6 +2801,7 @@ impl Actor {
         self.tick_agents(now);
         self.tick_follow(now);
         self.flush_follow_notices(now);
+        self.tick_notifications(now);
         self.tick_watch(now);
         self.tick_tasks(now);
         self.tick_todos(now);
@@ -2743,7 +2816,7 @@ impl Actor {
                     .filter(|p| {
                         self.rt
                             .get(&p.phone_id)
-                            .is_some_and(|rt| rt.online && rt.foreground)
+                            .is_some_and(|rt| rt.online && rt.foreground && !rt.sync_deferred)
                     })
                     .map(|p| p.phone_id.clone())
                     .collect();

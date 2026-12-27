@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Official AskHuman dark charcoal adaptive launcher backdrop matching AppIcon.png edges. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M 0 0 H 108 V 108 H 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="8"
+                android:startY="8"
+                android:endX="100"
+                android:endY="100">
+                <item android:offset="0.0" android:color="#FF252130" />
+                <item android:offset="0.55" android:color="#FF2C2634" />
+                <item android:offset="1.0" android:color="#FF3A313D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

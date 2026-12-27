@@ -1661,7 +1661,7 @@ recommend with `recommended: true`) and does not wait for the answer. A todo wit
 is waiting for the human's reply: `list` shows it, and it cannot be claimed until they answer, so carry on \
 with something else. A pending todo the human has written on since the last agent note is marked in `list` \
 too. The answer is in the thread when you or another agent `get` or `claim` the todo. Use \
-`ask_later` also when you are stuck on something only the human can do (\"authorize this on your Mac\"), \
+`ask_later` also when you are stuck on something only the human can do (\"authorize this on your computer\"), \
 with options like \"done\" and \"cannot do it\". To get an answer right now, use `ask` instead. A note, \
 question or answer holds at most 4000 characters, a question at most 12 options, a thread at most 50 \
 items; put longer output in a file. You cannot write on a reminder meant for the human or on a todo \
@@ -1673,7 +1673,7 @@ another agent holds."
 `recommended: true`），不等回答。有未回答问题的待办处于「等待人类回复」：`list` 会标出，在人回答之前不能认领，\
 你先去做别的。尚未被认领、而人在上一条 Agent 留言之后写过内容的待办，`list` 也会标出。\
 答案在讨论里，你或别的 Agent `get` 或 `claim` 这条待办时就能看到。卡在只有人才能做的事上\
-（比如「请在你的 Mac 上授权」）时也用 `ask_later`，选项写成「已完成」「做不到」。要当场拿答案，请改用 `ask`。\
+（比如「请在你的电脑上授权」）时也用 `ask_later`，选项写成「已完成」「做不到」。要当场拿答案，请改用 `ask`。\
 一条留言、问题或回答最多 4000 个字符，一个问题最多 12 个选项，每条待办的讨论最多 50 条；更长的内容请放进文件。\
 「仅提醒我」的待办和别的 Agent 认领着的待办，你不能往上面写。"
         }

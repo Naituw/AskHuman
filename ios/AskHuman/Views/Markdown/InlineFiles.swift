@@ -40,14 +40,13 @@ struct InlineFiles {
     @MainActor
     @discardableResult
     func open(_ href: String, anchor: CGRect? = nil) -> Bool {
-        guard let link = InlineRef.normalize(href) else { return false }
-        let eligible = !link.canonical.hasPrefix("/") || (projectFileLinks && !link.canonical.hasPrefix("//"))
-        if let resolve, eligible, !link.canonical.hasPrefix("~"),
-           !link.canonical.hasPrefix("\\"), URL(string: href)?.scheme == nil {
+        if let resolve {
+            guard let link = InlineRef.attachmentLink(href, projectFileLinks: projectFileLinks) else { return false }
             resolve(link, anchor)
             return true
         }
-        guard let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
+        guard let link = InlineRef.normalize(href),
+              let ref = refs.first(where: { $0.refKeys.contains(link.refKey) }) else { return false }
         present(ref, link.lineRange, anchor)
         return true
     }
@@ -104,7 +103,7 @@ private struct InlineFilePresentation: ViewModifier {
         case .directory:
             reason = String(localized: "Folders cannot be previewed.")
         case .missing:
-            reason = String(localized: "File not found on the Mac.")
+            reason = String(localized: "File not found on the computer.")
         case .tooLarge:
             reason = String(localized: "Too large to download")
         }
@@ -113,7 +112,7 @@ private struct InlineFilePresentation: ViewModifier {
     private var files: InlineFiles? {
         if let parent, allowsAttachmentLinks {
             return InlineFiles(refs: [], counts: [:], present: present, projectFileLinks: parent.projectFileLinks, thumbnail: { href in
-                guard let link = InlineRef.normalize(href) else { return nil }
+                guard let link = InlineRef.attachmentLink(href, projectFileLinks: parent.projectFileLinks) else { return nil }
                 if let cached = resolved[link.refKey]?.thumbnailData { return cached.base64EncodedString() }
                 guard let asset = try? await store.attachmentLink(
                     macId: macId, assetId: parent.assetId, refKey: link.refKey, image: true
@@ -144,15 +143,15 @@ private struct InlineFilePresentation: ViewModifier {
         } catch {
             guard !Task.isCancelled else { return }
             switch error as? BackendError {
-            case .macOffline: reason = String(localized: "The Mac is offline. Try again when it is back.")
-            case .rejected("unsupported"): reason = String(localized: "Update AskHuman on your Mac to open links in attachments.")
+            case .macOffline: reason = String(localized: "The computer is offline. Try again when it is back.")
+            case .rejected("unsupported"): reason = String(localized: "Update AskHuman on your computer to open links in attachments.")
             case .rejected("outsideProject"): reason = String(localized: "Only files inside this project can be opened.")
             case .rejected("expired"): reason = String(localized: "This request has ended.")
-            case .rejected("changed"): reason = String(localized: "The document has changed on the Mac.")
+            case .rejected("changed"): reason = String(localized: "The document has changed on the computer.")
             case .rejected("directory"): reason = String(localized: "Folders cannot be previewed.")
-            case .rejected("notFound"): reason = String(localized: "File not found on the Mac.")
+            case .rejected("notFound"): reason = String(localized: "File not found on the computer.")
             case .rejected("tooLarge"): reason = String(localized: "Too large to download")
-            default: reason = String(localized: "Could not open the linked file on the Mac.")
+            default: reason = String(localized: "Could not open the linked file on the computer.")
             }
         }
     }

@@ -35,7 +35,7 @@ pub fn open_spawn_terminal(
     request: &SpawnPlacementRequest,
 ) -> Result<SpawnPlacementResult> {
     crate::integrations::agent_launch::write_spawn_record(record)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let (Some(pid), Some(kind)) = (request.parent_pid, request.parent_terminal.as_deref()) {
         if parent_supports_colocation(Some(kind)) {
             if let Ok(result) = native::open(pid, kind, record, request) {
@@ -43,7 +43,7 @@ pub fn open_spawn_terminal(
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = request;
     let terminal_name = crate::integrations::agent_launch::open_terminal_named(record)?;
     Ok(SpawnPlacementResult {
@@ -53,37 +53,32 @@ pub fn open_spawn_terminal(
 }
 
 pub fn parent_supports_colocation(parent_terminal: Option<&str>) -> bool {
-    matches!(
-        parent_terminal,
-        Some("rex" | "apple-terminal" | "iterm2" | "tmux")
-    )
+    (cfg!(any(target_os = "macos", target_os = "linux")) && parent_terminal == Some("tmux"))
+        || (cfg!(target_os = "macos")
+            && matches!(parent_terminal, Some("rex" | "apple-terminal" | "iterm2")))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+struct Child<'a> {
+    command: [&'a str; 3],
+    cwd: &'a str,
+    label: &'a str,
+    #[cfg(any(target_os = "macos", test))]
+    keep_open: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod native {
-    use super::*;
     #[cfg(target_os = "macos")]
+    use super::mac::{iterm_script, open_rex, TERMINAL_SCRIPT};
+    use super::*;
     use crate::{
         agents::detect,
-        integrations::{agent_launch, rex, terminal_focus},
+        integrations::{agent_launch, rex},
     };
     use anyhow::{ensure, Context};
-    use serde_json::{json, Value};
-    #[cfg(target_os = "macos")]
-    use std::{
-        collections::HashMap,
-        process::Command,
-        sync::{Arc, LazyLock, Mutex},
-    };
+    use std::process::Command;
 
-    struct Child<'a> {
-        command: [&'a str; 3],
-        cwd: &'a str,
-        label: &'a str,
-        keep_open: bool,
-    }
-
-    #[cfg(target_os = "macos")]
     pub(super) fn open(
         pid: u32,
         kind: &str,
@@ -100,10 +95,12 @@ mod native {
             command: [&record.askhuman_executable, "__agent-launch", &record.id],
             cwd: &record.cwd,
             label: label.as_ref().map_or("Task", |title| &title.text),
+            #[cfg(any(target_os = "macos", test))]
             keep_open: request.keep_open,
         };
         let split = request.mode == RexPlacementMode::Split;
         let (name, placement) = match kind {
+            #[cfg(target_os = "macos")]
             "rex" => ("Rex", open_rex(pid, &child, request.mode)?),
             "tmux" => {
                 let env = detect::find_process_env_with(pid, "TMUX_PANE")
@@ -116,14 +113,13 @@ mod native {
                 let mut cmd =
                     Command::new(agent_launch::lookup_program("tmux").context("tmux unavailable")?);
                 crate::development::routing::scrub_external_command_env(&mut cmd);
-                let out = cmd
-                    .env("TMUX", tmux)
-                    .env("TMUX_PANE", pane)
-                    .args(tmux_args(&child, pane, split))
-                    .output()?;
+                cmd.env("TMUX", tmux).env("TMUX_PANE", pane);
+                tmux_args(&mut cmd, &child, pane, split);
+                let out = cmd.output()?;
                 ensure!(out.status.success(), "tmux rejected launch");
                 ("tmux", if split { "split" } else { "window" })
             }
+            #[cfg(target_os = "macos")]
             "apple-terminal" | "iterm2" => {
                 let out = Command::new("ps")
                     .args(["-o", "tty=", "-p", &pid.to_string()])
@@ -164,11 +160,14 @@ mod native {
         })
     }
 
-    fn tmux_args<'a>(child: &Child<'a>, pane: &'a str, split: bool) -> Vec<&'a str> {
-        let mut args = if split {
-            vec!["split-window", "-h", "-d", "-t", pane, "-c", child.cwd]
+    pub(super) fn tmux_args(cmd: &mut Command, child: &Child<'_>, pane: &str, split: bool) {
+        if let Some(socket) = agent_launch::tmux_socket_name() {
+            cmd.arg("-L").arg(socket);
+        }
+        if split {
+            cmd.args(["split-window", "-h", "-d", "-t", pane, "-c", child.cwd]);
         } else {
-            vec![
+            cmd.args([
                 "new-window",
                 "-a",
                 "-d",
@@ -178,14 +177,31 @@ mod native {
                 child.cwd,
                 "-n",
                 child.label,
-            ]
-        };
-        args.push("--");
-        args.extend(child.command);
-        args
+            ]);
+        }
+        #[cfg(target_os = "linux")]
+        agent_launch::tmux_helper_env(cmd);
+        cmd.arg("--").args(child.command);
     }
+}
 
-    const TERMINAL_SCRIPT: &str = r#"on run argv
+#[cfg(any(target_os = "macos", test))]
+mod mac {
+    use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::{
+        agents::detect,
+        integrations::{rex, terminal_focus},
+    };
+    use anyhow::{ensure, Context};
+    use serde_json::{json, Value};
+    #[cfg(target_os = "macos")]
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex},
+    };
+
+    pub(super) const TERMINAL_SCRIPT: &str = r#"on run argv
 tell application "Terminal"
     set prevWinId to missing value
     repeat with w in windows
@@ -239,7 +255,7 @@ tell application "Terminal"
 end tell
 end run"#;
 
-    fn iterm_script(split: bool) -> String {
+    pub(super) fn iterm_script(split: bool) -> String {
         let create = if split {
             r#"set previousTab to current tab of parentWindow
                         set previousSession to current session of parentTab
@@ -280,7 +296,11 @@ end run"#
     }
 
     #[cfg(target_os = "macos")]
-    fn open_rex(pid: u32, child: &Child<'_>, mode: RexPlacementMode) -> Result<&'static str> {
+    pub(super) fn open_rex(
+        pid: u32,
+        child: &Child<'_>,
+        mode: RexPlacementMode,
+    ) -> Result<&'static str> {
         let env = detect::find_process_env_with(pid, "REX_BLOCK").context("missing Rex context")?;
         let parent = terminal_focus::validate_rex_arg(&env["REX_BLOCK"], "REX_BLOCK")
             .map_err(anyhow::Error::msg)?;
@@ -539,9 +559,16 @@ end run"#
 
         #[test]
         fn only_supported_parents_prefer_colocation() {
-            for name in ["rex", "iterm2", "apple-terminal", "tmux"] {
-                assert!(parent_supports_colocation(Some(name)));
+            for name in ["rex", "iterm2", "apple-terminal"] {
+                assert_eq!(
+                    parent_supports_colocation(Some(name)),
+                    cfg!(target_os = "macos")
+                );
             }
+            assert_eq!(
+                parent_supports_colocation(Some("tmux")),
+                cfg!(any(target_os = "macos", target_os = "linux"))
+            );
             assert!(!parent_supports_colocation(None));
             assert!(!parent_supports_colocation(Some("desktop")));
         }
@@ -802,10 +829,19 @@ end run"#
             }
         }
 
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[test]
         fn tmux_targets_parent_detached_with_separate_argv() {
+            use crate::onboarding::testutil;
+            if !testutil::in_child() {
+                return testutil::run_in_child(
+                    module_path!(),
+                    "tmux_targets_parent_detached_with_separate_argv",
+                );
+            }
+            let socket = crate::integrations::agent_launch::tmux_socket_name().unwrap();
             let task = child();
-            for (split, mut expected) in [
+            for (split, expected) in [
                 (
                     true,
                     vec!["split-window", "-h", "-d", "-t", "%7", "-c", task.cwd],
@@ -825,9 +861,21 @@ end run"#
                     ],
                 ),
             ] {
-                expected.push("--");
-                expected.extend(task.command);
-                assert_eq!(tmux_args(&task, "%7", split), expected);
+                let mut cmd = std::process::Command::new("tmux");
+                native::tmux_args(&mut cmd, &task, "%7", split);
+                let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+                assert_eq!(&args[..2], ["-L", &socket]);
+                assert!(args[2..].starts_with(&expected));
+                assert_eq!(args[args.len() - 4], "--");
+                assert!(args.ends_with(&task.command));
+                #[cfg(target_os = "linux")]
+                {
+                    let vars = &args[2 + expected.len()..args.len() - 4];
+                    assert_eq!(vars[0], "-e");
+                    assert!(vars[1].starts_with("PATH="));
+                    assert_eq!(vars[2], "-e");
+                    assert!(vars[3].starts_with("ASKHUMAN_RESOLVED_TARGET_V1="));
+                }
             }
         }
     }

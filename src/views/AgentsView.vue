@@ -70,6 +70,7 @@ import DiffBar from "./console/DiffBar.vue";
 import InteractSlot, { type ComposerSendState, type RemoteSendResult } from "./console/InteractSlot.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
+  canStartRemoteTask,
   connectDesktopV7,
   extractRemoteAgents,
   recordSelectionKey,
@@ -149,6 +150,7 @@ function reconcileAgents(previous: AgentRecord[], next: AgentRecord[]): AgentRec
 
 const localHostName = ref("");
 const localHostIcon = ref<string | null>(null);
+const newTaskSupported = ref(false);
 const hostFilter = ref<string>("all");
 const hasRemoteHosts = computed(() => remoteHosts.value.length > 0);
 const allHosts = computed<ConsoleHost[]>(() => {
@@ -161,6 +163,7 @@ const allHosts = computed<ConsoleHost[]>(() => {
       online: true,
       receivePaused: false,
       brokerConnected: remoteHosts.value.some((h) => h.brokerConnected),
+      caps: { newTask: newTaskSupported.value },
       recentProjects: [],
       agents: [],
     },
@@ -186,7 +189,15 @@ const loaded = ref(false);
 const hostsSettled = ref(false);
 // 每秒重算一次相对时间与累计时长（与数据推送解耦）。
 const nowMs = ref(Date.now());
-const newTaskSupported = ref(false);
+const defaultTaskHost = computed(() =>
+  newTaskSupported.value ? "local" : remoteHosts.value.find(canStartRemoteTask)?.hostId ?? "",
+);
+const sidebarTaskHost = computed(() => {
+  const host = hostFilter.value;
+  if (host === "all") return defaultTaskHost.value;
+  if (host === "local") return newTaskSupported.value ? host : undefined;
+  return canStartRemoteTask(hostById.value.get(host)) ? host : undefined;
+});
 const submitBareEnter = ref(false);
 
 // Desktop IPC v7 control stream (multi-Mac Console, Watch, Transcript, Interject, Away).
@@ -1302,17 +1313,7 @@ function onPlusHost(hostId: string): void {
 }
 
 function onNewTask(): void {
-  clearPendingSessionJump();
-  if (paneMode.value === "newtask") return;
-  clearPendingNavigation();
-  resetNewTaskSheetTransient();
-  ntProject.value = "";
-  ntTodo.value = null;
-  ntHost.value = "local";
-  ntLocked.value = false;
-  ntRequireProjectPick.value = true;
-  ntOpenNonce.value += 1;
-  paneMode.value = "newtask";
+  openExternalNewTask(null, null, sidebarTaskHost.value);
 }
 
 function openExternalNewTask(
@@ -1329,15 +1330,7 @@ function openExternalNewTask(
     clearPendingSessionJump();
     // Neutral external opens (popup popover / tray) always preserve an active New Task draft or Step-3 progress.
     if (paneMode.value === "newtask") return;
-    clearPendingNavigation();
-    resetNewTaskSheetTransient();
-    ntProject.value = "";
-    ntTodo.value = null;
-    ntHost.value = cleanHost || "local";
-    ntLocked.value = false;
-    ntRequireProjectPick.value = true;
-    ntOpenNonce.value += 1;
-    paneMode.value = "newtask";
+    onPlusHost(cleanHost || defaultTaskHost.value);
     return;
   }
   clearPendingNavigation();
@@ -1553,6 +1546,8 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       if (local?.hostName) localHostName.value = local.hostName;
       if (local?.hostIcon !== undefined) localHostIcon.value = local.hostIcon ?? null;
       remoteHosts.value = ev.hosts.filter((h) => h.hostId !== "local");
+      // A neutral tray opening can arrive before the first snapshot. Pick its target only once.
+      ntHost.value ||= defaultTaskHost.value;
       hostsSettled.value = true;
       if (hostFilter.value !== "all" && hostFilter.value !== "local" && !remoteHosts.value.some((h) => h.hostId === hostFilter.value)) {
         hostFilter.value = "all";
@@ -1765,6 +1760,7 @@ onMounted(() => {
   void init.then(settings => {
     if (unmounted) return;
     newTaskSupported.value = settings.newTaskSupported;
+    ntHost.value ||= defaultTaskHost.value;
     submitBareEnter.value = settings.popupSubmitKey === "enter";
     collaborationEnabled.value = Boolean(settings.agentCollaborationEnabled);
   }).catch(() => {});
@@ -1813,7 +1809,7 @@ onBeforeUnmount(() => {
         v-model:host-filter="hostFilter"
         :counts="filterCounts"
         :macs="macOptions"
-        :new-task-supported="newTaskSupported"
+        :new-task-supported="!!sidebarTaskHost"
         :new-task-active="paneMode === 'newtask'"
         :away-scope="hasRemoteHosts"
         @new-task="onNewTask"
@@ -1896,7 +1892,7 @@ onBeforeUnmount(() => {
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M10 4v16" /></svg>
       </button>
       <button
-        v-if="newTaskSupported"
+        v-if="sidebarTaskHost"
         class="ws-icon-btn ws-compose"
         :class="{ active: paneMode === 'newtask' }"
         type="button"
@@ -1974,7 +1970,7 @@ onBeforeUnmount(() => {
             <span v-if="!hasAgentBadge(sel.kind)" class="ws-meta-kind">{{ kindLabel(sel.kind) }}</span>
             <span v-if="sel.cwd" class="ws-meta-where" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
             <span v-if="isRemoteSel && sel.hostName" class="ws-meta-mac" data-testid="console-detail-mac">
-              <DeviceIcon :icon="sel.hostIcon" fallback="imac" />{{ sel.hostName }}
+              <DeviceIcon :icon="sel.hostIcon" />{{ sel.hostName }}
             </span>
           </span>
           <div class="ws-head-actions">
@@ -2165,7 +2161,7 @@ onBeforeUnmount(() => {
           :pending-text="pendingText"
           :pending-count="pendingCount"
           :pending-attachment-count="pendingAttachmentCount"
-          :new-task-supported="newTaskSupported"
+          :new-task-supported="isRemoteSel ? canStartRemoteTask(selHost) : newTaskSupported"
           :host-online="selHostOnline"
           :saved-send-state="sendStateByKey[recordSelectionKey(sel)]"
           :revoke-disabled="hasUnresolvedSend(recordSelectionKey(sel))"
@@ -2213,6 +2209,7 @@ onBeforeUnmount(() => {
           @click.stop
         >
           <NewTaskPane
+            v-if="ntHost"
             :key="paneAttempt"
             :open-nonce="ntOpenNonce"
             :project="ntProject"
@@ -2231,6 +2228,7 @@ onBeforeUnmount(() => {
             @draft-guard-change="(guarded) => { ntScrimGuarded = guarded; }"
             @cancel="closeNewTaskSheet"
           />
+          <div v-else class="ws-list-note"><span class="ws-spinner" /></div>
         </div>
       </div>
     </Transition>

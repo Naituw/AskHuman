@@ -158,6 +158,18 @@ public enum InlineRef {
         )
     }
 
+    /// Only eligible project documents can resolve absolute paths. Foundation treats a Windows
+    /// drive as a URL scheme, and WebMarkdown can send a backslash as %5C.
+    public static func attachmentLink(_ href: String, projectFileLinks: Bool) -> NormalizedInlineHref? {
+        guard let link = normalize(href) else { return nil }
+        let path = link.canonical
+        guard !path.hasPrefix("//"), !path.hasPrefix("\\"), !path.hasPrefix("~") else { return nil }
+        if path.hasPrefix("/") || path.range(of: #"^[A-Za-z]:[\\/](?![\\/])"#, options: .regularExpression) != nil {
+            return projectFileLinks ? link : nil
+        }
+        return URL(string: href)?.scheme == nil ? link : nil
+    }
+
     public static func refKey(forCanonical canonical: String) -> String {
         var input = Data("askhuman.inline.ref\0".utf8)
         input.append(contentsOf: canonical.utf8)

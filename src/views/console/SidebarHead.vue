@@ -156,7 +156,7 @@ function statusNote(mac: MacOption): string {
           @click="chooseMac(mac.id)"
         >
           <svg viewBox="0 0 16 16" aria-hidden="true"><path v-if="hostFilter === mac.id" d="M2.5 8.5 6 12 13.5 4.5" /></svg>
-          <DeviceIcon :icon="mac.icon" fallback="imac" class="device-icon" />
+          <DeviceIcon :icon="mac.icon" class="device-icon" />
           <span>{{ mac.label }}</span>
           <small v-if="mac.status !== 'online'">{{ statusNote(mac) }}</small>
           <small v-else>{{ mac.count }}</small>

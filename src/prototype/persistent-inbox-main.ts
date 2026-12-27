@@ -425,7 +425,7 @@ function previewAction(command: string, data?: unknown) {
   const device = args.targetHost === "local" ? "本机" : args.targetHost;
   const names: Record<string, string> = {
     open_history: args.requestId ? "历史记录窗口，定位到这个会话" : "历史记录窗口（已开窗保持现状，新开为全部）",
-    open_settings: args.tab === "remote/ios#ios-macs" ? "设备设置（Mac 互联）" : args.tab === "remote/ios#channel-ios" ? "设备设置（iOS 渠道）" : "设置",
+    open_settings: args.tab === "remote/ios#ios-macs" ? "多设备互联（关联电脑）" : args.tab === "remote/ios#channel-ios" ? "多设备互联（手机）" : "设置",
     open_todos: args.dir ? "待办窗口，切到这个项目" : "待办窗口（已开窗保持现状，新开为全部待办）",
     open_console_target: device ? `Agent 状态，查看「${device}」` : "Agent",
     open_path: "项目目录", open_agent_console: "Agent", focus_agent_terminal: "终端",

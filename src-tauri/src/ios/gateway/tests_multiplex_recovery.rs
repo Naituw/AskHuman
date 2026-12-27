@@ -64,6 +64,8 @@ async fn foreground_fallback_survives_an_expired_registration_while_deferred() {
     net.ready_pair("origin", "peer").await;
     let phone = net.phones.get_mut("phone").unwrap();
     let mut reg = wire::PushRegister {
+        provider: None,
+        verified: None,
         env: "sandbox".into(),
         handle: "ticket".into(),
         expires_at: o.host.now_ms() / 1000 + 4,

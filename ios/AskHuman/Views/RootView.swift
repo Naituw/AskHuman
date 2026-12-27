@@ -84,7 +84,7 @@ struct RootView: View {
             }
             links.onLocalPreview = { [store] url, macId in
                 guard let mac = store.macs.first(where: { $0.id == macId }), let target = LocalPreviewTarget(url) else {
-                    store.show(Banner(kind: .warning, title: String(localized: "Cannot identify the Mac or local service")))
+                    store.show(Banner(kind: .warning, title: String(localized: "Cannot identify the computer or local service")))
                     return
                 }
                 LocalPreviewController.confirm(url, target: target, mac: mac, backend: store.backend)
@@ -99,7 +99,7 @@ struct RootView: View {
             Button("Keep them") {}
             Button("Remove them", role: .destructive) { Task { await store.forgetAll() } }
         } message: {
-            Text("This phone still holds \(leftoverPairings) pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?")
+            Text("This device still holds \(leftoverPairings) pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: store.arrivalTick)
         // The Mac took our reply: a success for an answer, a lighter tap for a cancellation.

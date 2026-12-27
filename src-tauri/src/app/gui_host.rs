@@ -320,7 +320,7 @@ struct TrayHostSnapshot {
     integration_updates: Vec<String>,
     lifecycle_any_installed: bool,
     setup_pending: bool,
-    terminal_available: bool,
+    local_task_launcher: bool,
     // Eligibility also determines which manual installation route the menu must offer.
     update_apply_mode: crate::update::UpdateApplyMode,
     handoff_failed: bool,
@@ -518,18 +518,7 @@ impl HostState {
 
 /// 当前平台是否支持托盘（macOS 恒真；Linux 需图形会话）。
 pub(crate) fn tray_supported() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        true
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(windows)]
-    {
-        true
-    }
+    crate::display::local()
 }
 
 // ===== 入口：在 launch() 的 setup 中调用 =====
@@ -1162,7 +1151,7 @@ fn sync_integration_updates(app: &AppHandle, state: &HostState) -> bool {
         integration_updates: detect_integration_updates(),
         lifecycle_any_installed: crate::integrations::agent_lifecycle::any_installed(),
         setup_pending: !crate::onboarding::state::agents_decided(),
-        terminal_available: crate::integrations::agent_launch::terminal_available_for(
+        local_task_launcher: crate::integrations::agent_start::has_launcher(
             state.config().agent_tasks.terminal,
         ),
         update_apply_mode: crate::update::apply_mode(),
@@ -1444,7 +1433,9 @@ fn build_specs(
             nodes.push(Node::submenu("st.pending_menu", title, true, children));
         }
     }
-    let new_task_available = snapshot.terminal_available;
+    // The tray opens the picker. The console checks the chosen computer's capabilities.
+    let new_task_available =
+        snapshot.local_task_launcher || (up && data.mac_peers.iter().any(|peer| peer.online));
     let agents = if up { data.agents.as_slice() } else { &[] };
     // Reserve a stable row for the first live Agent while the macOS menu tracks the pointer.
     let overview_visible = lifecycle_on && (!agents.is_empty() || cfg!(target_os = "macos"));
@@ -3808,7 +3799,7 @@ mod tests {
         let mut snapshot = TrayHostSnapshot::default();
         let mut previous = sig(&snapshot);
         let changes: [fn(&mut TrayHostSnapshot); 5] = [
-            |s| s.terminal_available = true,
+            |s| s.local_task_launcher = true,
             |s| s.handoff_failed = true,
             |s| s.update_apply_mode = crate::update::UpdateApplyMode::Automatic,
             |s| s.lifecycle_any_installed = true,
@@ -4534,6 +4525,17 @@ mod tests {
     }
 
     #[test]
+    fn tray_opens_the_task_picker_with_only_a_remote_launcher() {
+        let mut data = TrayData {
+            mac_peers: vec![mac_peer("studio", "Studio", true, None)],
+            ..Default::default()
+        };
+        assert!(has_item(&menu_for(&data), "open_new_task"));
+        data.mac_peers[0].online = false;
+        assert!(!has_item(&menu_for(&data), "open_new_task"));
+    }
+
+    #[test]
     fn tray_lists_every_mac_that_is_away_and_one_way_out_ends_them_all() {
         let nodes = menu_for(&TrayData {
             away: Some(away_snapshot(now_ms_u64() - (83 * 60_000 + 5_000))),
@@ -4565,7 +4567,7 @@ mod tests {
         // reached, so it is not named there and its row stays.
         assert_eq!(
             item(nodes, "away_end"),
-            ("End Away Mode (This Mac + Studio)", true)
+            ("End Away Mode (This computer + Studio)", true)
         );
         assert!(!has_item(nodes, "away_all_end"));
         assert!(!has_item(nodes, "away_start"));
@@ -4630,7 +4632,7 @@ mod tests {
         );
         assert_eq!(
             label(true, &["A", "B", "C"]).as_deref(),
-            Some("结束离开模式（4 台 Mac）")
+            Some("结束离开模式（4 台电脑）")
         );
         assert_eq!(label(false, &[]), None);
     }
@@ -4690,7 +4692,9 @@ mod tests {
             ["gone（离线）", "Laptop（离线）", "Studio: no ack"]
         );
         results.insert("local".to_string(), AwayResult::Failed("busy".into()));
-        assert!(away_issues(&results, &peers, Lang::En).contains(&"This Mac: busy".to_string()));
+        assert!(
+            away_issues(&results, &peers, Lang::En).contains(&"This computer: busy".to_string())
+        );
         let applied: std::collections::BTreeMap<_, _> = [(
             "local".to_string(),
             AwayResult::Applied(serde_json::json!({})),
@@ -5180,7 +5184,7 @@ mod tests {
 
         let (title_a, peers_a) = find_sub(&nodes_a, "mac_peers_menu").expect("macs submenu");
         let (_, peers_b) = find_sub(&nodes_b, "mac_peers_menu").expect("macs submenu after rename");
-        assert!(title_a.contains("1/2"));
+        assert_eq!(title_a, "Linked computers (1/2)");
         // Same stable host_id key before and after rename/pause/away!
         let peer_a = find_sub(&peers_a, "mac_peer:mac-a").expect("mac-a before");
         let peer_b = find_sub(&peers_b, "mac_peer:mac-a").expect("mac-a after");

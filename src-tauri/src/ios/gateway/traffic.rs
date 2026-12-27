@@ -216,7 +216,7 @@ impl Actor {
         if !self
             .rt
             .get(phone_id)
-            .is_some_and(|rt| rt.traffic_sync && rt.hello_at.is_some())
+            .is_some_and(|rt| rt.traffic_sync && !rt.sync_deferred && rt.hello_at.is_some())
         {
             return;
         }
@@ -291,7 +291,7 @@ impl Actor {
         if !self
             .rt
             .get(phone_id)
-            .is_some_and(|rt| rt.traffic_sync && rt.hello_at.is_some())
+            .is_some_and(|rt| rt.traffic_sync && !rt.sync_deferred && rt.hello_at.is_some())
         {
             return;
         }

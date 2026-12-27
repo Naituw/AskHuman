@@ -140,6 +140,7 @@ public final class AppStore {
     public private(set) var pairingSlice: PairingState?
     var requestConnectionsSlice: [String: RequestConnection] = [:]
     public private(set) var history: [HistoryEntry] = []
+    private var cachedAssets: [String: ViewableAsset] = [:]
     /// The titles of the sessions this phone asked a Mac about, by `LocalStore.titleTimelineKey` (docs/specs/
     /// session-title-sync.md §7.5): what the session info sheet lists and the History search looks through.
     public internal(set) var titleTimelines: [String: SessionTitleTimeline] = [:]
@@ -928,7 +929,7 @@ public final class AppStore {
 
     /// What a page says when its request ended while it was open. Nothing for a request we have just
     /// sent ourselves: that page shows its receipt, and the form fading out under the receipt has to
-    /// keep looking as it did ("Waiting for your Mac to confirm…"), not announce that the request ended.
+    /// keep looking as it did ("Waiting for your computer to confirm…"), not announce that the request ended.
     public func endedNotice(for id: String) -> FinishedRequest? {
         receipt?.from == id ? nil : finished[id]
     }
@@ -1370,20 +1371,61 @@ public final class AppStore {
         try await backend.attachmentLink(macId: macId, assetId: assetId, refKey: refKey, image: image)
     }
 
+    private func assetCacheKeys(for asset: AssetRef) -> [String] {
+        guard let hash = PhoneEngine.contentHash(of: asset) else { return [asset.assetId] }
+        return [asset.assetId, hash]
+    }
+
+    private func recordCachedAsset(_ asset: AssetRef, url: URL, isPreview: Bool) {
+        let entry = ViewableAsset(url: url, isPreview: isPreview)
+        for key in assetCacheKeys(for: asset) {
+            if isPreview, cachedAssets[key]?.isPreview == false { continue }
+            cachedAssets[key] = entry
+        }
+    }
+
+    /// A different request may have downloaded the original while this one still has its preview.
+    public func cachedAssetURL(for asset: AssetRef) -> URL? {
+        let matches = assetCacheKeys(for: asset).compactMap { cachedAssets[$0] }
+        if let original = matches.first(where: { !$0.isPreview }) { return original.url }
+        return asset.preview ? matches.first?.url : nil
+    }
+
+    public func cachedAssetFile(for asset: AssetRef) async -> URL? {
+        for key in assetCacheKeys(for: asset) {
+            guard let entry = cachedAssets[key] else { continue }
+            if !FileManager.default.fileExists(atPath: entry.url.path) {
+                cachedAssets[key] = nil
+            } else if !entry.isPreview {
+                return entry.url
+            }
+        }
+        if let url = await backend.cachedAssetFile(for: asset) {
+            recordCachedAsset(asset, url: url, isPreview: url.lastPathComponent.hasSuffix(".preview"))
+        }
+        return cachedAssetURL(for: asset)
+    }
+
     /// Downloads an attachment of a request. Always the file itself.
     public func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        try await backend.download(macId: macId, asset: asset, progress: progress)
+        let url = try await backend.download(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: url, isPreview: false)
+        return url
     }
 
     /// What an image viewer shows: the preview of a picture when the Mac offers one, the file otherwise.
     public func downloadForViewing(
         macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> ViewableAsset {
-        try await backend.downloadForViewing(macId: macId, asset: asset, progress: progress)
+        let viewable = try await backend.downloadForViewing(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: viewable.url, isPreview: viewable.isPreview)
+        return viewable
     }
 
     public func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        try await backend.downloadForExport(macId: macId, asset: asset, progress: progress)
+        let url = try await backend.downloadForExport(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: url, isPreview: false)
+        return url
     }
 
     // MARK: actions
@@ -1621,7 +1663,7 @@ public final class AppStore {
     public func rename(_ mac: MacState, to alias: String?) async { await backend.renameMac(macId: mac.id, alias: alias) }
     public func setIcon(_ mac: MacState, to icon: String?) async { await backend.setMacIcon(macId: mac.id, icon: icon) }
     public func macIcon(for macId: String) -> DeviceIcon {
-        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .imac
+        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .defaultComputer
     }
     public func forgetAll() async {
         cancelAdvance()

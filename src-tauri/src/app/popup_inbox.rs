@@ -112,6 +112,12 @@ fn quiet_note(request: &ShowPayload) -> bool {
 }
 
 impl Inner {
+    /// Before the first snapshot the page will read the result there. Afterward it needs an event.
+    fn set_task_support(&mut self, supported: bool) -> bool {
+        let changed = std::mem::replace(&mut self.new_task_supported, supported) != supported;
+        changed && self.frontend_ready
+    }
+
     fn settle_mode(&mut self) -> Option<bool> {
         if self.settings_open
             || !self.requests.is_empty()
@@ -494,6 +500,14 @@ impl Inbox {
             .cloned()
             .ok_or_else(|| "popup request is no longer pending".into())
     }
+    pub(super) fn remote_request_pending(&self, id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .requests
+            .get(id)
+            .is_some_and(|show| matches!(show.origin, Some(crate::ipc::PopupOrigin::Remote(_))))
+    }
     pub(super) fn register_document_asset(
         &self,
         id: &str,
@@ -823,6 +837,10 @@ impl Inbox {
     #[cfg(test)]
     pub(super) fn insert_for_test(&self, show: ShowPayload) {
         self.inner.lock().unwrap().insert(show);
+    }
+    #[cfg(test)]
+    pub(super) fn finish_for_test(&self, id: &str) {
+        self.inner.lock().unwrap().finish(id, "popup").unwrap();
     }
     /// Makes `id` the active request. `page` names the other requests shown on the same page: they
     /// are active with it until another request is activated. A request that is no longer pending
@@ -1495,15 +1513,8 @@ impl Inbox {
                 crate::commands::set_pushed_update(update.clone());
                 let _ = app.emit("update-state", update);
             }
-            ServerMsg::ConfigChanged { mut general } => {
-                let new_task_supported = crate::integrations::agent_launch::terminal_available();
-                self.inner.lock().unwrap().new_task_supported = new_task_supported;
-                if let Some(map) = general.as_object_mut() {
-                    map.insert(
-                        "newTaskSupported".to_string(),
-                        serde_json::json!(new_task_supported),
-                    );
-                }
+            ServerMsg::ConfigChanged { general } => {
+                refresh_task_support(app.clone());
                 if let Some(next) = general
                     .get("newWindowDesign")
                     .and_then(serde_json::Value::as_bool)
@@ -1598,6 +1609,27 @@ impl Inbox {
     }
 }
 
+/// Cold launcher probes may run the account shell. Keep them off popup setup and IPC delivery.
+fn refresh_task_support(app: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let terminal = crate::config::AppConfig::load_without_secrets()
+            .agent_tasks
+            .terminal;
+        let supported = crate::integrations::agent_start::has_launcher(terminal);
+        let inbox = app.state::<Inbox>();
+        if !inbox.inner.lock().unwrap().set_task_support(supported) {
+            return;
+        }
+        if let Err(error) = app.emit_to(
+            "popup",
+            "settings-updated",
+            serde_json::json!({ "newTaskSupported": supported }),
+        ) {
+            eprintln!("[popup] update task support: {error}");
+        }
+    });
+}
+
 pub(super) fn setup(
     app: &mut tauri::App,
     ipc: super::PopupIpc,
@@ -1614,13 +1646,11 @@ pub(super) fn setup(
             .with_recovery(ipc.recoverable)
             .with_reload_handoff(ipc.reload_handoff),
     );
-    let (notifications, new_task_supported) = {
-        let config = &app.state::<super::AppState>().config;
-        (
-            config.experimental.inbox_system_notifications,
-            crate::integrations::agent_launch::terminal_available_for(config.agent_tasks.terminal),
-        )
-    };
+    let notifications = app
+        .state::<super::AppState>()
+        .config
+        .experimental
+        .inbox_system_notifications;
     {
         let inbox = app.state::<Inbox>();
         let mut state = inbox.inner.lock().unwrap();
@@ -1628,11 +1658,11 @@ pub(super) fn setup(
         state.preferred_persistent = persistent;
         state.raise_on_ask = raise_on_ask;
         state.system_notifications = notifications;
-        state.new_task_supported = new_task_supported;
         state.pin_preference = pin_preference;
         state.inbox_pinned = inbox_pinned;
     }
     let app = app.handle().clone();
+    refresh_task_support(app.clone());
     super::macos_notify::warmup(&app, persistent && notifications);
     super::gui_host::watch_setup_changes(app.clone());
     super::session_marks_watch::start(app.clone());
@@ -1720,6 +1750,17 @@ mod tests {
             let snapshot = serde_json::to_value(inbox.snapshot()).unwrap();
             assert_eq!(snapshot["systemNotifications"], enabled);
         }
+    }
+
+    #[test]
+    fn task_support_is_published_in_the_snapshot_then_on_changes() {
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        assert!(!inbox.inner.lock().unwrap().set_task_support(true));
+        assert!(inbox.snapshot().new_task_supported);
+        assert!(!inbox.inner.lock().unwrap().set_task_support(true));
+        assert!(inbox.inner.lock().unwrap().set_task_support(false));
+        assert!(!inbox.snapshot().new_task_supported);
     }
 
     #[test]

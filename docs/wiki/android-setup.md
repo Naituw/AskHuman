@@ -1,0 +1,81 @@
+# Android App 渠道配置
+
+简体中文 | [English](./android-setup.en.md)
+
+Agent 在电脑上提问，你在 Android 手机上回答。多台电脑可以和同一部手机配对，问题混排在同一个收件箱，全程端到端加密（`wire-v1`）。
+
+**需要准备**：
+
+- 一台装有新版 AskHuman 的电脑（macOS / Windows / Linux）与一部 Android 10（API 29）及以上手机；
+- 一个自备的 MQTT Broker（国内推荐使用 EMQX Cloud Serverless 杭州节点或自建 Mosquitto，海外可用 Cloudflare Workers / flespi，见 [Broker 要求与选择](./ios-broker.md)）；
+- **无需 Google Play 服务、无需代理、无需企业账号**：中国大陆机型可直接开启内置「后台 MQTT」稳定接收加密推送与实时撤回；海外 / GMS 机型可使用验证后的 Google FCM。
+
+---
+
+## 1. 在电脑端连接 Broker
+
+在「设置 → 远程控制 → 多设备互联」中选择 MQTT Broker，详见[移动端配置](./ios-setup.md)。Android 和关联电脑都需要 Broker。直连模式仅支持 iOS，Android 的 `direct` 版仍通过 Broker 连接。
+
+命令行支持 `AskHuman channel mobile` 和等价的 `AskHuman channel ios`。请通过标准输入提供 Broker 密码。
+
+```bash
+AskHuman channel set mobile --enable --host <主机> --username <用户名> --password-stdin
+AskHuman channel test mobile
+```
+
+开启「保持此电脑随时可连接」或运行 `AskHuman config set general.daemonLifecycle keepalive`，让服务在本机空闲时继续运行。Linux 的自动启动和手动启动方式见 [Linux 远程任务与后台启动](./settings.md#linux-远程任务与后台启动)。
+
+---
+
+## 2. 安装 Android App
+
+### 方式 A：直接安装 GitHub Releases APK（推荐，尤其适合中国大陆用户）
+
+1. 从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载 `direct` 风味 APK（包名 `com.naituw.humaninloop.android`）。
+2. 该版本同时包含**后台 MQTT**、**国产 ROM 保活向导**、**可选 Google FCM** 与应用内 SHA-256 更新检查，无 GMS 机型也能零障碍运行。
+
+### 方式 B：Google Play 版（规划中）
+
+`play` 风味（包名 `com.naituw.humaninloop.android.play`）专为海外 GMS 环境设计，默认纯 FCM 并遵循 Google Play 后台权限政策，采用独立包名防止 Play 商店静默覆盖已安装的 `direct` 版。
+
+---
+
+## 3. 配对手机
+
+1. 电脑端打开「设置 → 远程控制 → 多设备互联」点击 **配对新手机**。使用 SSH 时，在交互式终端里运行 `AskHuman channel mobile pair` 显示二维码。
+2. 手机端打开 AskHuman → **电脑** 标签 → **添加电脑** → 扫描二维码（无需 GMS，内置本地扫码）或粘贴 `ahpair1.` 配对码。
+3. 核对两端显示的 **6 位确认码**，一致后在电脑端点击 **允许** 或在终端输入 `y`。
+
+---
+
+## 4. 配置后台通知送达
+
+在手机端「电脑 → 推送与后台送达」中按网络环境选择：
+
+### 中国大陆 / 无 GMS / 不挂全局代理（推荐：后台 MQTT）
+
+1. 选择 **后台 MQTT** 模式，授予通知权限（Android 13+）与忽略电池优化（Doze 白名单，否则锁屏后系统可能延迟网络）。
+2. 按 App 内置的 **国产 ROM 保活向导**（覆盖小米 HyperOS/MIUI、华为 EMUI/HarmonyOS 4、OPPO ColorOS、vivo OriginOS、荣耀 MagicOS）开启自启动与无限制后台运行。
+3. 退回桌面并锁屏，在电脑端点击「发送测试问题」验证锁屏实时送达与已处理撤回。
+
+> 注：HarmonyOS NEXT（5+）因非标准 Android 运行环境，不在原生 Android 后台常驻保活承诺范围内。
+
+### 海外 / 可直连 Google 的 GMS 设备（推荐：Google FCM）
+
+1. 选择 **Google FCM**（或在 `direct` 版中选择 **混合兜底**）。
+2. 点击 **测试 Google FCM 送达**，按提示在倒计时内切回桌面并锁屏；App 只有在锁屏后台真实解密收到加密探针后才会激活 FCM 路由，避免大陆“能注册但收不到推送”的静默丢消息陷阱。
+3. 若 60 秒探针未达，App 会提示保持或切回「后台 MQTT」（`play` 版提供重试或仅前台模式）。
+
+---
+
+## 5. 从源码自行编译
+
+从源码编译 `direct` APK 且使用后台 MQTT 时，**不需要 Firebase 账号、不需要 `google-services.json`、也不需要自建推送中继**：
+
+```bash
+cd android
+./gradlew :app:assembleDirectDebug
+# 输出位于 android/app/build/outputs/apk/direct/debug/app-direct-debug.apk
+```
+
+如需为自编译 APK 启用 FCM，请创建自己的 Firebase 项目，将 `google-services.json` 放入 `android/app/`，并在自建推送中继（见 [自建中继说明](./ios-self-hosting.md)）中配置 `FCM_PROJECT_ID`、`FCM_CLIENT_EMAIL`、`FCM_PRIVATE_KEY` 与 `FCM_ANDROID_PACKAGES`。

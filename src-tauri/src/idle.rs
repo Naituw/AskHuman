@@ -1,9 +1,13 @@
-//! How long this Mac has gone without keyboard / mouse input.
+//! How long this computer has gone without keyboard or mouse input.
 //!
-//! The iOS channel pushes a question the phone has not seen only once the Mac has been idle for a
-//! while (`docs/specs/ios-alert-timing.md`). Input idle time is the only "is the user at the Mac"
-//! signal on purpose: a locked screen, a sleeping display or a dimmed one say little about a user
-//! who leaves an Agent working on an unlocked, always-on Mac.
+//! The mobile channel delays notifications while the user is active. A locked, dimmed or
+//! sleeping display by itself says little about someone who leaves an Agent working.
+
+#[cfg(any(target_os = "linux", test))]
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// Seconds since the last keyboard, mouse or trackpad input of the current login session.
 ///
@@ -15,7 +19,7 @@ pub fn secs_since_last_input() -> Option<u64> {
 
 /// Maps a raw reading to whole seconds. Anything that is not a finite, non-negative number is
 /// "unknown".
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn whole_secs(raw: f64) -> Option<u64> {
     (raw.is_finite() && raw >= 0.0).then_some(raw as u64)
 }
@@ -43,10 +47,86 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, test))]
+fn idle_ticks(now: u32, last: u32) -> u64 {
+    u64::from(now.wrapping_sub(last) / 1000)
+}
+
+#[cfg(windows)]
 mod imp {
-    /// Windows could use `GetLastInputInfo` (no permission needed) later; until then the idle time
-    /// is unknown and the iOS channel pushes at once, as it did before.
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    pub fn secs_since_last_input() -> Option<u64> {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: the struct is writable and sized for the current SDK.
+        unsafe {
+            (GetLastInputInfo(&mut info) != 0)
+                .then(|| super::idle_ticks(GetTickCount(), info.dwTime))
+        }
+    }
+}
+
+/// Xwayland sees only some of the session's input.
+#[cfg(any(target_os = "linux", test))]
+fn native_x11(display: &str, wayland: &str, session: &str) -> bool {
+    !display.is_empty() && wayland.is_empty() && session != "wayland"
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+struct IdleCache {
+    sample: Option<(Option<u64>, Instant)>,
+    refreshing: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl IdleCache {
+    /// Return the advancing clock and reserve at most one refresh. A frozen cached value
+    /// would look like new input to the follow-notification check.
+    fn read(&mut self, now: Instant) -> (Option<u64>, bool) {
+        let (idle, due) = self.sample.map_or((None, true), |(idle, at)| {
+            let age = now.duration_since(at);
+            (
+                idle.map(|secs| secs + age.as_secs()),
+                age >= Duration::from_secs(2),
+            )
+        });
+        let refresh = due && !self.refreshing;
+        self.refreshing |= refresh;
+        (idle, refresh)
+    }
+
+    fn finish(&mut self, idle: Option<u64>, now: Instant) {
+        self.sample = Some((idle, now));
+        self.refreshing = false;
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::{linux, IdleCache, Instant};
+    use std::sync::{LazyLock, Mutex};
+
+    static CACHE: LazyLock<Mutex<IdleCache>> = LazyLock::new(Mutex::default);
+
+    pub fn secs_since_last_input() -> Option<u64> {
+        let (idle, refresh) = CACHE.lock().unwrap().read(Instant::now());
+        if refresh {
+            std::thread::spawn(|| {
+                let sample = linux::sample();
+                CACHE.lock().unwrap().finish(sample, Instant::now());
+            });
+        }
+        idle
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod imp {
     pub fn secs_since_last_input() -> Option<u64> {
         None
     }
@@ -72,12 +152,40 @@ mod tests {
 
     #[test]
     fn reading_the_system_clock_does_not_panic() {
-        // A CI runner without a login session may answer with anything; only the platform
-        // without an implementation has a fixed answer.
-        let reading = secs_since_last_input();
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(reading, None);
-        #[cfg(target_os = "macos")]
-        let _ = reading;
+        let _ = secs_since_last_input();
+    }
+
+    #[test]
+    fn windows_tick_count_wraps_and_truncates_to_seconds() {
+        assert_eq!(idle_ticks(2_999, 1_000), 1);
+        assert_eq!(idle_ticks(500, u32::MAX - 1_499), 2);
+    }
+
+    #[test]
+    fn x11_cannot_report_input_across_a_wayland_session() {
+        assert!(native_x11(":0", "", "x11"));
+        assert!(native_x11(":1", "", ""));
+        assert!(!native_x11("", "", ""));
+        assert!(!native_x11(":1", "wayland-0", ""));
+        assert!(!native_x11(":0", "", "wayland"));
+    }
+
+    #[test]
+    fn linux_clock_advances_during_a_single_refresh_and_caches_unknown() {
+        let mut cache = IdleCache::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(cache.read(start), (None, true));
+        assert_eq!(cache.read(start), (None, false));
+        cache.finish(Some(10), start);
+        assert_eq!(cache.read(at(1)), (Some(11), false));
+        assert_eq!(cache.read(at(2)), (Some(12), true));
+        assert_eq!(cache.read(at(4)), (Some(14), false));
+        cache.finish(Some(0), at(4));
+        assert_eq!(cache.read(at(4)), (Some(0), false));
+        assert_eq!(cache.read(at(6)), (Some(2), true));
+        cache.finish(None, at(6));
+        assert_eq!(cache.read(at(7)), (None, false));
+        assert_eq!(cache.read(at(8)), (None, true));
     }
 }

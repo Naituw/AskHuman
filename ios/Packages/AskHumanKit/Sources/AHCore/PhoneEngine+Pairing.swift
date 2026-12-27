@@ -147,7 +147,7 @@ extension PhoneEngine {
                 guard pairingFlow?.directSocket === socket else { return }
                 cancelTimer("pair.auth")
                 socket.close()
-                if pairingFlow?.stage == .macConfirming { return failPairing(.failed("Could not reach the Mac.")) }
+                if pairingFlow?.stage == .macConfirming { return failPairing(.failed(String(localized: "Could not reach the computer."))) }
                 pairingFlow?.failedTargets.append(target)
                 pairingFlow?.directSocket = nil
                 pairingFlow?.requestSent = false
@@ -291,7 +291,7 @@ extension PhoneEngine {
             } else {
                 vault.removePairing(macId: flow.macId)
             }
-            failPairing(.failed("Could not reach the Mac to finish the pairing."))
+            failPairing(.failed(String(localized: "Could not reach the computer to finish the pairing.")))
             resumePairDoneWaiters()
             return
         }

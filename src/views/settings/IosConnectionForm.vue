@@ -25,7 +25,8 @@ const {
   setRelayMode,
   testing,
   testMessage,
-  testError,
+  testTone,
+  testRelay,
   testWarnings,
   testHint,
   runTest,
@@ -57,6 +58,12 @@ async function savePort() {
 }
 
 const importOpen = ref(false);
+const providerSummary = computed(() => {
+  const { apns, fcm } = testRelay.value;
+  const status = (name: string, ready?: boolean) => ready == null ? "" :
+    t(ready ? "settings.channels.ios.providerReady" : "settings.channels.ios.providerMissing", { name });
+  return [status("APNs", apns), status("FCM", fcm)].filter(Boolean).join(" · ");
+});
 
 async function doImport() {
   await importConnection(t("settings.channels.ios.importDone"));
@@ -80,7 +87,7 @@ async function doImport() {
           class="input"
           v-model.trim="ios.directHost"
           spellcheck="false"
-          placeholder="my-mac.tailnet.ts.net"
+          placeholder="my-computer.tailnet.ts.net"
           data-testid="ios-direct-host"
           @change="persist"
         />
@@ -170,13 +177,14 @@ async function doImport() {
       </button>
       <span class="spacer"></span>
     </div>
-    <p v-if="testMessage" class="result" :class="testError ? 'err' : 'ok'" data-testid="ios-test-result">
+    <p v-if="testMessage" class="result" :class="testTone" data-testid="ios-test-result">
       {{ testMessage }}
     </p>
+    <p v-if="providerSummary" class="ios-subdesc" data-testid="ios-test-providers">{{ providerSummary }}</p>
     <p v-if="testHint" class="ios-test-hint">
       {{ t(`settings.channels.ios.broker.${testHint.broker}.hint.${testHint.kind}`) }}
     </p>
-    <p v-for="warning in testWarnings" :key="warning" class="result warn">⚠ {{ warning }}</p>
+    <p v-for="warning in testWarnings" :key="warning" class="result warn">{{ warning }}</p>
 
     <div v-if="!isDirectMode && importOpen" class="field ios-import">
       <label>{{ t("settings.channels.ios.importLabel") }}</label>
@@ -244,7 +252,6 @@ async function doImport() {
           :model-value="ios.macIcon ?? ''"
           :default-icon="state?.detectedMacIcon ?? state?.macIcon ?? null"
           default-kind="detected"
-          fallback="imac"
           testid="ios-form-mac-icon"
           @select="setLocalMacIcon"
         />

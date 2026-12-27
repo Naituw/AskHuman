@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   popupPreviewLink: vi.fn(async (_owner: string, path: string): Promise<unknown> => ({
     kind: "file", index: 3, file: { path, name: path.split("/").pop(), size: 7, isImage: false },
   })),
-  popupRemoteCachedImage: vi.fn(async () => ({ token: "full", width: 600, height: 300 })),
+  popupRemoteCachedImage: vi.fn(async () => ({ token: "thumb", width: 512, height: 256 })),
   popupRemoteAttachmentStates: vi.fn(async () => ({ readyPaths: {}, savedFiles: {}, historyReadyPaths: {} })),
   popupRemoteAttachmentFetch: vi.fn(async (_id: string, index: number) => ({
     exportPath: `/tmp/askhuman-remote-exports/hash/${index}.patch`, name: `${index}.patch`, size: 128,
@@ -756,11 +756,15 @@ describe("same-window attachment activation", () => {
         expect(state.selectedFile.value).toBeNull();
         expect(state.remoteAssetStateById("1")).toBe("ready");
         expect(card.find(".att-card-dl").exists()).toBe(false);
-        expect(card.get("img").attributes("src")).toBe("askhuman-image://localhost/full");
-        expect(state.remoteCachedImageUrls.value["1"]).toBe(card.get("img").attributes("src"));
+        expect(card.get("img").attributes("src")).toBe("askhuman-image://localhost/thumb");
+        expect(state.remoteCachedImageUrls.value["1"]).toBeUndefined();
         mocks.listeners.get("popup-remote-attachment-ready")!({ payload: { requestId: "r", index: 1, exportPath: "/tmp/new.png" } });
         await settle();
-        expect(mocks.popupRemoteCachedImage).toHaveBeenCalledExactlyOnceWith("r", 1);
+        expect(mocks.popupRemoteCachedImage).toHaveBeenCalledExactlyOnceWith("r", 1, true);
+        await card.get("img").trigger("error");
+        expect(state.thumbs.value[attachments.value[1].path]).toBeUndefined();
+        expect(card.find("img").exists()).toBe(false);
+        expect(card.find(".att-card-media > svg").exists()).toBe(true);
         state.showPreview(1);
         expect(state.activeLinkPaths.value.has("1")).toBe(true);
         state.handleAttachmentKey(key(chips[0].element, "ArrowRight"));
@@ -775,6 +779,50 @@ describe("same-window attachment activation", () => {
         state.goBack();
         expect(state.selectedFile.value).toBe(0);
       } finally { wrapper.unmount(); state.disposeAttachments(); }
+    });
+
+    it("retries a failed card on the next ready event for the same export path", async () => {
+      const file = { path: "remote:studio:photo", name: "photo.png", size: 2000, isImage: true };
+      const state = useAttachments({
+        requestId: computed(() => "r"), remote: ref(true), attachments: computed(() => [file]),
+        remoteAttachments: ref([{ ...file, assetId: "photo", mime: "image/png" }]),
+      });
+      await state.initAttachmentPreviewListeners();
+      const ready = () => mocks.listeners.get("popup-remote-attachment-ready")!({
+        payload: { requestId: "r", index: 0, exportPath: "/tmp/photo.png" },
+      });
+      ready();
+      await settle();
+      expect(state.thumbs.value[file.path]).toBe("askhuman-image://localhost/thumb");
+      state.failThumb(file.path);
+      expect(state.thumbs.value[file.path]).toBeUndefined();
+      mocks.popupRemoteCachedImage.mockResolvedValueOnce({ token: "replacement", width: 512, height: 256 });
+      ready();
+      await settle();
+      expect(state.thumbs.value[file.path]).toBe("askhuman-image://localhost/replacement");
+      ready();
+      await settle();
+      expect(mocks.popupRemoteCachedImage.mock.calls).toEqual([["r", 0, true], ["r", 0, true]]);
+      state.disposeAttachments();
+    });
+
+    it("keeps the original for Markdown when the same remote image also has a card", async () => {
+      const file = { path: "remote:studio:photo", name: "photo.gif", size: 2000, isImage: true };
+      const asset = { ...file, assetId: "photo", mime: "image/gif" };
+      mocks.popupRemoteAttachmentStates.mockResolvedValueOnce({ readyPaths: { 0: "/tmp/photo.gif" }, savedFiles: {}, historyReadyPaths: {} });
+      mocks.popupRemoteCachedImage.mockResolvedValueOnce({ token: "card", width: 512, height: 256 })
+        .mockResolvedValueOnce({ token: "animated", width: 2048, height: 1024 });
+      const state = useAttachments({
+        requestId: computed(() => "r"), remote: ref(true), attachments: computed(() => [file]),
+        remoteAttachments: ref([asset]),
+        remoteInlineAssets: ref(new Map([["photo.gif", { refKeys: ["photo.gif"], status: "file" as const, asset }]])),
+      });
+      await settle();
+      expect(mocks.popupRemoteCachedImage.mock.calls).toEqual([["r", 0, true], ["r", 0]]);
+      expect(state.thumbs.value[file.path]).toBe("askhuman-image://localhost/card");
+      state.failThumb(file.path);
+      expect(state.remoteCachedImageUrls.value.photo).toBe("askhuman-image://localhost/animated");
+      state.disposeAttachments();
     });
 
     it("starts uncached pills non-draggable, fetches silently on cloud icon click, and enables 0ms drag once ready", async () => {

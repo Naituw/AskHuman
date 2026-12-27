@@ -67,7 +67,7 @@ const attachmentTitle = computed(() => {
           class="host-badge"
           :title="t('history.remote.fromTitle', { host: e.remote.hostName })"
         >
-          <DeviceIcon :icon="e.remote.hostIcon" fallback="imac" />
+          <DeviceIcon :icon="e.remote.hostIcon" />
           <span class="host-name">{{ e.remote.hostName }}</span>
         </span>
         <span v-if="agent && !hasAgentBadge(row.kind)" class="agent-badge">{{ agent }}</span>

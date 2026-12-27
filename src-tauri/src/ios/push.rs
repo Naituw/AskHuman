@@ -1,6 +1,5 @@
 //! Client of the push relay (plan §4.8). The Mac never holds an APNs key: it posts the
-//! end-to-end encrypted envelope plus the phone's opaque handle to the relay, which builds the
-//! alert from a fixed allowlist and forwards it to APNs.
+//! end-to-end encrypted envelope plus the phone's opaque handle to the relay, which forwards it to APNs or FCM.
 
 use std::time::{Duration, Instant};
 
@@ -10,11 +9,11 @@ use super::wire::RelayPush;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushOutcome {
-    /// The relay handed the push to APNs.
+    /// The relay accepted the push.
     Accepted,
     /// The handle or device token is no longer valid; the phone has to register again.
     Gone,
-    /// Temporary failure (network, relay, APNs).
+    /// Temporary failure (network, relay, provider).
     Failed(String),
 }
 
@@ -23,10 +22,10 @@ pub enum PushOutcome {
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait PushClient: Send + Sync {
-    async fn send(&self, relay_url: &str, push: &RelayPush) -> PushOutcome;
+    async fn send(&self, relay_url: &str, push: &RelayPush, provider: Option<&str>) -> PushOutcome;
 }
 
-/// Real client: HTTPS with a short timeout and one retry on server errors.
+/// APNs gets a short retry. The FCM relay handles its own retries within a longer deadline.
 pub struct HttpPushClient {
     http: reqwest::Client,
 }
@@ -35,8 +34,6 @@ impl HttpPushClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
-            // Exceed the relay's two 2.5s APNs attempts so a fresh-session retry finishes inside one call.
-            .timeout(Duration::from_millis(6500))
             .build()
             .unwrap_or_default();
         Self { http }
@@ -46,10 +43,27 @@ impl HttpPushClient {
         Ok(format!("{}/v1/push", validate_relay_url(relay_url)?))
     }
 
-    async fn attempt(&self, url: &str, push: &RelayPush) -> Result<PushOutcome, String> {
+    fn timing(provider: Option<&str>) -> (Duration, Option<Duration>) {
+        if provider == Some("fcm") {
+            (Duration::from_secs(10), None)
+        } else {
+            (
+                Duration::from_millis(6500),
+                Some(Duration::from_millis(500)),
+            )
+        }
+    }
+
+    async fn attempt(
+        &self,
+        url: &str,
+        push: &RelayPush,
+        timeout: Duration,
+    ) -> Result<PushOutcome, String> {
         let response = self
             .http
             .post(url)
+            .timeout(timeout)
             .json(push)
             .send()
             .await
@@ -57,7 +71,7 @@ impl HttpPushClient {
         let status = response.status().as_u16();
         Ok(match status {
             200..=299 => PushOutcome::Accepted,
-            // 410: APNs says the token is dead; 401: the handle is expired, revoked or forged.
+            // 410: The provider says the token is dead; 401: the handle is expired, revoked or forged.
             410 | 401 => PushOutcome::Gone,
             500..=599 => return Err(format!("relay returned {status}")),
             other => PushOutcome::Failed(format!("relay returned {other}")),
@@ -100,13 +114,12 @@ pub fn log_line(
 pub struct RelayHealth {
     /// Time from sending the request to having the answer (connection and TLS included).
     pub elapsed_ms: u64,
-    /// Whether the relay holds an APNs key; without one it cannot send any push.
     pub apns: bool,
+    pub fcm: bool,
 }
 
 /// The relay half of the settings page's "test connection": the health document proves that the
-/// address reaches an AskHuman relay (not just any web server) and says whether it can talk to
-/// APNs. Unlike pushes this waits long enough for a cold function start.
+/// address reaches an AskHuman relay (not just any web server) and lists available providers. Unlike pushes this waits long enough for a cold function start.
 pub async fn check_health(relay_url: &str) -> Result<RelayHealth, String> {
     let url = health_endpoint(relay_url)?;
     let http = reqwest::Client::builder()
@@ -125,14 +138,19 @@ pub async fn check_health(relay_url: &str) -> Result<RelayHealth, String> {
             status.as_u16()
         ));
     }
+    parse_health(&body, elapsed_ms)
+}
+
+fn parse_health(body: &str, elapsed_ms: u64) -> Result<RelayHealth, String> {
     let not_a_relay = || "the address did not answer like an AskHuman relay".to_string();
-    let doc: serde_json::Value = serde_json::from_str(&body).map_err(|_| not_a_relay())?;
+    let doc: serde_json::Value = serde_json::from_str(body).map_err(|_| not_a_relay())?;
     if doc["ok"] != true || doc["v"] != 1 {
         return Err(not_a_relay());
     }
     Ok(RelayHealth {
         elapsed_ms,
         apns: doc["apns"] == true,
+        fcm: doc["fcm"] == true,
     })
 }
 
@@ -179,7 +197,7 @@ fn describe_error(error: reqwest::Error) -> String {
 
 #[async_trait]
 impl PushClient for HttpPushClient {
-    async fn send(&self, relay_url: &str, push: &RelayPush) -> PushOutcome {
+    async fn send(&self, relay_url: &str, push: &RelayPush, provider: Option<&str>) -> PushOutcome {
         if relay_url.trim().is_empty() {
             return PushOutcome::Failed("no relay configured".into());
         }
@@ -187,22 +205,46 @@ impl PushClient for HttpPushClient {
             Ok(url) => url,
             Err(error) => return PushOutcome::Failed(error),
         };
-        match self.attempt(&url, push).await {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                match self.attempt(&url, push).await {
-                    Ok(outcome) => outcome,
-                    Err(error) => PushOutcome::Failed(error),
-                }
-            }
+        let (timeout, retry) = Self::timing(provider);
+        let mut result = self.attempt(&url, push, timeout).await;
+        if let (Err(_), Some(delay)) = (&result, retry) {
+            tokio::time::sleep(delay).await;
+            result = self.attempt(&url, push, timeout).await;
         }
+        result.unwrap_or_else(PushOutcome::Failed)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_health_requires_a_v1_relay_and_explicit_provider_flags() {
+        let apns = parse_health(r#"{"ok":true,"v":1,"apns":true}"#, 10).unwrap();
+        assert!(apns.apns && !apns.fcm);
+        let fcm = parse_health(r#"{"ok":true,"v":1,"fcm":true}"#, 10).unwrap();
+        assert!(fcm.fcm && !fcm.apns);
+        assert!(parse_health(r#"{"ok":false,"v":1,"fcm":true}"#, 10).is_err());
+        assert!(parse_health(r#"{"ok":true,"v":2,"fcm":true}"#, 10).is_err());
+    }
+
+    #[test]
+    fn fcm_has_one_longer_attempt_while_apns_retains_its_retry() {
+        for provider in [None, Some("apns")] {
+            assert_eq!(
+                HttpPushClient::timing(provider),
+                (
+                    Duration::from_millis(6500),
+                    Some(Duration::from_millis(500))
+                )
+            );
+        }
+        assert_eq!(
+            HttpPushClient::timing(Some("fcm")),
+            (Duration::from_secs(10), None)
+        );
+    }
 
     #[test]
     fn endpoint_normalizes_trailing_slashes_and_requires_https() {
@@ -221,7 +263,7 @@ mod tests {
     #[tokio::test]
     async fn send_rejects_plaintext_non_loopback_relay_url() {
         let outcome = HttpPushClient::new()
-            .send("http://relay.example.com", &sample_push())
+            .send("http://relay.example.com", &sample_push(), None)
             .await;
         let PushOutcome::Failed(reason) = outcome else {
             panic!("expected plaintext relay URL to be rejected, got {outcome:?}");
@@ -254,15 +296,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_check_reports_the_apns_state() {
+    async fn health_check_reports_each_provider() {
         let (base, request) = serve_once("200 OK", r#"{"ok":true,"v":1,"apns":true}"#).await;
         let health = check_health(&format!("{base}/")).await.unwrap();
         assert!(health.apns);
+        assert!(!health.fcm);
         assert_eq!(request.await.unwrap(), "GET /v1/health HTTP/1.1");
 
-        let (base, request) = serve_once("200 OK", r#"{"ok":true,"v":1,"apns":false}"#).await;
+        let (base, request) =
+            serve_once("200 OK", r#"{"ok":true,"v":1,"apns":false,"fcm":true}"#).await;
         let health = check_health(&format!("{base}/release")).await.unwrap();
         assert!(!health.apns);
+        assert!(health.fcm);
         assert_eq!(request.await.unwrap(), "GET /release/v1/health HTTP/1.1");
     }
 
@@ -329,7 +374,9 @@ mod tests {
             ),
         ] {
             let (base, request) = serve_once(status, "{}").await;
-            let outcome = HttpPushClient::new().send(&base, &sample_push()).await;
+            let outcome = HttpPushClient::new()
+                .send(&base, &sample_push(), None)
+                .await;
             assert_eq!(outcome, expected, "{status}");
             assert_eq!(request.await.unwrap(), "POST /v1/push HTTP/1.1");
         }
@@ -340,7 +387,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let outcome = HttpPushClient::new().send(&address, &sample_push()).await;
+        let outcome = HttpPushClient::new()
+            .send(&address, &sample_push(), None)
+            .await;
         let PushOutcome::Failed(reason) = outcome else {
             panic!("expected a failure, got {outcome:?}");
         };

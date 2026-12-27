@@ -54,7 +54,7 @@ function runTest() {
       <button class="btn" type="button" :disabled="s.testing" data-testid="ios-test" @click="runTest">
         {{ s.testing ? "正在测试…" : "测试连接" }}
       </button>
-      <button class="btn" type="button">从另一台 Mac 导入…</button>
+      <button class="btn" type="button">从另一台电脑导入…</button>
       <span class="spacer"></span>
     </div>
     <p v-if="s.tested === 'ok'" class="ios2-result ok">已连接（tls）· 往返 142 ms · 账号已隔离</p>

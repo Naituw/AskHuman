@@ -23,7 +23,7 @@ function cancel() {
 
 <template>
   <p v-if="help && !s.phones.length && s.pairing !== 'pending'" class="ios2-lead">
-    点「配对新手机」，在手机上打开 AskHuman →「Mac」页 →「添加 Mac」，扫描二维码；两边的确认码一致后，点「允许」。
+    点「配对新手机」，在手机上打开 AskHuman 的「电脑」页，点「添加电脑」并扫描二维码。核对两边的确认码一致后，点「允许」。
   </p>
   <!-- In step 3 the button gives way to the QR code (which has its own cancel) while pairing runs. -->
   <div v-if="withButton && !(help && s.pairing)" class="row">

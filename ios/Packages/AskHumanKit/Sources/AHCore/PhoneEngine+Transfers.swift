@@ -204,6 +204,13 @@ extension PhoneEngine {
         }
     }
 
+    public func cachedAssetFile(for asset: AssetRef) async -> URL? {
+        guard Bytes.isValidId(asset.assetId) else { return nil }
+        if let file = cachedFile(of: asset) { return file }
+        if asset.preview, let preview = cachedPreview(of: asset) { return preview }
+        return nil
+    }
+
     /// The file of an attachment, whatever else is on the phone of it.
     public func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await fetch(macId: macId, asset: asset, preferPreview: false, progress: progress).url

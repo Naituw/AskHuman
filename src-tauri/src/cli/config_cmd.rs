@@ -1,4 +1,4 @@
-//! `AskHuman config <show|get|set|unset|path|help>` —— 通用键值兜底（点号 camelCase 键）。
+//! `AskHuman config <show|get|set|unset|reset|path|help>` uses dotted camelCase keys.
 //! 密钥键自动路由进钥匙串，其值只从 stdin/env/file 取、绝不进 argv（见设计 §4 / D5）。
 
 use super::cfgio::{self, SecretSource};
@@ -13,9 +13,9 @@ pub fn dispatch(args: &[String], lang: Lang) {
     let rest = &args[args.len().min(1)..];
     let r = match sub {
         "show" | "list" => show(rest, lang),
-        "get" => get(rest, lang),
+        "get" => get(rest, lang).map(|value| print_line(&value)),
         "set" => set(rest, lang),
-        "unset" => unset(rest, lang),
+        "unset" | "reset" => unset(rest, lang),
         "sync" => crate::preferences_sync::cli().map(|result| print_line(&result.to_string())),
         "path" => {
             print_line(&crate::paths::config_file().display().to_string());
@@ -58,16 +58,30 @@ fn show(args: &[String], lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
-fn get(args: &[String], lang: Lang) -> Result<(), String> {
+/// The disk format omits default transport values. Keep their types available to
+/// the CLI's scalar coercion and use the same view for current and default values.
+fn editable_config(cfg: &AppConfig) -> Value {
+    let mut value = serde_json::json!(cfg);
+    let ios = &cfg.channels.ios;
+    let fields = &mut value["channels"]["ios"];
+    fields["mode"] = serde_json::json!(ios.mode);
+    fields["directHost"] = serde_json::json!(ios.direct_host);
+    fields["directPort"] = ios.direct_port.into();
+    value
+}
+
+fn get(args: &[String], lang: Lang) -> Result<String, String> {
     let key = args
         .first()
         .ok_or_else(|| cfgio::t(lang, "usage: config get <key>", "用法: config get <键>"))?;
-    let v = cfgio::redacted_value();
-    match cfgio::get_path(&v, key) {
-        Some(val) => {
-            print_line(&value_to_plain(val));
-            Ok(())
+    let v = match key.as_str() {
+        "channels.ios.mode" | "channels.ios.directHost" | "channels.ios.directPort" => {
+            editable_config(&AppConfig::load_without_secrets())
         }
+        _ => cfgio::redacted_value(),
+    };
+    match cfgio::get_path(&v, key) {
+        Some(val) => Ok(value_to_plain(val)),
         None => Err(cfgio::t(
             lang,
             &format!("unknown config key: {key}"),
@@ -130,7 +144,7 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     if key == TITLE_SWITCH {
         cfg.session_title = cfg.session_title.for_display();
     }
-    let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
+    let mut v = editable_config(&cfg);
     let existing = cfgio::get_path(&v, &key)
         .ok_or_else(|| {
             cfgio::t(
@@ -227,7 +241,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     if key == TITLE_SWITCH {
         cfg.session_title.enabled = None;
     } else {
-        let defaults = serde_json::to_value(AppConfig::default()).unwrap_or(Value::Null);
+        let defaults = editable_config(&AppConfig::default());
         let def = cfgio::get_path(&defaults, key)
             .ok_or_else(|| {
                 cfgio::t(
@@ -237,7 +251,7 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
                 )
             })?
             .clone();
-        let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
+        let mut v = editable_config(&cfg);
         cfgio::set_path(&mut v, key, def)?;
         cfg = serde_json::from_value(v).map_err(|e| e.to_string())?;
     }
@@ -365,6 +379,7 @@ fn help(lang: Lang) -> String {
   config set <key> <value>        Set a non-secret key (e.g. general.language zh)\n\
   config set <key> --from-env <VAR>|--from-file <path>|--from-stdin   Set a secret key (→ keychain)\n\
   config unset <key>              Reset a key to its default (secret → cleared)\n\
+  config reset <key>              Alias for config unset\n\
   config path                     Print the config file path\n\
   config sync                     Read a preference sync request as JSON on stdin\n\
 \n\
@@ -380,6 +395,7 @@ fn help(lang: Lang) -> String {
   config set <键> <值>            设置非密钥键（如 general.language zh）\n\
   config set <键> --from-env <变量>|--from-file <路径>|--from-stdin   设置密钥键（→ 钥匙串）\n\
   config unset <键>               重置为默认（密钥 → 清除）\n\
+  config reset <键>               同 config unset\n\
   config path                     打印配置文件路径\n\
   config sync                     从标准输入读取偏好同步 JSON 请求\n\
 \n\
@@ -404,6 +420,47 @@ mod tests {
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()
+    }
+
+    #[test]
+    fn transport_keys_can_be_read_set_and_reset_when_omitted_on_disk() {
+        if !testutil::in_child() {
+            testutil::run_in_child(
+                module_path!(),
+                "transport_keys_can_be_read_set_and_reset_when_omitted_on_disk",
+            );
+            return;
+        }
+        let fields = [
+            ("channels.ios.mode", "broker", "direct"),
+            ("channels.ios.directHost", "", "host.example"),
+            ("channels.ios.directPort", "0", "48792"),
+        ];
+        let read = |key: &str| get(&args(&[key]), Lang::En).unwrap();
+        for (key, default, chosen) in fields {
+            assert_eq!(read(key), default);
+            set(&args(&[key, chosen]), Lang::En).unwrap();
+        }
+        for (key, invalid) in [
+            ("channels.ios.mode", "unknown"),
+            ("channels.ios.directPort", "-1"),
+            ("channels.ios.directPort", "65536"),
+            ("channels.ios.directPort", "port"),
+            ("channels.ios.directPorts", "1"),
+        ] {
+            assert!(set(&args(&[key, invalid]), Lang::En).is_err());
+        }
+        for (key, default, chosen) in fields {
+            assert_eq!(read(key), chosen);
+            dispatch(&args(&["reset", key]), Lang::En);
+            assert_eq!(read(key), default);
+            unset(&args(&[key]), Lang::En).unwrap();
+        }
+        let disk: Value =
+            serde_json::from_slice(&std::fs::read(crate::paths::config_file()).unwrap()).unwrap();
+        for (key, ..) in fields {
+            assert!(cfgio::get_path(&disk, key).is_none());
+        }
     }
 
     #[test]

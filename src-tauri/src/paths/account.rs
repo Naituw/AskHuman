@@ -17,10 +17,31 @@ fn validate(path: PathBuf) -> Result<PathBuf, String> {
 
 #[cfg(unix)]
 fn query() -> Result<PathBuf, String> {
+    let uid = unsafe { libc::getuid() };
+    passwd_path(uid, |entry| entry.pw_dir)
+        .map_err(|status| format!("account lookup returned status {status} without a home directory"))
+        .and_then(validate)
+        .map_err(|error| format!(
+            "cannot resolve account home for uid {uid}: {error}; repair the account record or select a private sandbox with `--instance isolated --home /absolute/path`"
+        ))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn shell() -> Option<String> {
+    let path = passwd_path(unsafe { libc::getuid() }, |entry| entry.pw_shell).ok()?;
+    path.to_str()
+        .filter(|_| path.is_absolute())
+        .map(str::to_owned)
+}
+
+#[cfg(unix)]
+fn passwd_path(
+    uid: libc::uid_t,
+    field: fn(&libc::passwd) -> *const libc::c_char,
+) -> Result<PathBuf, i32> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let uid = unsafe { libc::getuid() };
     let mut buffer = vec![0 as libc::c_char; 4096];
     loop {
         let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
@@ -39,17 +60,12 @@ fn query() -> Result<PathBuf, String> {
             buffer.resize(buffer.len() * 2, 0);
             continue;
         }
-        let result = if status == 0 && !found.is_null() && !entry.pw_dir.is_null() {
-            let bytes = unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes();
-            validate(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-        } else {
-            Err(format!(
-                "account lookup returned status {status} without a home directory"
-            ))
-        };
-        return result.map_err(|error| format!(
-            "cannot resolve account home for uid {uid}: {error}; repair the account record or select a private sandbox with `--instance isolated --home /absolute/path`"
-        ));
+        let path = field(&entry);
+        if status != 0 || found.is_null() || path.is_null() {
+            return Err(status);
+        }
+        let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
+        return Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
     }
 }
 

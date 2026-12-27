@@ -54,6 +54,7 @@ function world(over = {}) {
       case 'GetReservedConcurrencyConfig':
         return { ReservedMem: w.quota };
       case 'GetMonitorData':
+        if (w.monitor) return w.monitor;
         return { DataPoints: [{ Values: w.http432, ...(w.http432At ? { Timestamps: w.http432At } : {}) }] };
       default:
         return {};
@@ -172,6 +173,23 @@ test('post: a changed quota is stopped, and so is a quota left at 512 with concu
     assert.equal(r.ok, false, 'quota ' + quota);
     assert.ok(failing(r).includes('reserved quota (MB)'));
   }
+});
+
+test('missing or invalid Http432 data is unverified even when every other check passes', async () => {
+  for (const phase of ['status', 'post', 'rollback']) {
+    for (const monitor of [
+      {}, { DataPoints: null }, { DataPoints: [] }, { DataPoints: [{}] },
+      ...[null, [], [null], [false], [0, ' '], ['bad'], [-1]].map((Values) => ({ DataPoints: [{ Values }] })),
+    ]) {
+      const r = await ready({ monitor }, { phase, version: '3' })();
+      assert.equal(r.ok, false);
+      assert.equal(failing(r).length, 1);
+      const check = r.checks.find((c) => !c.pass);
+      assert.match(check.name, /^Http432/);
+      assert.match(check.actual, /unverified/);
+    }
+  }
+  assert.equal((await ready({ http432: ['0', 0] }, { phase: 'status' })()).ok, true);
 });
 
 test('post: refusals in the last minutes are stopped', async () => {

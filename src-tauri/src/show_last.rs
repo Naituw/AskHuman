@@ -923,6 +923,8 @@ mod tests {
     fn sample(message: &str, ts: i64) -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
+            device_name: None,
+            platform: None,
             id: format!("id-{ts}"),
             timestamp_ms: ts,
             asked_at_ms: None,

@@ -8,7 +8,7 @@
 
 **A better way for Agents to ask — and for you to answer.**
 
-AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: the request arrives in AskHuman on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app.
+AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: the request arrives in AskHuman on your desktop, and your reply goes straight back to the Agent. Away from your desk, you can answer on your iPhone, Android device or a chat app.
 
 <p align="center">
   <picture>
@@ -26,9 +26,9 @@ AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a
 
 ## Answer from anywhere
 
-The same request is delivered to every channel you have turned on: the AskHuman iPhone app, Telegram, Slack, DingTalk and Feishu. Channels run in parallel and the first answer wins.
+AskHuman sends each request to the channels you enable. You can answer in the mobile app, Telegram, Slack, DingTalk or Feishu. The first answer wins. You can also check on your Agents, message a running session or start a new task.
 
-Besides answering, the iPhone app and the chat apps show what your Agents are doing and let you message a running session or start a new task. Several Macs can be linked so that questions from all of them arrive in one inbox, and everything sent to the iPhone app is end-to-end encrypted.
+**Multi-Device Interconnect** brings questions from your macOS, Windows and Linux computers into one inbox. Paired devices exchange end-to-end encrypted messages. Use an MQTT broker to link computers or connect Android devices. An iPhone can also connect in **Direct mode** over Wi-Fi or a private network without a broker.
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman connects Agents and people: a command call from the Agent reaches the AskHuman window and chat apps" width="900">
@@ -46,9 +46,9 @@ AskHuman setup                                # connect your Agents (about two m
 AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 ```
 
-`AskHuman setup` connects your Agents, optionally sets up answering from your iPhone or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
+`AskHuman setup` connects your Agents, optionally sets up answering from your phone or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
 
-AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`).
+AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`). For a headless Linux server or WSL without a desktop, run `AskHuman setup --text` and install `tmux` to launch interactive Agent tasks remotely.
 
 On Nix (`x86_64-linux` and `aarch64-darwin`), run `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1' -- setup` or install with `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'`. See the [Nix guide](packaging/nix/README.md) for flakes, overlays, Home Manager, and dev shells.
 
@@ -56,6 +56,7 @@ On Nix (`x86_64-linux` and `aarch64-darwin`), run `nix run 'git+https://github.c
 
 - [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
 - iPhone app: [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Download](https://naituw.github.io/AskHuman/)
+- [Android app setup](docs/wiki/android-setup.en.md)
 - Chat apps: [Telegram](docs/wiki/telegram-setup.en.md) · [Slack](docs/wiki/slack-setup.en.md) · [DingTalk](docs/wiki/dingtalk-setup.en.md) · [Feishu / Lark](docs/wiki/feishu-setup.en.md)
 - Agents: [Antigravity](docs/wiki/antigravity-setup.en.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.en.md)
 

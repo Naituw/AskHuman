@@ -116,10 +116,10 @@ final class LocalPreviewController: UIViewController, WKNavigationDelegate {
                 self?.failed(String(localized: "No direct connection"), offerBroker: true)
             } catch LocalPreviewError.unsupported {
                 guard !Task.isCancelled else { return }
-                self?.failed(String(localized: "Update AskHuman on your Mac to preview local pages."))
+                self?.failed(String(localized: "Update AskHuman on your computer to preview local pages."))
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.failed(String(localized: "Cannot connect to this Mac"))
+                self?.failed(String(localized: "Cannot connect to this computer"))
             }
         }
     }
@@ -178,8 +178,8 @@ final class LocalPreviewController: UIViewController, WKNavigationDelegate {
     }
 
     private func display(_ port: UInt16, password: String) {
-        // Numeric loopback subresources would bypass CONNECT and reach the phone.
-        let filters = [#"127\\."#, #"\\[::1\\]"#, #"localhost\\."#]
+        // Bare localhost and numeric loopback subresources bypass CONNECT on physical iOS and would reach the phone.
+        let filters = [#"127\\."#, #"\\[::1\\]"#, #"localhost\\."#, #"localhost:"#, #"localhost/"#, #"localhost$"#]
         let rules = "[" + filters.map { host in
             #"{"trigger":{"url-filter":"^[a-z]+://([^/]*@)?\#(host)"},"action":{"type":"block"}}"#
         }.joined(separator: ",") + "]"
@@ -220,12 +220,14 @@ final class LocalPreviewController: UIViewController, WKNavigationDelegate {
             decisionHandler(.allow)
             return
         }
-        if LocalPreviewTarget(url) != nil, url.host()?.lowercased() == "localhost" {
-            if action.targetFrame == nil {
-                decisionHandler(.cancel)
-                webView.load(action.request)
-            } else {
+        if let next = LocalPreviewTarget(url) {
+            if url.host()?.lowercased() == LocalPreviewTarget.proxyHost, action.targetFrame != nil {
                 decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                var request = action.request
+                request.url = next.url
+                webView.load(request)
             }
             return
         }

@@ -7,8 +7,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { attachmentRows, visualAttachmentIndices } from "./useAttachments";
-import { remoteThumbDataUrl } from "../../lib/inlineImageLayout";
 import MarkdownContent from "../../components/MarkdownContent.vue";
+import ThumbnailImage from "../../components/ThumbnailImage.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import * as annotationsEngine from "../../lib/annotations";
@@ -112,7 +112,11 @@ const kindPillLabel = computed(() => {
 const channelLabel = computed(() => {
   switch (channel.value) {
     case "popup": return t("history.channel.popup");
-    case "ios": return t("history.channel.ios");
+    case "ios": {
+      const entry = localEntry.value ?? remoteExchange.value;
+      return entry?.deviceName?.trim() || localEntry.value?.remote?.by?.trim()
+        || (entry?.platform === "android" ? "Android" : entry?.platform === "ios" ? "iOS" : t("history.channel.ios"));
+    }
     case "feishu": return t("history.channel.feishu");
     case "dingding": return t("history.channel.dingding");
     case "telegram": return t("history.channel.telegram");
@@ -169,6 +173,7 @@ const localImagePaths = computed(() => {
 const localImages = useLocalImageUrls(localImagePaths, {
   owner: computed(() => localEntry.value ?? props.turn.id),
   lazy: true,
+  thumbnail: true,
 });
 const thumbs = localImages.urls;
 
@@ -786,19 +791,12 @@ function onOpenAnnotationsClick(event: MouseEvent) {
             @contextmenu.prevent="history.showRemoteAssetMenu(pic)"
           >
             <span class="att-card-media">
-              <img
-                v-if="remoteThumbDataUrl(pic.thumb)"
-                :src="remoteThumbDataUrl(pic.thumb)"
+              <ThumbnailImage
+                :src="history.remoteThumbFor(pic)"
                 :alt="pic.name"
                 loading="lazy"
-                decoding="async"
-                draggable="false"
+                @error="history.failRemoteThumb(pic.assetId, $event)"
               />
-              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="5" width="18" height="14" rx="2" />
-                <circle cx="9" cy="10" r="1.5" />
-                <path d="m21 15-5-5L5 21" />
-              </svg>
               <button
                 v-if="history.remoteAssetState(pic) === 'remote' || history.remoteAssetState(pic) === 'loading'"
                 type="button"
@@ -1154,15 +1152,12 @@ function onOpenAnnotationsClick(event: MouseEvent) {
                   :aria-pressed="isRemoteAssetActive(pic.assetId)"
                   @click="history.openRemoteAsset(remoteExchange, pic)"
                 >
-                  <img
-                    v-if="remoteThumbDataUrl(pic.thumb)"
-                    :src="remoteThumbDataUrl(pic.thumb)"
+                  <ThumbnailImage
+                    :src="history.remoteThumbFor(pic)"
                     :alt="pic.name"
                     loading="lazy"
-                    decoding="async"
-                    draggable="false"
+                    @error="history.failRemoteThumb(pic.assetId, $event)"
                   />
-                  <span v-else class="sh-att-thumb-fallback">{{ pic.name }}</span>
                 </button>
                 <button
                   v-if="history.remoteAssetState(pic) === 'remote' || history.remoteAssetState(pic) === 'loading'"

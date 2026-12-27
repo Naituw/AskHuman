@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_urgent_channel">Requests and follow results</string>
+    <string name="push_quiet_channel">Quiet notes</string>
+    <string name="push_connection_channel">Background connection</string>
+    <string name="push_check_requests">Open AskHuman to check for new requests</string>
+    <string name="push_unlock_required">Unlock your device to view new requests</string>
+    <string name="push_probe_received">Test notification received while locked</string>
+    <string name="qr_allow_camera">Allow camera access</string>
+    <string name="qr_no_camera">Camera unavailable</string>
+    <string name="qr_manual_paste">Paste pairing code</string>
+</resources>

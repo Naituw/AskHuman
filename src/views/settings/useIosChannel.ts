@@ -1,4 +1,4 @@
-// iOS App card state: gateway status polling, pairing session, device list actions and the
+// Mobile app card state: gateway status polling, pairing session, device list actions and the
 // broker connection helpers. Everything stateful about the gateway lives in the daemon; this
 // module only asks it (`ios_op`) and renders what comes back. The card's components share one
 // instance through `iosChannelContext.ts`.
@@ -11,7 +11,7 @@ import {
   iosPairQr,
   iosTest,
 } from "../../lib/ipc";
-import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosTestError } from "../../lib/types";
+import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosRelayHealth, IosTestError } from "../../lib/types";
 import { useSettingsContext } from "./context";
 import { IOS_DIRECT_DEFAULT_PORT, brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
 
@@ -443,33 +443,35 @@ export function useIosChannel() {
 
   const testing = ref(false);
   const testMessage = ref<string | null>(null);
-  const testError = ref(false);
+  const testTone = ref<"ok" | "warn" | "err">("ok");
+  const testRelay = ref<IosRelayHealth>({});
   // Things that work but deserve a look (the account can reach outside its own namespace): shown under
   // the result, never blocking.
   const testWarnings = ref<string[]>([]);
   // A hint for the service the test ran against, for the failures a wrong setting causes there.
   const testHint = ref<{ broker: IosBrokerId; kind: IosTestHintKind } | null>(null);
 
-  watch(isDirectMode, () => {
+  function clearTestResult() {
     testMessage.value = null;
+    testRelay.value = {};
     testWarnings.value = [];
     testHint.value = null;
-  });
+  }
+
+  watch(isDirectMode, clearTestResult);
 
   /** A failed test arrives as an `IosTestError`; anything else (a transport failure) is just its text. */
   function asTestError(e: unknown): IosTestError {
     if (e && typeof e === "object" && typeof (e as IosTestError).message === "string") {
       const failure = e as Partial<IosTestError> & { message: string };
-      return { message: failure.message, kind: failure.kind ?? "other", warnings: failure.warnings ?? [] };
+      return { ...failure, kind: failure.kind ?? "other", warnings: failure.warnings ?? [] };
     }
     return { message: String(e), kind: "other", warnings: [] };
   }
 
   async function runTest() {
     testing.value = true;
-    testMessage.value = null;
-    testWarnings.value = [];
-    testHint.value = null;
+    clearTestResult();
     const c = ios.value;
     // The service is read now: the form may change while the test runs.
     const service = broker.value;
@@ -489,7 +491,8 @@ export function useIosChannel() {
       if (mode !== (ios.value.mode ?? "broker")) return;
       testMessage.value = result.message;
       testWarnings.value = result.warnings ?? [];
-      testError.value = false;
+      testRelay.value = { apns: result.apns, fcm: result.fcm };
+      testTone.value = "ok";
       // The gateway is about to connect with these settings: do not wait for the next poll to say so.
       refreshSoon();
     } catch (e) {
@@ -498,7 +501,12 @@ export function useIosChannel() {
       testMessage.value = failure.message;
       testWarnings.value = failure.warnings;
       testHint.value = service !== "direct" && isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
-      testError.value = true;
+      testRelay.value = { apns: failure.apns, fcm: failure.fcm };
+      const noRelayNeeded = activePhones.value.length > 0 && activePhones.value.every(
+        phone => phone.pushTransport === "bg_mqtt" || phone.pushTransport === "none",
+      );
+      const optionalRelay = failure.kind === "relay" && (noRelayNeeded || failure.fcm || failure.apns);
+      testTone.value = optionalRelay ? "warn" : "err";
     } finally {
       testing.value = false;
     }
@@ -597,7 +605,8 @@ export function useIosChannel() {
     setLocalMacIcon,
     testing,
     testMessage,
-    testError,
+    testTone,
+    testRelay,
     testWarnings,
     testHint,
     runTest,

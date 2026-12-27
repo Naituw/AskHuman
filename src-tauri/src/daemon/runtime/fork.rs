@@ -2,6 +2,33 @@
 
 use super::*;
 
+async fn fork_allowed(channel_id: &str, config: &AppConfig, lang: Lang) -> bool {
+    use super::task_launch::{task_gate_for, TaskBlock};
+    use crate::integrations::agent_launch::terminal_available_for;
+
+    let Err(reason) = task_gate_for(config, terminal_available_for).await else {
+        return true;
+    };
+    let text = match (reason, lang) {
+        (TaskBlock::Disabled, Lang::Zh) => "请先在设置中打开「允许从手机 / IM 创建 Agent 任务」。",
+        (TaskBlock::Disabled, Lang::En) => {
+            "Turn on \"Allow creating Agent tasks from phone or IM\" in Settings first."
+        }
+        (TaskBlock::NotReady, Lang::Zh) => {
+            "请在设置中重新保存此功能，使后台服务保持常驻并随登录启动。"
+        }
+        (TaskBlock::NotReady, Lang::En) => {
+            "Save this setting again so the background service stays running and starts at login."
+        }
+        (TaskBlock::NoTerminal, Lang::Zh) => "分叉需要可用的终端。Linux 无图形界面时可安装 tmux。",
+        (TaskBlock::NoTerminal, Lang::En) => {
+            "Forking needs a terminal. On headless Linux, install tmux."
+        }
+    };
+    let _ = reply_channel_text(channel_id, config, text).await;
+    false
+}
+
 pub(super) async fn start_fork_flow(
     state: &Arc<ServerState>,
     channel_id: &str,
@@ -10,35 +37,7 @@ pub(super) async fn start_fork_flow(
     lang: Lang,
 ) {
     let _ = set_active_channel(state, channel_id).await;
-    if !config.agent_tasks.enabled {
-        let text = match lang {
-            Lang::Zh => "尚未允许从手机 / IM 创建 Agent 任务。请先在设置中打开「允许从手机 / IM 创建 Agent 任务」。",
-            Lang::En => {
-                "Creating Agent tasks from phone or IM is not allowed yet. Turn on \"Allow creating Agent tasks from phone or IM\" in Settings first."
-            }
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
-        return;
-    }
-    if config.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
-        || !crate::integrations::login_item::daemon_is_installed()
-        || crate::integrations::login_item::daemon_needs_update()
-    {
-        let text = match lang {
-            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，使后台服务保持常驻并随登录启动。",
-            Lang::En => "This feature is not ready. Save it again in Settings so the background service stays running and starts at login.",
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
-        return;
-    }
-    if !crate::integrations::agent_launch::terminal_available() {
-        let text = match lang {
-            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows 终端 / 控制台）。",
-            Lang::En => {
-                "No supported system terminal was found (macOS Terminal.app or Windows terminal/console)."
-            }
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
+    if !fork_allowed(channel_id, config, lang).await {
         return;
     }
     let readiness =
@@ -117,35 +116,7 @@ pub(super) async fn start_fork_source(
     config: &AppConfig,
     lang: Lang,
 ) {
-    if !config.agent_tasks.enabled {
-        let text = match lang {
-            Lang::Zh => "尚未允许从手机 / IM 创建 Agent 任务。请先在设置中打开「允许从手机 / IM 创建 Agent 任务」。",
-            Lang::En => {
-                "Creating Agent tasks from phone or IM is not allowed yet. Turn on \"Allow creating Agent tasks from phone or IM\" in Settings first."
-            }
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
-        return;
-    }
-    if config.general.daemon_lifecycle != crate::config::DaemonLifecycleMode::KeepAlive
-        || !crate::integrations::login_item::daemon_is_installed()
-        || crate::integrations::login_item::daemon_needs_update()
-    {
-        let text = match lang {
-            Lang::Zh => "功能尚未就绪：请在设置中重新保存此功能，使后台服务保持常驻并随登录启动。",
-            Lang::En => "This feature is not ready. Save it again in Settings so the background service stays running and starts at login.",
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
-        return;
-    }
-    if !crate::integrations::agent_launch::terminal_available() {
-        let text = match lang {
-            Lang::Zh => "没有找到受支持的系统终端（macOS Terminal.app 或 Windows 终端 / 控制台）。",
-            Lang::En => {
-                "No supported system terminal was found (macOS Terminal.app or Windows terminal/console)."
-            }
-        };
-        let _ = reply_channel_text(channel_id, config, text).await;
+    if !fork_allowed(channel_id, config, lang).await {
         return;
     }
     let snapshot = state.agents.snapshot();

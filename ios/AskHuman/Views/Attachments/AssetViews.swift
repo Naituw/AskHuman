@@ -79,6 +79,17 @@ extension AssetRef: @retroactive Identifiable {
     public var id: String { assetId }
 }
 
+func attachmentThumbnail(at url: URL, maxPixelSize: Int) -> UIImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+    ]
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    return UIImage(cgImage: cg)
+}
+
 /// A square cell with the picture cropped to fill it. The square alone sets the size: a picture that is
 /// wide or tall only fills it and is clipped, so it can neither spill out of its cell nor cover the next.
 struct ImageThumbnail: View {
@@ -88,11 +99,18 @@ struct ImageThumbnail: View {
     var compact = false
     var annotationCount: Int = 0
 
+    @Environment(AppStore.self) private var store
+    @State private var fallbackImage: UIImage?
+    @State private var fallbackAssetId: String?
+
     var body: some View {
+        let thumbnail = asset.thumbnailData.flatMap { UIImage(data: $0) }
+        let cachedURL = thumbnail == nil ? store.cachedAssetURL(for: asset) : nil
+        let fallback = fallbackAssetId == asset.assetId ? fallbackImage : nil
         Color(.tertiarySystemFill)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let data = asset.thumbnailData, let image = UIImage(data: data) {
+                if let image = thumbnail ?? fallback {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
@@ -121,6 +139,21 @@ struct ImageThumbnail: View {
                         Chip(text: "Too large", systemImage: "exclamationmark.triangle.fill", tint: .orange).padding(4)
                     }
                 }
+            }
+            .task(id: "\(asset.assetId)|\(cachedURL?.path ?? "")") {
+                guard thumbnail == nil, let cachedURL else {
+                    fallbackImage = nil
+                    fallbackAssetId = nil
+                    // A disk hit publishes its path and starts this task again with the URL.
+                    if thumbnail == nil { _ = await store.cachedAssetFile(for: asset) }
+                    return
+                }
+                let image = await Task.detached(priority: .utility) {
+                    attachmentThumbnail(at: cachedURL, maxPixelSize: 360)
+                }.value
+                guard !Task.isCancelled else { return }
+                fallbackAssetId = asset.assetId
+                fallbackImage = image
             }
     }
 }
@@ -417,7 +450,7 @@ struct AssetPage: View {
             }
             if let fraction {
                 ProgressView(value: fraction).frame(maxWidth: 220)
-                Text("Downloading from your Mac…").font(.footnote).foregroundStyle(.secondary)
+                Text("Downloading from your computer…").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

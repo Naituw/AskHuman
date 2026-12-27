@@ -157,7 +157,9 @@ const statusText = computed(() => {
       ? t("history.remote.status.answeredBy", { by: r.by })
       : t(`history.remote.status.${r.outcome}`);
   }
-  const ch = channelName(props.entry.channel);
+  const ch = props.entry.channel === "ios"
+    ? (props.entry.deviceName?.trim() || (props.entry.platform === "android" ? "Android" : props.entry.platform === "ios" ? "iOS" : channelName(props.entry.channel)))
+    : channelName(props.entry.channel);
   if (isNote.value) return t("history.statusNoteHandled", { channel: ch });
   return isCancel.value
     ? t("history.statusCancelled", { channel: ch })
@@ -458,7 +460,7 @@ const imagePaths = computed(() => remote.value ? [] : [
   ...props.entry.message.files.filter(file => file.isImage).map(file => file.path),
   ...(noteReply.value?.attachments ?? []).filter(file => file.isImage).map(file => file.path),
 ]);
-const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true });
+const images = useLocalImageUrls(imagePaths, { owner: computed(() => props.entry), lazy: true, thumbnail: true });
 const thumbs = computed(() => {
   if (!remote.value) return images.urls.value;
   const { hostId, attachmentThumbs } = remote.value;
@@ -516,7 +518,7 @@ const thumbs = computed(() => {
         class="meta-chip meta-host"
         :title="t('history.remote.fromTitle', { host: remote.hostName })"
       >
-        <DeviceIcon :icon="remote.hostIcon" fallback="imac" />
+        <DeviceIcon :icon="remote.hostIcon" />
         <span class="meta-host-name">{{ t("history.remote.from", { host: remote.hostName }) }}</span>
       </span>
       <span v-if="isNote" class="meta-chip note-chip" :data-away-report="entry.awayReport || undefined">

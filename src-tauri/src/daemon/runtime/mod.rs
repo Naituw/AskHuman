@@ -22,6 +22,7 @@ use crate::channels::Channel;
 use crate::client;
 use crate::config::{AppConfig, ExperimentalConfig};
 use crate::dingtalk::router::DdRouter;
+use crate::display::has_display;
 use crate::feishu::router::FsRouter;
 use crate::i18n::Lang;
 use crate::ipc::{
@@ -815,11 +816,12 @@ fn pending_launch_matches(
     launch_id: Option<&str>,
     prompt_sha256: Option<&str>,
 ) -> bool {
+    let same_cwd = |value: &str| crate::path_identity::equivalent(value, &item.cwd);
     item.kind == kind
         && if launch_id.is_some_and(|value| value == item.id) {
-            cwd.is_none_or(|value| value == item.cwd)
+            cwd.is_none_or(same_cwd)
         } else {
-            cwd.is_some_and(|value| value == item.cwd)
+            cwd.is_some_and(same_cwd)
                 && prompt_sha256.is_some_and(|value| value == item.task_sha256)
         }
 }
@@ -1423,7 +1425,7 @@ async fn serve(
         }
     }
 
-    // 保活模式：让 daemon 登录项（下次登录自启）与配置一致（幂等，纯文件；exe 路径变化会刷新）。
+    // Refresh the daemon's login item when the installed program or service template changes.
     sync_daemon_login_item();
     crate::integrations::agent_launch::cleanup_expired_records();
 
@@ -5450,22 +5452,17 @@ async fn dispatch_entry_to_human(
     // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
     // ordinary request, and to the test question of the iOS card, which is scoped to it
     // (`docs/specs/ios-setup-experience.md` §9.2).
-    let mut ios_attached = false;
-    if probe_policy.im.reaches_ios()
-        && direct_delivery
-        && ios_can_deliver(state, &state.config_snapshot())
-        && !entry.coordinator.has_channel("ios")
-    {
-        let session = ios_session_ref(
-            state,
-            entry_agent_kind(entry, kind_env),
-            entry.agent_session_id.as_deref(),
-        );
-        if let Some(channel) = ios_channel_for(state, entry, session) {
+    let wants_ios = probe_policy.im.reaches_ios() && direct_delivery;
+    let attach_ios = async || {
+        if let Some(channel) = build_im_channel("ios", entry, &state.config_snapshot(), state).await
+        {
             let origin = im_conversation_origin(entry, kind_env);
-            ios_attached =
-                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
+            attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
         }
+    };
+    let waiting_for_gateway = wants_ios && state.ios.current().is_none();
+    if wants_ios && !waiting_for_gateway && !entry.coordinator.has_channel("ios") {
+        attach_ios().await;
     }
     ensure_inbound_listeners(state).await;
     // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
@@ -5507,7 +5504,16 @@ async fn dispatch_entry_to_human(
         }
     };
     crate::perf::mark(perf_id, "dmn.im_done");
-    if !popup_ok && !im_attached && !ios_attached {
+    // Only a request with no other surface needs to wait for startup. The slot is installed
+    // as soon as construction finishes, independently of the broker's network connection.
+    if !popup_ok && !im_attached && waiting_for_gateway {
+        match tokio::time::timeout(Duration::from_secs(2), state.ios.settled()).await {
+            Ok(Some(_)) => attach_ios().await,
+            Ok(None) => {}
+            Err(_) => log("timed out waiting for mobile gateway construction"),
+        }
+    }
+    if !popup_ok && !im_attached && !entry.coordinator.has_channel("ios") {
         log(&format!(
             "request {} has no popup and no IM surface; failing with exit {}",
             request_id,
@@ -7251,25 +7257,6 @@ fn warm_enabled(state: &Arc<ServerState>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether this daemon can spawn desktop children in its own session.
-/// Linux checks DISPLAY/WAYLAND_DISPLAY, and Windows rejects the Services session.
-fn has_display() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !super::spawn::is_macos_headless()
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(windows)]
-    {
-        !std::env::var("SESSIONNAME")
-            .map(|name| name.eq_ignore_ascii_case("services"))
-            .unwrap_or(false)
-    }
-}
-
 /// 方案6 弹窗派发：优先领用热池中的预热弹窗（把请求 entry 交给其 holder 任务，秒级上屏）；
 /// 池空 / 开关关 / 无显示 / holder 已死 → 回退冷 spawn。返回弹窗是否成功就绪。
 fn dispatch_popup(
@@ -7514,13 +7501,15 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     log("config reloaded");
 }
 
-/// 让 daemon 登录项（开机自启）与 `general.daemonLifecycle` 一致。best-effort、幂等、纯文件操作。
+/// A failed login item update must be visible without interrupting an active daemon.
 fn sync_daemon_login_item() {
     let keep_alive = crate::config::AppConfig::load_without_secrets()
         .general
         .daemon_lifecycle
         == crate::config::DaemonLifecycleMode::KeepAlive;
-    let _ = crate::integrations::login_item::sync_daemon(keep_alive);
+    if let Err(error) = crate::integrations::login_item::sync_daemon(keep_alive) {
+        log(&format!("could not sync daemon login item: {error}"));
+    }
 }
 
 /// 比对新旧配置：凭据变更或渠道被禁用 → 丢弃对应缓存 Router（惰性失效，Q1）+ 停掉旧入站监听。
@@ -8960,11 +8949,11 @@ mod tests {
         assert_eq!(state.interject.pending_count("session"), 0);
     }
 
-    #[tokio::test]
-    async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
+    #[test]
+    fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
         use crate::daemon::recovery::Outcome;
 
-        for whats_next in [false, true] {
+        async fn check(whats_next: bool) {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
             state
@@ -9018,6 +9007,12 @@ mod tests {
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]
             );
+        }
+
+        // The initial snapshot and the async finalizer both filter sessions by the Dev target.
+        let _env = crate::development::testkit::process_env_lock();
+        for whats_next in [false, true] {
+            super::block_on(check(whats_next));
         }
     }
 
@@ -10548,17 +10543,23 @@ mod tests {
         assert!(std::fs::symlink_metadata(&sym_child).is_ok());
     }
 
+    // Publishing a title also persists the agent registry under the resolved target.
+    fn with_title_files(dir: &std::path::Path, test: impl FnOnce()) {
+        let _env = crate::development::testkit::process_env_lock();
+        let _pinned = crate::development::testkit::pin_isolated_target(dir);
+        crate::agents::session_titles::with_test_file(&dir.join("session-titles.json"), test);
+    }
+
     #[test]
     fn set_session_title_enforces_ownership_updates_registry_and_pushes_to_open_popup() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let state = super::test_state(dir.path());
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             // 1. Antigravity candidate without an active session is rejected.
             let skipped = rt.block_on(super::handle_set_session_title(
                 &state,
@@ -10615,6 +10616,7 @@ mod tests {
                 false,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
+            assert!(dir.path().join("agents.json").is_file());
             assert_eq!(
                 state
                     .agents
@@ -10674,7 +10676,6 @@ mod tests {
     fn a_title_is_written_into_the_agent_once_and_a_changed_title_is_written_again() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10691,7 +10692,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -10746,7 +10747,6 @@ mod tests {
     fn a_title_is_not_written_into_an_agent_that_has_no_channel_or_when_the_switches_are_off() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10764,7 +10764,7 @@ mod tests {
             );
         }
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |agent: &str, title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -10803,7 +10803,6 @@ mod tests {
     fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10820,7 +10819,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -10865,7 +10864,6 @@ mod tests {
     fn only_a_title_the_agent_took_counts_as_shown_there() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10882,7 +10880,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             for (round, outcome) in [
                 Outcome::Queued,
                 Outcome::Skipped("the app is closed".into()),
@@ -10999,7 +10997,7 @@ mod tests {
             settle(&rt);
             reply
         };
-        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+        with_title_files(dir.path(), || {
             let protected = set("First task");
             assert!(protected.contains("Stop automatic naming"));
             assert_eq!(set("Long-running project"), protected);
@@ -11136,7 +11134,6 @@ mod tests {
     #[test]
     fn codex_last_writer_wins_across_explicit_title_and_sqlite_manual_rename() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let codex_home = dir.path().join("codex");
         std::fs::create_dir_all(&codex_home).unwrap();
         let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
@@ -11168,7 +11165,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let codex_cfg = state.config.lock().unwrap().codex_desktop.clone();
 
             // 1. Agent sets explicit title while threads.name is NULL -> baseline is None.

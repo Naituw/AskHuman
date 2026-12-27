@@ -307,6 +307,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.channels.ios.step.pair"),
     "iOS App",
     "iPhone",
+    "Android",
     "Mac",
     "Multi-Mac",
     "Interconnect",
@@ -346,10 +347,12 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(tasks);
   add(tasks, "agent-tasks", t("settings.agentTasks.title"), [t("settings.agentTasks.description")]);
   add(tasks, "task-terminal", t("settings.agentTasks.terminalLabel"), [
-    t("settings.agentTasks.terminalSystemMac"),
-    t("settings.agentTasks.terminalRex"),
     t("settings.agentTasks.testTerminal"),
-    t("settings.agentTasks.terminalHint"),
+    ...(isMac ? [
+      t("settings.agentTasks.terminalSystemMac"),
+      t("settings.agentTasks.terminalRex"),
+      t("settings.agentTasks.terminalHint"),
+    ] : []),
   ]);
   add(tasks, "task-permission", t("settings.agentTasks.permission"), [
     t("settings.agentTasks.permissionAsk"),

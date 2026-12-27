@@ -68,6 +68,18 @@ export function wrapTable(table: HTMLTableElement) {
 
 export function install(md: MarkdownIt) {
   const { escapeHtml } = md.utils;
+  // CommonMark unescapes \. even in <C:\repo\.env>. Keep the drive path used by the host's ref key.
+  const { parseLinkDestination } = md.helpers;
+  md.helpers.parseLinkDestination = (source, start, max) => {
+    const result = parseLinkDestination(source, start, max);
+    if (!result.ok) return result;
+    const bracket = source[start] === "<" ? 1 : 0;
+    const raw = source.slice(start + bracket, result.pos - bracket);
+    if (/^[a-z]:\\/i.test(raw) && raw.includes("\\.")) {
+      result.str = md.utils.unescapeAll(raw.replaceAll("\\.", "\\\\."));
+    }
+    return result;
+  };
   let picture: Partial<Record<"dark" | "light", string>> | undefined;
   // Use an inert template only to decode attributes. Never adopt its nodes into the page.
   function render(raw: string, isBlock: boolean, original: Token, env: unknown): string {

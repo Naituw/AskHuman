@@ -175,6 +175,7 @@ fn run_with_timeout(
     envs: Option<&[(OsString, OsString)]>,
 ) -> Result<Finished, RunError> {
     let mut command = Command::new(program);
+    crate::development::routing::scrub_external_command_env(&mut command);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -264,12 +265,14 @@ fn is_container_var(name: &str) -> bool {
 /// from the Dock or a login item has no Homebrew in its `PATH`.
 #[cfg(target_os = "macos")]
 const FALLBACK_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+#[cfg(target_os = "linux")]
+const FALLBACK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 impl ContainerEnv {
     /// The container of the Agent process `pid`, read from that process's own environment, for
     /// the daemon naming a session on the person's behalf. Rex, tmux and Zellij are exclusive in
     /// that order, as in [`set_terminal_title`]; none found leaves the terminal itself (OSC 2).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn from_agent_process(pid: u32) -> Self {
         use crate::agents::detect::find_process_env_with;
         let non_empty = |value: &String| !value.trim().is_empty();
@@ -284,7 +287,10 @@ impl ContainerEnv {
             }
         };
         let mut path = None;
-        if let Some(found) = find_process_env_with(pid, "REX_BLOCK") {
+        let rex = cfg!(target_os = "macos")
+            .then(|| find_process_env_with(pid, "REX_BLOCK"))
+            .flatten();
+        if let Some(found) = rex {
             env.rex_block = true;
             env.rex_bin_dir = found
                 .get("REX_BIN_DIR")
@@ -431,7 +437,12 @@ pub fn set_terminal_title(
         let Some(tmux) = find_on_path("tmux", env.path.as_deref()) else {
             return Layer::failed("terminal", "tmux binary not found");
         };
-        let args = [os("rename-window"), os("-t"), os(pane), os("--"), os(title)];
+        let mut args = Vec::new();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(socket) = crate::integrations::agent_launch::tmux_socket_name() {
+            args.extend([os("-L"), os(&socket)]);
+        }
+        args.extend([os("rename-window"), os("-t"), os(pane), os("--"), os(title)]);
         if dry_run {
             return Layer::done(
                 "terminal",

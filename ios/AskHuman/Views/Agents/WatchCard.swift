@@ -138,7 +138,7 @@ private struct ClosedNotice: View {
             switch reason {
             case "ended": Text("The session has ended.")
             case "limit": Text("Only a few sessions can be watched live at once. Close another one to watch this.")
-            default: Text("The Mac no longer has this session.")
+            default: Text("The computer no longer has this session.")
             }
         } icon: {
             Image(systemName: reason == "limit" ? "eye.slash" : "checkmark.circle")

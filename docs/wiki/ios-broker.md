@@ -2,7 +2,7 @@
 
 简体中文 | [English](./ios-broker.en.md)
 
-AskHuman 的 iOS 渠道用一个 MQTT broker 在 Mac 和 iPhone 之间中转消息。broker 由你自备，AskHuman 不代管也不转售。消息是端到端加密的，broker 只看得到密文和「谁在线」这类元数据（见 [iOS App 渠道配置](./ios-setup.md#它怎么工作以及谁能看到什么)）。
+MQTT Broker 在电脑和手机之间中转消息。Android 和关联电脑需要使用 Broker，iOS 设备在同一 Wi-Fi 或可互通的私有网络中也可使用直连模式。Broker 由你自备，AskHuman 不代管也不转售。消息是端到端加密的，broker 只看得到密文和「谁在线」这类元数据（见 [iOS App 渠道配置](./ios-setup.md#它怎么工作以及谁能看到什么)）。
 
 下面先列对 broker 的**要求**，再并列四条**已经实测**的路径：EMQX Cloud Serverless、flespi、自建 Mosquitto、Cloudflare Workers。任何满足要求的 MQTT broker 都能用，拿仓库里的[兼容套件](#怎样自己验证)跑一遍就知道。
 
@@ -12,11 +12,11 @@ AskHuman 的 iOS 渠道用一个 MQTT broker 在 Mac 和 iPhone 之间中转消�
 
 | 要求 | 原因 |
 |---|---|
-| MQTT 3.1.1，clean session，QoS 1 | Mac 和手机都用这一组合收发消息 |
-| 保留消息，以及 **QoS 1 的保留遗嘱** | 「在线 / 离线」用保留消息表示；Mac 被强杀或断网时，由遗嘱把它改成离线 |
+| MQTT 3.1.1，clean session，QoS 1 | 电脑和手机都用这一组合收发消息 |
+| 保留消息，以及 **QoS 1 的保留遗嘱** | 「在线 / 离线」用保留消息表示；AskHuman 被强制退出或电脑断网时，由遗嘱把它改成离线 |
 | 单条消息至少约 1 MB | App 发出的单条加密信封最大 900,000 字节；broker 的包大小上限更低就会丢消息或断开连接 |
-| 用户名 + 密码（固定的），用户名只含字母和数字 | 用户名同时是话题命名空间 `ah/<用户名>/`，Mac 和手机共用同一份凭据 |
-| 同一个用户名可以同时开多个会话 | Mac、手机（以及更多台 Mac）同时在线 |
+| 用户名 + 密码（固定的），用户名只含字母和数字 | 用户名同时是话题命名空间 `ah/<用户名>/`，电脑和手机共用同一份凭据 |
+| 同一个用户名可以同时开多个会话 | 多台电脑和手机可以同时在线 |
 | 公共 CA 签发的 TLS 证书（默认端口 8883），或仅 WSS（将 TLS 端口设为 `0`） | App 不接受自签证书；只提供 WSS 的 broker 可将 TLS 端口设为 `0`，直接走 WSS |
 | （可选 / 仅 WSS 时必需）WSS，路径 `/mqtt`，默认端口 8084 | 网络封掉 8883 时的备选（或仅 WSS broker 的主通道）；当 TLS 端口为 `0` 时跳过 TLS 直连 WSS |
 | 账号隔离：一个账号只能读写 `ah/<自己的用户名>/#` | 多人共用同一个 broker 时必须有；一个人自用不隔离也能工作 |
@@ -59,18 +59,18 @@ EMQX、flespi 与 Mosquitto 的数据取自 2026-11-21，Cloudflare Workers 的�
 
 - 每月免费：**100 万连接分钟、1 GB 流量**（所有流入和流出部署的公网流量；一条消息发布和投递各算一次）、100 万规则动作（AskHuman 用不到）。超出后的价格：连接 ¥8 / 百万分钟，流量 ¥1.5 / GB（官方价目，[产品计费](https://docs.emqx.com/zh/cloud/latest/price/pricing.html)）。
 - 看用量：部署的「概览」页显示本月连接分钟和流量，统计间隔 1 小时，显示会滞后约 1 小时；用到免费额度的 75% 时，EMQX 会给账号邮箱发提醒（[部署相关问题](https://docs.emqx.com/zh/cloud/latest/faq/deploy.html)）。
-- AskHuman 自己也显示本月流量（本机统计，Mac 设置页和手机的「Mac」页），每到接近一个 GB 时提醒一次。附件是流量的大头：手机打开一张约 2 MB 的大图，先收预览，在 broker 上约计 0.2 MB；再点「原图」合计约 4.4 MB（没升级的旧版本约 7 MB）。
+- AskHuman 自己也显示本月流量（本机统计，电脑设置页和手机的「电脑」页），每到接近一个 GB 时提醒一次。附件是流量的大头：手机打开一张约 2 MB 的大图，先收预览，在 broker 上约计 0.2 MB；再点「原图」合计约 4.4 MB（没升级的旧版本约 7 MB）。
 
 ### 缺点
 
 - **超出免费额度要先充值。** 消费限额为 0 时，连接分钟或流量任一用尽，部署就停止，App 会提示「Broker 拒绝了连接，可能是本月的免费额度用完了」。想在当月继续用，要提高消费限额，而这需要账户里有余额。**最低充值金额可能需要 ¥100**；EMQX 的官方文档没有写明最低充值额，以控制台充值页的提示为准。
 - **停止之后不会自己恢复。** 下个月拿到新的免费额度后，或者提高消费限额后，部署都不会自动启动，要在控制台手动启动。
 - **长期不用会被回收。** 连续 30 天没有活跃客户端，系统会停止部署；停止后再过 30 天没启动，可能被删除，删除后不能恢复（[创建 Serverless 部署](https://docs.emqx.com/zh/cloud/latest/create/serverless.html)）。
-- 连接分钟一般不是问题：一个全天在线的连接一个月约 4.3 万连接分钟，Mac 加手机也远低于 100 万。要留意的是流量。
+- 连接分钟一般不是问题：一个全天在线的连接一个月约 4.3 万连接分钟，电脑加手机也远低于 100 万。要留意的是流量。
 
 ### WSS 下 DISCONNECT 后的遗嘱
 
-兼容套件在 EMQX 的 WSS 上给出一条警告：客户端发了 `DISCONNECT` 并立即关闭 WebSocket 时，broker 仍会把遗嘱发布出去（3 次里 3 次；发完 `DISCONNECT` 等 300 毫秒再关闭，2 次里 0 次；TLS 上 6 次里 0 次）。MQTT 规范说这时不应发布遗嘱。对 AskHuman 没有影响：Mac 和手机在主动断开前，都会先自己发布一条保留的「离线」，所以最多多一条重复的「离线」，状态不会错。
+兼容套件在 EMQX 的 WSS 上给出一条警告：客户端发了 `DISCONNECT` 并立即关闭 WebSocket 时，broker 仍会把遗嘱发布出去（3 次里 3 次；发完 `DISCONNECT` 等 300 毫秒再关闭，2 次里 0 次；TLS 上 6 次里 0 次）。MQTT 规范说这时不应发布遗嘱。对 AskHuman 没有影响：电脑和手机在主动断开前，都会先自己发布一条保留的「离线」，所以最多多一条重复的「离线」，状态不会错。
 
 ## 路径二：flespi（托管，欧洲）
 
@@ -81,7 +81,7 @@ EMQX、flespi 与 Mosquitto 的数据取自 2026-11-21，Cloudflare Workers 的�
 1. 在 [flespi.io](https://flespi.io/) 注册账号，保持 **Free** 套餐。
 2. 左侧菜单「Tokens」，右下角「+」新建 token：
    - **类型选 ACL**。ACL 里只留一条：模块 `mqtt`，动作 `publish` 和 `subscribe`，主题先写 `ah/#`（创建后马上改成窄规则）。
-   - **TTL（有效期）要填**：flespi 不允许没有期限的 token。填面板允许的最大值 **8760 小时（一年）**。TTL 从最近一次使用起算，只要有 MQTT 会话在线就算使用，Mac 一直在线的话不会过期；整整一年没用，token 会被删除且不能恢复，那时要新建 token 并更新两端设置（[Tokens 说明](https://flespi.com/kb/tokens-access-keys-to-flespi-platform)）。
+   - **TTL（有效期）要填**：flespi 不允许没有期限的 token。填面板允许的最大值 **8760 小时（一年）**。TTL 从最近一次使用起算，只要有 MQTT 会话在线就算使用，电脑一直在线的话不会过期；整整一年没用，token 会被删除且不能恢复，那时要新建 token 并更新两端设置（[Tokens 说明](https://flespi.com/kb/tokens-access-keys-to-flespi-platform)）。
 3. 新建后，token 列表里每个 token 左上角有一个 `#` 开头的**编号**。**打开这个 token，把 ACL 的主题改成 `ah/<编号>/#`**（点「Show JSON」可以直接改 `acl` 数组：`[{"uri":"mqtt","actions":["publish","subscribe"],"topic":"ah/<编号>/#"}]`），保存。flespi 的 ACL 是默认拒绝的，只放行这一条，账号隔离就成立了。
 4. 在 AskHuman 里填：
 
@@ -100,7 +100,7 @@ EMQX、flespi 与 Mosquitto 的数据取自 2026-11-21，Cloudflare Workers 的�
 
 ### 免费额度与用量
 
-- Free 套餐没有每月流量上限，限制是速率和存储：同时在线的会话 50 个（Mac 和手机各占一个）、每个会话 200 个订阅、每分钟 2 万条消息、保留消息存储 100 MiB、会话存储 100 MiB、REST / MQTT 流量每分钟 50 MiB（超了该 token 暂停 1 分钟）。官方说明这些额度**不可扩展**（[限制文档](https://flespi.com/docs/flespi_en_restrictions.pdf)，2026-08-12 发布的版本；[价目](https://flespi.com/pricing)）。
+- Free 套餐没有每月流量上限，限制是速率和存储：同时在线的会话 50 个（电脑和手机各占一个）、每个会话 200 个订阅、每分钟 2 万条消息、保留消息存储 100 MiB、会话存储 100 MiB、REST / MQTT 流量每分钟 50 MiB（超了该 token 暂停 1 分钟）。官方说明这些额度**不可扩展**（[限制文档](https://flespi.com/docs/flespi_en_restrictions.pdf)，2026-08-12 发布的版本；[价目](https://flespi.com/pricing)）。
 - 看用量：登录面板，首页（Dashboard）的「MQTT」卡片显示会话数、消息数和保留消息存储，「Total traffic」卡片按 1 小时 / 24 小时 / 7 天 / 30 天 / 1 年显示流量；也可以通过 API 查看。
 - AskHuman 自己显示的本月流量只统计这台设备的消息。
 
@@ -109,7 +109,7 @@ EMQX、flespi 与 Mosquitto 的数据取自 2026-11-21，Cloudflare Workers 的�
 - **免费套餐定位是「测试与开发」。** flespi 可以单方面修改限制条款（修改自公布起至少 25 天后生效）。付费的 Commercial 套餐 €130/月起，没有更便宜的档位（[价目](https://flespi.com/pricing)）。
 - **免费账号 60 天没有活动会被删除**（可以用同一个邮箱重新注册）。
 - **服务器在欧洲，跨境延迟高。** 作者的网络上，QoS 1 往返约 315 ms，建连约 0.5–1 s，900 kB 的消息传完要 1.6–8.5 s（多次测量）。站长之家的多地拨测里，约 3.5–4.3% 的探测点超时。
-- 连接**静默中断**（没有任何数据包，也没有关闭）要约 90 秒才会发布遗嘱，是 keepalive 的 3 倍；Mac 进程被杀、TCP 直接断开时，遗嘱 0.3–0.9 秒就发布。
+- 连接**静默中断**（没有任何数据包，也没有关闭）要约 90 秒才会发布遗嘱，是 keepalive 的 3 倍；AskHuman 进程被杀、TCP 直接断开时，遗嘱 0.3–0.9 秒就发布。
 - 客户端在 WSS 上不发 `DISCONNECT` 就直接关闭 WebSocket 时，flespi 不发布遗嘱。AskHuman 总是先发 `DISCONNECT`，不受影响。
 
 ## 路径三：自建 Mosquitto
@@ -128,7 +128,7 @@ EMQX、flespi 与 Mosquitto 的数据取自 2026-11-21，Cloudflare Workers 的�
 
 仓库里内置了一个零依赖的 Cloudflare Worker + SQLite Durable Objects MQTT 3.1.1-over-WSS（`/mqtt`）模板（[`ios/Tools/cloudflare-broker/`](../../ios/Tools/cloudflare-broker/README.md)），可免费部署到你自己的 Cloudflare Free 账号。适合**海外网络或已配置稳定国际网络路由的环境**，没有每月 1 GB 流量上限，免买服务器与维护证书。
 
-兼容套件结果（Cloudflare Workers Free + SQLite Durable Objects，经稳定国际路由，2026-12-18）：`--port 0 --ws-port 443 --slow --strict` 全部 10 项通过，账号隔离与两个账号互验通过，0 警告（PUBACK 中位 174 ms、投递中位 201 ms、900 kB 单条消息 6.2 s、静默断连遗嘱 45.0 s、WebSocket 断开遗嘱 182 ms）。真实 AskHuman Mac + iOS 客户端 10 轮端到端加密问答中位 202 ms，3.7 MB 截图预览与原图收发均通过。
+兼容套件结果（Cloudflare Workers Free + SQLite Durable Objects，经稳定国际路由，2026-12-18）：`--port 0 --ws-port 443 --slow --strict` 全部 10 项通过，账号隔离与两个账号互验通过，0 警告（PUBACK 中位 174 ms、投递中位 201 ms、900 kB 单条消息 6.2 s、静默断连遗嘱 45.0 s、WebSocket 断开遗嘱 182 ms）。真实 AskHuman macOS + iOS 客户端 10 轮端到端加密问答中位 202 ms，3.7 MB 截图预览与原图收发均通过。
 
 ### 配置
 
@@ -200,7 +200,7 @@ AH_PROBE_PASSWORD='…' node compat.cjs --host <broker 主机> --user <用户名
 
 结果分三级：**must** 不通过，这个 broker 不能用；**should** 不通过是警告（频道能用，但缺一道保险，或有无害的差异）；**info** 只是测量值。退出码：0 兼容，1 有必须项失败（加 `--strict` 时有警告也算），2 用法错误。
 
-测试用的话题都在 `ah/<用户名>/t/<运行编号>/` 下，不碰你真实 Mac 和手机用的话题，结束时清掉自己发的保留消息。完整跑一遍每个传输约 3 MB 流量，会计入你的免费额度。每项检查的含义见 [`ios/Tools/broker-probe/README.md`](../../ios/Tools/broker-probe/README.md)。
+测试用的话题都在 `ah/<用户名>/t/<运行编号>/` 下，不碰你真实电脑和手机用的话题，结束时清掉自己发的保留消息。完整跑一遍每个传输约 3 MB 流量，会计入你的免费额度。每项检查的含义见 [`ios/Tools/broker-probe/README.md`](../../ios/Tools/broker-probe/README.md)。
 
 仓库里还有 `acl-check.cjs`，只做账号隔离那一部分，旧的命令继续可用。
 

@@ -47,13 +47,13 @@ struct TrafficSection: View {
                     }
                 }
             } else {
-                Text("Waiting for Mac usage")
+                Text("Waiting for usage from computers")
             }
             ForEach(store.brokerMacs.filter { !$0.caps.trafficUsage }) { mac in
                 Text("Update \(mac.name) to include its usage.").foregroundStyle(.secondary)
             }
             if let traffic = store.state.traffic {
-                DisclosureGroup("This phone") {
+                DisclosureGroup("This device") {
                     LabeledContent("Sent", value: bytes(traffic.sentBytes))
                     LabeledContent("Received", value: bytes(traffic.receivedBytes))
                     LabeledContent("Messages", value: "\(traffic.sentMessages + traffic.receivedMessages)")

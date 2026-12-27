@@ -179,7 +179,7 @@ private struct QuickTodoProjectsEmptyState: View {
                 if composer.query.trimmingCharacters(in: .whitespaces).isEmpty {
                     ContentUnavailableView(
                         "No projects yet", systemImage: "checklist",
-                        description: Text("Projects show up here once an Agent has worked in them on a Mac.")
+                        description: Text("Projects show up here once an Agent has worked in them on a computer.")
                     )
                 } else {
                     ContentUnavailableView.search(text: composer.query)

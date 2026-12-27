@@ -1605,7 +1605,7 @@ pub struct TodosInit {
     lang: String,
     /// 与弹窗一致的提交快捷键：`cmdEnter`（⌘/Ctrl+Enter）或 `enter`（裸 Enter）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Whether this computer can start a task for a local todo.
     new_task_supported: bool,
     /// Perf instrumentation is on for this process (`ASKHUMAN_PERF_ID` present); the frontend
     /// reports its milestones only then.
@@ -1632,7 +1632,9 @@ pub async fn todos_init() -> TodosInit {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available(),
+            new_task_supported: crate::integrations::agent_start::has_launcher(
+                config.agent_tasks.terminal,
+            ),
             perf: !crate::perf::effective_id().is_empty(),
             home: crate::paths::home().to_string_lossy().to_string(),
             thread_text_max: crate::todos::MAX_TEXT_CHARS,
@@ -2385,13 +2387,22 @@ pub async fn local_image_prepare(
     path: String,
     request_id: Option<String>,
     project: Option<String>,
+    thumbnail: Option<bool>,
 ) -> Result<crate::local_image::Prepared, String> {
     crate::app::attachment_owner::allow_local_files(
         tauri::Manager::app_handle(&window),
         window.label(),
         request_id.as_deref(),
     )?;
-    crate::local_image::prepare_for_window(window, registry, scope, path, project).await
+    crate::local_image::prepare_for_window(
+        window,
+        registry,
+        scope,
+        path,
+        project,
+        thumbnail.unwrap_or(false),
+    )
+    .await
 }
 
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
@@ -3084,20 +3095,22 @@ pub async fn popup_preview_thumbnail(
     index: usize,
 ) -> Result<Option<String>, String> {
     if crate::app::attachment_owner::is_remote(&window, &request_id) {
-        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
-            return Ok(None);
-        }
         let inbox = window
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
             .ok_or("popup inbox is unavailable")?;
-        return inbox.remote_thumbnail(&request_id, index);
+        if let Some((parent_id, asset_id)) =
+            crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
+        {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            return inbox.remote_history_thumbnail(parent_id, asset_id).await;
+        }
+        return inbox.remote_thumbnail(&request_id, index).await;
     }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, false)?.path;
-    let image =
-        tauri::async_runtime::spawn_blocking(move || crate::attachment_preview::thumbnail(&path))
-            .await
-            .map_err(|e| e.to_string())?;
+    let image = crate::attachment_preview::thumbnail_async(path).await?;
     crate::app::attachment_owner::file(&window, &request_id, index, false)?;
     Ok(image)
 }
@@ -3233,9 +3246,16 @@ pub async fn popup_remote_cached_image(
     registry: tauri::State<'_, crate::local_image::Registry>,
     request_id: String,
     index: usize,
+    thumbnail: Option<bool>,
 ) -> Result<Option<crate::local_image::Prepared>, String> {
     active_remote_inbox(&window, &request_id)?
-        .remote_cached_image(registry.inner(), window.label(), &request_id, index)
+        .remote_cached_image(
+            registry.inner(),
+            window.label(),
+            &request_id,
+            index,
+            thumbnail.unwrap_or(false),
+        )
         .await
 }
 
@@ -4031,7 +4051,7 @@ pub struct AgentsInit {
     lang: String,
     /// 与弹窗一致的提交快捷键（控制台输入框 ⌘↵ 发送）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Local launchers only. Linked computers report their own capabilities in the console.
     new_task_supported: bool,
     /// Whether the Labs Agent-collaboration master switch is currently enabled.
     agent_collaboration_enabled: bool,
@@ -4047,7 +4067,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available_for(
+            new_task_supported: crate::integrations::agent_start::has_launcher(
                 config.agent_tasks.terminal,
             ),
             agent_collaboration_enabled: config.agent_collaboration.enabled,
@@ -5051,9 +5071,7 @@ fn save_settings_sync(
 ) -> Result<(crate::config::GeneralConfig, bool), String> {
     if config.agent_tasks.enabled {
         config.general.daemon_lifecycle = crate::config::DaemonLifecycleMode::KeepAlive;
-        if !crate::dev_instance::is_dev_instance_context() {
-            crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
-        }
+        crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
     }
     let cursor_bg_changed = {
         let _lock = crate::file_lock::FileLock::exclusive(
@@ -5275,17 +5293,21 @@ pub async fn agent_launch_command_test(
 #[serde(rename_all = "camelCase")]
 pub struct AgentTaskTerminalStatus {
     pub rex_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_service: Option<crate::integrations::login_item::DaemonServiceStatus>,
 }
 
 #[tauri::command]
 pub async fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
     tokio::task::spawn_blocking(|| AgentTaskTerminalStatus {
         rex_available: crate::integrations::rex::is_available(),
+        daemon_service: crate::integrations::login_item::daemon_service_status(),
     })
     .await
     .inspect_err(|e| eprintln!("[askhuman] agent_task_terminal_status worker failed: {e}"))
     .unwrap_or(AgentTaskTerminalStatus {
         rex_available: false,
+        daemon_service: None,
     })
 }
 
@@ -7546,6 +7568,10 @@ pub fn ios_default_relay_url() -> String {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosTestResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fcm: Option<bool>,
     pub message: String,
     pub warnings: Vec<String>,
 }
@@ -7562,7 +7588,12 @@ fn with_warning_lines(lang: crate::i18n::Lang, message: &str, warnings: &[String
 
 impl IosTestResult {
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
-        with_warning_lines(lang, &self.message, &self.warnings)
+        let mut message = self.message.clone();
+        if let (Some(apns), Some(fcm)) = (self.apns, self.fcm) {
+            let status = |enabled| if enabled { "✓" } else { "–" };
+            message.push_str(&format!(" (APNs {} · FCM {})", status(apns), status(fcm)));
+        }
+        with_warning_lines(lang, &message, &self.warnings)
     }
 }
 
@@ -7679,42 +7710,62 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
     if report.isolation == crate::ios::transport::Isolation::Leaks {
         warnings.push(crate::i18n::tr(lang, "cmd.iosIsolationLeak").to_string());
     }
-    match probe_relay(lang, &args.relay_url, args.mode).await {
-        Ok(relay) => Ok(IosTestResult {
-            message: format!("{broker} {relay}"),
-            warnings,
-        }),
-        Err(error) => Err(IosTestError::new("relay", error).with_warnings(warnings)),
-    }
+    probe_relay(lang, &args.relay_url, args.mode, broker, warnings).await
 }
 
 async fn probe_relay(
     lang: crate::i18n::Lang,
     url: &str,
     mode: crate::config::IosTransportMode,
-) -> Result<String, String> {
+    message: String,
+    warnings: Vec<String>,
+) -> Result<IosTestResult, IosTestError> {
     let tr = |key| crate::i18n::tr(lang, key);
+    let mut result = IosTestResult {
+        apns: None,
+        fcm: None,
+        message,
+        warnings,
+    };
     let relay_url = crate::config::effective_relay_url(url);
     if relay_url.is_empty() {
-        return Ok(tr("cmd.iosRelayNone").into());
+        result
+            .message
+            .push_str(&format!(" {}", tr("cmd.iosRelayNone")));
+        return Ok(result);
     }
     match crate::ios::push::check_health(&relay_url).await {
-        Ok(health) if health.apns => {
-            Ok(tr("cmd.iosRelayOk").replace("{ms}", &health.elapsed_ms.to_string()))
+        Ok(health) => {
+            result.apns = Some(health.apns);
+            result.fcm = Some(health.fcm);
+            let ms = health.elapsed_ms.to_string();
+            if mode.is_direct() && !health.apns {
+                result
+                    .warnings
+                    .push(tr("cmd.iosDirectNoApns").replace("{ms}", &ms));
+            } else {
+                let relay = if health.apns || health.fcm {
+                    tr("cmd.iosRelayOk").replace("{ms}", &ms)
+                } else {
+                    format!("MQTT ✓ · HTTP {ms} ms")
+                };
+                result.message.push_str(&format!(" {relay}"));
+            }
         }
-        Ok(health) => Err(tr(if mode.is_direct() {
-            "cmd.iosDirectNoApns"
-        } else {
-            "cmd.iosRelayNoApns"
-        })
-        .replace("{ms}", &health.elapsed_ms.to_string())),
-        Err(error) => Err(tr(if mode.is_direct() {
-            "cmd.iosDirectRelayFailed"
-        } else {
-            "cmd.iosRelayFailed"
-        })
-        .replace("{error}", &error)),
+        Err(error) if mode.is_direct() => {
+            result
+                .warnings
+                .push(tr("cmd.iosDirectRelayFailed").replace("{error}", &error));
+        }
+        Err(error) => {
+            return Err(IosTestError::new(
+                "relay",
+                tr("cmd.iosRelayFailed").replace("{error}", &error),
+            )
+            .with_warnings(result.warnings));
+        }
     }
+    Ok(result)
 }
 
 #[test]
@@ -7834,7 +7885,7 @@ async fn test_direct(
     if hosts.is_empty() {
         warnings.push(tr("cmd.iosDirectNoHosts").into());
     }
-    let mut message = tr("cmd.iosDirectOk")
+    let message = tr("cmd.iosDirectOk")
         .replace("{target}", &target.to_string())
         .replace("{port}", &port.to_string())
         .replace("{hosts}", &hosts.join(", "))
@@ -7846,11 +7897,7 @@ async fn test_direct(
                 "cmd.iosDirectUnavailable"
             }),
         );
-    match probe_relay(lang, &args.relay_url, args.mode).await {
-        Ok(relay) => message.push_str(&format!(" {relay}")),
-        Err(warning) => warnings.push(warning),
-    }
-    Ok(IosTestResult { message, warnings })
+    probe_relay(lang, &args.relay_url, args.mode, message, warnings).await
 }
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).

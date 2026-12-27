@@ -12,10 +12,9 @@
 //! hung after a live update, `Status` (which listed the live connections) queued behind that lock
 //! and the daemon looked dead to every client.
 //!
-//! Two kinds of caller do wait for a connect on purpose, through [`ConnSlot::settled`]: live-update
-//! preparation, which has to pause what is about to be installed before the process is replaced,
-//! and detection, which reuses the shared router instead of competing with it for the same account.
-//! Both are bounded by the connect's own timeouts and neither is on the `Status` path.
+//! [`ConnSlot::settled`] lets live update pause what is about to be installed and lets detection
+//! reuse a shared router. A request with no other delivery surface also waits briefly for gateway
+//! construction through this gate. None of these waits is on the `Status` path.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

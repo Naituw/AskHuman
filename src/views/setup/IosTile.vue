@@ -1,17 +1,13 @@
 <script setup lang="ts">
-// The iOS App tile of the wizard's remote page (docs/specs/setup-ios-guidance.md §3). iOS is more
-// work than an IM channel (a broker account, the app from TestFlight, a pairing), so the tile lays
-// the whole road out: three steps with where the person stands, what to prepare, the setup guide,
-// and a prompt to hand the job to an Agent. It only reads. Everything is edited in the iOS card in
-// Settings, which the main button opens (D1); what the tile shows is decided by the same facts and the
-// same function as that card (`deriveIosSetup`), so the two never say different things.
+// The mobile tile shares the installation instructions with Settings. Only Settings changes the channel.
 import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { openPath, openSettings } from "../../lib/ipc";
+import IosJoinApp from "../settings/IosJoinApp.vue";
 import IosAgentBox from "../settings/IosAgentBox.vue";
 import { detectBroker } from "../settings/iosBrokers";
 import { iosSetupGuideUrl } from "../settings/iosLinks";
-import { deriveIosSetup, stepStatus, type IosStepNumber } from "../settings/useIosSetup";
+import { deriveIosSetup, MOBILE_SETUP_STEPS as STEPS, stepStatus, type IosStepNumber } from "../settings/useIosSetup";
 import BrandBadge from "./BrandBadge.vue";
 import { iosTileKind, iosTileStartsSetup, iosTileTone } from "./iosTile";
 import { useSetupContext } from "./useSetup";
@@ -82,11 +78,7 @@ const providerName = computed(() => {
   return t(`settings.channels.ios.tile.${id}.name`);
 });
 
-const STEPS: { n: IosStepNumber; key: "broker" | "app" | "pair" }[] = [
-  { n: 1, key: "broker" },
-  { n: 2, key: "app" },
-  { n: 3, key: "pair" },
-];
+const installOpen = ref(false);
 
 /** A finished step says what came of it; one still to do says what it is. */
 function caption(n: IosStepNumber, key: string): string {
@@ -198,12 +190,29 @@ function openGuide() {
         </span>
         <span class="setup-ios-text">
           <span class="setup-ios-title">{{ t(`settings.channels.ios.step.${step.key}`) }}</span>
-          <span class="setup-ios-cap">{{ caption(step.n, step.key) }}</span>
+          <button
+            v-if="step.key === 'app' && !setup.done[1]"
+            type="button"
+            class="link setup-ios-cap install-toggle"
+            data-testid="ios-tile-install"
+            :aria-expanded="installOpen"
+            @click="installOpen = !installOpen"
+          >{{ caption(step.n, step.key) }}</button>
+          <span v-else class="setup-ios-cap">{{ caption(step.n, step.key) }}</span>
         </span>
       </li>
     </ol>
 
+    <IosJoinApp v-if="showSteps && installOpen && !setup.done[1]" preview />
     <p v-if="issueText" class="tile-note warn" data-testid="ios-tile-issue">{{ issueText }}</p>
     <IosAgentBox v-if="agentOpen && kind !== 'paired'" ref="agentBox" />
   </div>
 </template>
+
+<style scoped>
+.install-toggle {
+  text-align: start;
+  color: var(--accent);
+  padding: 0;
+}
+</style>

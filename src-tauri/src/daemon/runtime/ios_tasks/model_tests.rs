@@ -135,6 +135,7 @@ fn probes_of(readiness: Vec<AgentReadiness>, target: Option<LaunchTarget>) -> Ag
     AgentProbes {
         readiness,
         statuses: LaunchStatuses {
+            terminal: true,
             codex: codex_status(target),
             cursor,
             antigravity,
@@ -326,6 +327,26 @@ fn check_custom_pi_pickers(test: &str, shadows_native: bool) {
             assert_eq!(record.prefix_args, ["--profile", "local"]);
             assert!(!wrapper.with_extension("ran").exists());
         });
+}
+
+#[test]
+fn a_connected_host_without_a_terminal_offers_no_cli_or_mark() {
+    let mut probes = probes_of(
+        vec![
+            readiness(AgentKind::Dsh, true, None),
+            readiness(AgentKind::Claude, true, Some("/bin/claude")),
+        ],
+        None,
+    );
+    probes.statuses.terminal = false;
+    let options = agent_options(&probes, "ask", Lang::En, &HashMap::new());
+    assert!(options[0].ready);
+    assert!(!options[1].ready);
+    assert!(options.iter().all(|option| option.mark_preset.is_none()));
+    assert_eq!(
+        catalog_routes(&probes),
+        [(AgentKind::Dsh, LaunchTarget::Desktop)]
+    );
 }
 
 #[test]

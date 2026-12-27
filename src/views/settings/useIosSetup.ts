@@ -1,4 +1,4 @@
-// What the iOS App card shows is decided by facts the Mac already knows, never by a wizard position
+// What the mobile app card shows is decided by facts the Mac already knows, never by a wizard position
 // (docs/specs/ios-setup-experience.md §3.3): the settings, the connection, the paired phones, and the
 // one thing only the person can say, that the app is installed. A pure function, so the rules can be
 // tested.
@@ -20,7 +20,13 @@ export interface IosSetupInput {
   appInstalled: boolean;
 }
 
-export type IosStepNumber = 1 | 2 | 3;
+export const MOBILE_SETUP_STEPS = [
+  { n: 1, key: "broker" },
+  { n: 2, key: "app" },
+  { n: 3, key: "pair" },
+] as const;
+
+export type IosStepNumber = (typeof MOBILE_SETUP_STEPS)[number]["n"];
 export type IosStepStatus = "done" | "current" | "upcoming";
 
 export interface IosSetup {

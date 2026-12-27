@@ -934,16 +934,29 @@ public actor MockBackend: RemoteBackend {
             progress(Double(step) / 3)
         }
         if failingOriginals.remove(asset.assetId) != nil { throw BackendError.timedOut }
-        let url = try mockFile(named: asset.assetId + "-" + asset.name, data: MockData.contents(of: asset))
+        let url = try mockFile(for: asset, preview: false)
         originalsOnPhone.insert(asset.assetId)
         return url
     }
 
-    /// Where the mock keeps what it "downloads".
-    func mockFile(named name: String, data: Data) throws -> URL {
+    public func cachedAssetFile(for asset: AssetRef) async -> URL? {
+        let original = mockFileURL(for: asset, preview: false)
+        if FileManager.default.fileExists(atPath: original.path) { return original }
+        guard asset.preview else { return nil }
+        let preview = mockFileURL(for: asset, preview: true)
+        return FileManager.default.fileExists(atPath: preview.path) ? preview : nil
+    }
+
+    private func mockFileURL(for asset: AssetRef, preview: Bool) -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ah-mock-assets", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(name)
+        let name = preview ? asset.assetId + ".preview" : asset.assetId + "-" + asset.name
+        return directory.appendingPathComponent(name)
+    }
+
+    func mockFile(for asset: AssetRef, preview: Bool) throws -> URL {
+        let url = mockFileURL(for: asset, preview: preview)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = preview ? MockData.previewContents(of: asset) : MockData.contents(of: asset)
         try data.write(to: url)
         return url
     }
@@ -1018,7 +1031,7 @@ public actor MockBackend: RemoteBackend {
             view.contentHash = "h-" + id
             view.sessionTitle = sessionTitle
         }
-        let name = state.macs.first { $0.id == macId }?.name ?? "Mac"
+        let name = state.macs.first { $0.id == macId }?.name ?? "Computer"
         state.inbox.insert(
             InboxItem(
                 macId: macId, macName: name, requestId: id,

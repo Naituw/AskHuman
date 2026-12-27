@@ -10,7 +10,7 @@ use crate::agents::native_title::{self, Level};
 use crate::agents::session_edit::{LayerId, LayerReport, LayerState, Op, TitleReport};
 use crate::agents::session_marks::Mark;
 use crate::agents::title_history::{self, TitleSource};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::agents::title_sync;
 use crate::agents::{session_marks, session_titles, title};
 use serde_json::{json, Value};
@@ -275,7 +275,7 @@ async fn terminal_layer(
     if !enabled {
         return layer(LayerState::Skipped, "terminal sync is off");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (state, kind, sid, title);
         layer(
@@ -283,7 +283,7 @@ async fn terminal_layer(
             "this system gives the daemon no way to find the Agent's terminal",
         )
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // Only a process that is running now: the pid of a finished session may be someone else's.
         let Some(pid) = state.agents.live_pid_of(kind, sid) else {
@@ -623,8 +623,7 @@ mod tests {
                 ))
                 .unwrap();
             assert_eq!(reply["title"], "My plan");
-            // Only macOS lets the daemon look for the Agent's terminal; other systems say so.
-            let terminal_detail = if cfg!(target_os = "macos") {
+            let terminal_detail = if cfg!(any(target_os = "macos", target_os = "linux")) {
                 "the Agent is not running"
             } else {
                 "this system gives the daemon no way to find the Agent's terminal"
@@ -805,12 +804,12 @@ mod tests {
     }
 
     /// Set in the environment of a stand-in Agent: the test binary started with it sleeps.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     const STAND_IN_FLAG: &str = "ASKHUMAN_TEST_STAND_IN_AGENT";
 
     /// The body of a stand-in Agent. In a normal run of the suite this returns at once; the copy of
     /// the test binary that [`StandInAgent`] starts sleeps here.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn stand_in_agent_body() {
         if std::env::var_os(STAND_IN_FLAG).is_some() {
@@ -822,10 +821,10 @@ mod tests {
     /// environment is hidden from other processes. It is detached from this test (its parent is
     /// gone), so the environment search cannot climb into the terminal that runs the tests, and it
     /// is killed when the guard drops.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     struct StandInAgent(u32);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     impl StandInAgent {
         fn start(vars: &[(&str, &str)]) -> Self {
             let exe = std::env::current_exe().unwrap();
@@ -863,7 +862,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     impl Drop for StandInAgent {
         fn drop(&mut self) {
             // SAFETY: plain signal delivery to the process this guard started.
@@ -873,10 +872,36 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn daemon_reads_the_agents_zellij_session_without_forwarding_unrelated_variables() {
+        let agent = StandInAgent::start(&[
+            ("ZELLIJ", "0"),
+            ("ZELLIJ_SESSION_NAME", "a=b"),
+            ("OTHER", "unrelated"),
+        ]);
+        let env = title_sync::ContainerEnv::from_agent_process(agent.0);
+        assert!(env.zellij);
+        assert_eq!(
+            env.child_env,
+            Some(vec![
+                ("ZELLIJ".into(), "0".into()),
+                ("ZELLIJ_SESSION_NAME".into(), "a=b".into()),
+            ])
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_terminal_of_a_running_agent_is_renamed_from_inside_its_own_container() {
+        use crate::onboarding::testutil;
         use std::os::unix::fs::PermissionsExt;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "the_terminal_of_a_running_agent_is_renamed_from_inside_its_own_container",
+            );
+        }
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("tmux.log");
         let bin = dir.path().join("bin");
@@ -914,9 +939,10 @@ mod tests {
             (layer.state, layer.detail.as_str()),
             (LayerState::Done, "renamed tmux window (%7)")
         );
+        let socket = crate::integrations::agent_launch::tmux_socket_name().unwrap();
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
-            "/agent/socket,7,0|%7|rename-window -t %7 -- My plan"
+            format!("/agent/socket,7,0|%7|-L {socket} rename-window -t %7 -- My plan")
         );
 
         // Once the Agent has ended its process id may be anyone's: the terminal is left alone.

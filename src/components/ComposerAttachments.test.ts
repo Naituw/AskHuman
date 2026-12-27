@@ -4,6 +4,22 @@ import { i18n } from "../i18n";
 import ComposerAttachments from "./ComposerAttachments.vue";
 
 describe("ComposerAttachments", () => {
+  it.each([true, false])("keeps a broken image removable and resets the fallback on replacement (previewable=%s)", async previewable => {
+    const wrapper = mount(ComposerAttachments, {
+      props: { images: [{ data: "data:image/png;base64,AAAA" }], files: [], previewable },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get(".thumb img").trigger("error");
+    expect(wrapper.emitted("imageError")?.[0]).toEqual([0, expect.any(Event)]);
+    expect(wrapper.find(".thumb img").exists()).toBe(false);
+    expect(wrapper.find(".thumb svg").exists()).toBe(true);
+    await wrapper.get(".remove").trigger("click");
+    expect(wrapper.emitted("removeImage")).toEqual([[0]]);
+    await wrapper.setProps({ images: [{ data: "data:image/png;base64,BBBB" }] });
+    expect(wrapper.get(".thumb img").attributes("src")).toBe("data:image/png;base64,BBBB");
+    wrapper.unmount();
+  });
+
   it("offers an accessible preview button only when enabled and keeps removal separate", async () => {
     const wrapper = mount(ComposerAttachments, {
       props: { images: [{ data: "data:image/png;base64,cG5n", filename: "capture.png" }], files: [] },

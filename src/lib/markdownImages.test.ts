@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import { normalizeInlineHref } from "./inlineRef";
 import { popupRemoteCachedImage, popupRemoteDocumentImage, localImageCreateScope } from "./ipc";
-import { hydrateImages, remoteFigure } from "./markdownImages";
+import { cachedRemoteImageUrl, hydrateImages, remoteFigure } from "./markdownImages";
 import { applyTheme } from "./theme";
 
 vi.mock("./ipc", () => ({
@@ -81,6 +81,17 @@ it("defers remote reads to the viewport, deduplicates theme fallback and visits 
   expect(openImage).toHaveBeenCalledExactlyOnceWith(7, { path: "asset", name: "figure.jpg", size: 1024, isImage: true });
   expect(localImageCreateScope).not.toHaveBeenCalled();
   dispose();
+});
+
+it("keeps concurrent card thumbnails separate from full document images", async () => {
+  vi.mocked(popupRemoteCachedImage)
+    .mockResolvedValueOnce({ token: "card", width: 512, height: 256 })
+    .mockResolvedValueOnce({ token: "full", width: 1024, height: 512 });
+  const card = cachedRemoteImageUrl("request", 7, true);
+  const full = cachedRemoteImageUrl("request", 7);
+  expect(cachedRemoteImageUrl("request", 7, true)).toBe(card);
+  expect(await card).toBe("askhuman-image://localhost/card");
+  expect(await full).toBe("askhuman-image://localhost/full");
 });
 
 it("uses a cached image token for an already exported document image", async () => {

@@ -146,7 +146,7 @@ private struct SessionThreadErrorRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
-            Text("Can't reach the Mac").font(.subheadline).foregroundStyle(.secondary)
+            Text("Can't reach the computer").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Try again", action: retry)
                 .buttonStyle(.bordered)
@@ -497,7 +497,7 @@ private struct SpokenStop: ViewModifier {
 enum SessionChannel {
     static func name(_ id: String) -> String {
         switch id {
-        case "popup": String(localized: "Mac popup")
+        case "popup": String(localized: "Desktop popup")
         case "dingding": String(localized: "DingTalk")
         case "feishu": String(localized: "Feishu")
         case "telegram": "Telegram"

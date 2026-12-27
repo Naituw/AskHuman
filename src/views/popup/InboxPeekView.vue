@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
         <span class="inbox-row-content">
           <span class="inbox-row-meta">
             <span v-if="row.showHost && row.host" class="inbox-row-host">
-              <DeviceIcon :icon="row.hostIcon" fallback="imac" class="inbox-device-icon" />{{ row.host }}
+              <DeviceIcon :icon="row.hostIcon" class="inbox-device-icon" />{{ row.host }}
             </span>
             <InboxFadeText class="inbox-session-title" :text="row.session || agentLabel(row)" />
             <InboxRowStatus :notes="row.kind === 'ask' ? row.noteCount : 0" :reports="row.kind === 'ask' ? row.reportCount : 0"

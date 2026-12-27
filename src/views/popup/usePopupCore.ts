@@ -1511,8 +1511,12 @@ export function usePopupCore(scope?: PopupScope) {
   });
 
   // ===== 子域接线：附件 / 自更新 =====
-  const attach = useAttachments({ remote: isRemote, remoteAttachments, attachments, requestId: computed(() => request.value?.id ?? ""), active: popupActive, layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
-    replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null });
+  const attach = useAttachments({
+    remote: isRemote, remoteAttachments, remoteInlineAssets, attachments,
+    requestId: computed(() => request.value?.id ?? ""), active: popupActive,
+    layout: scope?.preview, mayCancelRead: scope?.mayCancelPreviewRead, replyImages: imagesByQ,
+    replyImageElement: (q, i) => thumbsRefs.value[q]?.querySelector<HTMLElement>(`.thumb-preview[data-image-index="${i}"]`) ?? null,
+  });
   const update = useUpdateState({ codeCopyLabels });
 
   // 托盘「待答」子菜单点击本弹窗时，边框闪烁一次（accent 蓝脉冲）。

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vault_unavailable">安全存储暂时不可用。请解锁设备后重试。</string>
+    <string name="vault_unreadable">无法读取保存的配对密钥。请重试，或选择「忘记全部电脑」重置密钥。重置后需要重新配对每台电脑。</string>
+</resources>

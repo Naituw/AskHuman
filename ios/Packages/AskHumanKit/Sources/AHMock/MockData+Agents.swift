@@ -246,7 +246,7 @@ extension MockData {
             ),
             AgentOption(
                 kind: "grok", label: "Grok", ready: false, subtitle: "Terminal · Ghostty", permissionSelectable: true,
-                reason: "Grok is not installed on this Mac."
+                reason: "Grok is not installed on this computer."
             ),
         ].map { agent -> AgentOption in
             guard !models else { return agent }

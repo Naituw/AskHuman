@@ -91,7 +91,7 @@ describe("persistent Agent button", () => {
     expect(panel()!.querySelectorAll(".bell")).toHaveLength(1);
     const heads = panel()!.querySelectorAll(".asp-dev-head");
     expect(heads).toHaveLength(2);
-    expect(heads[0].textContent).toContain("This Mac");
+    expect(heads[0].textContent).toContain("This computer");
     expect(heads[1].textContent).toContain("Mac Studio");
     expect(Array.from(panel()!.querySelectorAll(".asp-proj-name"), el => el.textContent?.trim())).toEqual(["sample-app", "SampleApp"]);
     expect(rows[0].title).toBe("Build\nRunning · 4m\nRead main.ts");
@@ -282,6 +282,17 @@ describe("persistent Agent button", () => {
     press("ArrowDown");
     press("Enter");
     expect(wrapper.emitted("openAgentsWindow")).toEqual([[]]);
+  });
+
+  it("enables New task for an available peer when this computer has no launcher", async () => {
+    const button = sidebar(summary, { newTaskSupported: false });
+    const capable = { brokerConnected: true, caps: { newTask: true } };
+    await wrapper.setProps({ agentHosts: [{ ...local, ...capable }] });
+    await button.trigger("keydown", { key: "ArrowDown" });
+    expect(panel()!.querySelector('[data-footer-key="new-task"]')).toBeNull();
+    await wrapper.setProps({ agentHosts: [{ ...remote, ...capable }] });
+    panel()!.querySelector<HTMLButtonElement>('[data-footer-key="new-task"]')!.click();
+    expect(wrapper.emitted("openNewTask")).toEqual([[]]);
   });
 
   it("offers a split New task footer when supported, including empty state and keyboard navigation", async () => {

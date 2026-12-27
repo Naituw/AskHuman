@@ -17,8 +17,6 @@ const EXPORT_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const EXPORT_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
 const EXPORT_PRUNE_INTERVAL_SECS: u64 = 5 * 60;
 const EXPORT_PRUNE_BYTE_THRESHOLD: u64 = 32 * 1024 * 1024;
-const MAX_FILENAME_BYTES: usize = 180;
-const MAX_EXTENSION_BYTES: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct RemoteAssetMeta {
@@ -153,7 +151,7 @@ impl Inbox {
         }
         let view = origin
             .view
-            .ok_or("waiting for the complete request from Origin")?;
+            .ok_or("waiting for the complete request from the origin computer")?;
         let op = match message {
             ClientMsg::Answer {
                 action,
@@ -901,6 +899,7 @@ impl Inbox {
         window_label: &str,
         id: &str,
         index: usize,
+        thumbnail: bool,
     ) -> Result<Option<crate::local_image::Prepared>, String> {
         let path = self
             .remote_assets
@@ -908,16 +907,19 @@ impl Inbox {
             .unwrap()
             .get(&(id.to_owned(), index, None))
             .cloned();
-        let Some(path) = path.filter(|path| path.is_file()) else {
+        let Some(path) = path else {
             return Ok(None);
         };
-        registry
-            .prepare_remote_cached(window_label, id, path)
+        match registry
+            .prepare_remote_cached(window_label, id, path, thumbnail)
             .await
-            .map(Some)
+        {
+            Err(reason) if reason == "notFound" => Ok(None),
+            result => result.map(Some),
+        }
     }
 
-    pub fn remote_thumbnail(&self, id: &str, index: usize) -> Result<Option<String>, String> {
+    pub async fn remote_thumbnail(&self, id: &str, index: usize) -> Result<Option<String>, String> {
         let show = self.request(id)?;
         let Some(PopupOrigin::Remote(origin)) = show.origin else {
             return Err("not a remote popup".into());
@@ -928,20 +930,36 @@ impl Inbox {
         if let Some(url) = asset.thumb.as_deref().and_then(wire_thumb_data_url) {
             return Ok(Some(url));
         }
-        if let Some(cached) = self
-            .remote_assets
-            .lock()
-            .unwrap()
-            .get(&(id.to_owned(), index, None))
-            .cloned()
+        let key = (id.to_owned(), index, None);
+        let cached = self.remote_assets.lock().unwrap().get(&key).cloned();
+        let Some(path) = cached else {
+            return Ok(None);
+        };
+        let image = crate::attachment_preview::thumbnail_async(path.clone()).await?;
+        if !self.remote_request_pending(id)
+            || self.remote_assets.lock().unwrap().get(&key) != Some(&path)
         {
-            if cached.is_file() {
-                return Ok(crate::attachment_preview::thumbnail(
-                    &cached.to_string_lossy(),
-                ));
-            }
+            return Ok(None);
         }
-        Ok(None)
+        Ok(image)
+    }
+
+    pub async fn remote_history_thumbnail(
+        &self,
+        id: &str,
+        asset_id: &str,
+    ) -> Result<Option<String>, String> {
+        let Some((path, _)) = self.lookup_cached_history_file(id, asset_id)? else {
+            return Ok(None);
+        };
+        let image = crate::attachment_preview::thumbnail_async(path.clone()).await?;
+        let key = (id.to_owned(), asset_id.to_owned());
+        if !self.remote_request_pending(id)
+            || self.remote_history_assets.lock().unwrap().get(&key) != Some(&path)
+        {
+            return Ok(None);
+        }
+        Ok(image)
     }
 
     /// Drawer entries carry an asset ID; Markdown links carry the original href.
@@ -957,7 +975,7 @@ impl Inbox {
         };
         let linked_file = |index: usize, asset: &wire::AssetRef| -> Result<Linked, String> {
             if asset.gone {
-                return Err("file is no longer available on origin Mac".into());
+                return Err("file is no longer available on the origin computer".into());
             }
             if asset.too_large {
                 return Err("file exceeds 10 MB transfer limit".into());
@@ -989,12 +1007,12 @@ impl Inbox {
             }
         }
         let Some(view) = origin.view.as_ref() else {
-            return Err("waiting for the complete request from Origin".into());
+            return Err("waiting for the complete request from the origin computer".into());
         };
         let norm = crate::inline_links::normalize_inline_href(raw_path)
-            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
         let Some((index_opt, entry)) = view.remote_inline_asset(&norm.ref_key) else {
-            return Err("file does not exist on origin Mac".into());
+            return Err("file does not exist on the origin computer".into());
         };
         match entry.status {
             wire::InlineAssetStatus::File => {
@@ -1004,7 +1022,9 @@ impl Inbox {
                 linked_file(index, asset)
             }
             wire::InlineAssetStatus::Directory => Ok(Linked::Other),
-            wire::InlineAssetStatus::Missing => Err("file does not exist on origin Mac".into()),
+            wire::InlineAssetStatus::Missing => {
+                Err("file does not exist on the origin computer".into())
+            }
             wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
         }
     }
@@ -1088,24 +1108,9 @@ impl Inbox {
         id: &str,
         asset_id: &str,
     ) -> Result<FileAttachment, String> {
-        let _ = self
-            .request(id)?
-            .remote_ref()
-            .ok_or_else(|| "not a remote popup".to_string())?;
-        let asset = self
-            .remote_history_asset_meta
-            .lock()
-            .unwrap()
-            .get(&(id.to_owned(), asset_id.to_owned()))
-            .cloned()
-            .ok_or_else(|| "unknown remote history attachment".to_string())?;
-        let path = self
-            .remote_history_assets
-            .lock()
-            .unwrap()
-            .get(&(id.to_owned(), asset_id.to_owned()))
-            .cloned()
-            .filter(|path| path.is_file())
+        let (path, asset) = self
+            .lookup_cached_history_file(id, asset_id)?
+            .filter(|(path, _)| path.is_file())
             .ok_or_else(|| "remote history attachment has not been downloaded yet".to_string())?;
         Ok(FileAttachment {
             path: path.to_string_lossy().into_owned(),
@@ -1113,6 +1118,32 @@ impl Inbox {
             size: asset.size,
             is_image: asset.is_image,
         })
+    }
+
+    fn lookup_cached_history_file(
+        &self,
+        id: &str,
+        asset_id: &str,
+    ) -> Result<Option<(PathBuf, wire::AssetRef)>, String> {
+        let _ = self
+            .request(id)?
+            .remote_ref()
+            .ok_or_else(|| "not a remote popup".to_string())?;
+        let key = (id.to_owned(), asset_id.to_owned());
+        let asset = self
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| "unknown remote history attachment".to_string())?;
+        let path = self
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned();
+        Ok(path.map(|path| (path, asset)))
     }
 
     pub async fn resolve_remote_history_preview_file(
@@ -1803,7 +1834,7 @@ impl Inbox {
             .remote_ref()
             .ok_or_else(|| "not a remote popup".to_string())?;
         let norm = crate::inline_links::normalize_inline_href(raw_path)
-            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
         let inline_assets = self
             .remote_history_inline_assets
             .lock()
@@ -1814,7 +1845,7 @@ impl Inbox {
         let entry = inline_assets
             .iter()
             .find(|item| item.ref_keys.iter().any(|key| key == &norm.ref_key))
-            .ok_or_else(|| "file does not exist on origin Mac".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
         match entry.status {
             wire::InlineAssetStatus::File => {
                 let asset = entry
@@ -1822,7 +1853,7 @@ impl Inbox {
                     .as_ref()
                     .ok_or_else(|| "remote inline asset unavailable".to_string())?;
                 if asset.gone {
-                    return Err("file is no longer available on origin Mac".into());
+                    return Err("file is no longer available on the origin computer".into());
                 }
                 if asset.too_large {
                     return Err("file exceeds 10 MB transfer limit".into());
@@ -1838,7 +1869,9 @@ impl Inbox {
                 })
             }
             wire::InlineAssetStatus::Directory => Ok(Linked::Other),
-            wire::InlineAssetStatus::Missing => Err("file does not exist on origin Mac".into()),
+            wire::InlineAssetStatus::Missing => {
+                Err("file does not exist on the origin computer".into())
+            }
             wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
         }
     }
@@ -2001,107 +2034,8 @@ pub fn default_downloads_dir() -> Option<PathBuf> {
         .or_else(dirs::desktop_dir)
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-/// Sanitize a remote filename for safe local preview, drag-out, and download while preserving
-/// Unicode characters, spaces, and punctuation allowed by macOS, Windows, and Linux filesystems.
 pub fn sanitized_preview_filename(raw_name: &str, index: usize) -> String {
-    let base = raw_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control() && *c != '\0')
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            _ => c,
-        })
-        .collect::<String>();
-    let cleaned = base.trim().trim_end_matches(['.', ' ']).trim();
-    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.' || c == '_') {
-        return format!("attachment-{index}");
-    }
-
-    let (raw_stem, raw_ext) = match cleaned.rfind('.') {
-        Some(dot) if dot > 0 => {
-            let ext = &cleaned[dot + 1..];
-            if !ext.is_empty()
-                && ext.len() <= MAX_EXTENSION_BYTES
-                && !ext.chars().any(char::is_whitespace)
-            {
-                (&cleaned[..dot], Some(ext))
-            } else {
-                (cleaned, None)
-            }
-        }
-        _ => (cleaned, None),
-    };
-
-    let stem_trimmed = raw_stem.trim().trim_end_matches(['.', ' ']);
-    let mut stem = if stem_trimmed.is_empty() || stem_trimmed.chars().all(|c| c == '.' || c == '_')
-    {
-        format!("attachment-{index}")
-    } else if is_windows_reserved_stem(stem_trimmed) {
-        format!("_{stem_trimmed}")
-    } else {
-        stem_trimmed.to_owned()
-    };
-
-    let max_stem_bytes = match raw_ext {
-        Some(ext) => MAX_FILENAME_BYTES.saturating_sub(ext.len() + 1),
-        None => MAX_FILENAME_BYTES,
-    };
-    if stem.len() > max_stem_bytes {
-        stem = truncate_utf8_bytes(&stem, max_stem_bytes)
-            .trim_end_matches(['.', ' '])
-            .to_owned();
-        if stem.is_empty() {
-            stem = format!("attachment-{index}");
-        }
-    }
-
-    match raw_ext {
-        Some(ext) => format!("{stem}.{ext}"),
-        None => stem,
-    }
+    crate::ios::views::safe_asset_filename(raw_name, Some(index))
 }
 
 fn split_filename_stem_ext(name: &str) -> (&str, Option<&str>) {
@@ -2977,7 +2911,7 @@ mod tests {
             assert_eq!(result.index, 2);
             assert_eq!(
                 result.thumb_data_url,
-                inbox.remote_thumbnail(id, 2).unwrap()
+                inbox.remote_thumbnail(id, 2).await.unwrap()
             );
             assert_eq!(inbox.remote_owner_meta(id, 2).unwrap().name, "figure.png");
         }
@@ -3047,6 +2981,161 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cached_popup_and_history_thumbnails_release_locks_before_rendering() {
+        use crate::image_thumbnail::{DESKTOP_MAX_EDGE, DESKTOP_MAX_OUTPUT_BYTES, WORKERS};
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/screenshots";
+        let asset_id = "hp:ex-1:m:0";
+        let mut show = sample_remote_show(id, true, "ask");
+        let Some(PopupOrigin::Remote(origin)) = &mut show.origin else {
+            unreachable!()
+        };
+        let asset = &mut origin.attachments[0];
+        asset.is_image = true;
+        asset.name = "screenshot.png".into();
+        asset.mime = "image/png".into();
+        let mut history = asset.clone();
+        history.asset_id = asset_id.into();
+        inbox.insert_for_test(show);
+        inbox
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .insert((id.into(), asset_id.into()), history);
+        assert!(inbox.remote_thumbnail(id, 0).await.unwrap().is_none());
+        assert!(inbox
+            .remote_history_thumbnail(id, asset_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(inbox
+            .remote_history_thumbnail("unknown", asset_id)
+            .await
+            .is_err());
+        assert!(inbox.remote_history_thumbnail(id, "unknown").await.is_err());
+        assert!(inbox.remote_thumbnail(id, 1).await.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screenshot.png");
+        let history_path = dir.path().join("history.png");
+        image::RgbImage::new(1440, 3120).save(&path).unwrap();
+        std::fs::copy(&path, &history_path).unwrap();
+        assert!(inbox.commit_remote_asset(id, (id.into(), 0, None), path));
+        assert!(inbox.commit_remote_history_asset(id, asset_id.into(), history_path));
+
+        // Pause both jobs at the worker boundary so lock assertions never depend on timing.
+        let permits = WORKERS.acquire_many(4).await.unwrap();
+        let mut active = std::pin::pin!(inbox.remote_thumbnail(id, 0));
+        let mut history = std::pin::pin!(inbox.remote_history_thumbnail(id, asset_id));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        assert!(futures_util::poll!(&mut history).is_pending());
+        assert!(inbox.remote_assets.try_lock().is_ok());
+        assert!(inbox.remote_history_assets.try_lock().is_ok());
+        assert!(inbox.remote_history_asset_meta.try_lock().is_ok());
+        drop(permits);
+        let (active, history) = tokio::join!(active, history);
+        for result in [active, history] {
+            let url = result.unwrap().unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(url.strip_prefix("data:image/jpeg;base64,").unwrap())
+                .unwrap();
+            assert!(bytes.len() <= DESKTOP_MAX_OUTPUT_BYTES);
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!(image.height(), DESKTOP_MAX_EDGE);
+            assert!(image.width().abs_diff(236) <= 1);
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn queued_thumbnails_are_revoked_before_cached_files_are_deleted() {
+        use crate::image_thumbnail::WORKERS;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/queued";
+        let asset_id = "hp:ex-1:m:0";
+        inbox.insert_for_test(sample_remote_show(id, true, "ask"));
+        let mut asset = inbox.remote_origin(id).unwrap().attachments[0].clone();
+        asset.asset_id = asset_id.into();
+        asset.name = "picture.png".into();
+        asset.is_image = true;
+        let history_key = (id.to_owned(), asset_id.to_owned());
+        inbox
+            .remote_history_asset_meta
+            .lock()
+            .unwrap()
+            .insert(history_key.clone(), asset);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture.png");
+        image::RgbImage::new(16, 8).save(&path).unwrap();
+        assert!(inbox.commit_remote_asset(id, (id.into(), 0, None), path.clone()));
+        assert!(inbox.commit_remote_history_asset(id, asset_id.into(), path.clone()));
+
+        // An individual history asset can be revoked while its request is still pending.
+        let permits = WORKERS.acquire_many(4).await.unwrap();
+        let mut removed = std::pin::pin!(inbox.remote_history_thumbnail(id, asset_id));
+        assert!(futures_util::poll!(&mut removed).is_pending());
+        inbox
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .remove(&history_key);
+        drop(permits);
+        assert!(removed.await.unwrap().is_none());
+
+        assert!(inbox.commit_remote_history_asset(id, asset_id.into(), path.clone()));
+        let permits = WORKERS.acquire_many(4).await.unwrap();
+        let mut active = std::pin::pin!(inbox.remote_thumbnail(id, 0));
+        let mut history = std::pin::pin!(inbox.remote_history_thumbnail(id, asset_id));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        assert!(futures_util::poll!(&mut history).is_pending());
+        inbox
+            .begin_remote_dismiss(&crate::local_image::Registry::default(), id)
+            .unwrap();
+        inbox.finish_for_test(id);
+        drop(permits);
+        let (active, history) = tokio::join!(active, history);
+        assert!(active.unwrap().is_none());
+        assert!(history.unwrap().is_none());
+        assert!(path.is_file());
+        assert!(inbox
+            .remote_history_assets
+            .lock()
+            .unwrap()
+            .contains_key(&history_key));
+    }
+
+    #[tokio::test]
+    async fn remote_cached_images_treat_missing_files_and_directories_as_cache_misses() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Inbox::new(tx, 1, false);
+        let id = "remote/missing";
+        inbox.insert_for_test(sample_remote_show(id, true, "ask"));
+        let registry = crate::local_image::Registry::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        for cached in [dir.path(), path.as_path()] {
+            assert!(inbox.commit_remote_asset(id, (id.into(), 0, None), cached.to_owned()));
+            for thumbnail in [false, true] {
+                assert!(inbox
+                    .remote_cached_image(&registry, "popup", id, 0, thumbnail)
+                    .await
+                    .unwrap()
+                    .is_none());
+            }
+        }
+        std::fs::write(&path, b"invalid image").unwrap();
+        assert_eq!(
+            inbox
+                .remote_cached_image(&registry, "popup", id, 0, true)
+                .await
+                .unwrap_err(),
+            "imageFailed"
+        );
+    }
+
+    #[tokio::test]
     async fn cached_image_only_serves_the_original_until_request_release() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let inbox = Inbox::new(tx, 1, false);
@@ -3058,16 +3147,34 @@ mod tests {
         let registry = crate::local_image::Registry::default();
         inbox.commit_remote_asset(id, (id.into(), 0, Some("preview".into())), path.clone());
         assert!(inbox
-            .remote_cached_image(&registry, "popup", id, 0)
+            .remote_cached_image(&registry, "popup", id, 0, false)
             .await
             .unwrap()
             .is_none());
         inbox.commit_remote_asset(id, (id.into(), 0, None), path);
         let prepared = inbox
-            .remote_cached_image(&registry, "popup", id, 0)
+            .remote_cached_image(&registry, "popup", id, 0, false)
             .await
             .unwrap()
             .unwrap();
+        let thumb = inbox
+            .remote_cached_image(&registry, "popup", id, 0, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(thumb.token, prepared.token);
+        let thumbnail_request = tauri::http::Request::builder()
+            .uri(format!(
+                "{}://localhost/{}",
+                crate::local_image::SCHEME,
+                thumb.token
+            ))
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            registry.respond("popup", &thumbnail_request).headers()["Content-Type"],
+            "image/jpeg"
+        );
         let request = tauri::http::Request::builder()
             .uri(format!(
                 "{}://localhost/{}",
@@ -3085,6 +3192,10 @@ mod tests {
             tauri::http::StatusCode::NOT_FOUND
         );
         registry.release_remote_request(id);
+        assert_eq!(
+            registry.respond("popup", &thumbnail_request).status(),
+            tauri::http::StatusCode::NOT_FOUND
+        );
         assert_eq!(
             registry.respond("popup", &request).status(),
             tauri::http::StatusCode::NOT_FOUND
@@ -3485,8 +3596,8 @@ mod tests {
         assert!(!Path::new(&file.path).exists());
     }
 
-    #[test]
-    fn remote_thumbnail_converts_base64url_wire_thumb_to_standard_data_url() {
+    #[tokio::test]
+    async fn remote_thumbnail_converts_base64url_wire_thumb_to_standard_data_url() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let inbox = Inbox::new(tx, 1, false);
         let mut show = sample_remote_show("remote/r-thumb", true, "ask");
@@ -3502,6 +3613,7 @@ mod tests {
 
         let url = inbox
             .remote_thumbnail("remote/r-thumb", 0)
+            .await
             .unwrap()
             .expect("thumbnail data url");
         assert_eq!(

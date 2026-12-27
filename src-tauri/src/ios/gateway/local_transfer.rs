@@ -1,8 +1,10 @@
 //! Shared framing for broker-negotiated links and the standalone listener.
 use super::{crypto, t, wire, Actor, Cmd, Duration, PhoneState, UnboundedSender};
+use crate::ios::bonjour::BonjourGuard;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr},
+    sync::{Arc, OnceLock},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -31,54 +33,19 @@ pub(crate) enum Event {
     Closed,
 }
 
-#[cfg(unix)]
 fn dual_listener(port: u16) -> io::Result<TcpListener> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    // SAFETY: transfer the new descriptor immediately to its sole owner. The option
-    // and address pointers remain valid for each call and match the supplied sizes.
-    let listener = unsafe {
-        let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let listener = std::net::TcpListener::from_raw_fd(fd);
-        let fd = listener.as_raw_fd();
-        let off: libc::c_int = 0;
-        let mut addr: libc::sockaddr_in6 = std::mem::zeroed();
-        addr.sin6_port = port.to_be();
-        addr.sin6_family = libc::AF_INET6 as _;
-        #[cfg(target_vendor = "apple")]
-        {
-            addr.sin6_len = size_of_val(&addr) as _;
-        }
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
-            || libc::setsockopt(
-                fd,
-                libc::IPPROTO_IPV6,
-                libc::IPV6_V6ONLY,
-                (&off as *const libc::c_int).cast(),
-                size_of_val(&off) as _,
-            ) < 0
-            || libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&1 as *const libc::c_int).cast(),
-                size_of::<libc::c_int>() as _,
-            ) < 0
-            || libc::bind(
-                fd,
-                (&addr as *const libc::sockaddr_in6).cast(),
-                size_of_val(&addr) as _,
-            ) < 0
-            || libc::listen(fd, libc::SOMAXCONN) < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        listener
-    };
-    listener.set_nonblocking(true)?;
-    TcpListener::from_std(listener)
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::net::{Ipv6Addr, SocketAddr};
+
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(false)?;
+    // On Windows SO_REUSEADDR would also allow binding a port already in use.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    TcpListener::from_std(socket.into())
 }
 
 pub(crate) async fn bind_direct_port(preferred: u16) -> io::Result<TcpListener> {
@@ -93,11 +60,30 @@ pub(crate) async fn bind_direct_port(preferred: u16) -> io::Result<TcpListener> 
 }
 
 async fn bind_listener(port: u16) -> io::Result<TcpListener> {
-    #[cfg(unix)]
-    if let Ok(listener) = dual_listener(port) {
-        return Ok(listener);
+    match dual_listener(port) {
+        // Windows can still bind 0.0.0.0 on a port occupied by a dual-stack listener.
+        Err(error) if ipv6_unavailable(&error) => {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+        }
+        result => result,
     }
-    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+}
+
+fn ipv6_unavailable(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    use libc::{EAFNOSUPPORT, ENOPROTOOPT, EPROTONOSUPPORT};
+    #[cfg(windows)]
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAEAFNOSUPPORT as EAFNOSUPPORT, WSAENOPROTOOPT as ENOPROTOOPT,
+        WSAEPROTONOSUPPORT as EPROTONOSUPPORT,
+    };
+    matches!(
+        error.kind(),
+        io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+    ) || matches!(
+        error.raw_os_error(),
+        Some(EAFNOSUPPORT | ENOPROTOOPT | EPROTONOSUPPORT)
+    )
 }
 
 fn advertise(ip: IpAddr) -> bool {
@@ -111,14 +97,25 @@ fn advertise(ip: IpAddr) -> bool {
     }
 }
 
+fn advertised_hosts(ips: Vec<IpAddr>, dual_stack: bool) -> Vec<String> {
+    let mut hosts: Vec<_> = ips
+        .into_iter()
+        .filter(|ip| (dual_stack || ip.is_ipv4()) && advertise(*ip))
+        .map(|ip| ip.to_string())
+        .collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
+}
+
 #[cfg(unix)]
 pub(crate) fn addresses(dual_stack: bool) -> Vec<String> {
     let mut list = std::ptr::null_mut();
-    let mut hosts = Vec::new();
+    let mut ips = Vec::new();
     // SAFETY: copy addresses according to their family while the list is alive.
     unsafe {
         if libc::getifaddrs(&mut list) != 0 {
-            return hosts;
+            return Vec::new();
         }
         let mut node = list;
         while !node.is_null() {
@@ -137,33 +134,87 @@ pub(crate) fn addresses(dual_stack: bool) -> Vec<String> {
                         .s_addr
                         .to_ne_bytes(),
                 ),
-                libc::AF_INET6 if dual_stack => {
+                libc::AF_INET6 => {
                     IpAddr::from((*addr.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr)
                 }
                 _ => continue,
             };
-            if advertise(ip) {
-                hosts.push(ip.to_string());
-            }
+            ips.push(ip);
         }
         libc::freeifaddrs(list);
     }
-    hosts.sort();
-    hosts.dedup();
-    hosts
+    advertised_hosts(ips, dual_stack)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn addresses(_dual_stack: bool) -> Vec<String> {
-    // Connecting a UDP socket selects the outbound interface without sending a packet.
-    let addr = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| {
-        s.connect("192.0.2.1:9")?;
-        s.local_addr()
-    });
-    addr.into_iter()
-        .filter(|a| advertise(a.ip()))
-        .map(|a| a.ip().to_string())
-        .collect()
+#[cfg(windows)]
+pub(crate) fn addresses(dual_stack: bool) -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS},
+        NetworkManagement::{
+            IpHelper::{
+                GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+                GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+            },
+            Ndis::IfOperStatusUp,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6},
+    };
+
+    // Start with the recommended 15 KiB, aligned for the linked adapter records.
+    let mut bytes = 15 * 1024;
+    let mut adapters = Vec::new();
+    loop {
+        adapters.resize(
+            (bytes as usize).div_ceil(size_of::<IP_ADAPTER_ADDRESSES_LH>()),
+            IP_ADAPTER_ADDRESSES_LH::default(),
+        );
+        // SAFETY: the allocation covers at least `bytes` and stays alive during traversal.
+        let result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                std::ptr::null(),
+                adapters.as_mut_ptr(),
+                &mut bytes,
+            )
+        };
+        match result {
+            ERROR_BUFFER_OVERFLOW => continue,
+            ERROR_SUCCESS => break,
+            _ => return Vec::new(),
+        }
+    }
+
+    let mut ips = Vec::new();
+    // SAFETY: the returned lists point into the buffer above. The socket family
+    // determines the address layout, and we copy only the network-order bytes.
+    unsafe {
+        let mut node = adapters.as_ptr();
+        while let Some(adapter) = node.as_ref() {
+            node = adapter.Next;
+            if adapter.OperStatus != IfOperStatusUp || adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+                continue;
+            }
+            let mut next = adapter.FirstUnicastAddress;
+            while let Some(unicast) = next.as_ref() {
+                next = unicast.Next;
+                let addr = unicast.Address.lpSockaddr;
+                let ip = match (*addr).sa_family {
+                    AF_INET => IpAddr::from(
+                        (*addr.cast::<SOCKADDR_IN>())
+                            .sin_addr
+                            .S_un
+                            .S_addr
+                            .to_ne_bytes(),
+                    ),
+                    AF_INET6 => IpAddr::from((*addr.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte),
+                    _ => continue,
+                };
+                ips.push(ip);
+            }
+        }
+    }
+    advertised_hosts(ips, dual_stack)
 }
 
 fn proof(secret: &[u8; 32], id: &str, side: u8) -> Vec<u8> {
@@ -483,7 +534,7 @@ impl Actor {
 
 pub(super) struct Server {
     pub port: u16,
-    pub bonjour: bool,
+    bonjour: Arc<OnceLock<BonjourGuard>>,
     dual_stack: bool,
     task: AbortOnDropHandle<()>,
 }
@@ -493,10 +544,14 @@ impl Server {
     pub(super) fn in_memory() -> Self {
         Self {
             port: 48791,
-            bonjour: false,
+            bonjour: Arc::default(),
             dual_stack: true,
             task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
         }
+    }
+
+    pub(super) fn is_registered(&self) -> bool {
+        self.bonjour.get().is_some_and(BonjourGuard::is_registered)
     }
 
     pub(super) fn hosts(&self) -> Vec<String> {
@@ -586,20 +641,23 @@ impl Actor {
             Err(err) => return self.direct_failed(err.to_string()),
         };
         let port = addr.port();
-        let guard = if cfg!(test) {
-            None
-        } else {
-            crate::ios::bonjour::BonjourGuard::register(&self.mac_id, port)
-        };
-        let tx = self.cmd_tx.clone();
+        // Discovery is optional. Avahi can wait for the system bus while TCP and the
+        // gateway actor are already running. The slot lives only as long as this server.
+        let bonjour = Arc::new(OnceLock::new());
+        if !cfg!(test) {
+            let slot = bonjour.clone();
+            let id = self.mac_id.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(guard) = BonjourGuard::register(&id, port) {
+                    slot.get_or_init(|| guard);
+                }
+            });
+        }
         self.server = Some(Server {
             port,
             dual_stack: addr.is_ipv6(),
-            bonjour: guard.is_some(),
-            task: AbortOnDropHandle::new(tokio::spawn(async move {
-                let _guard = guard;
-                listen(listener, tx).await;
-            })),
+            bonjour,
+            task: AbortOnDropHandle::new(tokio::spawn(listen(listener, self.cmd_tx.clone()))),
         });
         self.connected = true;
         self.via = Some("direct".into());
@@ -754,6 +812,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn advertised_hosts_merge_interfaces_and_match_the_listener() {
+        let ips = vec![
+            "fd00::1".parse().unwrap(),
+            "169.254.1.2".parse().unwrap(),
+            "100.64.0.1".parse().unwrap(),
+            "192.0.2.1".parse().unwrap(),
+            "100.64.0.1".parse().unwrap(),
+        ];
+        assert_eq!(
+            advertised_hosts(ips.clone(), false),
+            ["100.64.0.1", "169.254.1.2"]
+        );
+        assert_eq!(
+            advertised_hosts(ips, true),
+            ["100.64.0.1", "169.254.1.2", "fd00::1"]
+        );
+    }
+
+    #[test]
+    fn ipv4_fallback_is_only_for_unavailable_ipv6() {
+        use io::ErrorKind::*;
+        for kind in [AddrInUse, PermissionDenied, Other] {
+            assert!(!ipv6_unavailable(&kind.into()), "{kind:?}");
+        }
+        for kind in [AddrNotAvailable, Unsupported] {
+            assert!(ipv6_unavailable(&kind.into()), "{kind:?}");
+        }
+        #[cfg(unix)]
+        let unsupported = libc::EAFNOSUPPORT;
+        #[cfg(windows)]
+        let unsupported = windows_sys::Win32::Networking::WinSock::WSAEAFNOSUPPORT;
+        assert!(ipv6_unavailable(&io::Error::from_raw_os_error(unsupported)));
+    }
+
     #[tokio::test]
     async fn one_listener_serves_both_families() {
         let listener = bind_listener(0).await.unwrap();
@@ -762,7 +855,7 @@ mod tests {
             .await
             .unwrap();
         listener.accept().await.unwrap();
-        if cfg!(unix) && TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.is_ok() {
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.is_ok() {
             let _v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port))
                 .await
                 .unwrap();

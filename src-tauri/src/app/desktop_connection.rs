@@ -230,7 +230,7 @@ pub async fn desktop_v7_upload_files(
     pasted_images: Vec<crate::models::ImageAttachment>,
 ) -> Result<Vec<String>, String> {
     if target_host.is_empty() || target_host == "local" {
-        return Err("target upload requires a remote Mac host".into());
+        return Err("target upload requires a remote computer".into());
     }
     if agent_key.is_some() == task_id.is_some() {
         return Err("select one composer upload scope".into());

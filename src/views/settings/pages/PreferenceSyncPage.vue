@@ -693,8 +693,8 @@ function isText(r: PreferenceRow) {
         <SCallout v-if="joining && !draft?.profile && !showMatching" tone="info">
           {{
             tr(
-              "将用本机偏好创建共享配置。若另一台 Mac 已创建，请先等文件同步完成。",
-              "This Mac will create the profile. If another Mac created it, wait for its files to arrive.",
+              "将用本机偏好创建共享配置。若另一台电脑已创建，请先等文件同步完成。",
+              "This computer will create the profile. If another computer already created it, wait for its files to arrive.",
             )
           }}
           <template v-if="draft?.icloud" #action>

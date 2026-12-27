@@ -125,7 +125,9 @@ impl Actor {
     pub(super) fn live_watch_total(&self) -> usize {
         self.rt
             .values()
-            .filter(|rt| rt.online && (rt.foreground || rt.mac_receiver.is_some()))
+            .filter(|rt| {
+                rt.online && !rt.sync_deferred && (rt.foreground || rt.mac_receiver.is_some())
+            })
             .map(|rt| rt.watches.len())
             .sum()
     }

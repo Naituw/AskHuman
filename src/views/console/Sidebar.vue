@@ -5,7 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { AgentRecord } from "../../lib/types";
-import { recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
+import { canStartRemoteTask, recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import BrandBadge from "../setup/BrandBadge.vue";
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import MarkLabelPill from "../../components/MarkLabelPill.vue";
@@ -30,7 +30,7 @@ const props = defineProps<{
   recent: { path: string; label: string }[];
   selectedId: string | null;
   locateRequest?: { key: string; seq: number } | null;
-  /** Whether a supported platform terminal is available for the plus entry. */
+  /** Whether this computer has a local task launcher. */
   newTaskSupported: boolean;
   /** 项目 key（git 根）→ 待办数。 */
   todoCounts: Record<string, number>;
@@ -276,9 +276,9 @@ function deviceNoteTitle(device: DeviceHead): string {
   if (device.status === "disconnected") return t("console.macs.brokerDisconnected");
   return device.name;
 }
-/** Only a Mac that answers can take a task, as with the plus of a project. */
-function deviceCanLaunch(device: DeviceHead): boolean {
-  return props.newTaskSupported && device.online;
+function deviceCanLaunch(hostId?: string): boolean {
+  if (!hostId || hostId === "local") return props.newTaskSupported;
+  return canStartRemoteTask(props.remoteHosts?.find((host) => host.hostId === hostId));
 }
 
 /** 项目待办数（组 key 为 cwd，可能是 git 根的子目录：前缀匹配兜底）。 */
@@ -364,7 +364,7 @@ function forkParentLabel(a: AgentRecord): string {
           :title="deviceNoteTitle(section.device)"
           @click="toggleCollapse(section.device.key)"
         >
-          <DeviceIcon :icon="section.device.icon" fallback="imac" class="dev-icon" />
+          <DeviceIcon :icon="section.device.icon" class="dev-icon" />
           <span class="dev-name">{{ deviceLabel(section.device) }}</span>
         </button>
         <span v-if="deviceNote(section.device)" class="dev-note" :data-host-status="section.device.status">{{ deviceNote(section.device) }}</span>
@@ -378,7 +378,7 @@ function forkParentLabel(a: AgentRecord): string {
           </span>
         </span>
         <button
-          v-if="deviceCanLaunch(section.device)"
+          v-if="deviceCanLaunch(section.device.id)"
           class="plus-btn"
           type="button"
           :title="t('console.sidebar.newTaskOnMac', { mac: deviceLabel(section.device) })"
@@ -421,7 +421,7 @@ function forkParentLabel(a: AgentRecord): string {
               ><svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><path d="m7 12 3 3 7-7" /></svg>{{ todoCount(g) }}</span>
             </button>
             <button
-              v-if="newTaskSupported && g.path && g.online !== false"
+              v-if="g.path && deviceCanLaunch(g.hostId)"
               class="plus-btn"
               type="button"
               :title="t('console.newTask')"

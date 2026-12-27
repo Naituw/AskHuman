@@ -379,11 +379,11 @@ describe("AwayCapsuleView", () => {
       view: capsuleView({ macs: [mac("Studio"), mac("Laptop", { online: false })] }),
       welcome: false,
     });
-    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 小时 23 分 · +2 台 Mac");
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 小时 23 分 · +2 台电脑");
     const pill = wrapper.get('[data-testid="capsule-pill"]');
     await pill.trigger("pointerdown");
     await pill.trigger("pointerup");
-    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("其他 Mac 仍在离开模式");
+    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("其他电脑仍在离开模式");
     expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio已离开 1 小时 23 分");
     expect(wrapper.get('[data-testid="capsule-mac-mac-laptop"]').text()).toBe("Laptop离线，仍在离开模式");
     // One click names what it ends: this Mac and the Mac that can be reached.
@@ -402,7 +402,7 @@ describe("AwayCapsuleView", () => {
     const pill = wrapper.get('[data-testid="capsule-pill"]');
     await pill.trigger("pointerdown");
     await pill.trigger("pointerup");
-    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("结束离开模式（4 台 Mac）");
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("结束离开模式（4 台电脑）");
   });
 
   it("stays a reminder when only other Macs are away, and ends them from here", async () => {
@@ -410,11 +410,11 @@ describe("AwayCapsuleView", () => {
       view: macsOnly([mac("Studio", { sinceMs: SINCE + 20 * 60_000 })], { sinceMs: SINCE + 20 * 60_000 }),
       welcome: false,
     });
-    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 台 Mac");
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 台电脑");
     const pill = wrapper.get('[data-testid="capsule-pill"]');
     await pill.trigger("pointerdown");
     await pill.trigger("pointerup");
-    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toMatch(/^1 台 Mac · \d\d:\d\d 开始$/);
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toMatch(/^1 台电脑 · \d\d:\d\d 开始$/);
     // Nothing is auto-replied on this Mac, so the card has no reply count.
     expect(wrapper.find('[data-testid="capsule-replies"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio已离开 1 小时 3 分");
@@ -433,7 +433,7 @@ describe("AwayCapsuleView", () => {
     await pill.trigger("pointerdown");
     await pill.trigger("pointerup");
     // A Mac that never said when it went away shows no duration.
-    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("1 台 Mac");
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("1 台电脑");
     expect(wrapper.find(".cap-elapsed").exists()).toBe(false);
     expect(wrapper.get('[data-testid="capsule-mac-mac-studio"]').text()).toBe("Studio离线，仍在离开模式");
     expect(wrapper.find('[data-testid="capsule-end"]').exists()).toBe(false);
@@ -442,7 +442,7 @@ describe("AwayCapsuleView", () => {
   it("welcome back also reminds about other Macs, and still only reminds", async () => {
     const wrapper = await open({ view: macsOnly([mac("Studio")]), welcome: true });
     expect(wrapper.get('[data-testid="capsule-title"]').text()).toBe("欢迎回来");
-    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("其他 Mac 仍在离开模式");
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toBe("其他电脑仍在离开模式");
     expect(ipc.awayEnd).not.toHaveBeenCalled();
     expect(ipc.awayApply).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="capsule-keep"]').trigger("click");
@@ -459,7 +459,7 @@ describe("AwayCapsuleView", () => {
     await wrapper.get('[data-testid="capsule-end"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-testid="capsule-end-error"]').text()).toBe(
-      "没能结束所有 Mac：Studio did not acknowledge",
+      "未能结束所有电脑的离开模式。Studio did not acknowledge",
     );
     expect(wrapper.find('[data-testid="capsule-card"]').exists()).toBe(true);
     // The next state from the Host clears it.
@@ -485,7 +485,7 @@ describe("AwayCapsuleView", () => {
     expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("End away mode");
   });
 
-  it("speaks English about the other Macs too", async () => {
+  it("counts linked computers in English", async () => {
     i18n.global.locale.value = "en";
     ipc.capsuleInit.mockResolvedValue({
       state: { view: capsuleView({ macs: [mac("Studio"), mac("Laptop", { online: false })] }), welcome: false },
@@ -493,12 +493,15 @@ describe("AwayCapsuleView", () => {
       lang: "en",
     });
     const wrapper = await open();
-    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 h 23 min · +2 Mac(s)");
+    expect(wrapper.get('[data-testid="capsule-elapsed"]').text()).toBe("1 h 23 min · +2 computers");
     const pill = wrapper.get('[data-testid="capsule-pill"]');
     await pill.trigger("pointerdown");
     await pill.trigger("pointerup");
-    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("Other Macs still in away mode");
+    expect(wrapper.get('[data-testid="capsule-macs-title"]').text()).toBe("Other computers still in away mode");
     expect(wrapper.get('[data-testid="capsule-mac-mac-laptop"]').text()).toBe("LaptopOffline, still in away mode");
-    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("End away mode (This Mac + Studio)");
+    expect(wrapper.get('[data-testid="capsule-end"]').text()).toBe("End away mode (This computer + Studio)");
+    push({ view: macsOnly([mac("Studio")]), welcome: false });
+    await nextTick();
+    expect(wrapper.get('[data-testid="capsule-sub"]').text()).toMatch(/^1 computer · since /);
   });
 });

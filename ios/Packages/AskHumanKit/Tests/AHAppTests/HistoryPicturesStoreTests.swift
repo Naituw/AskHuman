@@ -1,5 +1,6 @@
 import XCTest
 import ImageIO
+import Observation
 import AHProtocol
 import AHStore
 import AHMock
@@ -109,6 +110,88 @@ final class HistoryPicturesStoreTests: XCTestCase {
     }
 
     // MARK: the originals
+
+    func testDownloadingTheOriginalReplacesThePreviewInTheStore() async throws {
+        await make(.previews)
+        let asset = try XCTUnwrap(MockData.previewsAsk().ask?.message.files.first { $0.assetId == MockData.undecodablePreviewAssetId })
+        let preview = try await app.downloadForViewing(macId: MockData.homeMacId, asset: asset) { _ in }
+        XCTAssertTrue(preview.isPreview)
+        XCTAssertEqual(app.cachedAssetURL(for: asset), preview.url)
+
+        let original = try await app.download(macId: MockData.homeMacId, asset: asset) { _ in }
+        XCTAssertNotEqual(preview.url, original)
+        XCTAssertEqual(app.cachedAssetURL(for: asset), original)
+    }
+
+    func testSharedOriginalUpdatesTheObservedPreviewAndSurvivesALaterPreview() async throws {
+        await make()
+        let first = AssetRef(
+            assetId: Bytes.newId(), name: "shot.png", size: 1_000, mime: "image/png", isImage: true,
+            preview: true, sha256: String(repeating: "a", count: 64)
+        )
+        var second = first
+        second.assetId = Bytes.newId()
+        let preview = try await app.downloadForViewing(macId: MockData.homeMacId, asset: first) { _ in }
+        defer { try? FileManager.default.removeItem(at: preview.url) }
+        XCTAssertTrue(preview.isPreview)
+        XCTAssertEqual(app.cachedAssetURL(for: second), preview.url)
+        second.preview = false
+        XCTAssertNil(app.cachedAssetURL(for: second))
+
+        let changed = expectation(description: "A shared original updates the first picture")
+        withObservationTracking {
+            XCTAssertEqual(app.cachedAssetURL(for: first), preview.url)
+        } onChange: {
+            changed.fulfill()
+        }
+        let original = try await app.download(macId: MockData.homeMacId, asset: second) { _ in }
+        defer { try? FileManager.default.removeItem(at: original) }
+        await fulfillment(of: [changed], timeout: 1)
+        XCTAssertEqual(app.cachedAssetURL(for: first), original)
+        XCTAssertEqual(app.cachedAssetURL(for: second), original)
+
+        let later = try await app.downloadForViewing(macId: MockData.homeMacId, asset: first) { _ in }
+        XCTAssertTrue(later.isPreview)
+        XCTAssertEqual(app.cachedAssetURL(for: first), original)
+    }
+
+    func testExportRecordsTheOriginalInTheStore() async throws {
+        await make()
+        let asset = AssetRef(assetId: Bytes.newId(), name: "shot.png", size: 1_000, mime: "image/png", isImage: true)
+        let url = try await app.downloadForExport(macId: MockData.homeMacId, asset: asset) { _ in }
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(app.cachedAssetURL(for: asset), url)
+    }
+
+    func testStoreRecoversCachedFilesAndDropsStaleURLs() async throws {
+        await make()
+        let asset = AssetRef(assetId: Bytes.newId(), name: "shot.png", size: 1_000, mime: "image/png", isImage: true, preview: true)
+        let preview = try await backend.downloadForViewing(macId: MockData.homeMacId, asset: asset) { _ in }
+        XCTAssertNil(app.cachedAssetURL(for: asset))
+        let recoveredPreview = await app.cachedAssetFile(for: asset)
+        XCTAssertEqual(recoveredPreview, preview.url)
+        var originalOnly = asset
+        originalOnly.preview = false
+        XCTAssertNil(app.cachedAssetURL(for: originalOnly))
+        let unavailable = await app.cachedAssetFile(for: originalOnly)
+        XCTAssertNil(unavailable)
+        XCTAssertEqual(app.cachedAssetURL(for: asset), preview.url)
+
+        let original = try await backend.download(macId: MockData.homeMacId, asset: asset) { _ in }
+        let recovered = await app.cachedAssetFile(for: asset)
+        XCTAssertEqual(recovered, original)
+        XCTAssertEqual(app.cachedAssetURL(for: asset), original)
+
+        try FileManager.default.removeItem(at: original)
+        let fallback = await app.cachedAssetFile(for: asset)
+        XCTAssertEqual(fallback, preview.url)
+        XCTAssertEqual(app.cachedAssetURL(for: asset), preview.url)
+
+        try FileManager.default.removeItem(at: preview.url)
+        let missing = await app.cachedAssetFile(for: asset)
+        XCTAssertNil(missing)
+        XCTAssertNil(app.cachedAssetURL(for: asset))
+    }
 
     func testAHistoryPictureDownloadsAsTheImageItStandsFor() async throws {
         await make()

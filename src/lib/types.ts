@@ -776,6 +776,8 @@ export interface RemoteSessionNoteReply {
 }
 
 export interface RemoteSessionExchange {
+  platform?: IosPhone["platform"];
+  deviceName?: string;
   id: string;
   at: number;
   /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
@@ -1125,6 +1127,8 @@ export interface HistoryAnswer {
 
 /** One recorded reply (one per request: the winning terminal result). */
 export interface HistoryEntry {
+  platform?: IosPhone["platform"];
+  deviceName?: string;
   id: string;
   timestampMs: number;
   /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
@@ -1879,6 +1883,13 @@ export type RexSessionMode = "by-workspace" | "shared" | "per-task";
 
 export interface AgentTaskTerminalStatus {
   rexAvailable: boolean;
+  daemonService?: {
+    backend: "systemd" | "autostart" | "unsupported";
+    installed: boolean;
+    enabled: boolean;
+    supervised: boolean;
+    linger: boolean | null;
+  };
 }
 
 export interface AgentTasksConfig {
@@ -2139,6 +2150,8 @@ export interface SecretActions {
 
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */
 export interface IosPhone {
+  platform?: "ios" | "android";
+  pushTransport?: "apns" | "fcm_verified" | "fcm_unverified" | "bg_mqtt" | "hybrid" | "none";
   direct?: boolean;
   phoneId: string;
   name: string;
@@ -2161,6 +2174,8 @@ export interface IosPhone {
 
 /** 进行中的配对会话（镜像 Rust `PairingView`）。 */
 export interface IosPairing {
+  platform?: IosPhone["platform"];
+  pushTransport?: IosPhone["pushTransport"];
   ticketId: string;
   /** 配对码（含 broker 密码）：只用于生成二维码 / 供用户复制。 */
   code: string;
@@ -2303,8 +2318,14 @@ export interface IosConnectionFields {
   relayUrl: string;
 }
 
+/** Relay capabilities are omitted by older gateways and when no relay was checked. */
+export interface IosRelayHealth {
+  apns?: boolean;
+  fcm?: boolean;
+}
+
 /** 「测试连接」成功：说明加上「能用但值得看一眼」的警告（不挡保存与配对）。 */
-export interface IosTestResult {
+export interface IosTestResult extends IosRelayHealth {
   message: string;
   warnings: string[];
 }
@@ -2314,7 +2335,7 @@ export interface IosTestResult {
  * `rejected` 登录被拒，`noEcho` 登录成功但访问规则吞掉了测试消息，`timeout` 超时，
  * `relay` Broker 正常而推送中继不行，`other` 其它。`message` 本身是完整的一句话。
  */
-export interface IosTestError {
+export interface IosTestError extends IosRelayHealth {
   message: string;
   kind: "input" | "rejected" | "noEcho" | "timeout" | "relay" | "other";
   /** 失败之前已经查出的警告（先查 Broker，所以中继失败时仍带着它）。 */

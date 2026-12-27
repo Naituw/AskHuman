@@ -147,12 +147,12 @@
         }
       }
     },
-    "%@, no longer on the Mac" : {
+    "%@, no longer on the computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，已不在 Mac 上"
+            "value" : "%@，已不在电脑上"
           }
         }
       }
@@ -168,34 +168,6 @@
     },
     "%lld / %lld" : {
       "shouldTranslate" : false
-    },
-    "%lld Macs" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Mac"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Macs"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 台 Mac"
-          }
-        }
-      }
     },
     "%lld annotations" : {
       "localizations" : {
@@ -305,6 +277,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自动回复 %lld 次"
+          }
+        }
+      }
+    },
+    "%lld computers" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld computer"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld computers"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 台电脑"
           }
         }
       }
@@ -1078,12 +1078,12 @@
         }
       }
     },
-    "A Mac did not answer. Away mode is still on there." : {
+    "A computer did not answer. Away mode is still on there." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有一台 Mac 没有响应，它上面的离开模式仍然开着。"
+            "value" : "有一台电脑没有响应，它上面的离开模式仍然开着。"
           }
         }
       }
@@ -1118,18 +1118,18 @@
         }
       }
     },
-    "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection." : {
+    "A selected skill is no longer available on your computer. Refresh the skill list and check your selection." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A selected skill is no longer available on your Mac. Refresh the skill list and check your selection."
+            "value" : "A selected skill is no longer available on your computer. Refresh the skill list and check your selection."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上有一项已选技能已不可用。请刷新技能列表并检查选择。"
+            "value" : "电脑上有一项已选技能已不可用。请刷新技能列表并检查选择。"
           }
         }
       }
@@ -1180,12 +1180,22 @@
         }
       }
     },
-    "Add a Mac" : {
+    "Add a computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加 Mac"
+            "value" : "添加电脑"
+          }
+        }
+      }
+    },
+    "Add a computer to see its todos here." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加一台电脑后，它的待办会显示在这里。"
           }
         }
       }
@@ -1300,22 +1310,22 @@
         }
       }
     },
-    "Agent sessions show up here while a Mac is connected." : {
+    "Agent sessions show up here while a computer is connected." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 连接时，Agent 会话会显示在这里。"
+            "value" : "电脑连接时，Agent 会话会显示在这里。"
           }
         }
       }
     },
-    "Agent tasks are turned off in AskHuman Settings on this Mac." : {
+    "Agent tasks are turned off in AskHuman Settings on this computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 的 AskHuman 设置里关闭了 Agent 任务。"
+            "value" : "这台电脑的 AskHuman 设置里关闭了 Agent 任务。"
           }
         }
       }
@@ -1380,6 +1390,16 @@
         }
       }
     },
+    "All computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部电脑"
+          }
+        }
+      }
+    },
     "All received" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1420,12 +1440,12 @@
         }
       }
     },
-    "Allow notifications so a new question reaches you even when AskHuman is closed. Notification text is end-to-end encrypted and only readable on this phone." : {
+    "Allow notifications so a new question reaches you even when AskHuman is closed. Notification text is end-to-end encrypted and only readable on this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "允许通知后，即使 AskHuman 已关闭，新提问也能送达你。通知内容经过端到端加密，只有这部手机能读取。"
+            "value" : "允许通知后，即使 AskHuman 已关闭，新提问也能送达你。通知内容经过端到端加密，只有本设备能读取。"
           }
         }
       }
@@ -1496,6 +1516,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有个附件无法使用。请移除后再试。"
+          }
+        }
+      }
+    },
+    "Android Tablet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 平板"
           }
         }
       }
@@ -1610,6 +1640,16 @@
         }
       }
     },
+    "Applies to these computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生效的电脑"
+          }
+        }
+      }
+    },
     "Ask before acting" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1629,16 +1669,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此会话的 AskHuman"
-          }
-        }
-      }
-    },
-    "AskHuman on this Mac has to run as a login item before it can open terminals for tasks." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台 Mac 上的 AskHuman 需要作为登录项常驻，才能为任务打开终端。"
           }
         }
       }
@@ -1663,12 +1693,12 @@
         }
       }
     },
-    "Asking your Mac…" : {
+    "Asking your computer…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在联系 Mac…"
+            "value" : "正在联系电脑…"
           }
         }
       }
@@ -1739,6 +1769,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "离开模式"
+          }
+        }
+      }
+    },
+    "Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and your computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启离开模式后，系统会自动回复 Agent，告诉它你不在，请它自行判断并继续。只有它确实无法继续时才会再次提问，届时本设备和你的电脑都会提醒你。"
           }
         }
       }
@@ -1899,22 +1939,22 @@
         }
       }
     },
-    "Can't reach the Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上 Mac"
-          }
-        }
-      }
-    },
     "Can't reach the broker, so this may be out of date. Pull down to try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "连不上 Broker，这里的内容可能已过期。下拉可重试。"
+          }
+        }
+      }
+    },
+    "Can't reach the computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上电脑"
           }
         }
       }
@@ -1979,22 +2019,22 @@
         }
       }
     },
-    "Cannot connect to this Mac" : {
+    "Cannot connect to this computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法连接这台 Mac"
+            "value" : "无法连接这台电脑"
           }
         }
       }
     },
-    "Cannot identify the Mac or local service" : {
+    "Cannot identify the computer or local service" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法确定来源 Mac 或本地服务"
+            "value" : "无法确定来源电脑或本地服务"
           }
         }
       }
@@ -2279,12 +2319,12 @@
         }
       }
     },
-    "Codex Desktop is disconnected. Open the chat on your Mac and try again." : {
+    "Codex Desktop is disconnected. Open the chat on your computer and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex Desktop 已断开连接。请在 Mac 上打开原聊天后重试。"
+            "value" : "Codex Desktop 已断开连接。请在电脑上打开原聊天后重试。"
           }
         }
       }
@@ -2379,6 +2419,66 @@
         }
       }
     },
+    "Computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑"
+          }
+        }
+      }
+    },
+    "Computer name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑名称"
+          }
+        }
+      }
+    },
+    "Computer not reachable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑暂时连不上"
+          }
+        }
+      }
+    },
+    "Computer offline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑离线"
+          }
+        }
+      }
+    },
+    "Computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑"
+          }
+        }
+      }
+    },
+    "Computers you pair with from now on will show this name for this device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后配对的电脑会用这个名称显示本设备。"
+          }
+        }
+      }
+    },
     "Configured speed: Fast" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2399,12 +2499,12 @@
         }
       }
     },
-    "Confirm that it is you before an Agent is started on your Mac." : {
+    "Confirm that it is you before an Agent is started on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在你的 Mac 上启动 Agent 之前，请确认是你本人操作。"
+            "value" : "在你的电脑上启动 Agent 之前，请确认是你本人操作。"
           }
         }
       }
@@ -2469,12 +2569,12 @@
         }
       }
     },
-    "Connection refused. Check the connection settings on your Mac." : {
+    "Connection refused. Check the connection settings on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接被拒绝，请在 Mac 上检查连接设置。"
+            "value" : "连接被拒绝，请在电脑上检查连接设置。"
           }
         }
       }
@@ -2615,12 +2715,32 @@
         }
       }
     },
-    "Could not open the linked file on the Mac." : {
+    "Could not open the linked file on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法打开链接指向的 Mac 文件。"
+            "value" : "无法在电脑上打开链接指向的文件。"
+          }
+        }
+      }
+    },
+    "Could not reach the computer to finish the pairing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接电脑以完成配对。"
+          }
+        }
+      }
+    },
+    "Could not reach the computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接电脑。"
           }
         }
       }
@@ -2821,6 +2941,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "描述任务"
+          }
+        }
+      }
+    },
+    "Desktop popup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "桌面弹窗"
           }
         }
       }
@@ -3105,12 +3235,12 @@
         }
       }
     },
-    "Downloading from your Mac…" : {
+    "Downloading from your computer…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在从 Mac 下载…"
+            "value" : "正在从电脑下载…"
           }
         }
       }
@@ -3335,12 +3465,12 @@
         }
       }
     },
-    "Every question is sent to your phone." : {
+    "Every question is sent to this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每个提问都会发到你的手机。"
+            "value" : "每个提问都会发到本设备。"
           }
         }
       }
@@ -3485,12 +3615,12 @@
         }
       }
     },
-    "File not found on the Mac." : {
+    "File not found on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上找不到这个文件。"
+            "value" : "在电脑上找不到这个文件。"
           }
         }
       }
@@ -3661,6 +3791,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "曾用名：%@"
+          }
+        }
+      }
+    },
+    "From parent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自父树"
           }
         }
       }
@@ -4138,12 +4278,12 @@
         }
       }
     },
-    "Leave it empty to use the name the Mac gives itself." : {
+    "Leave it empty to use the computer’s own name." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "留空则使用 Mac 自己的名称。"
+            "value" : "留空则使用电脑本身的名称。"
           }
         }
       }
@@ -4234,86 +4374,6 @@
         }
       }
     },
-    "Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac"
-          }
-        }
-      }
-    },
-    "Mac not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 暂时连不上"
-          }
-        }
-      }
-    },
-    "Mac offline" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 离线"
-          }
-        }
-      }
-    },
-    "Mac offline: marks can't be edited" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 离线，暂时不能修改标记"
-          }
-        }
-      }
-    },
-    "Mac popup" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 弹窗"
-          }
-        }
-      }
-    },
-    "Mac's own name" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 自己的名称"
-          }
-        }
-      }
-    },
-    "Macs" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac"
-          }
-        }
-      }
-    },
-    "Macs it applies to" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "生效的 Mac"
-          }
-        }
-      }
-    },
     "Mark" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4330,6 +4390,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "标注 %lld"
+          }
+        }
+      }
+    },
+    "Marks can’t be edited while the computer is offline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑离线，暂时不能修改标记"
           }
         }
       }
@@ -4634,12 +4704,12 @@
         }
       }
     },
-    "No Agent on this Mac is ready to start tasks." : {
+    "No Agent on this computer is ready to start tasks." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 上没有可以启动任务的 Agent。"
+            "value" : "这台电脑上没有可以启动任务的 Agent。"
           }
         }
       }
@@ -4660,36 +4730,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有 Mac 开启了 iCloud 同步"
-          }
-        }
-      }
-    },
-    "No Mac is online with away mode right now." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "现在没有在线且支持离开模式的 Mac。"
-          }
-        }
-      }
-    },
-    "No Mac is paired yet." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没有配对的 Mac。"
-          }
-        }
-      }
-    },
-    "No Mac paired" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还没有配对 Mac"
           }
         }
       }
@@ -4734,12 +4774,42 @@
         }
       }
     },
+    "No computer is online with away mode right now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在没有在线且支持离开模式的电脑。"
+          }
+        }
+      }
+    },
+    "No computer is paired yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有配对的电脑。"
+          }
+        }
+      }
+    },
+    "No computer paired" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有配对电脑"
+          }
+        }
+      }
+    },
     "No direct connection" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法直连 Mac"
+            "value" : "无法直连电脑"
           }
         }
       }
@@ -4764,12 +4834,12 @@
         }
       }
     },
-    "No longer on the Mac" : {
+    "No longer on the computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已不在 Mac 上"
+            "value" : "已不在电脑上"
           }
         }
       }
@@ -4870,62 +4940,62 @@
         }
       }
     },
-    "No session appeared within a minute. Check Codex Desktop on your Mac." : {
+    "No session appeared within a minute. Check Codex Desktop on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Codex Desktop。"
+            "value" : "一分钟内未检测到会话。请在电脑上查看 Codex Desktop。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check Cursor’s Agents window on your Mac." : {
+    "No session appeared within a minute. Check Cursor’s Agents window on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Cursor 的 Agents 窗口。"
+            "value" : "一分钟内未检测到会话。请在电脑上查看 Cursor 的 Agents 窗口。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the Antigravity app on your Mac." : {
+    "No session appeared within a minute. Check the Antigravity app on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在 Mac 上查看 Antigravity App。"
+            "value" : "一分钟内未检测到会话。请在电脑上查看 Antigravity App。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the connected DeepSeek Harness on your Mac." : {
+    "No session appeared within a minute. Check the connected DeepSeek Harness on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在 Mac 上检查已连接的 DeepSeek Harness。"
+            "value" : "一分钟内未检测到会话。请在电脑上检查已连接的 DeepSeek Harness。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input." : {
+    "No session appeared within a minute. Check the terminal on your computer. The Agent may be waiting for input." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请查看 Mac 上的终端窗口，Agent 可能在等待你输入。"
+            "value" : "一分钟内未检测到会话。请查看电脑上的终端窗口，Agent 可能在等待你输入。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check whether the Agent started on your Mac." : {
+    "No session appeared within a minute. Check whether the Agent started on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在 Mac 上检查 Agent 是否已启动。"
+            "value" : "一分钟内未检测到会话。请在电脑上检查 Agent 是否已启动。"
           }
         }
       }
@@ -4942,6 +5012,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有可用技能"
+          }
+        }
+      }
+    },
+    "No supported terminal, desktop app or connected Agent host is available on this computer. On headless Linux, install tmux." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑上没有可用的终端、桌面应用或已连接的 Agent 主机。Linux 无图形界面时可安装 tmux。"
           }
         }
       }
@@ -4976,12 +5056,12 @@
         }
       }
     },
-    "None of your Macs that are online syncs its todos through iCloud. Turn it on in AskHuman's settings on a Mac, or choose a Mac above." : {
+    "None of your online Macs sync their todos through iCloud. Turn on sync in AskHuman Settings on a Mac, or choose a computer above." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在线的 Mac 都没有通过 iCloud 同步待办。请在某台 Mac 的 AskHuman 设置里开启，或在上方选择一台 Mac。"
+            "value" : "在线的 Mac 都没有通过 iCloud 同步待办。请在某台 Mac 的 AskHuman 设置里开启同步，或在上方选择一台电脑。"
           }
         }
       }
@@ -5026,12 +5106,12 @@
         }
       }
     },
-    "Not on this Mac" : {
+    "Not on this computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "不在这台 Mac 上"
+            "value" : "不在这台电脑上"
           }
         }
       }
@@ -5156,12 +5236,12 @@
         }
       }
     },
-    "Notes can be written when the Mac is reachable." : {
+    "Notes can be written when the computer is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 可连接时才能写入内容。"
+            "value" : "电脑可连接时才能写入内容。"
           }
         }
       }
@@ -5316,42 +5396,32 @@
         }
       }
     },
-    "On the Mac, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
+    "On the computer, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上打开 AskHuman 设置 → 远程控制 → 多设备互联，点“配对新手机”，会显示二维码和配对码。"
+            "value" : "在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联，点“配对新手机”，会显示二维码和配对码。"
           }
         }
       }
     },
-    "On the Mac, open AskHuman Settings → Remote control → Multi-Device." : {
+    "On the computer, open AskHuman Settings → Remote control → Multi-Device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上打开 AskHuman 设置 → 远程控制 → 多设备互联。"
+            "value" : "在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。"
           }
         }
       }
     },
-    "On the old request-based plan, Max is billed at API rates. It starts off for each new task, and your Mac keeps Max off unless you allow it." : {
+    "On the old request-based plan, Max is billed at API rates. Your computer keeps Max off for each new task unless you allow it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旧的按次计费套餐里，Max 按 API 价格计费。每次新建任务时默认关闭；不允许时，Mac 会让 Max 保持关闭。"
-          }
-        }
-      }
-    },
-    "Once it is on, an Agent's questions get an automatic reply: you are away, so it should go on by its own judgement. Only when it cannot go on does it ask you again, and then your phone and Mac let you know." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "开启后，Agent 的提问会自动得到回复：你不在，请按它自己的判断继续。只有它确实无法继续时才会再次向你提问，那时你的手机和 Mac 会提醒你。"
+            "value" : "旧的按次计费套餐里，Max 按 API 价格计费。每次新建任务时，电脑默认关闭 Max，除非你明确允许。"
           }
         }
       }
@@ -5446,22 +5516,12 @@
         }
       }
     },
-    "Only on this Mac, not synced" : {
+    "Only the file names are kept on this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅在这台 Mac，未同步"
-          }
-        }
-      }
-    },
-    "Only the file names are kept on this phone." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手机上只保留文件名。"
+            "value" : "本设备上只保留文件名。"
           }
         }
       }
@@ -5765,32 +5825,12 @@
         }
       }
     },
-    "Pair a Mac" : {
+    "Pair this device with AskHuman on your computer. Questions and confirmations from your coding Agents then arrive here, wherever you are." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对 Mac"
-          }
-        }
-      }
-    },
-    "Pair a Mac to see its todos here." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "配对一台 Mac 后，它的待办会显示在这里。"
-          }
-        }
-      }
-    },
-    "Pair this phone with AskHuman on your Mac. Questions and confirmations from your coding Agents then arrive here, wherever you are." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "把这部手机与 Mac 上的 AskHuman 配对。之后无论你在哪里，编码 Agent 的提问和确认都会送到这里。"
+            "value" : "把本设备与电脑上的 AskHuman 配对。之后无论你在哪里，编码 Agent 的提问和确认都会送到这里。"
           }
         }
       }
@@ -5805,12 +5845,12 @@
         }
       }
     },
-    "Paired Macs" : {
+    "Paired computers" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已配对的 Mac"
+            "value" : "已配对的电脑"
           }
         }
       }
@@ -6083,12 +6123,12 @@
         }
       }
     },
-    "Projects show up here once an Agent has worked in them on a Mac." : {
+    "Projects show up here once an Agent has worked in them on a computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent 在 Mac 上处理过的项目会显示在这里。"
+            "value" : "Agent 在电脑上处理过的项目会显示在这里。"
           }
         }
       }
@@ -6193,12 +6233,12 @@
         }
       }
     },
-    "Questions and confirmations from this Mac now arrive on this phone." : {
+    "Questions and confirmations from this computer now arrive on this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 的提问和确认现在会发到这部手机。"
+            "value" : "这台电脑的提问和确认现在会发到本设备。"
           }
         }
       }
@@ -6401,12 +6441,12 @@
         }
       }
     },
-    "Registered on this Mac" : {
+    "Registered on this computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在这台 Mac 登记"
+            "value" : "已在这台电脑登记"
           }
         }
       }
@@ -6575,12 +6615,12 @@
         }
       }
     },
-    "Rename Mac" : {
+    "Rename computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重命名 Mac"
+            "value" : "重命名电脑"
           }
         }
       }
@@ -6655,22 +6695,22 @@
         }
       }
     },
-    "Requests show up here as soon as a Mac is connected." : {
+    "Requests show up here as soon as a computer is connected." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 一连上，请求就会显示在这里。"
+            "value" : "电脑一连上，请求就会显示在这里。"
           }
         }
       }
     },
-    "Requests you answer or cancel are listed here. They stay on this phone only." : {
+    "Requests you answer or cancel are listed here. They stay on this device only." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你回答或取消的请求会列在这里，仅保存在这部手机上。"
+            "value" : "你回答或取消的请求会列在这里，仅保存在本设备上。"
           }
         }
       }
@@ -6795,12 +6835,12 @@
         }
       }
     },
-    "Scan the code from your Mac" : {
+    "Scan the code from your computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扫描 Mac 上的配对码"
+            "value" : "扫描电脑上的配对码"
           }
         }
       }
@@ -6861,12 +6901,12 @@
         }
       }
     },
-    "Select a Mac" : {
+    "Select a computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择一台 Mac"
+            "value" : "选择一台电脑"
           }
         }
       }
@@ -6971,12 +7011,12 @@
         }
       }
     },
-    "Send questions to this phone" : {
+    "Send questions to this device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把提问发到这部手机"
+            "value" : "把提问发到本设备"
           }
         }
       }
@@ -7031,12 +7071,12 @@
         }
       }
     },
-    "Sent to your Mac" : {
+    "Sent to your computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已发到你的 Mac"
+            "value" : "已发到你的电脑"
           }
         }
       }
@@ -7287,6 +7327,16 @@
         }
       }
     },
+    "Silent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "静默"
+          }
+        }
+      }
+    },
     "Skills" : {
       "localizations" : {
         "en" : {
@@ -7393,12 +7443,12 @@
         }
       }
     },
-    "Start an Agent on your Mac, or create a task from here." : {
+    "Start an Agent on your computer, or create a task from here." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在 Mac 上启动一个 Agent，或在这里新建任务。"
+            "value" : "在电脑上启动一个 Agent，或在这里新建任务。"
           }
         }
       }
@@ -7493,12 +7543,32 @@
         }
       }
     },
+    "Stored only on this computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅保存在这台电脑上"
+          }
+        }
+      }
+    },
     "Submit" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "提交"
+          }
+        }
+      }
+    },
+    "Supervised" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "托管"
           }
         }
       }
@@ -7643,6 +7713,16 @@
         }
       }
     },
+    "Target computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标电脑"
+          }
+        }
+      }
+    },
     "Task" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7693,12 +7773,12 @@
         }
       }
     },
-    "That TODO is gone from the Mac." : {
+    "That TODO is gone from the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "那条 TODO 已不在 Mac 上。"
+            "value" : "那条 TODO 已不在电脑上。"
           }
         }
       }
@@ -7733,12 +7813,12 @@
         }
       }
     },
-    "That is not a valid pairing code. Copy it again from the Mac." : {
+    "That is not a valid pairing code. Copy it again from the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这不是有效的配对码，请从 Mac 重新复制。"
+            "value" : "这不是有效的配对码，请从电脑重新复制。"
           }
         }
       }
@@ -7773,12 +7853,12 @@
         }
       }
     },
-    "That speed is no longer available on the Mac. Open the form again and choose another." : {
+    "That speed is no longer available on the computer. Open the form again and choose another." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 已不支持所选速度，请重新打开表单选择。"
+            "value" : "电脑已不支持所选速度，请重新打开表单选择。"
           }
         }
       }
@@ -7879,12 +7959,12 @@
         }
       }
     },
-    "The Agent is not ready on the Mac." : {
+    "The Agent is not ready on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的这个 Agent 还没准备好。"
+            "value" : "电脑上的这个 Agent 还没准备好。"
           }
         }
       }
@@ -7919,12 +7999,12 @@
         }
       }
     },
-    "The Agent on the Mac no longer offers that model. Open the form again and choose another." : {
+    "The Agent on the computer no longer offers that model. Open the form again and choose another." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的 Agent 已不再提供这个模型。请重新打开表单并另选一个。"
+            "value" : "电脑上的 Agent 已不再提供这个模型。请重新打开表单并另选一个。"
           }
         }
       }
@@ -8035,12 +8115,12 @@
         }
       }
     },
-    "The Agent starts on your Mac." : {
+    "The Agent starts on your computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent 会在你的 Mac 上启动。"
+            "value" : "Agent 会在你的电脑上启动。"
           }
         }
       }
@@ -8075,272 +8155,6 @@
         }
       }
     },
-    "The Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac"
-          }
-        }
-      }
-    },
-    "The Mac asked to wake the agent." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 要求唤醒 Agent。"
-          }
-        }
-      }
-    },
-    "The Mac could not confirm whether your last message was delivered. Check the original chat before sending again." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
-          }
-        }
-      }
-    },
-    "The Mac could not open a terminal for the Agent." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 无法为 Agent 打开终端。"
-          }
-        }
-      }
-    },
-    "The Mac could not save that." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没能保存这次修改。"
-          }
-        }
-      }
-    },
-    "The Mac could only send part of the skill list." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Mac could only send part of the skill list."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 只能发送部分技能列表。"
-          }
-        }
-      }
-    },
-    "The Mac did not accept the mark of this task. Check its symbol and label." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 不接受这个任务的标记，请检查它的符号和标签。"
-          }
-        }
-      }
-    },
-    "The Mac did not accept this task." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有接受这个任务。"
-          }
-        }
-      }
-    },
-    "The Mac did not answer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有响应"
-          }
-        }
-      }
-    },
-    "The Mac did not answer in time." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 未及时响应。"
-          }
-        }
-      }
-    },
-    "The Mac did not answer in time. Check that it is online and try again." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有及时响应。请确认它在线后再试。"
-          }
-        }
-      }
-    },
-    "The Mac did not answer in time. Make sure AskHuman is running on it." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 未及时响应，请确认它上面的 AskHuman 正在运行。"
-          }
-        }
-      }
-    },
-    "The Mac did not answer. This is the last state it reported." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有响应，以下是它最后一次报告的状态。"
-          }
-        }
-      }
-    },
-    "The Mac did not answer. Try again when it is online." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有响应，上线后再试。"
-          }
-        }
-      }
-    },
-    "The Mac did not confirm it. You can send it again or discard it and edit your answer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有确认收到。你可以重新发送，或放弃后修改回答。"
-          }
-        }
-      }
-    },
-    "The Mac did not confirm that. The list shows what it has now." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有确认这次修改，列表显示的是它现在的内容。"
-          }
-        }
-      }
-    },
-    "The Mac did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
-          }
-        }
-      }
-    },
-    "The Mac is offline. The request loads when it is back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 已离线，恢复后会自动加载这条请求。"
-          }
-        }
-      }
-    },
-    "The Mac is offline. Try again when it is back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 已离线，请在它恢复后重试。"
-          }
-        }
-      }
-    },
-    "The Mac is offline. Your draft is kept." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 已离线，草稿已保留。"
-          }
-        }
-      }
-    },
-    "The Mac is offline. Your draft is kept; try again when it is back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 已离线，草稿已保留，请在它恢复后重试。"
-          }
-        }
-      }
-    },
-    "The Mac is told, and its keys are removed from this phone. You can pair again at any time." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会通知这台 Mac，并从这部手机移除它的密钥。你随时可以重新配对。"
-          }
-        }
-      }
-    },
-    "The Mac no longer has this session." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 上已没有这个会话。"
-          }
-        }
-      }
-    },
-    "The Mac no longer lists this session." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 已不再列出这个会话。"
-          }
-        }
-      }
-    },
-    "The Mac refused it (%@)." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 拒绝了它（%@）。"
-          }
-        }
-      }
-    },
-    "The Mac refused the pairing." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 拒绝了这次配对。"
-          }
-        }
-      }
-    },
     "The broker could not be reached. Check your network and try again." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8351,12 +8165,12 @@
         }
       }
     },
-    "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your Mac, then pair again." : {
+    "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your computer, then pair again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Broker 拒绝了连接。可能是它的设置变了，也可能是本月的免费流量额度已用完。请在 Mac 上检查，然后重新配对。"
+            "value" : "Broker 拒绝了连接。可能是它的设置变了，也可能是本月的免费流量额度已用完。请在电脑上检查，然后重新配对。"
           }
         }
       }
@@ -8371,32 +8185,318 @@
         }
       }
     },
-    "The code works once and expires after five minutes. Your Mac asks you to confirm before anything is shared." : {
+    "The clocks on this device and a paired computer differ too much, so some messages are ignored. Check Date & Time in Settings." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对码只能使用一次，五分钟后失效。在共享任何内容之前，Mac 会请你确认。"
+            "value" : "本设备与某台已配对电脑的时间相差过大，部分消息会被忽略。请检查“设置”中的日期与时间。"
           }
         }
       }
     },
-    "The connection dropped. The Mac may or may not have received the task." : {
+    "The code works once and expires after five minutes. Your computer asks you to confirm before anything is shared." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接中断了。Mac 不一定收到了这个任务。"
+            "value" : "配对码只能使用一次，五分钟后失效。在共享任何内容之前，电脑会请你确认。"
           }
         }
       }
     },
-    "The document has changed on the Mac." : {
+    "The computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的文档已更改。"
+            "value" : "电脑"
+          }
+        }
+      }
+    },
+    "The computer asked to wake the agent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑要求唤醒 Agent。"
+          }
+        }
+      }
+    },
+    "The computer could not confirm whether your last message was delivered. Check the original chat before sending again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
+          }
+        }
+      }
+    },
+    "The computer could not open a terminal for the Agent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑无法为 Agent 打开终端。"
+          }
+        }
+      }
+    },
+    "The computer could not save that." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没能保存这次修改。"
+          }
+        }
+      }
+    },
+    "The computer could only send part of the skill list." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The computer could only send part of the skill list."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑只能发送部分技能列表。"
+          }
+        }
+      }
+    },
+    "The computer did not accept the mark of this task. Check its symbol and label." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑不接受这个任务的标记，请检查它的符号和标签。"
+          }
+        }
+      }
+    },
+    "The computer did not accept this task." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有接受这个任务。"
+          }
+        }
+      }
+    },
+    "The computer did not answer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有响应"
+          }
+        }
+      }
+    },
+    "The computer did not answer in time." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑未及时响应。"
+          }
+        }
+      }
+    },
+    "The computer did not answer in time. Check that it is online and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有及时响应。请确认它在线后再试。"
+          }
+        }
+      }
+    },
+    "The computer did not answer in time. Make sure AskHuman is running on it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑未及时响应，请确认它上面的 AskHuman 正在运行。"
+          }
+        }
+      }
+    },
+    "The computer did not answer. This is the last state it reported." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有响应，以下是它最后一次报告的状态。"
+          }
+        }
+      }
+    },
+    "The computer did not answer. Try again when it is online." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有响应，上线后再试。"
+          }
+        }
+      }
+    },
+    "The computer did not confirm it. You can send it again or discard it and edit your answer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有确认收到。你可以重新发送，或放弃后修改回答。"
+          }
+        }
+      }
+    },
+    "The computer did not confirm that. The list shows what it has now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有确认这次修改，列表显示的是它现在的内容。"
+          }
+        }
+      }
+    },
+    "The computer did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
+          }
+        }
+      }
+    },
+    "The computer is offline. The request loads when it is back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑已离线，恢复后会自动加载这条请求。"
+          }
+        }
+      }
+    },
+    "The computer is offline. Try again when it is back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑已离线，请在它恢复后重试。"
+          }
+        }
+      }
+    },
+    "The computer is offline. Your draft is kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑已离线，草稿已保留。"
+          }
+        }
+      }
+    },
+    "The computer is offline. Your draft is kept. Try again when it is back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑已离线，草稿已保留，请在它恢复后重试。"
+          }
+        }
+      }
+    },
+    "The computer is told, and its keys are removed from this device. You can pair again at any time." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会通知这台电脑，并从本设备移除它的密钥。你随时可以重新配对。"
+          }
+        }
+      }
+    },
+    "The computer no longer has this session." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑上已没有这个会话。"
+          }
+        }
+      }
+    },
+    "The computer no longer lists this session." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑已不再列出这个会话。"
+          }
+        }
+      }
+    },
+    "The computer refused it (%@)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑拒绝了它（%@）。"
+          }
+        }
+      }
+    },
+    "The computer refused the change." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑拒绝了这次修改。"
+          }
+        }
+      }
+    },
+    "The computer refused the pairing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑拒绝了这次配对。"
+          }
+        }
+      }
+    },
+    "The connection dropped. The computer may or may not have received the task." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接中断了。电脑不一定收到了这个任务。"
+          }
+        }
+      }
+    },
+    "The document has changed on the computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑上的文档已更改。"
           }
         }
       }
@@ -8411,12 +8511,12 @@
         }
       }
     },
-    "The file was deleted from the Mac, often because the system clears temporary files. There is nothing left to show." : {
+    "The file was deleted from the computer, often because the system clears temporary files. There is nothing left to show." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "文件已从 Mac 上删除（临时文件常被系统清理），没有可显示的内容了。"
+            "value" : "文件已从电脑上删除（临时文件常被系统清理），没有可显示的内容了。"
           }
         }
       }
@@ -8487,22 +8587,12 @@
         }
       }
     },
-    "The name and icon are only changed on this phone." : {
+    "The name and icon are only changed on this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "名称和图标只在这部手机上修改。"
-          }
-        }
-      }
-    },
-    "The name your Macs show for this phone. It applies to pairings you make from now on." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 上显示的这部手机的名称，仅对之后的配对生效。"
+            "value" : "名称和图标只在本设备上修改。"
           }
         }
       }
@@ -8517,22 +8607,22 @@
         }
       }
     },
-    "The pairing code has expired. Create a new one on the Mac." : {
+    "The pairing code has expired. Create a new one on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对码已过期，请在 Mac 上重新生成。"
+            "value" : "配对码已过期，请在电脑上重新生成。"
           }
         }
       }
     },
-    "The pairing was cancelled on the Mac." : {
+    "The pairing was cancelled on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对已在 Mac 上取消。"
+            "value" : "配对已在电脑上取消。"
           }
         }
       }
@@ -8547,12 +8637,12 @@
         }
       }
     },
-    "The permission setting on the Mac changed. Open the form again." : {
+    "The permission setting on the computer changed. Open the form again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上的权限设置变了。请重新打开表单。"
+            "value" : "电脑上的权限设置变了。请重新打开表单。"
           }
         }
       }
@@ -8572,7 +8662,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 恢复连接后，如果它还在等你，请求会显示在这里。"
+            "value" : "电脑恢复连接后，如果它还在等你，请求会显示在这里。"
           }
         }
       }
@@ -8667,12 +8757,12 @@
         }
       }
     },
-    "The workspace folder no longer exists on the Mac." : {
+    "The workspace folder no longer exists on the computer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 上已没有这个工作目录。"
+            "value" : "电脑上已没有这个工作目录。"
           }
         }
       }
@@ -8707,12 +8797,12 @@
         }
       }
     },
-    "This Agent cannot receive messages from the phone." : {
+    "This Agent cannot receive messages from this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个 Agent 无法接收来自手机的消息。"
+            "value" : "这个 Agent 无法接收来自本设备的消息。"
           }
         }
       }
@@ -8727,92 +8817,130 @@
         }
       }
     },
-    "This Mac cannot start tasks right now." : {
+    "This cannot be undone. Nothing is removed from your computers." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 现在无法启动任务。"
+            "value" : "此操作无法撤销，不会影响你的电脑。"
           }
         }
       }
     },
-    "This Mac has no supported terminal or Codex App to start an Agent in." : {
+    "This code uses a different broker account from your paired computers." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 上没有受支持的终端或 Codex App 来启动 Agent。"
+            "value" : "这个配对码使用的 Broker 账号与已配对电脑的账号不同。"
           }
         }
       }
     },
-    "This Mac has no workspace to start a task in yet. Open a project with an Agent first." : {
+    "This computer cannot start tasks right now." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 上还没有可用的工作目录。请先用 Agent 打开一个项目。"
+            "value" : "这台电脑现在无法启动任务。"
           }
         }
       }
     },
-    "This Mac is no longer paired" : {
+    "This computer has no away mode." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 已不再配对"
+            "value" : "这台电脑不支持离开模式。"
           }
         }
       }
     },
-    "This Mac is no longer paired." : {
+    "This computer has no workspace to start a task in yet. Open a project with an Agent first." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 已不再配对。"
+            "value" : "这台电脑上还没有可用的工作目录。请先用 Agent 打开一个项目。"
           }
         }
       }
     },
-    "This Mac needs an update" : {
+    "This computer is no longer paired" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 需要更新"
+            "value" : "这台电脑已不再配对"
           }
         }
       }
     },
-    "This Mac runs an older AskHuman that cannot change marks or titles." : {
+    "This computer is no longer paired." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac 的 AskHuman 版本较旧，不能修改标记或标题。"
+            "value" : "这台电脑已不再配对。"
           }
         }
       }
     },
-    "This cannot be undone. Nothing is removed from your Macs." : {
+    "This computer needs an update" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此操作无法撤销，不会影响你的 Mac。"
+            "value" : "这台电脑需要更新"
           }
         }
       }
     },
-    "This code belongs to a different broker account than the Macs you already paired. Forget all pairings in the Macs tab first." : {
+    "This computer runs an older version of AskHuman that cannot change marks or titles." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个配对码所属的 Broker 账号与你已配对的 Mac 不同。请先在“Mac”标签页中忘记所有配对。"
+            "value" : "这台电脑的 AskHuman 版本较旧，不能修改标记或标题。"
+          }
+        }
+      }
+    },
+    "This device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本设备"
+          }
+        }
+      }
+    },
+    "This device still holds %lld pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "This device still holds %lld pairing from before AskHuman was reinstalled. Keep using it, or start fresh?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "This device still holds %lld pairings from before AskHuman was reinstalled. Keep using them, or start fresh?"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本设备上还保留着 AskHuman 重装前的 %lld 个配对。继续使用它们，还是重新开始？"
           }
         }
       }
@@ -8822,7 +8950,17 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本机图标"
+            "value" : "本设备图标"
+          }
+        }
+      }
+    },
+    "This device's name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本设备名称"
           }
         }
       }
@@ -8897,64 +9035,6 @@
         }
       }
     },
-    "This phone" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这部手机"
-          }
-        }
-      }
-    },
-    "This phone is called" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这部手机的名称"
-          }
-        }
-      }
-    },
-    "This phone still holds %lld pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?" : {
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "This phone still holds %lld pairing from before AskHuman was reinstalled. Keep using it, or start fresh?"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "This phone still holds %lld pairings from before AskHuman was reinstalled. Keep using them, or start fresh?"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这部手机上还保留着 AskHuman 重装前的 %lld 个配对。继续使用它们，还是重新开始？"
-          }
-        }
-      }
-    },
-    "This phone's clock differs too much from a Mac's, so some messages are ignored. Check Date & Time in Settings." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这部手机的时间与 Mac 相差过大，部分消息会被忽略。请检查“设置”中的日期与时间。"
-          }
-        }
-      }
-    },
     "This project is no longer on %@. Choose another." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8975,12 +9055,12 @@
         }
       }
     },
-    "This removes every Mac and the broker account from this phone. Your Macs are told, and you can pair again at any time. Usage already recorded this month is kept." : {
+    "This removes all paired computers and the broker account from this device. Your computers are notified, and you can pair again at any time. Usage already recorded this month is kept." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从这部手机移除所有 Mac 和 Broker 账号，并通知各台 Mac。你随时可以重新配对。已记录的本月用量仍会保留。"
+            "value" : "这会从本设备移除所有已配对的电脑和 Broker 账号，并通知各台电脑。你随时可以重新配对。已记录的本月用量仍会保留。"
           }
         }
       }
@@ -9135,6 +9215,16 @@
         }
       }
     },
+    "To start tasks, run the AskHuman background service in “Always running” mode on this computer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要启动任务，请在这台电脑上以“常驻”模式运行 AskHuman 后台服务。"
+          }
+        }
+      }
+    },
     "Todo" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9175,22 +9265,22 @@
         }
       }
     },
-    "Todos can be added when the Mac is reachable." : {
+    "Todos can be added when the computer is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 可连接时才能添加待办。"
+            "value" : "电脑可连接时才能添加待办。"
           }
         }
       }
     },
-    "Todos can be changed when the Mac is reachable." : {
+    "Todos can be changed when the computer is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mac 可连接时才能修改待办。"
+            "value" : "电脑可连接时才能修改待办。"
           }
         }
       }
@@ -9325,12 +9415,12 @@
         }
       }
     },
-    "Unpair this Mac" : {
+    "Unpair this computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "解除与这台 Mac 的配对"
+            "value" : "解除与这台电脑的配对"
           }
         }
       }
@@ -9355,12 +9445,12 @@
         }
       }
     },
-    "Update AskHuman and Codex on your Mac to choose a task speed." : {
+    "Update AskHuman and Codex on your computer to choose a task speed." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新 Mac 上的 AskHuman 和 Codex 后即可选择任务速度。"
+            "value" : "更新电脑上的 AskHuman 和 Codex 后即可选择任务速度。"
           }
         }
       }
@@ -9375,52 +9465,62 @@
         }
       }
     },
-    "Update AskHuman on %@ to manage its todos from your phone." : {
+    "Update AskHuman on %@ to manage its todos from this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先更新 %@ 上的 AskHuman，才能在手机上管理它的待办。"
+            "value" : "请先更新 %@ 上的 AskHuman，才能在本设备上管理它的待办。"
           }
         }
       }
     },
-    "Update AskHuman on this Mac first" : {
+    "Update AskHuman on the computer to edit marks and titles" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先更新这台 Mac 上的 AskHuman"
+            "value" : "更新这台电脑上的 AskHuman 后才能修改标记和标题"
           }
         }
       }
     },
-    "Update AskHuman on this Mac to start tasks with attachments." : {
+    "Update AskHuman on this computer first" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新这台 Mac 上的 AskHuman 后即可创建带附件的任务。"
+            "value" : "请先更新这台电脑上的 AskHuman"
           }
         }
       }
     },
-    "Update AskHuman on your Mac to open links in attachments." : {
+    "Update AskHuman on this computer to start tasks with attachments." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请更新 Mac 上的 AskHuman，再打开附件中的链接。"
+            "value" : "更新这台电脑上的 AskHuman 后即可创建带附件的任务。"
           }
         }
       }
     },
-    "Update AskHuman on your Mac to preview local pages." : {
+    "Update AskHuman on your computer to open links in attachments." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请更新 Mac 上的 AskHuman 以预览本地网页。"
+            "value" : "请更新电脑上的 AskHuman，再打开附件中的链接。"
+          }
+        }
+      }
+    },
+    "Update AskHuman on your computer to preview local pages." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请更新电脑上的 AskHuman 以预览本地网页。"
           }
         }
       }
@@ -9431,16 +9531,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待自动更新"
-          }
-        }
-      }
-    },
-    "Update the Mac to edit marks and titles" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "升级这台 Mac 才能修改标记和标题"
           }
         }
       }
@@ -9591,12 +9681,12 @@
         }
       }
     },
-    "Waiting for Mac usage" : {
+    "Waiting for parent" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等待 Mac 同步用量"
+            "value" : "等待主 Agent 回复"
           }
         }
       }
@@ -9631,6 +9721,16 @@
         }
       }
     },
+    "Waiting for usage from computers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待电脑同步用量"
+          }
+        }
+      }
+    },
     "Waiting for you" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9641,12 +9741,12 @@
         }
       }
     },
-    "Waiting for you to allow it on the Mac" : {
+    "Waiting for you to allow it on the computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等你在 Mac 上点“允许”"
+            "value" : "等你在电脑上点“允许”"
           }
         }
       }
@@ -9661,32 +9761,32 @@
         }
       }
     },
-    "Waiting for your Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待 Mac 响应"
-          }
-        }
-      }
-    },
-    "Waiting for your Mac to confirm…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待 Mac 确认…"
-          }
-        }
-      }
-    },
     "Waiting for your answer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "等你回答"
+          }
+        }
+      }
+    },
+    "Waiting for your computer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待电脑响应"
+          }
+        }
+      }
+    },
+    "Waiting for your computer to confirm…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待电脑确认…"
           }
         }
       }
@@ -9897,22 +9997,22 @@
         }
       }
     },
-    "You get a notification when it finishes or fails, once your Mac has been idle for a while." : {
+    "You get a notification when it finishes or fails, once your computer has been idle for a while." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它完成或出错时，等你的 Mac 空闲一段时间后，你会收到通知。"
+            "value" : "它完成或出错时，等你的电脑空闲一段时间后，你会收到通知。"
           }
         }
       }
     },
-    "You get a notification when this Agent finishes or fails, once your Mac has been idle for a while." : {
+    "You get a notification when this Agent finishes or fails, once your computer has been idle for a while." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个 Agent 完成或出错时，等你的 Mac 空闲一段时间后，你会收到通知。"
+            "value" : "这个 Agent 完成或出错时，等你的电脑空闲一段时间后，你会收到通知。"
           }
         }
       }
@@ -9927,92 +10027,12 @@
         }
       }
     },
-    "You will not be notified about this one: this Mac already has as many Agents to tell you about as it allows." : {
+    "You won’t get notifications for this task because this computer has reached its Agent notification limit." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个任务不会通知你：这台 Mac 要通知你的 Agent 已经到上限了。"
-          }
-        }
-      }
-    },
-    "Your Mac" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的 Mac"
-          }
-        }
-      }
-    },
-    "Your Mac is not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上你的 Mac"
-          }
-        }
-      }
-    },
-    "Your Mac is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your Mac is back, it shows up here again. Your draft is kept." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 离线，无法通知 Agent，它会继续等。Mac 重新连上后，如果请求还在等你，它会再出现在这里。草稿会保留。"
-          }
-        }
-      }
-    },
-    "Your Mac is updating. The request loads when it is back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 正在更新，完成后会自动加载这条请求。"
-          }
-        }
-      }
-    },
-    "Your Mac is updating. Your input is kept and sending resumes automatically." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 正在更新，输入已保留，提交会自动继续。"
-          }
-        }
-      }
-    },
-    "Your Mac lets new tasks skip permission prompts." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的 Mac 设置为：新任务跳过权限确认。"
-          }
-        }
-      }
-    },
-    "Your Mac shows the same number. Click Allow on the Mac only if they match." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mac 上会显示相同的数字。只有两者一致时，才在 Mac 上点“允许”。"
-          }
-        }
-      }
-    },
-    "Your Macs are not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上你的 Mac"
+            "value" : "这台电脑已达到可通知的 Agent 数量上限，你不会收到这个任务的通知。"
           }
         }
       }
@@ -10027,12 +10047,92 @@
         }
       }
     },
-    "Your queued draft may have been recalled on the Mac. Retry loading it into the composer." : {
+    "Your computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "排队中的草稿可能已在 Mac 上撤回。请重试将其加载到输入框。"
+            "value" : "你的电脑"
+          }
+        }
+      }
+    },
+    "Your computer is not reachable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上你的电脑"
+          }
+        }
+      }
+    },
+    "Your computer is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your computer is back, it shows up here again. Your draft is kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑离线，无法通知 Agent，它会继续等。电脑重新连上后，如果请求还在等你，它会再出现在这里。草稿会保留。"
+          }
+        }
+      }
+    },
+    "Your computer is updating. The request loads when it is back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑正在更新，完成后会自动加载这条请求。"
+          }
+        }
+      }
+    },
+    "Your computer is updating. Your input is kept and sending resumes automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑正在更新，输入已保留，提交会自动继续。"
+          }
+        }
+      }
+    },
+    "Your computer lets new tasks skip permission prompts." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的电脑允许新任务跳过权限确认。"
+          }
+        }
+      }
+    },
+    "Your computer shows the same number. Click Allow on the computer only if they match." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑上会显示相同的数字。只有两者一致时，才在电脑上点“允许”。"
+          }
+        }
+      }
+    },
+    "Your computers are not reachable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上你的电脑"
+          }
+        }
+      }
+    },
+    "Your queued draft may have been recalled on the computer. Retry loading it into the composer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排队中的草稿可能已在电脑上撤回。请重试将其加载到输入框。"
           }
         }
       }
@@ -10366,12 +10466,12 @@
         }
       }
     },
-    "iCloud todos are served by a Mac that has sync on. Bring one online, or choose a Mac above." : {
+    "iCloud todos are served by a Mac that has sync on. Bring one online, or choose a computer above." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iCloud 待办由开启了同步的 Mac 提供。请让其中一台上线，或在上方选择一台 Mac。"
+            "value" : "iCloud 待办由开启了同步的 Mac 提供。请让其中一台上线，或在上方选择一台电脑。"
           }
         }
       }
@@ -10540,12 +10640,12 @@
         }
       }
     },
-    "this Mac" : {
+    "this computer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台 Mac"
+            "value" : "这台电脑"
           }
         }
       }

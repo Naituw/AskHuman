@@ -63,6 +63,12 @@ pub enum PhoneState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushReg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default = "legacy_verified")]
+    pub verified: bool,
+    #[serde(default)]
+    pub reg_generation: u64,
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
@@ -73,6 +79,13 @@ pub struct PushReg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bg_mqtt_push: bool,
+    /// Keep the generation across unregister and restart, even without a current handle.
+    #[serde(default)]
+    pub last_reg_generation: u64,
     pub phone_id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,6 +108,10 @@ pub struct PhoneRecord {
     pub activated_controls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushReg>,
+}
+
+fn legacy_verified() -> bool {
+    true
 }
 
 impl PhoneRecord {
@@ -331,6 +348,27 @@ pub enum KeyBackend {
     File,
 }
 
+type CachedKeys = Result<(PhoneKeys, KeyBackend), &'static str>;
+
+// A fallback written while the keyring was locked supersedes any older item there.
+fn load_account(
+    fallback: Option<&StoredKeys>,
+    keyring: impl FnOnce() -> Result<Option<String>, crate::secrets::Unavailable>,
+) -> CachedKeys {
+    if let Some(stored) = fallback {
+        let keys = PhoneKeys::from_stored(stored).ok_or("Invalid pairing keys in keys.json")?;
+        return Ok((keys, KeyBackend::File));
+    }
+    let text = keyring()
+        .map_err(|_| "Cannot load pairing keys: system keyring locked or unavailable")?
+        .ok_or("Pairing keys missing")?;
+    let keys = serde_json::from_str::<StoredKeys>(&text)
+        .ok()
+        .and_then(|stored| PhoneKeys::from_stored(&stored))
+        .ok_or("Invalid pairing keys in system keyring")?;
+    Ok((keys, KeyBackend::Keychain))
+}
+
 // ---------------------------------------------------------------- journal.json
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,8 +418,8 @@ pub struct Store {
     pub mesh: super::multiplex::store::MultiplexState,
     pub mesh_load_error: Option<String>,
     journal: JournalFile,
-    /// Keys kept in memory so the hot path never touches the keychain.
-    keys: BTreeMap<String, PhoneKeys>,
+    /// Both message processing and status queries use the same in-memory result.
+    keys: BTreeMap<String, CachedKeys>,
     use_keychain: bool,
     #[cfg(test)]
     pub(in crate::ios) keychain_delete_error: bool,
@@ -402,7 +440,7 @@ impl Store {
         let (mesh, mesh_load_error) = match super::multiplex::store::load(&dir) {
             Ok(mesh) => (mesh, None),
             Err(error) => {
-                eprintln!("askhuman: Mac trust disabled: {error}");
+                eprintln!("askhuman: computer linking disabled: {error}");
                 (Default::default(), Some(error))
             }
         };
@@ -423,16 +461,27 @@ impl Store {
             store.state.mac_id = crypto::new_id();
             store.save_state();
         }
-        let ids: Vec<String> = store
-            .state
-            .phones
-            .iter()
-            .map(|p| p.phone_id.clone())
-            .collect();
-        for id in ids {
-            if let Some(keys) = store.load_account(&crate::secrets::ios_pairing_account(&id), &id) {
-                store.keys.insert(id, keys);
-            }
+        let file = store.read_key_file();
+        let mut load = |account: &str, file_key: &str| {
+            let keys = file
+                .as_ref()
+                .map_err(|_| "Cannot read keys.json")
+                .and_then(|file| {
+                    load_account(file.get(file_key), || {
+                        if use_keychain {
+                            crate::secrets::get(account)
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                });
+            store.keys.insert(file_key.to_owned(), keys);
+        };
+        for phone in &store.state.phones {
+            load(
+                &crate::secrets::ios_pairing_account(&phone.phone_id),
+                &phone.phone_id,
+            );
         }
         let accounts = store
             .mesh
@@ -461,9 +510,7 @@ impl Store {
                     .map(|j| crate::secrets::ios_mesh_ticket_account(&j.ticket_id)),
             );
         for account in accounts {
-            if let Some(keys) = store.load_account(&account, &account) {
-                store.keys.insert(account, keys);
-            }
+            load(&account, &account);
         }
         store
     }
@@ -474,7 +521,7 @@ impl Store {
 
     pub fn save_state(&self) {
         if let Err(error) = self.save_state_checked() {
-            eprintln!("askhuman: could not save iOS state: {error}");
+            eprintln!("askhuman: could not save mobile gateway state: {error}");
         }
     }
 
@@ -506,39 +553,11 @@ impl Store {
         }
     }
 
-    fn load_account(&self, account: &str, file_key: &str) -> Option<PhoneKeys> {
-        // A Mac fallback can be newer than an inaccessible item left in the keychain.
-        if file_key == account {
-            if let Some(keys) = self
-                .read_key_file()
-                .ok()
-                .and_then(|file| file.get(file_key).and_then(PhoneKeys::from_stored))
-            {
-                return Some(keys);
-            }
-        }
-        if self.use_keychain {
-            if let Ok(Some(text)) = crate::secrets::get(account) {
-                if let Some(keys) = serde_json::from_str::<StoredKeys>(&text)
-                    .ok()
-                    .and_then(|s| PhoneKeys::from_stored(&s))
-                {
-                    return Some(keys);
-                }
-            }
-        }
-        PhoneKeys::from_stored(self.read_key_file().ok()?.get(file_key)?)
-    }
-
     /// Stores the keys of one pairing; returns where they ended up.
-    pub fn put_keys(&mut self, phone_id: &str, keys: PhoneKeys) -> KeyBackend {
+    pub fn put_keys(&mut self, phone_id: &str, keys: PhoneKeys) -> Result<KeyBackend, String> {
         let account = crate::secrets::ios_pairing_account(phone_id);
-        self.store_account(&account, phone_id, keys.clone())
-            .unwrap_or_else(|error| {
-                eprintln!("askhuman: could not save phone keys: {error}");
-                self.keys.insert(phone_id.to_owned(), keys);
-                KeyBackend::File
-            })
+        self.store_account(&account, phone_id, keys)
+            .map_err(|error| format!("Could not save phone pairing keys: {error}"))
     }
 
     pub(super) fn store_account(
@@ -562,7 +581,7 @@ impl Store {
             self.write_key_file(&file)?;
             KeyBackend::File
         };
-        self.keys.insert(file_key.to_owned(), keys);
+        self.keys.insert(file_key.to_owned(), Ok((keys, backend)));
         Ok(backend)
     }
 
@@ -583,26 +602,31 @@ impl Store {
     }
 
     pub fn keys(&self, phone_id: &str) -> Option<&PhoneKeys> {
-        self.keys.get(phone_id)
+        self.keys.get(phone_id)?.as_ref().ok().map(|(keys, _)| keys)
     }
 
     /// Where the keys of `phone_id` live right now (`None` when it has no keys).
     pub fn key_backend(&self, phone_id: &str) -> Option<KeyBackend> {
-        self.keys.get(phone_id)?;
-        if self.use_keychain
-            && matches!(
-                crate::secrets::get(&crate::secrets::ios_pairing_account(phone_id)),
-                Ok(Some(_))
-            )
-        {
-            Some(KeyBackend::Keychain)
-        } else {
-            Some(KeyBackend::File)
-        }
+        self.keys
+            .get(phone_id)?
+            .as_ref()
+            .ok()
+            .map(|(_, backend)| *backend)
+    }
+
+    pub(super) fn key_error(&self) -> Option<String> {
+        self.keys
+            .values()
+            .find_map(|result| result.as_ref().err().copied())
+            .map(str::to_owned)
     }
 
     pub fn delete_keys(&mut self, phone_id: &str) {
-        let _ = self.delete_account(&crate::secrets::ios_pairing_account(phone_id), phone_id);
+        if let Err(error) =
+            self.delete_account(&crate::secrets::ios_pairing_account(phone_id), phone_id)
+        {
+            eprintln!("askhuman: could not remove phone keys: {error}");
+        }
     }
 
     pub(super) fn delete_account(&mut self, account: &str, file_key: &str) -> Result<(), String> {
@@ -625,12 +649,15 @@ impl Store {
 
     // ------------------------------------------------------------ phones
 
-    pub fn upsert_phone(&mut self, record: PhoneRecord) {
-        match self.state.phone_mut(&record.phone_id) {
-            Some(existing) => *existing = record,
-            None => self.state.phones.push(record),
+    pub fn add_phone(&mut self, record: PhoneRecord, keys: PhoneKeys) -> Result<(), String> {
+        self.put_keys(&record.phone_id, keys)?;
+        self.state.phones.push(record);
+        if let Err(error) = self.save_state_checked() {
+            let record = self.state.phones.pop().unwrap();
+            self.delete_keys(&record.phone_id);
+            return Err(format!("Could not save paired phone: {error}"));
         }
-        self.save_state();
+        Ok(())
     }
 
     pub fn remove_phone(&mut self, phone_id: &str) -> bool {
@@ -728,6 +755,9 @@ mod tests {
 
     fn record(id: &str, state: PhoneState) -> PhoneRecord {
         PhoneRecord {
+            platform: None,
+            bg_mqtt_push: false,
+            last_reg_generation: 0,
             phone_id: id.into(),
             name: "iPhone".into(),
             alias_name: None,
@@ -753,12 +783,29 @@ mod tests {
     }
 
     #[test]
+    fn legacy_phone_registrations_are_verified_apns() {
+        let phone: PhoneRecord = serde_json::from_value(serde_json::json!({
+            "phoneId": "phone1", "name": "Test phone", "createdAt": 1, "state": "active",
+            "push": {"handle": "v1.test", "env": "sandbox", "expiresAt": 1000, "status": "ok"}
+        }))
+        .unwrap();
+        assert_eq!(phone.platform, None);
+        assert!(!phone.bg_mqtt_push);
+        let reg = phone.push.unwrap();
+        assert_eq!(reg.provider, None);
+        assert!(reg.verified);
+        assert_eq!(reg.reg_generation, 0);
+    }
+
+    #[test]
     fn mac_id_is_created_once_and_state_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open_with(dir.path().to_path_buf(), false);
         let mac_id = store.state.mac_id.clone();
         assert!(crypto::is_valid_id(&mac_id));
-        store.upsert_phone(record("phone1", PhoneState::Active));
+        store
+            .add_phone(record("phone1", PhoneState::Active), keys())
+            .unwrap();
         store.state.last_transport = Some("wss".into());
         store.save_state();
         drop(store);
@@ -770,11 +817,41 @@ mod tests {
     }
 
     #[test]
+    fn the_file_takes_precedence_over_the_keyring_and_a_locked_keyring_is_reported() {
+        let fallback = keys().to_stored();
+        let cached = load_account(Some(&fallback), || panic!("must not consult the keyring"));
+        assert_eq!(cached, Ok((keys(), KeyBackend::File)));
+        let text = serde_json::to_string(&fallback).unwrap();
+        assert_eq!(
+            load_account(None, || Ok(Some(text))),
+            Ok((keys(), KeyBackend::Keychain))
+        );
+        let error = load_account(None, || Err(crate::secrets::Unavailable)).unwrap_err();
+        assert!(error.contains("keyring locked or unavailable"));
+    }
+
+    #[test]
+    fn an_unwritable_phone_record_leaves_no_orphan_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_with(dir.path().into(), false);
+        let path = dir.path().join("state.json");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert!(store
+            .add_phone(record("phone1", PhoneState::PendingConfirm), keys())
+            .is_err());
+        assert!(store.state.phones.is_empty());
+        assert!(store.keys("phone1").is_none());
+        assert!(store.read_key_file().unwrap().is_empty());
+    }
+
+    #[test]
     fn keys_fall_back_to_a_private_file_and_survive_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open_with(dir.path().to_path_buf(), false);
-        store.upsert_phone(record("phone1", PhoneState::Active));
-        assert_eq!(store.put_keys("phone1", keys()), KeyBackend::File);
+        store
+            .add_phone(record("phone1", PhoneState::Active), keys())
+            .unwrap();
         assert_eq!(store.keys("phone1"), Some(&keys()));
         assert_eq!(store.key_backend("phone1"), Some(KeyBackend::File));
         #[cfg(unix)]
@@ -789,9 +866,11 @@ mod tests {
         drop(store);
         let reopened = Store::open_with(dir.path().to_path_buf(), false);
         assert_eq!(reopened.keys("phone1"), Some(&keys()));
+        assert_eq!(reopened.key_backend("phone1"), Some(KeyBackend::File));
         let mut reopened = reopened;
         assert!(reopened.remove_phone("phone1"));
         assert!(reopened.keys("phone1").is_none());
+        assert!(reopened.key_backend("phone1").is_none());
         let again = Store::open_with(dir.path().to_path_buf(), false);
         assert!(again.keys("phone1").is_none());
         assert!(again.state.phones.is_empty());

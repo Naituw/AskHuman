@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Wizard page 2: remote answering (docs/specs/onboarding.md D10, D18, D19, D22). One tile per IM
-// channel with its state, then the iOS App tile (docs/specs/setup-ios-guidance.md); one IM channel's
+// channel with its state, then the mobile app tile (docs/specs/setup-ios-guidance.md); one IM channel's
 // detail form at a time. Leaving the page goes on to the Agent-task offer when it applies (D25), else
 // to Done.
 import { computed, onBeforeUnmount, onMounted } from "vue";
@@ -32,7 +32,7 @@ const {
   refreshIos,
 } = ctx;
 
-// The iOS tile reads a channel the person sets up in another window: look when the page opens and
+// The mobile tile reads a channel the person sets up in another window: look when the page opens and
 // when this window gets focus back from it. No timer.
 const onFocus = () => void refreshIos();
 onMounted(() => {
@@ -145,7 +145,7 @@ function needs(def: ChannelDef): string {
             </div>
           </div>
 
-          <!-- iOS is set up in its card in Settings; the tile shows where the person stands and opens it. -->
+          <!-- The mobile app is set up in its card in Settings; the tile shows where the person stands and opens it. -->
           <IosTile />
         </div>
 

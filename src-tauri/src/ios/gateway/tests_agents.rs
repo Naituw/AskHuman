@@ -1487,6 +1487,11 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
     let (fx, mut phone) = away_follower().await;
     phone
         .send(&wire::Hello {
+            platform: None,
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
             foreground: None,
             device_kind: None,
             receive_paused: false,
@@ -1517,5 +1522,44 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
     incomplete.result.as_mut().unwrap().outcome = TurnOutcome::Incomplete;
     fx.gateway.agent_event(incomplete);
     tokio::time::sleep(10 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mqtt_only_follow_survives_a_disconnect_and_waits_for_authentication() {
+    let fx = Fixture::new().await;
+    fx.host
+        .set_agents(vec![sample_agent("claude:s1", "working")]);
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.android_hello(false).await;
+    snapshot(&mut phone).await;
+    phone.send(&follow("claude:s1", true)).await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone.set_presence(false, false).await;
+    fx.gateway.agent_event(turn_end(true));
+    tokio::time::sleep(2 * SECOND).await;
+    phone.set_presence(true, false).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, SECOND).await);
+    phone.android_hello(true).await;
+    let push: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(push.payload.k, "follow.failed");
+    assert_eq!(push.payload.rid.as_deref(), Some("claude:s1"));
+    phone.set_presence(false, false).await;
+    tokio::time::advance(61 * MINUTE).await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    let retry: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(retry.event_id, push.event_id);
+    assert_eq!(retry.payload.eid, push.payload.eid);
+    assert!(retry.payload.ts > push.payload.ts + 3_600_000);
+    assert!((fx.host.now_ms() - retry.payload.ts).abs() < 1000);
+    phone
+        .send(&wire::PushAck {
+            event_id: push.event_id,
+        })
+        .await;
+    assert!(!phone.gets(t::FOLLOW_STATE, SECOND).await);
+    assert!(follows_nothing(&mut phone).await);
     assert_eq!(fx.pusher.count(), 0);
 }

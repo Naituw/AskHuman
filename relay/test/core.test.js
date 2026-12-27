@@ -22,6 +22,15 @@ function makeEnv(overrides = {}) {
 }
 
 const TOKEN = 'a'.repeat(64);
+const ANDROID = 'com.naituw.humaninloop.android';
+const FCM_ENV = {
+  FCM_PROJECT_ID: 'sample-project',
+  FCM_CLIENT_EMAIL: 'relay@example.invalid',
+  FCM_PRIVATE_KEY: 'line1\\nline2',
+  FCM_ANDROID_PACKAGES: ` ${ANDROID}, ${ANDROID}.play, ,`,
+  RELAY_HANDLE_KEY: crypto.randomBytes(32).toString('base64'),
+};
+const FCM_REG = { provider: 'fcm', token: 'MixedCase:XyZ_0123456789-abc', packageId: ANDROID };
 
 function registerOk(cfg, nowSecs = NOW) {
   return core.register({ deviceToken: TOKEN, env: 'prod', bundleId: TOPIC, appVer: '1.0' }, cfg, nowSecs);
@@ -41,6 +50,133 @@ function pushBody(handle, extra = {}) {
 
 test('parseConfig rejects a handle key that is not 32 bytes', () => {
   assert.throws(() => core.parseConfig({ RELAY_HANDLE_KEY: Buffer.alloc(16).toString('base64') }));
+});
+
+test('FCM configuration is independent and needs all four compact settings', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  assert.equal(cfg.apns, null);
+  assert.deepEqual(cfg.fcm, {
+    projectId: 'sample-project', clientEmail: FCM_ENV.FCM_CLIENT_EMAIL, privateKey: 'line1\nline2',
+    packages: new Set([ANDROID, `${ANDROID}.play`]),
+  });
+  assert.throws(() => registerOk(cfg), { status: 503, code: 'not_configured' });
+  for (const name of Object.keys(FCM_ENV)) {
+    const partial = core.parseConfig({ ...FCM_ENV, [name]: '' });
+    assert.throws(() => core.register(FCM_REG, partial, NOW), { status: 503, code: 'not_configured' });
+  }
+  assert.equal(core.parseConfig({ ...FCM_ENV, FCM_ANDROID_PACKAGES: ' , ' }).fcm, null);
+  assert.throws(() => core.register(FCM_REG, core.parseConfig(makeEnv()), NOW), { status: 503 });
+});
+
+test('APNs v1 and opt-in v2 survive rollout in either direction with distinct authenticated prefixes', () => {
+  const env = makeEnv(FCM_ENV);
+  const cfg = core.parseConfig(env);
+  const legacy = registerOk(cfg).handle;
+  assert.match(legacy, /^v1\./);
+  assert.equal(core.decodeHandle(cfg.handleKey, legacy).p, undefined);
+  for (const flag of ['1', 'true']) {
+    const upgraded = core.parseConfig({ ...env, HANDLE_ISSUE_V2: flag });
+    const registration = { provider: 'apns', deviceToken: TOKEN.toUpperCase(), env: 'dev', bundleId: TOPIC };
+    const { handle } = core.register(registration, upgraded, NOW);
+    assert.match(handle, /^v2\./);
+    const h = core.decodeHandle(cfg.handleKey, handle);
+    assert.deepEqual([h.p, h.tk, h.dt, h.e], ['apns', 'apns_hex', TOKEN, 'dev']);
+    assert.equal(core.buildPush(pushBody(legacy), upgraded, NOW).provider, 'apns');
+    assert.equal(core.buildPush(pushBody(handle), cfg, NOW).path, `/3/device/${TOKEN}`);
+    for (const swapped of [legacy.replace('v1.', 'v2.'), handle.replace('v2.', 'v1.')]) {
+      assert.throws(() => core.decodeHandle(cfg.handleKey, swapped), { status: 401, code: 'bad_handle' });
+    }
+  }
+});
+
+test('FCM registration preserves token case, defaults and both package variants', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  const { handle, expiresAt } = core.register(FCM_REG, cfg, NOW);
+  assert.match(handle, /^v2\./);
+  assert.equal(expiresAt, NOW + 180 * 86400);
+  const h = core.decodeHandle(cfg.handleKey, handle);
+  assert.deepEqual(h, {
+    p: 'fcm', tk: 'fcm_token', dt: FCM_REG.token, e: 'prod', b: ANDROID, i: NOW, x: expiresAt, r: h.r,
+  });
+  assert.ok(h.r);
+  const alias = {
+    provider: 'fcm', tokenKind: 'fid', deviceToken: 'Aa'.repeat(10), bundleId: `${ANDROID}.play`, env: 'dev',
+  };
+  const fid = core.decodeHandle(cfg.handleKey, core.register(alias, cfg, NOW).handle);
+  assert.deepEqual([fid.tk, fid.dt, fid.b, fid.e], ['fid', alias.deviceToken, alias.bundleId, 'dev']);
+});
+
+test('FCM rejects invalid tokens, token kinds, environments, packages and unknown providers', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  for (const extra of [
+    ...[null, 42, '', 'a'.repeat(19), 'x'.repeat(513), FCM_REG.token + ' ', 'x\t' + FCM_REG.token,
+      FCM_REG.token + '\n', FCM_REG.token + '\x00', FCM_REG.token + '\x7f'].map((token) => ({ token })),
+    { tokenKind: 'apns_hex' }, { tokenKind: null }, { env: 'stage' }, { env: null }, { packageId: '' },
+    { packageId: ANDROID.toUpperCase() }, { packageId: TOPIC }, { provider: 'other' }, { provider: null },
+  ]) {
+    assert.throws(() => core.register({ ...FCM_REG, ...extra }, cfg, NOW), { status: 400, code: 'bad_request' });
+  }
+});
+
+test('registration and push use the same 2048-character handle limit', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  const token = '"'.repeat(512);
+  const { handle } = core.register({ ...FCM_REG, token }, cfg, NOW);
+  assert.ok(handle.length > 1024 && handle.length <= 2048);
+  assert.equal(JSON.parse(core.buildPush(pushBody(handle), cfg, NOW).body).message.token, token);
+  assert.throws(() => core.buildPush(pushBody(handle.padEnd(2049, 'A')), cfg, NOW), { status: 401 });
+  const packageId = 'com.' + 'a'.repeat(500);
+  const large = core.parseConfig({ ...FCM_ENV, FCM_ANDROID_PACKAGES: packageId });
+  assert.throws(() => core.register({ ...FCM_REG, token, packageId }, large, NOW), { status: 413 });
+});
+
+test('push rechecks the sealed provider configuration, allowlist, expiry and revocation', () => {
+  const env = makeEnv(FCM_ENV);
+  const cfg = core.parseConfig(env);
+  const { handle, expiresAt } = core.register(FCM_REG, cfg, NOW);
+  const h = core.decodeHandle(cfg.handleKey, handle);
+  const body = pushBody(handle, { provider: 'apns', bundleId: TOPIC });
+  assert.equal(core.buildPush(body, cfg, NOW).provider, 'fcm');
+  const pushWith = (extra) => core.buildPush(body, core.parseConfig({ ...env, ...extra }), NOW);
+  assert.throws(() => pushWith({ FCM_PRIVATE_KEY: '' }), { status: 503, code: 'not_configured' });
+  assert.throws(() => pushWith({ FCM_ANDROID_PACKAGES: `${ANDROID}.play` }), { status: 401 });
+  assert.throws(() => pushWith({ REVOKED_RIDS: h.r }), { status: 401 });
+  assert.throws(() => core.buildPush(body, cfg, expiresAt), { status: 401 });
+  for (const change of [{ p: 'unknown' }, { tk: 'apns_hex' }]) {
+    const invalid = core.encodeHandle(cfg.handleKey, { ...h, ...change });
+    assert.throws(() => core.buildPush(pushBody(invalid), cfg, NOW), { status: 401 });
+  }
+});
+
+test('FCM sends string-only data and retains withdrawals for the full alert lifetime', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  const { handle } = core.register(FCM_REG, cfg, NOW);
+  for (const [kind, locKey, priority] of [['alert', 'PUSH_PROBE', 'HIGH'], ['replace', 'PUSH_RESOLVED', 'NORMAL']]) {
+    const body = pushBody(handle, { kind, locKey, notification: { title: 'ignored' } });
+    body.ah.extra = 'ignored';
+    const req = core.buildPush(body, cfg, NOW);
+    assert.deepEqual(JSON.parse(req.body), {
+      message: {
+        token: FCM_REG.token,
+        data: {
+          v: '1', kind, locKey, threadId: body.threadId, collapseId: body.collapseId,
+          ah_f: body.ah.f, ah_k: '1', ah_n: body.ah.n, ah_c: body.ah.c,
+        },
+        android: { priority, ttl: '3600s', restricted_package_name: ANDROID },
+      },
+    });
+  }
+});
+
+test('FCM data limit counts serialized UTF-8 bytes including field names and escaping', () => {
+  const cfg = core.parseConfig(FCM_ENV);
+  const body = pushBody(core.register(FCM_REG, cfg, NOW).handle);
+  const data = () => JSON.parse(core.buildPush(body, cfg, NOW).body).message.data;
+  body.ah.c = 'é"';
+  body.ah.c += 'a'.repeat(4096 - Buffer.byteLength(JSON.stringify(data())));
+  assert.equal(Buffer.byteLength(JSON.stringify(data())), 4096);
+  body.ah.c += 'a';
+  assert.throws(data, { status: 413, code: 'too_large' });
 });
 
 test('parseConfig turns literal \\n into newlines in the p8 key', () => {

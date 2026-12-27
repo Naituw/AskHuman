@@ -255,6 +255,7 @@ pub(super) async fn edit_on_mac(
     host_id: &str,
     op: Op,
 ) -> Result<Value, String> {
+    let lang = Lang::resolve(&state.config_snapshot().general.language);
     let (agent_key, edit_op, mark, title) = match op {
         Op::SetMark {
             agent,
@@ -283,10 +284,10 @@ pub(super) async fn edit_on_mac(
         | Op::AdoptSession { .. }
         | Op::PromoteSupervisedRequest { .. }
         | Op::ReadSupervisorInbox { .. } => {
-            return Err("only a mark or a title can be changed on another Mac".into())
+            return Err(crate::i18n::tr(lang, "sessionEdit.unsupported").into())
         }
     };
-    state.remote.session_edit_ready(host_id)?;
+    state.remote.session_edit_ready(host_id, lang)?;
     let gateway = ios_gateway(state).ok_or("the mobile gateway is not running")?;
     let client_msg_id = crate::ios::crypto::new_msg_id();
     let reply = state.remote.expect_session_edit(host_id, &client_msg_id);
@@ -305,9 +306,11 @@ pub(super) async fn edit_on_mac(
     let answered = match sent {
         Ok(()) => tokio::time::timeout(REMOTE_EDIT_WAIT, reply)
             .await
-            .map_err(|_| "The other Mac did not answer in time".to_string())
+            .map_err(|_| crate::i18n::tr(lang, "sessionEdit.timeout").to_string())
             // The sender is dropped only when that Mac was unpaired while the edit waited for it.
-            .and_then(|answer| answer.map_err(|_| "That Mac is no longer paired".to_string())),
+            .and_then(|answer| {
+                answer.map_err(|_| crate::i18n::tr(lang, "sessionEdit.unpaired").to_string())
+            }),
         Err(error) => Err(error),
     };
     state.remote.forget_session_edit(host_id, &client_msg_id);

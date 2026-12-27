@@ -23,14 +23,14 @@ struct MacDetailScreen: View {
                         }
                     }
                     if mac.alias != nil {
-                        LabeledContent("Mac's own name", value: mac.macName)
+                        LabeledContent("Computer name", value: mac.macName)
                     }
                     DeviceIconMenuRow(
                         title: "Icon",
                         selected: DeviceIcon(wireValue: mac.iconOverride),
                         defaultIcon: DeviceIcon(wireValue: mac.macIcon),
                         defaultBadge: String(localized: "Default"),
-                        fallback: .imac
+                        fallback: .defaultComputer
                     ) { chosen in
                         Task { await store.setIcon(mac, to: chosen?.rawValue) }
                     }
@@ -53,7 +53,7 @@ struct MacDetailScreen: View {
                     }
                     LabeledContent("Paired") { Text(mac.pairedAt, format: .dateTime.year().month().day()) }
                 } footer: {
-                    Text("The name and icon are only changed on this phone.")
+                    Text("The name and icon are only changed on this device.")
                         .accessibilityIdentifier("mac-detail")
                 }
 
@@ -62,14 +62,14 @@ struct MacDetailScreen: View {
                     if let slot = mac.slot {
                         if slot.autoActivation {
                             LabeledContent("Questions go to") {
-                                Text(slot.active ? "This phone" : "Another channel")
+                                Text(slot.active ? "This device" : "Another channel")
                             }
                             if !slot.active {
                                 Button {
                                     takeOver(mac)
                                 } label: {
                                     HStack {
-                                        Text("Send questions to this phone")
+                                        Text("Send questions to this device")
                                         if taking { Spacer(); ProgressView() }
                                     }
                                 }
@@ -77,7 +77,7 @@ struct MacDetailScreen: View {
                                 .accessibilityIdentifier("take-slot")
                             }
                         } else {
-                            Label("Every question is sent to your phone.", systemImage: "iphone.radiowaves.left.and.right")
+                            Label("Every question is sent to this device.", systemImage: "iphone.radiowaves.left.and.right")
                                 .font(.footnote)
                         }
                     }
@@ -86,23 +86,23 @@ struct MacDetailScreen: View {
                 }
 
                 Section("Push notifications") {
-                    LabeledContent("Registered on this Mac") { Text(pushText(mac.pushStatus)) }
+                    LabeledContent("Registered on this computer") { Text(pushText(mac.pushStatus)) }
                 }
 
                 Section {
-                    Button("Unpair this Mac", role: .destructive) { confirmUnpair = true }
+                    Button("Unpair this computer", role: .destructive) { confirmUnpair = true }
                 } footer: {
-                    Text("The Mac is told, and its keys are removed from this phone. You can pair again at any time.")
+                    Text("The computer is told, and its keys are removed from this device. You can pair again at any time.")
                 }
             }
             .navigationTitle(mac.name)
             .navigationBarTitleDisplayMode(.inline)
-            .alert("Rename Mac", isPresented: $renaming) {
+            .alert("Rename computer", isPresented: $renaming) {
                 TextField(mac.macName, text: $alias)
                 Button("Save") { Task { await store.rename(mac, to: alias) } }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Leave it empty to use the name the Mac gives itself.")
+                Text("Leave it empty to use the computer’s own name.")
             }
             .alert("Could not switch", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -121,7 +121,7 @@ struct MacDetailScreen: View {
                 Text("Usage already recorded this month is kept in the estimate.")
             }
         } else {
-            ContentUnavailableView("This Mac is no longer paired", systemImage: "desktopcomputer.slash")
+            ContentUnavailableView("This computer is no longer paired", systemImage: "desktopcomputer.slash")
         }
     }
 

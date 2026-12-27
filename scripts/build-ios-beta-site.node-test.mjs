@@ -84,6 +84,8 @@ test("the landing page with a link has the button and the three steps in both la
   assert.doesNotMatch(body, /invitation-only|目前仅限邀请/);
   assert.match(body, /<section lang="en">[\s\S]*Join the beta in TestFlight[\s\S]*<section lang="zh-Hans">[\s\S]*在 TestFlight 中加入测试/);
   assert.match(body, /iOS 17/);
+  assert.match(body, /macOS, Windows or Linux/);
+  assert.match(body, /macOS、Windows 或 Linux/);
   assert.match(body, /Settings → Remote control → Multi-Device/);
   assert.match(body, /设置 → 远程控制 → 多设备互联/);
   assert.doesNotMatch(body, /<script/i);
@@ -123,6 +125,13 @@ test("the site builds without a link, as it is published today", () =>
     await stat(resolve(output, ".nojekyll"));
     const landing = await readFile(resolve(output, "index.html"), "utf8");
     assert.match(landing, /invitation-only/);
+    const guide = await readFile(resolve(output, "beta/index.html"), "utf8");
+    const guideZh = await readFile(resolve(output, "beta-zh/index.html"), "utf8");
+    assert.match(guide, /Computers → Add a computer/);
+    assert.match(guideZh, /「电脑」→「添加电脑」/);
+    for (const page of [guide, guideZh]) {
+      assert.match(page, /AskHuman channel mobile pair/);
+    }
     assert.doesNotMatch(landing, /testflight\.apple\.com\/join/);
     await assertInternalLinksResolve(output);
   }));

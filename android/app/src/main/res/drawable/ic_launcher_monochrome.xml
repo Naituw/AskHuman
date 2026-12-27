@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ Material You monochrome silhouette matching the official AskHuman robot mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="24"
+        android:translateY="24"
+        android:scaleX="2.5"
+        android:scaleY="2.5">
+        <!-- Robot head outline -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="1.9"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M 9.2 5.4 H 14.8 A 4.8 4.8 0 0 1 19.6 10.2 V 13.8 A 4.8 4.8 0 0 1 14.8 18.6 H 9.2 A 4.8 4.8 0 0 1 4.4 13.8 V 10.2 A 4.8 4.8 0 0 1 9.2 5.4 Z" />
+        <!-- Visor -->
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M 9.3 9.3 H 14.7 A 2.1 2.1 0 0 1 16.8 11.4 V 12.6 A 2.1 2.1 0 0 1 14.7 14.7 H 9.3 A 2.1 2.1 0 0 1 7.2 12.6 V 11.4 A 2.1 2.1 0 0 1 9.3 9.3 Z" />
+        <!-- Left & right ear capsules -->
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M 1.6 10.4 A 0.9 0.9 0 0 1 3.4 10.4 V 13.6 A 0.9 0.9 0 0 1 1.6 13.6 Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M 20.6 10.4 A 0.9 0.9 0 0 1 22.4 10.4 V 13.6 A 0.9 0.9 0 0 1 20.6 13.6 Z" />
+    </group>
+</vector>

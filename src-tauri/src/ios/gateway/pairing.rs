@@ -29,6 +29,7 @@ enum Stage {
     Pending {
         phone_id: String,
         name: String,
+        platform: Option<String>,
         sas: String,
         keys: PairKeys,
     },
@@ -36,6 +37,7 @@ enum Stage {
     Accepted {
         phone_id: String,
         name: String,
+        platform: Option<String>,
         replacement: Option<PhoneKeys>,
         deadline_ms: i64,
     },
@@ -85,7 +87,7 @@ impl Actor {
             }
         } else if self.cfg.host.trim().is_empty() || self.cfg.username.trim().is_empty() {
             return Err(
-                "iOS channel is not configured (broker host and username are required)".into(),
+                "Mobile channel is not configured (broker host and username are required)".into(),
             );
         }
         self.pair_cancel().await;
@@ -294,11 +296,12 @@ impl Actor {
             },
         );
         let sas = crypto::sas_code(&keys.sas);
-        let name = sanitize_name(&request.name);
+        let name = sanitize_name(&request.name, request.platform.as_deref());
         let mac_id = self.mac_id.clone();
         if let Some(pairing) = self.pairing.as_mut() {
             pairing.stage = Stage::Pending {
                 phone_id: request.phone_id,
+                platform: request.platform,
                 name,
                 sas,
                 keys,
@@ -324,6 +327,7 @@ impl Actor {
         let Stage::Pending {
             phone_id,
             name,
+            platform,
             keys,
             ..
         } = &pairing.stage
@@ -346,6 +350,7 @@ impl Actor {
         }
         let phone_id = phone_id.clone();
         let name = name.clone();
+        let platform = platform.clone();
         let keys = PhoneKeys::from_pair_keys(keys);
         let now = self.now();
         let replacing = self
@@ -369,6 +374,44 @@ impl Actor {
             keys.kid,
             &plain,
         );
+        // A new phone needs durable keys before it sees pair.accept. A replacement
+        // keeps the active pairing intact until the new phone proves it got the frame.
+        let replacement = if replacing {
+            Some(keys)
+        } else {
+            self.store.add_phone(
+                PhoneRecord {
+                    platform: platform.clone(),
+                    bg_mqtt_push: false,
+                    last_reg_generation: 0,
+                    phone_id: phone_id.clone(),
+                    name: name.clone(),
+                    alias_name: None,
+                    icon: None,
+                    icon_override: None,
+                    created_at: now,
+                    last_seen_at: now,
+                    state: PhoneState::PendingConfirm,
+                    follow_set: Vec::new(),
+                    lifecycle_results: false,
+                    follow_turns: Default::default(),
+                    activated_controls: Vec::new(),
+                    push: None,
+                },
+                keys,
+            )?;
+            let rt = self.new_phone_rt(&phone_id);
+            self.rt.insert(phone_id.clone(), rt);
+            None
+        };
+        let pairing = self.pairing.as_mut().unwrap();
+        pairing.stage = Stage::Accepted {
+            phone_id,
+            name,
+            platform,
+            replacement,
+            deadline_ms: now + PAIR_DONE_TIMEOUT_SECS * 1000,
+        };
         if self.cfg.mode.is_direct() {
             if !pairing
                 .sender()
@@ -380,35 +423,6 @@ impl Actor {
         } else {
             self.queue_down(topic, t::PAIR_ACCEPT, frame, None);
         }
-        let replacement = if replacing {
-            Some(keys)
-        } else {
-            self.store.put_keys(&phone_id, keys);
-            self.store.upsert_phone(PhoneRecord {
-                phone_id: phone_id.clone(),
-                name: name.clone(),
-                alias_name: None,
-                icon: None,
-                icon_override: None,
-                created_at: now,
-                last_seen_at: now,
-                state: PhoneState::PendingConfirm,
-                follow_set: Vec::new(),
-                lifecycle_results: false,
-                follow_turns: Default::default(),
-                activated_controls: Vec::new(),
-                push: None,
-            });
-            let rt = self.new_phone_rt(&phone_id);
-            self.rt.insert(phone_id.clone(), rt);
-            None
-        };
-        self.pairing.as_mut().unwrap().stage = Stage::Accepted {
-            phone_id,
-            name,
-            replacement,
-            deadline_ms: now + PAIR_DONE_TIMEOUT_SECS * 1000,
-        };
         Ok(())
     }
 
@@ -419,6 +433,7 @@ impl Actor {
         };
         let Stage::Accepted {
             phone_id: id,
+            platform,
             replacement,
             ..
         } = &pairing.stage
@@ -429,19 +444,33 @@ impl Actor {
             return;
         }
         if let Some(keys) = replacement {
-            self.store.put_keys(phone_id, keys.clone());
+            if let Err(error) = self.store.put_keys(phone_id, keys.clone()) {
+                self.last_error = Some(error);
+                self.pair_cancel().await;
+                return;
+            }
             self.rt
                 .insert(phone_id.to_owned(), self.new_phone_rt(phone_id));
         }
-        let name = sanitize_name(&done.name);
+        let name = sanitize_name(&done.name, platform.as_deref());
         self.last_paired_ticket = Some(pairing.ticket_id.clone());
         self.last_paired_phone_name = Some(name.clone());
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
             phone.state = PhoneState::Active;
             phone.name = name;
+            phone.platform = platform.clone();
+            phone.bg_mqtt_push = false;
             phone.push = match (done.handle, done.env, done.expires_at) {
-                (Some(handle), Some(env), Some(expires_at)) if !handle.is_empty() => {
+                (Some(handle), Some(env), Some(expires_at))
+                    if !handle.is_empty()
+                        && handle.len() <= 2048
+                        && phone.platform.as_deref() != Some("android") =>
+                {
+                    phone.last_reg_generation += 1;
                     Some(PushReg {
+                        provider: None,
+                        verified: true,
+                        reg_generation: phone.last_reg_generation,
                         handle,
                         env,
                         expires_at,

@@ -7,11 +7,11 @@
 //! whichever their launch status resolves to counts: a Mac that has only the Codex Desktop App,
 //! only Cursor's Agents window, only the Antigravity App with its sidecar allowed, or only a
 //! DeepSeek Harness that is already running, starts tasks all the same. Every other family has the
-//! CLI route alone and is judged by `AgentReadiness::ready`.
+//! CLI route alone and needs both a ready CLI and an available terminal.
 
 use serde::Serialize;
 
-use super::agent_launch::AgentReadiness;
+use super::agent_launch::{self, AgentReadiness};
 use crate::agents::AgentKind;
 use crate::antigravity_desktop;
 use crate::codex_desktop::{self, LaunchTarget};
@@ -21,6 +21,7 @@ use crate::dsh_host;
 /// The launch statuses of the families that have a route besides the CLI. A caller that judges
 /// several Agents reads them once and passes them along.
 pub struct LaunchStatuses {
+    pub terminal: bool,
     pub codex: codex_desktop::LaunchStatus,
     pub cursor: cursor_desktop::LaunchStatus,
     pub antigravity: antigravity_desktop::LaunchStatus,
@@ -32,12 +33,23 @@ impl LaunchStatuses {
     /// routes, no host is contacted).
     pub fn read() -> Self {
         Self {
+            terminal: agent_launch::terminal_available(),
             codex: codex_desktop::launch_status(false),
             cursor: cursor_desktop::launch_status(false),
             antigravity: antigravity_desktop::launch_status(false),
             dsh: dsh_host::launch_status(false),
         }
     }
+}
+
+/// A connected host or native app can accept tasks without a terminal. Avoid probing
+/// unrelated CLIs when the first available launcher already answers the question.
+pub fn has_launcher(terminal: crate::config::AgentTaskTerminal) -> bool {
+    agent_launch::terminal_available_for(terminal)
+        || dsh_host::launch_status(false).desktop_available
+        || codex_desktop::launch_status(false).desktop_available
+        || cursor_desktop::launch_status(false).desktop_available
+        || antigravity_desktop::launch_status(false).desktop_available
 }
 
 /// The route a task on `item` would run on, or `None` when none can be started now.
@@ -50,7 +62,7 @@ pub fn route(item: &AgentReadiness, statuses: &LaunchStatuses) -> Option<LaunchT
         AgentKind::Cursor => statuses.cursor.target,
         AgentKind::Antigravity => statuses.antigravity.target,
         AgentKind::Dsh => statuses.dsh.target,
-        _ => item.ready.then_some(LaunchTarget::Terminal),
+        _ => (item.ready && statuses.terminal).then_some(LaunchTarget::Terminal),
     }
 }
 
@@ -59,18 +71,17 @@ pub fn startable(item: &AgentReadiness, statuses: &LaunchStatuses) -> bool {
     route(item, statuses).is_some()
 }
 
-/// [`startable`] for one Agent, reading the launch status it needs from this machine. For a call
-/// that judges a single Agent; a batch should read the statuses once and use [`startable`].
-pub fn startable_now(item: &AgentReadiness) -> bool {
+/// Read just the selected Agent's route, refreshing the probe on submission.
+pub fn route_now(item: &AgentReadiness, force: bool) -> Option<LaunchTarget> {
     if !item.launch_supported {
-        return false;
+        return None;
     }
     match item.kind {
-        AgentKind::Codex => codex_desktop::launch_status(false).target.is_some(),
-        AgentKind::Cursor => cursor_desktop::launch_status(false).target.is_some(),
-        AgentKind::Antigravity => antigravity_desktop::launch_status(false).target.is_some(),
-        AgentKind::Dsh => dsh_host::launch_status(false).target.is_some(),
-        _ => item.ready,
+        AgentKind::Codex => codex_desktop::launch_status(force).target,
+        AgentKind::Cursor => cursor_desktop::launch_status(force).target,
+        AgentKind::Antigravity => antigravity_desktop::launch_status(force).target,
+        AgentKind::Dsh => dsh_host::launch_status(force).target,
+        _ => (item.ready && agent_launch::terminal_available()).then_some(LaunchTarget::Terminal),
     }
 }
 
@@ -94,6 +105,7 @@ pub struct AgentStart {
 /// Judges `items`. A launch status is read only when its Agent is among them, and from the probe
 /// cache the items were just read from, so no login shell is started a second time.
 pub fn judge(items: Vec<AgentReadiness>) -> Vec<AgentStart> {
+    let terminal = agent_launch::terminal_available();
     let has = |kind: AgentKind| items.iter().any(|item| item.kind == kind);
     let codex = has(AgentKind::Codex).then(|| codex_desktop::launch_status(false));
     let cursor = has(AgentKind::Cursor).then(|| cursor_desktop::launch_status(false));
@@ -121,7 +133,10 @@ pub fn judge(items: Vec<AgentReadiness>) -> Vec<AgentStart> {
                     Some(status) => (status.target, serde_json::to_value(status).ok()),
                     None => (None, None),
                 },
-                _ => (item.ready.then_some(LaunchTarget::Terminal), None),
+                _ => (
+                    (item.ready && terminal).then_some(LaunchTarget::Terminal),
+                    None,
+                ),
             };
             AgentStart {
                 startable: start_route.is_some(),
@@ -216,6 +231,7 @@ mod tests {
         antigravity: Option<LaunchTarget>,
     ) -> LaunchStatuses {
         LaunchStatuses {
+            terminal: true,
             codex: codex_status(codex),
             cursor: cursor_status(cursor),
             antigravity: antigravity_status(antigravity),
@@ -284,6 +300,16 @@ mod tests {
     }
 
     #[test]
+    fn a_host_without_a_terminal_only_offers_native_routes() {
+        let mut routes = statuses(None, None, None);
+        routes.terminal = false;
+        let desktop = Some(LaunchTarget::Desktop);
+        let host = with_dsh(routes, desktop);
+        assert_eq!(route(&item(AgentKind::Dsh, false), &host), desktop);
+        assert_eq!(route(&item(AgentKind::Claude, true), &host), None);
+    }
+
+    #[test]
     fn the_other_families_start_by_their_own_readiness() {
         let routes = statuses(
             Some(LaunchTarget::Desktop),
@@ -310,7 +336,7 @@ mod tests {
         let mut unsupported = item(AgentKind::Antigravity, true);
         unsupported.launch_supported = false;
         assert_eq!(route(&unsupported, &routes), None);
-        assert!(!startable_now(&unsupported));
+        assert_eq!(route_now(&unsupported, false), None);
     }
 
     #[test]

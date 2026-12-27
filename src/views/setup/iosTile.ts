@@ -1,4 +1,4 @@
-// What the wizard's iOS App tile shows (docs/specs/setup-ios-guidance.md §3.1). The card in Settings
+// What the wizard's mobile app tile shows (docs/specs/setup-ios-guidance.md §3.1). The card in Settings
 // decides from the same facts with `deriveIosSetup`; the tile only cuts the card's tags a little finer,
 // so the two never disagree about where the person stands.
 import type { IosSetup } from "../settings/useIosSetup";
@@ -48,7 +48,7 @@ export function iosTileTone(kind: IosTileKind): "ok" | "warn" | "muted" {
 }
 
 /**
- * Whether the main button starts the setup on the iOS page (`remote/ios#channel-ios#start`): the channel
+ * Whether the main button starts the setup on the multi-device page (`remote/ios#channel-ios#start`): the channel
  * is still off, so the click that opens the page is also the click on its "Start setup".
  */
 export function iosTileStartsSetup(kind: IosTileKind): boolean {

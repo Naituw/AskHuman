@@ -168,8 +168,15 @@
       },
       { serviceType: 'monitor', version: '2018-07-24' },
     );
-    const dp = (r.DataPoints || [])[0];
-    const vals = dp && Array.isArray(dp.Values) ? dp.Values.map(Number) : [];
+    const dp = Array.isArray(r.DataPoints) && r.DataPoints[0];
+    if (!Array.isArray(dp?.Values) || !dp.Values.length) {
+      throw new Error('unverified: no monitoring data points');
+    }
+    const vals = dp.Values.map((v) => {
+      const count = typeof v === 'string' && v.trim() ? Number(v) : v;
+      if (!Number.isFinite(count) || count < 0) throw new Error('unverified: invalid monitoring data point');
+      return count;
+    });
     const ts = dp && Array.isArray(dp.Timestamps) && dp.Timestamps.length === vals.length ? dp.Timestamps.map(Number) : null;
     // Beijing time (UTC+8), the clock the console and the Owner use; timestamps are seconds.
     const clock = (t) => new Date((t > 1e12 ? t : t * 1000) + 8 * 3600000).toISOString().slice(11, 16);

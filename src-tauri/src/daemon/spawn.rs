@@ -1,5 +1,5 @@
-//! 后台拉起 Daemon：macOS 优先交给当前用户的 GUI launchd domain 管理，其它 Unix 则 detach
-//! （新会话）并把 stdio 重定向到 daemon.log；Windows 使用无控制台的新进程组并写同一日志。
+//! Start the daemon through launchd or an enabled systemd user unit where available. Otherwise
+//! detach it from the caller's terminal and send diagnostics to the daemon log.
 //!
 //! On macOS the daemon and its children need the current Aqua bootstrap namespace. A daemon
 //! started between GUI sessions may still answer on its socket while AppKit and the login
@@ -22,7 +22,7 @@ pub enum SpawnPolicy {
 pub enum SpawnOutcome {
     /// Left an already-running managed job in place so the caller can wait for it or replace it if wedged.
     ReusedAlive { pid: Option<u32> },
-    /// Started a new daemon under the platform service manager (macOS launchd).
+    /// Started a new daemon under the platform service manager.
     StartedManaged { pid: Option<u32> },
     /// Spawned an unmanaged detached process (Linux, Windows, or macOS headless fallback).
     StartedDetached,
@@ -64,9 +64,24 @@ pub async fn spawn_detached(
         spawn_blocking_holding_lock(spawn_lock, move || start_macos_daemon(policy)).await
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (policy, spawn_lock); // Other platforms have no service manager to consult; a duplicate
-                                  // daemon loses the single-instance `daemon.lock` and exits on its own.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = policy;
+    #[cfg(target_os = "linux")]
+    {
+        spawn_blocking_holding_lock(spawn_lock, || {
+            match crate::integrations::login_item::start_systemd_daemon() {
+                Ok(true) => return Ok(SpawnOutcome::StartedManaged { pid: None }),
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("askhuman: systemd start failed, launching directly: {error}")
+                }
+            }
+            spawn_plain_detached().map(|()| SpawnOutcome::StartedDetached)
+        })
+        .await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = spawn_lock;
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     {
         spawn_plain_detached().map(|()| SpawnOutcome::StartedDetached)
     }
@@ -83,7 +98,7 @@ pub async fn spawn_detached(
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 async fn spawn_blocking_holding_lock<T, F>(
     spawn_lock: std::sync::Arc<crate::file_lock::FileLock>,
     work: F,
@@ -281,7 +296,7 @@ fn spawn_plain_detached() -> std::io::Result<()> {
 const DAEMON_LAUNCHD_LABEL: &str = "com.naituw.humaninloop.daemon";
 
 #[cfg(target_os = "macos")]
-pub(super) fn is_macos_headless() -> bool {
+pub(crate) fn is_macos_headless() -> bool {
     static HEADLESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HEADLESS.get_or_init(|| {
         // The fallback calls setsid and disconnects stdin. Check the running process so a

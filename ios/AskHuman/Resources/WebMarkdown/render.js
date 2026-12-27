@@ -1,4 +1,4 @@
-/* The Markdown renderer of the phone: the same markdown-it setup as the Mac popup (src/lib/markdown.ts:
+/* The Markdown renderer of the phone: the same markdown-it setup as the desktop popup (src/lib/markdown.ts:
    allowlisted HTML, linkify on, breaks on), code blocks with a copy button, and SVGs drawn in a separate view.
 
    The app drives the page with `AH.render(source, { strings })` and hears back through script messages:
@@ -13,8 +13,19 @@
 (function () {
   'use strict';
 
+  // Android injects the bridge and local origins at document start. WebKit reply handlers return a Promise.
+  var config = window.AHConfig || {};
+  var inlineImageBase = config.inlineImageBase || 'ah-inline://img/';
+  var htmlSandboxBase = config.htmlSandboxBase || 'ah-html://sandbox/';
+  function webkitMessage(name, payload) {
+    return window.webkit.messageHandlers[name].postMessage(payload);
+  }
+  var host = window.AHHost || { post: webkitMessage, invoke: webkitMessage };
+  function hasHandler(name) {
+    return !!window.AHHost || !!window.webkit?.messageHandlers?.[name];
+  }
   function post(name, payload) {
-    try { window.webkit.messageHandlers[name].postMessage(payload); } catch (e) { /* not in the app */ }
+    try { host.post(name, payload); } catch (e) { /* not in the app */ }
   }
 
   if (typeof window.markdownit !== 'function') {
@@ -360,7 +371,7 @@
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
     htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
-    todoDone: 'Done', todoGone: 'Not on this Mac'
+    todoDone: 'Done', todoGone: 'Not on this computer'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }
@@ -565,8 +576,9 @@
     }
   }
 
-  // Inline local links matched against the Mac-provided sidecar map render with a subtle file-type icon
+  // Inline local links matched against the host-provided sidecar map render with a subtle file-type icon
   // and optional purple annotation count badge, opening the native previewer directly on tap.
+  var drivePath = /^[a-z]:(?:[\\/]|%5c)(?![\\/]|%5c)/i;
   var defaultLinkOpen = md.renderer.rules.link_open || function (tokens, idx, options, env, self) {
     return self.renderToken(tokens, idx, options);
   };
@@ -587,8 +599,8 @@
       inlineLinkStack.push(null);
       return defaultLinkOpen(tokens, idx, options, env, self);
     }
-    // Keep document links local until a tap. The Mac receives a reference key, never a path.
-    var projectPath = projectFileLinks && /^\/(?!\/)/.test(href);
+    // Keep document links local until a tap. The computer receives a reference key, never a path.
+    var projectPath = projectFileLinks && (/^\/(?!\/)/.test(href) || drivePath.test(href));
     if (attachmentLinks && href && (projectPath || !/^(?:[a-z][a-z\d+.-]*:|[~\\/?#])/i.test(href))) {
       tokens[idx].attrJoin('class', 'md-inline-file');
       tokens[idx].attrSet('data-inline-ref', '');
@@ -614,7 +626,7 @@
     }
     // A local path without a sidecar has no phone target. Keep its label selectable
     // without exposing the WebView's resource origin as a navigable destination.
-    if (/^file:/i.test(href) || /^[a-z]:(?:[\\/]|%5c)/i.test(href) ||
+    if (/^file:/i.test(href) || drivePath.test(href) ||
         (href && !/^(?:[a-z][a-z\d+.-]*:|\/\/|[?#])/i.test(href))) {
       tokens[idx].attrs = tokens[idx].attrs.filter(function (pair) { return pair[0] !== 'href'; });
       tokens[idx].attrSet('data-md-file', fileIcon(href));
@@ -635,8 +647,8 @@
     return closeTag;
   };
 
-  // Pictures are rendered inline when they are data: URLs or matched against the Mac-provided inline asset map
-  // (served locally through `ah-inline://img/<assetId>`). Untrusted remote image URLs never hit the network.
+  // Pictures are rendered inline when they are data: URLs or matched against the host-provided inline asset map
+  // (served locally by the host). Untrusted remote image URLs never hit the network.
   var defaultImage = md.renderer.rules.image.bind(md.renderer);
   md.renderer.rules.image = function (tokens, idx, options, env, self) {
     var src = tokens[idx].attrGet('src') || '';
@@ -659,7 +671,7 @@
       var count = entry.annotationCount || 0;
       var badgeText = count > 0 ? String(count) : '';
       var thumb = entry.thumbnail ? 'data:image/jpeg;base64,' + md.utils.escapeHtml(entry.thumbnail)
-        : entry.hasThumb ? 'ah-inline://img/' + assetId : '';
+        : entry.hasThumb ? inlineImageBase + assetId : '';
       var inner = thumb
         ? '<img class="md-inline-img" src="' + thumb + '" alt="' + alt + '" data-inline-asset="' + assetId + '" loading="lazy">'
         : '<span class="md-inline-img-placeholder" data-inline-asset="' + assetId + '">' + INLINE_ICONS.image + alt + '</span>';
@@ -1128,7 +1140,7 @@
   // ---- Mermaid ----
   // One outstanding draw per document. A reply belongs to the render that sent it.
   var diagramQueue = Promise.resolve();
-  var MAX_DIAGRAMS = 10;       // the same limits as the Mac popup
+  var MAX_DIAGRAMS = 10;       // the same limits as the desktop popup
   var MAX_SOURCE = 40000;
   var diagramSeq = 0;
   var generation = 0;
@@ -1230,8 +1242,7 @@
   function renderDiagrams(root, token, showFailedSource) {
     var blocks = Array.prototype.slice.call(root.querySelectorAll('.mermaid-block[data-mermaid-pending]'));
     if (!blocks.length) return;
-    var renderer = window.webkit && window.webkit.messageHandlers.drawDiagram;
-    if (!renderer) {
+    if (!hasHandler('drawDiagram')) {
       blocks.forEach(function (block) { showFailedSource(block, word('unavailable')); });
       return;
     }
@@ -1247,7 +1258,7 @@
         diagramQueue = diagramQueue.then(async function () {
           if (token !== generation) return;
           try {
-            var svg = await renderer.postMessage({
+            var svg = await host.invoke('drawDiagram', {
               lease: activeLease, rev: activeRev, id: ++diagramSeq, source: source, dark: dark
             });
             if (token !== generation) return;
@@ -1278,7 +1289,7 @@
   var HTML_DEFAULT_HEIGHT = 220;
   // A seamless page (an auto ```html preview) has no frame of its own: it may be as small as its content and grows
   // with it up to a cap; a page taller than the cap scrolls inside its block. Keep these in step with
-  // src/lib/htmlSandbox.ts, which draws the same page on the Mac.
+  // src/lib/htmlSandbox.ts, which draws the same page on the desktop.
   var HTML_SEAMLESS_MIN_HEIGHT = 24;
   var HTML_SEAMLESS_MAX_HEIGHT = 1600;
   // Paint margin around a seamless page: the frame reaches this far past the text column on every side, so a shadow
@@ -1354,7 +1365,7 @@
   // A page written for an agent host that publishes theme variables (--background, --foreground, --primary,
   // --viz-series-1, --font-size-base, ...) draws itself in the app's own colours and type instead of browser
   // defaults. The names are that convention; the values are this page's own, read when a document is built.
-  // src/lib/htmlSandboxTokens.ts does the same on the Mac: same names, same meaning (a test keeps them in step).
+  // src/lib/htmlSandboxTokens.ts does the same on the desktop with the same names and meaning (a test keeps them in step).
   // Only plain values travel into the document; nothing inside the sandbox is ever read back.
   var SANDBOX_FONT_SANS = '-apple-system, "SF Pro Text", system-ui, "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
   var SANDBOX_FONT_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
@@ -1659,7 +1670,7 @@
       canvas.appendChild(iframe);
       if (window.AHFind) window.AHFind.cardCreated(iframe, nonce);
       window.addEventListener('message', onMessage);
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.registerHtml) {
+      if (hasHandler('registerHtml')) {
         var token = 'h' + Math.random().toString(36).slice(2) + Date.now().toString(36);
         pendingHtmlFrames[token] = iframe;
         post('registerHtml', { token: token, html: doc });
@@ -1761,7 +1772,7 @@
   }
 
   function localImagePath(path) {
-    return path && !/^(?:[a-z][a-z\d+.-]*:|[~\\?#]|\/\/)/i.test(path);
+    return path && (drivePath.test(path) || !/^(?:[a-z][a-z\d+.-]*:|[~\\?#]|\/\/)/i.test(path));
   }
 
   // A WebView is as tall as the entire document. Its own viewport cannot tell
@@ -1778,7 +1789,7 @@
 
   function thumbnail(href) {
     if (!thumbnails.has(href)) {
-      var request = window.webkit.messageHandlers.documentThumbnail.postMessage({
+      var request = host.invoke('documentThumbnail', {
         lease: activeLease, rev: activeRev, href: href
       });
       thumbnails.set(href, Promise.resolve(request).catch(function () { return null; }));
@@ -1945,7 +1956,7 @@
       for (var i = 0; i < figures.length; i++) {
         var fig = figures[i];
         if (fig.getAttribute('data-inline-asset') !== assetId) continue;
-        var nextSrc = 'ah-inline://img/' + encodeURIComponent(assetId) + '?v=' + String(version || 1);
+        var nextSrc = inlineImageBase + encodeURIComponent(assetId) + '?v=' + String(version || 1);
         var img = fig.querySelector('img.md-inline-img');
         if (img) {
           img.src = nextSrc;
@@ -1999,7 +2010,7 @@
       var frame = pendingHtmlFrames[token];
       if (!frame) return 0;
       delete pendingHtmlFrames[token];
-      frame.src = 'ah-html://sandbox/' + token;
+      frame.src = htmlSandboxBase + token;
       return 1;
     },
     captureHtmlSelection: function () {

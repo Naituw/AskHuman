@@ -44,7 +44,7 @@ private struct MacsColumns: View {
                     .id(mac.id)
             } else {
                 DetailPlaceholder(
-                    title: "Select a Mac", symbol: "desktopcomputer",
+                    title: "Select a computer", symbol: "desktopcomputer",
                     message: "Pick one from the list to see how it is doing and to manage it."
                 )
             }
@@ -77,13 +77,13 @@ private struct MacsList: View {
                 Button {
                     showPairing = true
                 } label: {
-                    Label("Add a Mac", systemImage: "plus.circle.fill")
+                    Label("Add a computer", systemImage: "plus.circle.fill")
                 }
                 .accessibilityIdentifier("add-mac")
             } header: {
-                Text("Paired Macs")
+                Text("Paired computers")
             } footer: {
-                if store.macs.isEmpty { Text("No Mac is paired yet.") }
+                if store.macs.isEmpty { Text("No computer is paired yet.") }
             }
 
             Section("Notifications") {
@@ -102,7 +102,7 @@ private struct MacsList: View {
                     }
                 }
                 .accessibilityIdentifier("auto-advance-toggle")
-                LabeledContent("This phone is called") {
+                LabeledContent("This device's name") {
                     TextField("Name", text: $deviceName)
                         .multilineTextAlignment(.trailing)
                         .submitLabel(.done)
@@ -123,7 +123,7 @@ private struct MacsList: View {
             } header: {
                 Text("General")
             } footer: {
-                Text("The name your Macs show for this phone. It applies to pairings you make from now on.")
+                Text("Computers you pair with from now on will show this name for this device.")
             }
 
             Section {
@@ -155,12 +155,12 @@ private struct MacsList: View {
         }
         // The list of a column is a sidebar by default: the settings keep the cards they have on a phone.
         .listStyle(.insetGrouped)
-        .navigationTitle("Macs")
+        .navigationTitle("Computers")
         .confirmationDialog("Forget all pairings?", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("Forget all pairings", role: .destructive) { Task { await store.forgetAll() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes every Mac and the broker account from this phone. Your Macs are told, and you can pair again at any time. Usage already recorded this month is kept.")
+            Text("This removes all paired computers and the broker account from this device. Your computers are notified, and you can pair again at any time. Usage already recorded this month is kept.")
         }
         .onChange(of: deviceName) { _, _ in }
         .onDisappear { saveDeviceName() }

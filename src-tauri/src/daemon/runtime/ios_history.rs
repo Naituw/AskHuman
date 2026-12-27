@@ -280,6 +280,8 @@ mod tests {
     fn entry(id: &str, at: i64) -> HistoryEntry {
         HistoryEntry {
             winner_device: None,
+            device_name: None,
+            platform: None,
             id: id.into(),
             timestamp_ms: at,
             asked_at_ms: None,

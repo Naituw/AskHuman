@@ -168,7 +168,7 @@ struct RequestScreen: View {
             }
             Button("Keep it", role: .cancel) {}
         } message: {
-            Text("Your Mac is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your Mac is back, it shows up here again. Your draft is kept.")
+            Text("Your computer is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your computer is back, it shows up here again. Your draft is kept.")
         }
         .alert("Could not send", isPresented: Binding(get: { store.requestErrors[errorOwner] != nil }, set: { if !$0 { store.clearRequestError(for: errorOwner) } })) {
             Button("OK", role: .cancel) {}
@@ -495,7 +495,7 @@ private struct MissingRequestPage: View {
         if missing == .unreachable {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Your Mac is not reachable").font(.subheadline.weight(.semibold))
+                    Text("Your computer is not reachable").font(.subheadline.weight(.semibold))
                     Text("The request shows up here when it is back, if it is still waiting.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -559,8 +559,8 @@ private struct LoadingRequest: View {
     @ViewBuilder
     private var status: some View {
         let notice = store.requestConnection(macId: item.macId).notice(
-            offlineText: "The Mac is offline. The request loads when it is back.",
-            updatingText: "Your Mac is updating. The request loads when it is back.",
+            offlineText: "The computer is offline. The request loads when it is back.",
+            updatingText: "Your computer is updating. The request loads when it is back.",
             removable: store.canRemoveForNow(item)
         )
         let row = HStack(spacing: 8) {
@@ -712,7 +712,7 @@ struct FailedSubmissionNotice: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("choose-again")
             } else {
-                Text("The Mac did not confirm it. You can send it again or discard it and edit your answer.")
+                Text("The computer did not confirm it. You can send it again or discard it and edit your answer.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 HStack {

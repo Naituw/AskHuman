@@ -1328,6 +1328,11 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
     .unwrap();
     let origin_epoch = origin_presence["e"].as_str().unwrap().to_string();
     let legacy_hello = wire::Hello {
+        platform: None,
+        bg_mqtt_push: false,
+        defer_sync: false,
+        displayed_request_ids: Vec::new(),
+        displayed_overflow: false,
         foreground: None,
         device_kind: Some("mac".into()),
         mac_full_view: true,
@@ -1718,3 +1723,83 @@ async fn mac_peer_correlates_origin_error_for_session_history_get() {
 
 #[path = "tests_multiplex_recovery.rs"]
 mod recovery;
+
+#[tokio::test(start_paused = true)]
+async fn mqtt_only_retries_resume_after_peer_activity_expires_without_another_hello() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    origin.host.set_alert_after(15);
+    origin.host.idle_for(60);
+    origin
+        .host
+        .set_agents(vec![sample_agent("claude:s1", "working")]);
+    net.ready_pair("origin", "peer").await;
+    let mut phone = origin.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.android_hello(false).await;
+    phone.clear_queue();
+    phone
+        .send(&wire::FollowSet {
+            client_msg_id: "follow".into(),
+            agent_key: "claude:s1".into(),
+            on: true,
+        })
+        .await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone.set_presence(true, false).await;
+    deliver(origin, "held", "Where?");
+    let request: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    origin
+        .gateway
+        .agent_event(super::tests_agents::turn_end(true));
+    let follow: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(follow.payload.k, "follow.failed");
+    phone.set_presence(false, false).await;
+    peer.host.touch_input();
+    advance(2).await;
+    assert!(origin.gateway.has_admitted_mac_peer("held").await);
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, Duration::from_secs(10)).await);
+    advance(5).await;
+    assert!(!origin.gateway.has_admitted_mac_peer("held").await);
+    let mut expected = vec![request.event_id, follow.event_id];
+    for _ in 0..2 {
+        let retry: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+        assert!(expected.contains(&retry.event_id));
+        expected.retain(|id| id != &retry.event_id);
+        phone
+            .send(&wire::PushAck {
+                event_id: retry.event_id,
+            })
+            .await;
+    }
+    assert!(!phone.gets(t::PUSH_DELIVER, Duration::from_secs(5)).await);
+    assert_eq!(origin.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_present_mac_defers_background_mqtt_until_it_pauses_receiving() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.phone("phone", "origin").await;
+    let origin = &net.nodes["origin"];
+    origin.host.set_alert_after(120);
+    origin.host.idle_for(150);
+    net.nodes["peer"].host.touch_input();
+    net.ready_pair("origin", "peer").await;
+    let phone = net.phones.get_mut("phone").unwrap();
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    deliver(origin, "held", "Where?");
+    advance(5).await;
+    assert!(origin.gateway.has_admitted_mac_peer("held").await);
+    assert!(!phone.gets(t::PUSH_DELIVER, Duration::from_secs(1)).await);
+    net.nodes["peer"]
+        .gateway
+        .mac_set_receive_paused(&origin.mac_id, true)
+        .await
+        .unwrap();
+    let alert: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(alert.collapse_id, "rq-held");
+}

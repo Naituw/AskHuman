@@ -21,7 +21,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
         "disable" => toggle(rest, false, lang),
         "test" => test(rest, lang),
         "detect" => detect(rest, lang),
-        "ios" => ios_cmd::dispatch(rest, lang),
+        "ios" | "mobile" => ios_cmd::dispatch(rest, lang),
         "help" | "-h" | "--help" => {
             print_line(&help(lang));
             Ok(())
@@ -210,6 +210,11 @@ fn parse_flags(args: &[String], lang: Lang) -> Result<ParsedFlags, String> {
                 if v == "-" {
                     pf.secrets.insert(name.to_string(), SecretSource::Stdin);
                 } else {
+                    let name = if name == "computer-name" {
+                        "mac-name"
+                    } else {
+                        name
+                    };
                     pf.values.insert(name.to_string(), v.clone());
                 }
                 i += 2;
@@ -707,7 +712,8 @@ fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), S
                 );
             }
             c.relay_url = cfgio::prompt_line("relayUrl", &c.relay_url)?;
-            c.mac_name = cfgio::prompt_line("macName", &c.mac_name)?;
+            c.mac_name =
+                cfgio::prompt_line(&cfgio::t(lang, "Computer name", "电脑名称"), &c.mac_name)?;
         }
         _ => unreachable!(),
     }
@@ -769,11 +775,13 @@ fn canon(name: &str, lang: Lang) -> Result<&'static str, String> {
         "dingding" | "dingtalk" | "ding" => Ok("dingding"),
         "feishu" | "lark" => Ok("feishu"),
         "slack" => Ok("slack"),
-        "ios" => Ok("ios"),
+        "ios" | "mobile" => Ok("ios"),
         other => Err(cfgio::t(
             lang,
-            &format!("unknown channel: {other} (expected telegram|dingding|feishu|slack|ios)"),
-            &format!("未知渠道: {other}（应为 telegram|dingding|feishu|slack|ios）"),
+            &format!(
+                "unknown channel: {other} (expected telegram|dingding|feishu|slack|ios|mobile)"
+            ),
+            &format!("未知渠道: {other}（应为 telegram|dingding|feishu|slack|ios|mobile）"),
         )),
     }
 }
@@ -839,7 +847,6 @@ pub(crate) fn is_configured(cfg: &AppConfig, name: &str) -> bool {
             cfg.channels.ios.mode.is_direct()
                 || !cfg.channels.ios.host.trim().is_empty()
                     && !cfg.channels.ios.username.trim().is_empty()
-                    && !cfg.channels.ios.effective_relay_url().is_empty()
                     && cfgio::secret_is_set(ACCOUNT_IOS_BROKER_PASSWORD)
         }
         _ => false,
@@ -906,8 +913,23 @@ mod tests {
         for lang in [Lang::Zh, Lang::En] {
             let text = help(lang);
             assert!(text.contains("channel ios --agent-guide"), "{lang:?}");
+            assert!(text.contains("channel mobile"), "{lang:?}");
+            assert!(text.contains("TestFlight") && text.contains("Android APK"));
             assert!(!text.to_lowercase().contains("experimental"), "{lang:?}");
             assert!(!text.contains("实验"), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn computer_name_and_mac_name_set_the_same_field() {
+        for names in [
+            ["--computer-name", "--mac-name"],
+            ["--mac-name", "--computer-name"],
+        ] {
+            let args = [names[0], "First", names[1], "Second"].map(String::from);
+            let parsed = parse_flags(&args, Lang::En).unwrap();
+            assert_eq!(parsed.values.len(), 1);
+            assert_eq!(parsed.values["mac-name"], "Second");
         }
     }
 
@@ -915,6 +937,8 @@ mod tests {
     fn ios_is_a_channel_name_like_the_others() {
         assert_eq!(canon("ios", Lang::En), Ok("ios"));
         assert_eq!(canon(" iOS ", Lang::En), Ok("ios"));
+        assert_eq!(canon("mobile", Lang::En), Ok("ios"));
+        assert_eq!(canon(" Mobile ", Lang::Zh), Ok("ios"));
         for lang in [Lang::Zh, Lang::En] {
             let error = canon("nope", lang).unwrap_err();
             assert!(error.contains("slack|ios"), "{lang:?}: {error}");

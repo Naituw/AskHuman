@@ -11,6 +11,7 @@ export function useReplyImagePreview(
   enabled: Readonly<Ref<boolean>>,
   onListChange: (index: number | null) => void,
   resolve?: (image: ImageAttachment) => Promise<string>,
+  release?: () => void,
 ) {
   const questionIndex = ref<number | null>(null);
   const image = shallowRef<ImageAttachment | null>(null);
@@ -57,7 +58,11 @@ export function useReplyImagePreview(
     loading.value = true;
     let probe: HTMLImageElement | undefined;
     let cancelled = false;
-    cleanup(() => { cancelled = true; if (probe) { probe.onload = null; probe.onerror = null; probe.src = ""; } });
+    cleanup(() => {
+      cancelled = true;
+      if (probe) { probe.onload = null; probe.onerror = null; probe.src = ""; }
+      if (release) { entry.url = undefined; release(); }
+    });
     const failed = () => { if (!cancelled) { loading.value = false; content.value = { kind: "unavailable", reason: "imageFailed" }; } };
     const start = (url: string) => {
       if (cancelled) return;

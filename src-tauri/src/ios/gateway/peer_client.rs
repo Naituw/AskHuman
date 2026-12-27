@@ -488,6 +488,11 @@ impl Actor {
         }
         if handshake_due && s.attempts < 3 && (s.attempts == 0 || now - s.last_hello >= RETRY_MS) {
             let hello = wire::Hello {
+                platform: None,
+                bg_mqtt_push: false,
+                defer_sync: false,
+                displayed_request_ids: Vec::new(),
+                displayed_overflow: false,
                 foreground: None,
                 device_kind: Some("mac".into()),
                 receive_paused: paused,
@@ -600,7 +605,7 @@ impl Actor {
 
     fn client_command(&mut self, id: &str, ty: &str, mut body: Value) -> Result<(), String> {
         if !self.active_pair(id) {
-            return Err("unknown Mac peer".into());
+            return Err("Unknown linked computer".into());
         }
         if durable(ty) {
             let op = body["clientMsgId"]
@@ -651,7 +656,7 @@ impl Actor {
             .host_sessions
             .get_mut(id)
             .filter(|s| s.ready())
-            .ok_or("Mac is offline or syncing")?;
+            .ok_or("The linked computer is offline or syncing")?;
         if ty == t::WATCH_OPEN {
             s.desktop_generation = body
                 .as_object_mut()

@@ -254,22 +254,26 @@ async fn an_edit_can_be_sent_to_a_mac_that_is_online_and_takes_session_edits() {
     let dir = tempfile::tempdir().unwrap();
     let state = new_state(dir.path());
     assert_eq!(
-        state.remote.session_edit_ready("nobody"),
-        Err("That Mac is not paired".to_string())
+        state.remote.session_edit_ready("nobody", Lang::En),
+        Err("That computer is not paired".to_string())
     );
     host(&state, "offline", false, true);
     assert_eq!(
-        state.remote.session_edit_ready("offline"),
-        Err("That Mac is offline".to_string())
+        state.remote.session_edit_ready("offline", Lang::En),
+        Err("That computer is offline".to_string())
+    );
+    assert_eq!(
+        state.remote.session_edit_ready("offline", Lang::Zh),
+        Err("那台电脑已离线".to_string())
     );
     host(&state, "old", true, false);
     assert!(state
         .remote
-        .session_edit_ready("old")
+        .session_edit_ready("old", Lang::En)
         .unwrap_err()
-        .contains("too old"));
+        .contains("Update AskHuman"));
     host(&state, "ready", true, true);
-    assert_eq!(state.remote.session_edit_ready("ready"), Ok(()));
+    assert_eq!(state.remote.session_edit_ready("ready", Lang::En), Ok(()));
 }
 
 #[tokio::test]

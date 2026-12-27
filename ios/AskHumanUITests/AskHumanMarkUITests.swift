@@ -222,7 +222,7 @@ final class AskHumanMarkUITests: XCTestCase {
     func testTheAgentAvatarMenuShowsDisabledReasonOnOlderMac() throws {
         launch(scenario: "demo", open: workingAgent)
         requireElement("agent-mark-avatar").tap()
-        let reason = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", localized("Update the Mac", "升级这台 Mac"))).firstMatch
+        let reason = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", localized("Update AskHuman on the computer", "更新这台电脑上的 AskHuman"))).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 10), "older Mac explains why in the avatar menu")
         XCTAssertFalse(reason.isEnabled)
     }
@@ -421,7 +421,7 @@ final class AskHumanMarkUITests: XCTestCase {
         launch(scenario: "demo")
         let row = requireElement("agent-row-\(workingAgent)")
         row.press(forDuration: 1.2)
-        let reason = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", localized("Update the Mac", "升级这台 Mac"))).firstMatch
+        let reason = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", localized("Update AskHuman on the computer", "更新这台电脑上的 AskHuman"))).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 10), "the disabled entry says why")
         XCTAssertFalse(reason.isEnabled)
         shot("row-menu-old-mac")

@@ -115,8 +115,8 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             }
             .to_string(),
             "  todo <sub>              Project todos: add [-f path] <text> / list [--ids] / show <todo> / claim <todo> / release <todo> / note <todo> / ask-later <todo> / done <todo> / attach / detach / rm / clear / help".to_string(),
-            "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (Agents may turn it on, only you can turn it off; off ends it on every Mac that has it on, --here only on this one)".to_string(),
-            "  channel <sub>           Configure IM channels without a GUI (list/set/enable/disable/test/detect; see 'channel help')".to_string(),
+            "  away <sub>              Away mode: on [note] [--session] / off [--session|--here] / status (only you can turn it off, on all computers by default or just this computer with --here)".to_string(),
+            "  channel <sub>           Configure IM and Multi-Device Interconnect without a GUI (see 'channel help' and 'channel mobile peer help')".to_string(),
             if collab {
                 "  agents <sub>            Agent status, collaboration, session title & integrations (monitor/title/mode/show/update; see 'agents help')"
             } else {
@@ -125,7 +125,7 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             .to_string(),
             "  cursor [-- <args>]      Launch Cursor CLI; the Node-based CLI gets experimental session protection (macOS)".to_string(),
             "  cursor shortcut <name> Create a terminal shortcut for AskHuman cursor (macOS)".to_string(),
-            "  config <sub>            Generic config key/value fallback (show/get/set/unset/path; see 'config help')".to_string(),
+            "  config <sub>            Generic config key/value fallback (show/get/set/unset/reset/path, see 'config help')".to_string(),
             "  doctor [--json]         One-screen health check (daemon, installed binaries, channels, integrations; 'doctor install' checks the installed binaries alone)".to_string(),
             String::new(),
             "Help:".to_string(),
@@ -179,8 +179,8 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             }
             .to_string(),
             "  todo <子命令>            项目待办：add [-f 路径] <文本> / list [--ids] / show <待办> / claim <待办> / release <待办> / note <待办> / ask-later <待办> / done <待办> / attach / detach / rm / clear / help".to_string(),
-            "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭；off 会结束所有开着离开模式的 Mac，--here 只结束本机）".to_string(),
-            "  channel <子命令>         无 GUI 配置 IM 渠道（list/set/enable/disable/test/detect；见 'channel help'）".to_string(),
+            "  away <子命令>            离开模式：on [备注] [--session] / off [--session|--here] / status（Agent 可以开启，只有你能关闭。off 默认关闭全部电脑的离开模式，--here 只关闭本机）".to_string(),
+            "  channel <子命令>         在命令行配置 IM 渠道与多设备互联（见 'channel help' 和 'channel mobile peer help'）".to_string(),
             if collab {
                 "  agents <子命令>          Agent 状态、协作、会话标题与集成（monitor/title/mode/show/update；见 'agents help'）"
             } else {
@@ -189,7 +189,7 @@ pub fn help_text(lang: Lang, notes: bool, collab: bool) -> String {
             .to_string(),
             "  cursor [-- <参数>]     启动 Cursor CLI；基于 Node 的旧版 CLI 附带实验性会话防护（macOS）".to_string(),
             "  cursor shortcut <名称> 生成 AskHuman cursor 的终端快捷命令（macOS）".to_string(),
-            "  config <子命令>          通用配置键值兜底（show/get/set/unset/path；见 'config help'）".to_string(),
+            "  config <子命令>          通用配置键值兜底（show/get/set/unset/reset/path，见 'config help'）".to_string(),
             "  doctor [--json]         一屏体检（daemon、已装二进制、渠道、集成；'doctor install' 只检查已装二进制）".to_string(),
             String::new(),
             "帮助:".to_string(),

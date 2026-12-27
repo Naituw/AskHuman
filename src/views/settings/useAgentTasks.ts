@@ -17,6 +17,7 @@ import type {
   AgentKind,
   AgentTaskReadiness,
   AgentTaskTerminal,
+  AgentTaskTerminalStatus,
   AgentTaskWorkspace,
   RexSessionMode,
 } from "../../lib/types";
@@ -49,7 +50,9 @@ export function useAgentTasks(
   const readiness = ref<AgentTaskReadiness[]>([]);
   // Individual version probes must never make a channel claim that no Agent can start.
   const taskReadiness = computed(() => readiness.value.length === AGENT_IDS.length ? readiness.value : []);
-  const rexAvailable = ref<boolean | null>(null);
+  const terminalStatus = ref<AgentTaskTerminalStatus>();
+  const rexAvailable = computed(() => terminalStatus.value?.rexAvailable ?? null);
+  const daemonService = computed(() => terminalStatus.value?.daemonService);
   const taskSettingsBusy = ref(false);
   const taskSettingsMessage = ref("");
   const workspacePanelOpen = ref(false);
@@ -62,12 +65,8 @@ export function useAgentTasks(
   >();
 
   async function refreshTerminalStatus(generation = readinessGeneration) {
-    try {
-      const status = await agentTaskTerminalStatus();
-      if (generation === readinessGeneration) rexAvailable.value = status.rexAvailable;
-    } catch {
-      if (generation === readinessGeneration) rexAvailable.value = null;
-    }
+    const status = await agentTaskTerminalStatus().catch(() => undefined);
+    if (generation === readinessGeneration) terminalStatus.value = status;
   }
 
   async function refreshAgentTaskSettings(scan = false) {
@@ -292,6 +291,7 @@ export function useAgentTasks(
     taskReadiness,
     agentReadiness,
     rexAvailable,
+    daemonService,
     taskSettingsBusy,
     taskSettingsMessage,
     workspacePanelOpen,

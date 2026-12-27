@@ -52,6 +52,50 @@ final class AssetContentCacheTests: XCTestCase {
 
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
+    func testCachedAssetFileIgnoresPreviewsWhenTheRequestDoesNotOfferOne() async throws {
+        let h = Harness()
+        await h.pair()
+        let file = randomData(4_000)
+        var first = picture(file)
+        h.mac.register(asset: first.assetId, data: file)
+        h.mac.register(preview: first.assetId, data: randomData(500))
+        let preview = try await view(h, first)
+        XCTAssertTrue(preview.isPreview)
+
+        first.preview = false
+        let own = await h.engine.cachedAssetFile(for: first)
+        let shared = await h.engine.cachedAssetFile(for: picture(file, preview: false))
+        XCTAssertNil(own)
+        XCTAssertNil(shared)
+    }
+
+    func testCachedAssetFileFindsPreviewThenOriginalByAssetAndContent() async throws {
+        let h = Harness()
+        await h.pair()
+        let file = randomData(4_000)
+        let first = picture(file), second = picture(file)
+        h.mac.register(asset: first.assetId, data: file)
+        h.mac.register(preview: first.assetId, data: randomData(500))
+
+        let missing = await h.engine.cachedAssetFile(for: first)
+        XCTAssertNil(missing)
+        let preview = try await view(h, first)
+        XCTAssertTrue(preview.isPreview)
+        let cachedPreview = await h.engine.cachedAssetFile(for: first)
+        let sharedPreview = await h.engine.cachedAssetFile(for: second)
+        let previewURL = await h.engine.cachedContentPreviewURL(hash(file))
+        XCTAssertEqual(cachedPreview, preview.url)
+        XCTAssertEqual(sharedPreview, previewURL)
+
+        let original = try await fetch(h, first)
+        let cachedOriginal = await h.engine.cachedAssetFile(for: first)
+        let sharedOriginal = await h.engine.cachedAssetFile(for: second)
+        let originalURL = await h.engine.cachedContentURL(hash(file))
+        XCTAssertEqual(cachedOriginal, original)
+        XCTAssertEqual(sharedOriginal, originalURL)
+        XCTAssertEqual(h.mac.count(AssetGet.type), 2)
+    }
+
     // MARK: the file
 
     func testTheSameContentInAnotherRequestIsNotDownloadedAgain() async throws {

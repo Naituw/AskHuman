@@ -84,8 +84,8 @@ afterEach(() => {
 
 describe("inline session history first expansion on slim popup catalogs", () => {
   it.each([
-    ["en", "Note", "Copy", "Popup"],
-    ["zh", "留言", "复制", "弹窗"],
+    ["en", "Note", "Copy", "Desktop popup"],
+    ["zh", "留言", "复制", "桌面弹窗"],
   ] as const)("widens the %s catalog before rendering turns so no raw history.* keys appear", async (lang, noteLabel, copyLabel, channelLabel) => {
     let releaseSecondary!: () => void;
     const secondaryGate = new Promise<void>((resolve) => { releaseSecondary = resolve; });
@@ -221,7 +221,7 @@ describe("inline session history first expansion on slim popup catalogs", () => 
     expect(wrapper.find(".sh-list").exists()).toBe(true);
     expect(wrapper.text()).toContain("Note");
     expect(wrapper.text()).toContain("Copy");
-    expect(wrapper.text()).toContain("Popup");
+    expect(wrapper.text()).toContain("Desktop popup");
     wrapper.unmount();
   });
 });

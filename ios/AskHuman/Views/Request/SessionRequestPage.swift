@@ -289,7 +289,7 @@ struct SessionRequestPage: View {
     private func failure(for item: InboxItem) -> String? {
         if let failure = cancelFailures.first(where: { $0.id == item.id }) {
             switch failure.reason {
-            case NoteReplyRejection.needsWake.rawValue: return String(localized: "The Mac asked to wake the agent.")
+            case NoteReplyRejection.needsWake.rawValue: return String(localized: "The computer asked to wake the agent.")
             case NoteReplyRejection.unavailable.rawValue:
                 // The note card already shows the current refusal beside its editor.
                 return item.noteReplyRejection == .unavailable ? nil : String(localized: "This note cannot receive a reply right now.")
@@ -316,7 +316,7 @@ struct SessionRequestPage: View {
     /// a reason the Mac gave is shown as it came.
     private func text(for reason: String) -> String {
         switch reason {
-        case "timeout": String(localized: "The Mac did not answer in time.")
+        case "timeout": String(localized: "The computer did not answer in time.")
         case "not sent": String(localized: "The message was not sent.")
         case BackendError.macOffline.localizedDescription: BackendError.macOffline.userMessage
         default: reason

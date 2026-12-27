@@ -156,6 +156,7 @@ impl Actor {
         let receiver = self.receiver_mut(key).unwrap();
         receiver.advertised_delay = delay;
         let ack = wire::HelloAck {
+            sync_deferred: false,
             direct_hosts: None,
             direct_port: None,
             direct_fixed_host: None,

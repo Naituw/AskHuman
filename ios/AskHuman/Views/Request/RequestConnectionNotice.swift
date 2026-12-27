@@ -22,12 +22,12 @@ extension RequestConnection {
     ) -> RequestConnectionNotice? {
         switch self {
         case .ready: nil
-        case .updating: RequestConnectionNotice(text: updatingText ?? "Your Mac is updating. Your input is kept and sending resumes automatically.", progressing: true)
+        case .updating: RequestConnectionNotice(text: updatingText ?? "Your computer is updating. Your input is kept and sending resumes automatically.", progressing: true)
         case .connecting: RequestConnectionNotice(text: "Connecting…", progressing: true)
         case .reconnecting: RequestConnectionNotice(text: "Connection interrupted. Retrying…", progressing: true)
-        case .refused: RequestConnectionNotice(text: "Connection refused. Check the connection settings on your Mac.", warning: true)
+        case .refused: RequestConnectionNotice(text: "Connection refused. Check the connection settings on your computer.", warning: true)
         case .macOffline: RequestConnectionNotice(text: offlineText, warning: true, action: removable ? "Remove for now" : nil)
-        case .unavailable: RequestConnectionNotice(text: "Your Mac is not reachable", warning: true)
+        case .unavailable: RequestConnectionNotice(text: "Your computer is not reachable", warning: true)
         }
     }
 }

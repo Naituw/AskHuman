@@ -15,13 +15,13 @@ struct OnboardingView: View {
                     Text("Answer your Agents from here")
                         .font(.title2.weight(.bold))
                         .multilineTextAlignment(.center)
-                    Text("Pair this phone with AskHuman on your Mac. Questions and confirmations from your coding Agents then arrive here, wherever you are.")
+                    Text("Pair this device with AskHuman on your computer. Questions and confirmations from your coding Agents then arrive here, wherever you are.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 14) {
-                    step(1, "On the Mac, open AskHuman Settings → Remote control → Multi-Device.")
+                    step(1, "On the computer, open AskHuman Settings → Remote control → Multi-Device.")
                     step(2, "Choose “Pair a new phone” to show a QR code and a pairing code.")
                     step(3, "Scan the QR code here, or paste the code.")
                 }
@@ -29,7 +29,7 @@ struct OnboardingView: View {
                 Button {
                     showPairing = true
                 } label: {
-                    Text("Pair a Mac").frame(maxWidth: .infinity)
+                    Text("Add a computer").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)

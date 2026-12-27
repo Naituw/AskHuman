@@ -6,9 +6,20 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const http2 = require('node:http2');
 const { once } = require('node:events');
-const { clientIpFromForwardedFor, createApnsSender, createServer } = require('../src/adapters/scf');
+const { clientIpFromForwardedFor, createApnsSender, createFcmSender, createServer } = require('../src/adapters/scf');
+const { parseConfig } = require('../src/core');
 
 const TOPIC = 'com.naituw.humaninloop.ios';
+const ANDROID = 'com.naituw.humaninloop.android';
+const FCM_TOKEN = 'MixEDCase01234567890:sample-token';
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const FCM_ENV = {
+  RELAY_HANDLE_KEY: crypto.randomBytes(32).toString('base64'),
+  FCM_PROJECT_ID: 'sample-project',
+  FCM_CLIENT_EMAIL: 'relay@example.invalid',
+  FCM_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).replace(/\n/g, '\\n'),
+  FCM_ANDROID_PACKAGES: `${ANDROID},${ANDROID}.play`,
+};
 
 function makeEnv() {
   const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -56,6 +67,13 @@ async function registerHandle(base) {
   return r.json.handle;
 }
 
+async function registerFcm(base, token = FCM_TOKEN) {
+  const r = await call(base, 'POST', '/v1/register', { provider: 'fcm', token, packageId: ANDROID });
+  assert.equal(r.status, 200);
+  assert.match(r.json.handle, /^v2\./);
+  return r.json.handle;
+}
+
 const pushBody = (handle, extra = {}) => ({
   handle,
   kind: 'alert',
@@ -69,7 +87,7 @@ const pushBody = (handle, extra = {}) => ({
 test('health reports configuration without secrets', async () => {
   const r = await startRelay();
   const res = await call(r.base, 'GET', '/v1/health');
-  assert.deepEqual(res.json, { ok: true, v: 1, apns: true });
+  assert.deepEqual(res.json, { ok: true, v: 1, apns: true, fcm: false, providers: ['apns'] });
   await r.close();
 });
 
@@ -78,6 +96,208 @@ test('health works behind a path prefix', async () => {
   const res = await call(r.base, 'GET', '/release/askhuman/v1/health');
   assert.equal(res.status, 200);
   await r.close();
+});
+
+test('FCM-only and combined health list only configured providers and keep v1', async (t) => {
+  for (const apns of [false, true]) {
+    const env = apns ? { ...makeEnv(), ...FCM_ENV } : FCM_ENV;
+    const r = await startRelay({ server: { env } });
+    t.after(r.close);
+    const health = await call(r.base, 'GET', '/v1/health');
+    assert.deepEqual(health.json, { ok: true, v: 1, apns, fcm: true, providers: apns ? ['apns', 'fcm'] : ['fcm'] });
+    if (!apns) assert.equal(await registerStatus(r.base), 503);
+  }
+});
+
+test('health reports providers not ready when RELAY_HANDLE_KEY is missing', async (t) => {
+  const env = { ...makeEnv(), ...FCM_ENV };
+  delete env.RELAY_HANDLE_KEY;
+  const r = await startRelay({ server: { env } });
+  t.after(r.close);
+  const health = await call(r.base, 'GET', '/v1/health');
+  assert.deepEqual(health.json, { ok: true, v: 1, apns: false, fcm: false, providers: [] });
+});
+
+// A local HTTP server exercises both real fetch requests without any Google credentials.
+async function googleStub(t) {
+  const stub = {
+    exchanges: [], messages: [],
+    oauth: () => [200, { access_token: `access-${stub.exchanges.length}`, expires_in: 3600 }],
+    fcm: () => [200, { name: 'projects/sample-project/messages/123' }],
+  };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const record = { method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() };
+    const oauth = req.url === '/token';
+    (oauth ? stub.exchanges : stub.messages).push(record);
+    const [status, result] = oauth ? stub.oauth() : stub.fcm();
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const apiBase = `http://127.0.0.1:${server.address().port}`;
+  stub.options = { fcm: parseConfig(FCM_ENV).fcm, tokenUrl: apiBase + '/token', apiBase };
+  return stub;
+}
+
+test('FCM signs RS256 assertions and coalesces OAuth exchange and refresh five minutes early', async (t) => {
+  const google = await googleStub(t);
+  let now = 1_800_000_000_000;
+  const send = createFcmSender({ ...google.options, now: () => now });
+  const body = JSON.stringify({ message: { token: FCM_TOKEN } });
+  const burst = () => Promise.all(Array.from({ length: 4 }, () => send({ body })));
+  assert.deepEqual((await burst()).map((r) => r.status), [200, 200, 200, 200]);
+  assert.equal(google.exchanges.length, 1);
+  const exchange = google.exchanges[0];
+  assert.equal(exchange.method, 'POST');
+  assert.match(exchange.headers['content-type'], /^application\/x-www-form-urlencoded/);
+  const form = new URLSearchParams(exchange.body);
+  assert.equal(form.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+  const [header, claims, sig] = form.get('assertion').split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url')), { alg: 'RS256', typ: 'JWT' });
+  assert.deepEqual(JSON.parse(Buffer.from(claims, 'base64url')), {
+    iss: FCM_ENV.FCM_CLIENT_EMAIL, aud: google.options.tokenUrl,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging', iat: now / 1000, exp: now / 1000 + 3600,
+  });
+  assert.ok(crypto.verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(sig, 'base64url')));
+  now += 3_299_999;
+  await send({ body });
+  assert.equal(google.exchanges.length, 1);
+  now++;
+  await burst();
+  assert.equal(google.exchanges.length, 2);
+  assert.equal(google.messages.length, 9);
+  for (const [i, msg] of google.messages.entries()) {
+    assert.equal(msg.method, 'POST');
+    assert.equal(msg.url, '/v1/projects/sample-project/messages:send');
+    assert.equal(msg.headers.authorization, i < 5 ? 'Bearer access-1' : 'Bearer access-2');
+    assert.equal(msg.headers['content-type'], 'application/json');
+    assert.equal(msg.body, body);
+  }
+});
+
+test('the default Google endpoints share one ten-second deadline with no automatic resend', async (t) => {
+  const calls = [];
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    calls.push({ url: String(url), signal });
+    if (calls.length === 1) return Response.json({ access_token: 'access', expires_in: 3600 });
+    throw new Error('network');
+  });
+  const send = createFcmSender({ fcm: parseConfig(FCM_ENV).fcm });
+  await assert.rejects(send({ body: '{}' }), /network/);
+  assert.deepEqual(calls.map((c) => c.url), [
+    'https://oauth2.googleapis.com/token',
+    'https://fcm.googleapis.com/v1/projects/sample-project/messages:send',
+  ]);
+  assert.deepEqual(timeout.mock.calls.map((c) => c.arguments), [[10_000]]);
+  assert.equal(calls[0].signal, calls[1].signal);
+});
+
+test('FCM-only push isolates OAuth failures, retries only on the next request and logs no secrets', async (t) => {
+  const google = await googleStub(t);
+  const logs = [];
+  const sendFcm = createFcmSender(google.options);
+  const r = await startRelay({ server: { env: FCM_ENV, sendFcm, log: (line) => logs.push(line) } });
+  t.after(r.close);
+  const handle = await registerFcm(r.base);
+  const push = (h) => call(r.base, 'POST', '/v1/push', pushBody(h));
+  assert.deepEqual(await push('v2.invalid'), { status: 401, json: { error: 'bad_handle' } });
+  assert.equal(google.exchanges.length, 0);
+  google.oauth = () => [401, { error: 'invalid_client', error_description: 'provider-secret' }];
+  const rejected = await push(handle);
+  assert.equal(rejected.status, 502);
+  assert.deepEqual(rejected.json, { error: 'fcm_error', status: 401 });
+  assert.equal(google.exchanges.length, 1);
+  assert.equal(google.messages.length, 0);
+  google.oauth = () => [200, { access_token: 'provider-secret', expires_in: 3600 }];
+  assert.deepEqual(await push(handle), { status: 200, json: { ok: true } });
+  assert.equal(google.exchanges.length, 2);
+  assert.equal(JSON.parse(google.messages[0].body).message.token, FCM_TOKEN);
+  assert.equal(r.sent.length, 0);
+  const output = JSON.stringify([logs, rejected]);
+  for (const secret of [FCM_TOKEN, handle, 'provider-secret', FCM_ENV.FCM_CLIENT_EMAIL]) {
+    assert.ok(!output.includes(secret));
+  }
+});
+
+test('only explicit FCM UNREGISTERED invalidates a device, never auth or generic NOT_FOUND', async (t) => {
+  const google = await googleStub(t);
+  const r = await startRelay({ server: { env: FCM_ENV, sendFcm: createFcmSender(google.options) } });
+  t.after(r.close);
+  const handle = await registerFcm(r.base);
+  const detail = (errorCode) => ({ details: [{}, { '@type': 'type.googleapis.com/google.firebase.fcm.v1.FcmError', errorCode }] });
+  for (const [status, error, expected] of [
+    [401, { status: 'UNAUTHENTICATED' }, 502],
+    [403, detail('SENDER_ID_MISMATCH'), 502],
+    [401, detail('THIRD_PARTY_AUTH_ERROR'), 502],
+    [404, { status: 'NOT_FOUND' }, 502],
+    [429, detail('QUOTA_EXCEEDED'), 502],
+    [503, { status: 'UNAVAILABLE' }, 502],
+    [404, { status: 'NOT_FOUND', ...detail('UNREGISTERED') }, 410],
+    [404, { status: 'NOT_FOUND', message: 'UNREGISTERED' }, 410],
+  ]) {
+    google.fcm = () => [status, { error }];
+    const result = await call(r.base, 'POST', '/v1/push', pushBody(handle));
+    assert.equal(result.status, expected);
+    assert.equal(result.json.error, expected === 410 ? 'gone' : 'fcm_error');
+  }
+  assert.equal(google.messages.length, 8);
+  assert.equal(google.exchanges.length, 3);
+});
+
+test('FCM registration, client and token bursts cannot consume the APNs buckets', async (t) => {
+  const env = { ...makeEnv(), ...FCM_ENV };
+  const sendFcm = async () => ({ status: 200 });
+  const r = await startRelay({ server: { env, sendFcm, now: () => 1_800_000_000_000 } });
+  t.after(r.close);
+  const token = 'b'.repeat(64);
+  const push = async (handle) => (await call(r.base, 'POST', '/v1/push', pushBody(handle))).status;
+  const fcm = await registerFcm(r.base, token);
+  for (let i = 0; i < 10; i++) assert.equal(await push(fcm), 200);
+  assert.equal(await push(await registerFcm(r.base, token)), 429);
+  for (let i = 0; i < 3; i++) {
+    const handle = await registerFcm(r.base, FCM_TOKEN + i);
+    for (let j = 0; j < 10; j++) assert.equal(await push(handle), i === 2 && j === 9 ? 429 : 200);
+  }
+  for (let i = 5; i < 30; i++) await registerFcm(r.base);
+  const reg = await call(r.base, 'POST', '/v1/register', { provider: 'fcm', token, packageId: ANDROID });
+  assert.equal(reg.status, 429);
+  assert.equal(await push(await registerHandle(r.base)), 200);
+  assert.equal(r.sent.length, 1);
+});
+
+test('a stalled FCM burst leaves APNs capacity and releases its slots on failure', async (t) => {
+  let release, full;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const saturated = new Promise((resolve) => { full = resolve; });
+  let count = 0;
+  const sendFcm = async () => {
+    if (++count <= 4) {
+      if (count === 4) full();
+      await blocked;
+      throw new Error('network');
+    }
+    return { status: 200 };
+  };
+  const r = await startRelay({ server: { env: { ...makeEnv(), ...FCM_ENV }, sendFcm } });
+  t.after(r.close);
+  const fcm = await registerFcm(r.base);
+  const apns = await registerHandle(r.base);
+  const push = async (h) => (await call(r.base, 'POST', '/v1/push', pushBody(h))).status;
+  const burst = Array.from({ length: 4 }, () => push(fcm));
+  try {
+    assert.equal(await Promise.race([saturated, ...burst]), undefined, 'all four pushes should reach FCM');
+    assert.equal(await push(fcm), 429);
+    assert.equal(await push(apns), 200);
+  } finally {
+    release();
+  }
+  assert.deepEqual(await Promise.all(burst), [502, 502, 502, 502]);
+  assert.equal(await push(fcm), 200);
 });
 
 test('register then push reaches APNs with bearer auth and the dev environment', async () => {
@@ -303,7 +523,9 @@ test('unconfigured relay answers 503 and a health check says apns=false', async 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
-  assert.deepEqual((await call(base, 'GET', '/v1/health')).json, { ok: true, v: 1, apns: false });
+  assert.deepEqual((await call(base, 'GET', '/v1/health')).json, {
+    ok: true, v: 1, apns: false, fcm: false, providers: [],
+  });
   const res = await call(base, 'POST', '/v1/push', pushBody('v1.x'));
   assert.equal(res.status, 503);
   await new Promise((r) => server.close(r));

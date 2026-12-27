@@ -1,5 +1,6 @@
 //! A device owns one snapshot. A missing file is never interpreted as a deletion.
 use super::*;
+use crate::i18n::{self, Lang};
 use engine::{insert, Record, State};
 use std::io::Write;
 
@@ -80,7 +81,7 @@ pub fn candidate(folder: PathBuf) -> Result<State> {
     Ok(State {
         folder,
         profile,
-        alias: format!("Mac {}", &id[..4]),
+        alias: i18n::tr(Lang::current(), "preferences.defaultAlias").replace("{id}", &id[..4]),
         id,
         paused: false,
         optional: BTreeSet::new(),

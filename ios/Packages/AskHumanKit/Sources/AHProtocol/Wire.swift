@@ -131,6 +131,11 @@ public enum Wire {
         public static let unpaired = "unpaired"
         public static let pushRegister = "push.register"
         public static let pushState = "push.state"
+        public static let pushDeliver = "push.deliver"
+        public static let pushAck = "push.ack"
+        public static let pushUnregister = "push.unregister"
+        public static let pushProbe = "push.probe"
+        public static let pushProbeAck = "push.probe.ack"
     }
 }
 
@@ -238,9 +243,10 @@ public struct PairCode: Codable, Equatable, Sendable {
     }
 }
 
-/// Plaintext carried (encrypted) inside an APNs push; the notification extension decrypts it.
+/// Authenticated notification payload shared by MQTT and the push relay.
 public struct PushPlain: Codable, Equatable, Sendable {
-    /// `ask`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed` or `resolved`.
+    public var eid: String?
+    /// `ask`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed`, `resolved` or `probe`.
     public var k: String
     /// Request id (or agent key for follow events).
     public var rid: String?
@@ -257,8 +263,9 @@ public struct PushPlain: Codable, Equatable, Sendable {
 
     public init(
         k: String, rid: String? = nil, mac: String, agent: String, project: String, session: String? = nil, text: String,
-        ts: Int64
+        ts: Int64, eid: String? = nil
     ) {
+        self.eid = eid
         self.k = k
         self.rid = rid
         self.mac = mac

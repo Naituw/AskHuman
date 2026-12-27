@@ -707,6 +707,8 @@ impl Host for DaemonHost {
 
 pub(super) fn desktop_caps() -> Caps {
     Caps {
+        bg_mqtt_push: true,
+        push_probe: true,
         traffic_usage: true,
         traffic_sync: false,
         live_update: true,
@@ -986,16 +988,15 @@ pub(super) async fn handle_ios_op(
     {
         crate::development::routing::require_config_writes()?;
     }
-    let gateway = ensure_ios_gateway(state).await;
     if let ipc::IosOp::State = op {
         return Ok(ipc::IosResult::State {
-            state: match gateway {
+            state: match ios_gateway(state) {
                 Some(gateway) => gateway.state().await.map(Box::new),
                 None => None,
             },
         });
     }
-    let gateway = gateway.ok_or_else(|| {
+    let gateway = ensure_ios_gateway(state).await.ok_or_else(|| {
         "the iOS channel is not enabled or its connection settings are incomplete".to_string()
     })?;
     match op {
@@ -1435,6 +1436,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn state_reads_the_current_gateway_without_waiting_for_construction() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        configure(&state, true, "broker-a");
+        let building = state.ios.begin_connect().await;
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                handle_ios_op(&state, ipc::IosOp::State)
+            )
+            .await,
+            Ok(Ok(ipc::IosResult::State { state: None }))
+        ));
+        drop(building);
+
+        let (gateway, _keep) = loopback_gateway().await;
+        reconcile_ios_gateway(&state, |_, _| gateway.clone()).await;
+        configure(&state, false, "broker-a");
+        assert!(matches!(
+            handle_ios_op(&state, ipc::IosOp::State).await,
+            Ok(ipc::IosResult::State { state: Some(_) })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_gateway_follows_the_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
@@ -1577,6 +1603,60 @@ mod tests {
                 active: false,
                 auto_activation: false
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_without_other_surfaces_waits_only_for_gateway_construction() {
+        use crate::onboarding::probe::{native_id, ProbeTarget, IOS};
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "broker-a");
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Continue?"}, "questions": [], "isMarkdown": false,
+            "source": "AskHuman", "lang": "en",
+            "nativeRequestId": native_id(ProbeTarget::Channel(IOS), "startup")
+        }))
+        .unwrap();
+        let (entry, mut outcome) = state.registry.create(task.clone(), None);
+        let mut writer: Writer = Box::new(tokio::io::sink());
+        let building = state.ios.begin_connect().await;
+        {
+            let mut dispatch = std::pin::pin!(dispatch_entry_to_human(
+                &state,
+                &entry,
+                &mut writer,
+                false,
+                None,
+                false,
+                false
+            ));
+            assert!(futures_util::poll!(&mut dispatch).is_pending());
+            let slot = Arc::new(IosSlot {
+                gateway: Arc::new(fx.gateway.clone()),
+                key: ConnKey::of(&state.config_snapshot().channels.ios),
+            });
+            assert!(matches!(
+                building.install(&slot, || false),
+                Installed::Shared { .. }
+            ));
+            drop(building);
+            dispatch.await;
+        }
+        assert!(outcome.try_recv().is_err());
+        let arrival: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(arrival.request.id, entry.request_id);
+
+        // Request preparation runs on Tauri's runtime. Only fast-forward the stalled construction.
+        tokio::time::pause();
+        state.ios.invalidate();
+        let _stalled = state.ios.begin_connect().await;
+        let (entry, mut outcome) = state.registry.create(task, None);
+        dispatch_entry_to_human(&state, &entry, &mut writer, false, None, false, false).await;
+        assert_eq!(
+            outcome.recv().await.unwrap().exit_code,
+            crate::app::EXIT_NO_CHANNEL
         );
     }
 
@@ -1778,6 +1858,8 @@ mod tests {
         let _ = fx.gateway.state().await;
 
         // When the phone returns and refreshes, the stale failure must not reappear.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());
@@ -1880,6 +1962,8 @@ mod tests {
         let _ = fx.gateway.state().await;
 
         // Returning to foreground must not resurrect the retired failure.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
         fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
         phone.set_presence(true, true).await;
         fx.gateway.refresh_agents_now(key.into());

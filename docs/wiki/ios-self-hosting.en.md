@@ -6,7 +6,7 @@ The default path, installing the author's app from TestFlight and using the publ
 
 You only need it if you **build and install the app with your own Apple developer account** (your own bundle ID). The public relay serves only the author's app and refuses registrations from any other bundle ID, so an app you build yourself needs your own push relay and APNs key.
 
-**What you need**: an Apple developer account, Xcode, and a Tencent Cloud account (for the relay's cloud function).
+**What you need**: an Apple developer account, a Mac with Xcode to build and sign the app, and a Tencent Cloud account (for the relay's cloud function).
 
 ## 1. Prepare the Apple developer resources
 
@@ -37,9 +37,9 @@ You only need it if you **build and install the app with your own Apple develope
 1. Open `ios/AskHuman.xcodeproj` in Xcode (run `cd ios && xcodegen generate` first) and check that the team and the bundle IDs are yours.
 2. Pick your device and Run. Allow notifications on first launch.
 
-## 4. Point the Mac at your relay
+## 4. Configure the relay on your computer
 
-In AskHuman Settings → **Remote control** → **Multi-Device**, open "Connection" and then "More settings", choose "Use a self-hosted relay", enter the function URL and click **Test connection**, then pair your own signed app with this Mac again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
+On macOS, Windows or Linux, go to AskHuman Settings → **Remote control** → **Multi-Device**. Open "Connection" and then "More settings", choose "Use a self-hosted relay", enter the function URL and click **Test connection**, then pair your own signed app with this computer again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
 
 ## Cost
 

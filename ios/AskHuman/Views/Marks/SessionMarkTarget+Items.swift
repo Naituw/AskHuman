@@ -144,9 +144,9 @@ extension SessionEditBlock {
     /// it is the short form of `reason` without the Mac's name.
     var menuTitle: String {
         switch self {
-        case .unknownMac: String(localized: "This Mac is no longer paired")
-        case .tooOld: String(localized: "Update the Mac to edit marks and titles")
-        case .offline: String(localized: "Mac offline: marks can't be edited")
+        case .unknownMac: String(localized: "This computer is no longer paired")
+        case .tooOld: String(localized: "Update AskHuman on the computer to edit marks and titles")
+        case .offline: String(localized: "Marks can’t be edited while the computer is offline")
         }
     }
 
@@ -165,8 +165,8 @@ extension Error {
     var markEditMessage: String {
         guard let error = self as? BackendError else { return localizedDescription }
         switch error {
-        case .rejected("unsupported"): return String(localized: "This Mac runs an older AskHuman that cannot change marks or titles.")
-        case .timedOut: return String(localized: "The Mac did not answer in time. Check that it is online and try again.")
+        case .rejected("unsupported"): return String(localized: "This computer runs an older version of AskHuman that cannot change marks or titles.")
+        case .timedOut: return String(localized: "The computer did not answer in time. Check that it is online and try again.")
         default: return userMessage
         }
     }

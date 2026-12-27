@@ -47,9 +47,10 @@ pub(super) async fn target_away(
 ) -> std::collections::BTreeMap<String, ipc::AwayResult> {
     let mut results = std::collections::BTreeMap::new();
     if matches!(&scope, ipc::AwayScope::AllAway) && op != AwayOp::End {
+        let lang = Lang::resolve(&state.config_snapshot().general.language);
         results.insert(
             "allAway".into(),
-            ipc::AwayResult::Failed("only ending away mode applies to every away Mac".into()),
+            ipc::AwayResult::Failed(crate::i18n::tr(lang, "away.endOnly").into()),
         );
         return results;
     }
@@ -222,6 +223,8 @@ fn auto_reply_history_entry(
 ) -> crate::history::HistoryEntry {
     crate::history::HistoryEntry {
         winner_device: None,
+        device_name: None,
+        platform: None,
         id: request_id.to_string(),
         timestamp_ms,
         asked_at_ms: Some(timestamp_ms),

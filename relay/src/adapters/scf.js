@@ -1,8 +1,9 @@
 'use strict';
 
 // Tencent SCF "Web function" adapter: an HTTP server on 0.0.0.0:9000, configuration from
-// environment variables, and APNs over HTTP/2. All protocol logic lives in ../core.js.
+// environment variables, APNs over HTTP/2 and FCM HTTP v1.
 
+const crypto = require('node:crypto');
 const http = require('node:http');
 const http2 = require('node:http2');
 const net = require('node:net');
@@ -13,6 +14,7 @@ const APNS_ORIGINS = {
   dev: 'https://api.sandbox.push.apple.com',
 };
 const MAX_BODY_BYTES = 16 * 1024;
+const INSTANCE_CONCURRENCY = 8;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -195,6 +197,77 @@ function createApnsSender({
   return send;
 }
 
+function createFcmSender({
+  fcm,
+  tokenUrl = 'https://oauth2.googleapis.com/token',
+  apiBase = 'https://fcm.googleapis.com',
+  timeoutMs = 10_000,
+  now = () => Date.now(),
+}) {
+  const url = new URL(`/v1/projects/${encodeURIComponent(fcm.projectId)}/messages:send`, apiBase);
+  let cached;
+  let refreshing;
+
+  async function exchange(signal) {
+    const iat = Math.floor(now() / 1000);
+    const claims = {
+      iss: fcm.clientEmail,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: tokenUrl,
+      iat,
+      exp: iat + 3600,
+    };
+    const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const unsigned = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}`;
+    const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), fcm.privateKey);
+    const res = await fetch(tokenUrl, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${unsigned}.${signature.toString('base64url')}`,
+      }),
+    });
+    const { access_token, expires_in } = await res.json();
+    if (!res.ok) return { status: res.status };
+    if (typeof access_token !== 'string' || !access_token || !Number.isFinite(expires_in) || expires_in <= 0) {
+      throw new Error('Invalid FCM OAuth response');
+    }
+    cached = { token: access_token, refreshAt: (iat + expires_in - 300) * 1000 };
+    return cached;
+  }
+
+  function accessToken(signal) {
+    if (cached && now() < cached.refreshAt) return cached;
+    refreshing ??= exchange(signal).finally(() => {
+      refreshing = null;
+    });
+    return refreshing;
+  }
+
+  return async function send({ body }) {
+    // Bound the whole push, including a cold OAuth exchange, by a single deadline.
+    const signal = AbortSignal.timeout(timeoutMs);
+    const auth = await accessToken(signal);
+    if (!auth.token) return auth;
+    const res = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json' },
+      body,
+    });
+    if (res.status === 401 && cached === auth) cached = null;
+    const { error } = await res.json();
+    let errorCode = error?.details?.find((d) => d.errorCode)?.errorCode ?? error?.errorCode;
+    if (!errorCode && res.status === 404 && error?.status === 'NOT_FOUND' && /\bUNREGISTERED\b/.test(error.message)) {
+      errorCode = 'UNREGISTERED';
+    }
+    return { status: res.status, errorCode };
+  };
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -229,26 +302,47 @@ function readJson(req) {
   });
 }
 
+// Every provider gets independent per-instance budgets, including per-token limits
+// so that re-registering the same device cannot bypass the per-handle burst limit.
+function requestLimiter(capacity, refillPerSec, globalRefill) {
+  const perClient = new core.TokenBuckets({ capacity, refillPerSec, maxKeys: 5000 });
+  const global = new core.TokenBuckets({ capacity: 200, refillPerSec: globalRefill });
+  return (client, nowMs) => {
+    if (!perClient.allow(client, nowMs) || !global.allow('all', nowMs)) {
+      throw new core.RelayError(429, 'rate_limited');
+    }
+  };
+}
+
+function providerLimits(maxInFlight) {
+  const deviceLimit = () => new core.TokenBuckets({ capacity: 10, refillPerSec: 2, maxKeys: 5000 });
+  return {
+    register: requestLimiter(30, 0.5, 10),
+    push: requestLimiter(40, 5, 20),
+    byHandle: deviceLimit(),
+    byToken: deviceLimit(),
+    inFlight: 0,
+    maxInFlight,
+  };
+}
+
 function createServer({
   env = process.env,
   now = () => Date.now(),
   sendApns = createApnsSender(),
+  sendFcm,
   retryDelayMs = 1000,
   log = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
   const cfg = core.parseConfig(env);
   const sign = cfg.apns ? core.makeJwtSigner(cfg.apns) : null;
-  const pushLimiter = new core.TokenBuckets({ capacity: 10, refillPerSec: 2, maxKeys: 5000 });
-  // Also limit per APNs device token hash so minting fresh handles via /v1/register cannot bypass
-  // the per-handle limit for a target device.
-  const pushByToken = new core.TokenBuckets({ capacity: 10, refillPerSec: 2, maxKeys: 5000 });
-  const pushPerClient = new core.TokenBuckets({ capacity: 40, refillPerSec: 5, maxKeys: 5000 });
-  const pushGlobal = new core.TokenBuckets({ capacity: 200, refillPerSec: 20 });
-  // Registration is limited per client address first, so one abuser cannot use up the budget of
-  // everybody else, and then by a global backstop. Both are per-instance memory (each instance
-  // counts on its own): a fairness measure, not a cost control.
-  const registerPerClient = new core.TokenBuckets({ capacity: 30, refillPerSec: 0.5, maxKeys: 5000 });
-  const registerGlobal = new core.TokenBuckets({ capacity: 200, refillPerSec: 10 });
+  const fcmSender = sendFcm ?? (cfg.fcm && createFcmSender({ fcm: cfg.fcm, now }));
+  const limits = {
+    apns: providerLimits(INSTANCE_CONCURRENCY),
+    // Leave half the SCF slots available to APNs during slow Google requests.
+    fcm: providerLimits(cfg.apns ? INSTANCE_CONCURRENCY / 2 : INSTANCE_CONCURRENCY),
+  };
+  const invalidPush = requestLimiter(40, 5, 20);
 
   function clientBucketKey(req) {
     return (
@@ -260,46 +354,60 @@ function createServer({
   async function handlePush(body, client) {
     const nowMs = now();
     const nowSecs = Math.floor(nowMs / 1000);
-    if (!pushPerClient.allow(client, nowMs) || !pushGlobal.allow('all', nowMs)) {
-      throw new core.RelayError(429, 'rate_limited');
-    }
-    const apnsReq = core.buildPush(body, cfg, nowSecs);
-    if (!pushLimiter.allow(apnsReq.rid, nowMs) || !pushByToken.allow(apnsReq.tokenHash, nowMs)) {
-      throw new core.RelayError(429, 'rate_limited');
-    }
-    const args = {
-      env: apnsReq.env,
-      path: apnsReq.path,
-      headers: { ...apnsReq.headers, authorization: `bearer ${sign(nowSecs)}` },
-      body: apnsReq.body,
-    };
-    let res;
+    let push;
     try {
-      res = await sendApns(args);
+      push = core.buildPush(body, cfg, nowSecs);
+    } catch (err) {
+      invalidPush(client, nowMs);
+      throw err;
+    }
+    const budget = limits[push.provider];
+    budget.push(client, nowMs);
+    if (
+      budget.inFlight >= budget.maxInFlight ||
+      !budget.byHandle.allow(push.rid, nowMs) ||
+      !budget.byToken.allow(push.tokenHash, nowMs)
+    ) {
+      throw new core.RelayError(429, 'rate_limited');
+    }
+    budget.inFlight++;
+    try {
+      if (push.provider === 'fcm') return core.mapFcmResult(await fcmSender({ body: push.body }));
+      const args = {
+        env: push.env,
+        path: push.path,
+        headers: { ...push.headers, authorization: `bearer ${sign(nowSecs)}` },
+        body: push.body,
+      };
+      let res = await sendApns(args);
       if (res.status === 429 && res.reason === 'TooManyProviderTokenUpdates') {
         await sleep(retryDelayMs);
         res = await sendApns(args);
       }
+      return core.mapApnsResult(res);
     } catch {
+      if (push.provider === 'fcm') return core.mapFcmResult({ status: 0 });
       return { status: 502, body: { error: 'apns_error', status: 0, reason: 'network' } };
+    } finally {
+      budget.inFlight--;
     }
-    return core.mapApnsResult(res);
   }
 
   async function route(method, pathname, req) {
     const at = pathname.indexOf('/v1/');
     const path = at >= 0 ? pathname.slice(at) : pathname;
     if (method === 'GET' && path === '/v1/health') {
-      return { status: 200, body: { ok: true, v: 1, apns: Boolean(cfg.apns && cfg.handleKey) } };
+      const apns = Boolean(cfg.handleKey && cfg.apns);
+      const fcm = Boolean(cfg.handleKey && cfg.fcm);
+      const providers = [apns ? 'apns' : null, fcm ? 'fcm' : null].filter(Boolean);
+      return { status: 200, body: { ok: true, v: 1, apns, fcm, providers } };
     }
     if (method === 'POST' && path === '/v1/register') {
       // A request whose address cannot be determined shares one small bucket ('unknown').
-      const client = clientBucketKey(req);
+      const body = await readJson(req);
       const nowMs = now();
-      if (!registerPerClient.allow(client, nowMs) || !registerGlobal.allow('all', nowMs)) {
-        throw new core.RelayError(429, 'rate_limited');
-      }
-      const result = core.register(await readJson(req), cfg, Math.floor(now() / 1000));
+      limits[body?.provider === 'fcm' ? 'fcm' : 'apns'].register(clientBucketKey(req), nowMs);
+      const result = core.register(body, cfg, Math.floor(nowMs / 1000));
       return { status: 200, body: result };
     }
     if (method === 'POST' && path === '/v1/push') {
@@ -344,4 +452,4 @@ if (require.main === module) {
   process.on('SIGTERM', () => server.close(() => process.exit(0)));
 }
 
-module.exports = { clientIpFromForwardedFor, createApnsSender, createServer };
+module.exports = { clientIpFromForwardedFor, createApnsSender, createFcmSender, createServer };

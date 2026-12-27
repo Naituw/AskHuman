@@ -22,7 +22,7 @@ pub enum Command {
         note: Option<String>,
         session: bool,
     },
-    /// `here`: end it on this Mac only. Without it, ending the global switch ends it on every
+    /// `here`: end it on this computer only. Without it, ending the global switch ends it on every
     /// paired Mac that has it on too, so another Mac is not left away by mistake.
     Off {
         session: bool,
@@ -267,7 +267,11 @@ fn done_line(command: &Command, lang: Lang) -> String {
         Command::Off {
             session: false,
             here: true,
-        } => cfgio::t(lang, "Away mode is off on this Mac", "本机的离开模式已关闭"),
+        } => cfgio::t(
+            lang,
+            "Away mode is off on this computer",
+            "本机的离开模式已关闭",
+        ),
         Command::Off { session: true, .. } => cfgio::t(
             lang,
             "This session follows the global setting again",
@@ -293,13 +297,13 @@ pub fn everywhere_report(
     lang: Lang,
 ) -> EverywhereReport {
     let mut report = EverywhereReport::default();
-    let this_mac = cfgio::t(lang, "this Mac", "本机");
+    let local_name = cfgio::t(lang, "this computer", "本机");
     let mut local_ended = false;
     let mut others: Vec<String> = Vec::new();
     for (id, result) in results {
         let is_local = id == "local";
         let name = if is_local {
-            this_mac.clone()
+            local_name.clone()
         } else {
             name_of(id)
         };
@@ -309,9 +313,9 @@ pub fn everywhere_report(
             AwayResult::Offline => report.lines.push(cfgio::t(
                 lang,
                 &format!(
-                    "{name} is offline and still in away mode; end it once that Mac is back online"
+                    "{name} is offline and still in away mode. Turn it off when the computer reconnects."
                 ),
-                &format!("{name} 离线，仍处于离开模式；它上线后请再结束一次"),
+                &format!("{name} 离线，仍处于离开模式。请在电脑重新上线后关闭离开模式。"),
             )),
             AwayResult::Failed(error) => report.errors.push(cfgio::t(
                 lang,
@@ -333,7 +337,7 @@ pub fn everywhere_report(
     } else {
         let mut names = Vec::new();
         if local_ended {
-            names.push(this_mac);
+            names.push(local_name);
         }
         names.extend(others.iter().cloned());
         cfgio::t(
@@ -378,8 +382,8 @@ fn parse_error(error: &ParseError, lang: Lang) -> String {
         ),
         ParseError::HereOnlyForOff => cfgio::t(
             lang,
-            "--here only goes with a plain 'away off' (end it on this Mac only, not on the other Macs)",
-            "--here 只能与单独的 'away off' 一起用（只结束本机，不结束其他 Mac）",
+            "Use 'away off --here' to turn off away mode on this computer alone.",
+            "用 'away off --here' 仅关闭本机的离开模式。",
         ),
         ParseError::UnexpectedText(text) => cfgio::t(
             lang,
@@ -394,7 +398,7 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
     if super::help::subcommand_help_requested(args) {
         print_line(&cfgio::t(
             lang,
-            "Usage: AskHuman away on [note] [--session]\n       AskHuman away off [--session | --here]\n       AskHuman away status\nOnly the user can turn away mode off. Use --here to end it on this Mac alone.",
+            "Usage: AskHuman away on [note] [--session]\n       AskHuman away off [--session | --here]\n       AskHuman away status\nOnly the user can turn away mode off. Use --here to end it on this computer alone.",
             "用法：AskHuman away on [备注] [--session]\n      AskHuman away off [--session | --here]\n      AskHuman away status\n只有用户可以关闭离开模式。使用 --here 仅在本机关闭。",
         ));
         exit(0);
@@ -590,8 +594,8 @@ mod tests {
         assert_eq!(
             report.lines,
             [
-                "Away mode is off: this Mac, Studio",
-                "Laptop is offline and still in away mode; end it once that Mac is back online"
+                "Away mode is off: this computer, Studio",
+                "Laptop is offline and still in away mode. Turn it off when the computer reconnects."
             ]
         );
         assert!(report.errors.is_empty());
@@ -599,7 +603,7 @@ mod tests {
         assert_eq!(report.lines[0], "离开模式已关闭：本机、Studio");
         assert_eq!(
             report.lines[1],
-            "Laptop 离线，仍处于离开模式；它上线后请再结束一次"
+            "Laptop 离线，仍处于离开模式。请在电脑重新上线后关闭离开模式。"
         );
     }
 

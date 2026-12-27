@@ -105,7 +105,7 @@ final class AskHumanRequestConnectionUITests: XCTestCase {
         launch(request: "req-select", scenario: "demo", summaries: true, link: "macOffline")
         XCTAssertEqual(
             require("request-connection").label,
-            localized("The Mac is offline. The request loads when it is back.", "Mac 已离线，恢复后会自动加载这条请求。")
+            localized("The computer is offline. The request loads when it is back.", "电脑已离线，恢复后会自动加载这条请求。")
         )
         XCTAssertFalse(element("request-loading").exists)
         shot("loading-mac-offline")

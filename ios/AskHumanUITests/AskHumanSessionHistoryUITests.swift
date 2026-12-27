@@ -379,7 +379,7 @@ final class AskHumanSessionHistoryUITests: XCTestCase {
         XCTAssertTrue(newest.label.contains("cache layer"), newest.label)
         XCTAssertTrue(newest.label.contains("Keep the TTL"), newest.label)
         XCTAssertTrue(newest.label.contains("Yes, keep it"), newest.label)
-        XCTAssertTrue(newest.label.contains(localized("Mac popup", "Mac 弹窗")), "where it was answered: \(newest.label)")
+        XCTAssertTrue(newest.label.contains(localized("Desktop popup", "桌面弹窗")), "where it was answered: \(newest.label)")
     }
 
     // MARK: failing
@@ -390,7 +390,7 @@ final class AskHumanSessionHistoryUITests: XCTestCase {
         let row = requireElement("session-thread-error")
         settle()
         XCTAssertTrue(row.exists)
-        XCTAssertTrue(app.staticTexts[localized("Can't reach the Mac", "连不上 Mac")].exists, "the row says why")
+        XCTAssertTrue(app.staticTexts[localized("Can't reach the computer", "连不上电脑")].exists, "the row says why")
         XCTAssertEqual(cards().count, 0)
         shot("error-row")
         requireElement("session-thread-retry").tap()

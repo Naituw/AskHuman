@@ -52,10 +52,10 @@ const replies = [
       <span class="spacer"></span>
       <select class="select" value="60">
         <option value="0">立即</option>
-        <option value="60" selected>Mac 空闲 1 分钟后</option>
-        <option value="300">Mac 空闲 5 分钟后</option>
+        <option value="60" selected>本机空闲 1 分钟后</option>
+        <option value="300">本机空闲 5 分钟后</option>
       </select>
     </div>
-    <p class="card-desc">只在离开模式期间生效：Agent 升级提问后，Mac 空闲满这个时长就推送到手机；平时沿用「渠道 › iOS App › 推送时机」。</p>
+    <p class="card-desc">只在离开模式期间生效。Agent 升级提问后，本机空闲满这个时长就推送到手机。平时沿用「多设备互联 › 推送时机」。</p>
   </div>
 </template>

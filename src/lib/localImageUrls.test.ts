@@ -1,4 +1,5 @@
 import { flushPromises } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
 import { effectScope, ref, type EffectScope } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +11,7 @@ const ipc = vi.hoisted(() => ({
 }));
 vi.mock("./ipc", () => ipc);
 vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
   convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
 }));
 import { createLocalImageLoader, useLocalImageUrls } from "./localImageUrls";
@@ -41,6 +43,23 @@ describe("local image display resources", () => {
     scopes.push(scope);
     return scope.run(make)!;
   }
+
+  it("only requests thumbnails for opted-in local and remote images", async () => {
+    const actual = await vi.importActual<typeof import("./ipc")>("./ipc");
+    ipc.localImagePrepare.mockImplementation(actual.localImagePrepare);
+    vi.mocked(invoke).mockResolvedValue(prepared("image"));
+    scoped(() => useLocalImageUrls(ref(["full.gif"])));
+    scoped(() => useLocalImageUrls(ref(["card.gif"]), { thumbnail: true }));
+    await flushPromises();
+    await actual.popupRemoteCachedImage("request", 1);
+    await actual.popupRemoteCachedImage("request", 1, true);
+    expect(vi.mocked(invoke).mock.calls).toStrictEqual([
+      ["local_image_prepare", { scope: "scope-1", path: "full.gif", requestId: undefined, project: undefined }],
+      ["local_image_prepare", { scope: "scope-2", path: "card.gif", requestId: undefined, project: undefined, thumbnail: true }],
+      ["popup_remote_cached_image", { requestId: "request", index: 1 }],
+      ["popup_remote_cached_image", { requestId: "request", index: 1, thumbnail: true }],
+    ]);
+  });
 
   it("deduplicates paths and releases one asset without resetting the others", async () => {
     const loader = createLocalImageLoader();

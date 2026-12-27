@@ -77,6 +77,11 @@ export interface ConsoleHost {
   away?: RemoteAwayState | Record<string, unknown> | null;
 }
 
+/** The local launcher is reported separately. Pausing incoming popups does not pause outgoing tasks. */
+export function canStartRemoteTask(host: ConsoleHost | null | undefined): boolean {
+  return !!host && host.hostId !== "local" && host.online && host.brokerConnected && host.caps?.newTask === true;
+}
+
 export type AwayResult =
   | { status: "applied"; state: unknown }
   | { status: "offline" }

@@ -287,20 +287,8 @@ impl Uploads {
     }
 }
 
-/// File names come from the network: keep one safe path component.
 fn safe_file_name(raw: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        .take(120)
-        .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').to_string();
-    if cleaned.is_empty() {
-        "file".to_string()
-    } else {
-        cleaned
-    }
+    crate::ios::views::safe_asset_filename(raw, None)
 }
 
 fn chunk_count(size: u64) -> u64 {

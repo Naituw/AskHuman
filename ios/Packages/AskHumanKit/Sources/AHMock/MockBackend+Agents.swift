@@ -366,7 +366,7 @@ extension MockBackend {
             followed: true
         )
         let mac = state.macs.first { $0.id == task.macId }
-        let item = AgentItem(macId: task.macId, macName: mac?.name ?? "Mac", view: view)
+        let item = AgentItem(macId: task.macId, macName: mac?.name ?? "Computer", view: view)
         launchedDrafts[item.id] = draft
         state.agents.insert(item, at: 0)
         if let mark = draft.mark {

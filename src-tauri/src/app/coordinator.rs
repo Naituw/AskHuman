@@ -598,6 +598,8 @@ impl Coordinator {
                 source.abandon(&Arc::downgrade(&interjection_guard));
             }
         };
+        let mac_winner = receipt.is_some_and(|r| r.phone_id.starts_with("mac:"));
+        let winner_device = receipt.and_then(|r| r.winner_device.as_ref());
         if let Some(context) = request.recovery.as_ref().filter(|_| !persisted) {
             let mut decision = serde_json::json!({
                 "answer": result,
@@ -606,10 +608,11 @@ impl Coordinator {
             if let Some(label) = &attribution {
                 decision["answered_by"] = label.clone().into();
             }
-            if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
+            if mac_winner {
                 decision["macWinner"] = true.into();
-                decision["winnerDevice"] =
-                    serde_json::json!(receipt.and_then(|r| r.winner_device.as_ref()));
+            }
+            if let Some(device) = winner_device {
+                decision["winnerDevice"] = serde_json::json!(device);
             }
             if !interjection_ids.is_empty() {
                 decision["interjection_ids"] = serde_json::json!(interjection_ids);
@@ -655,8 +658,10 @@ impl Coordinator {
                 );
             }
         }
-        if receipt.is_some_and(|r| r.phone_id.starts_with("mac:")) {
-            *self.winner_device.lock().unwrap() = receipt.and_then(|r| r.winner_device.clone());
+        if let Some(device) = winner_device {
+            *self.winner_device.lock().unwrap() = Some(device.clone());
+        }
+        if mac_winner {
             self.mac_winner.store(true, Ordering::SeqCst);
         }
         *self.directive.lock().unwrap() = if result.action == ChannelAction::Send {
@@ -990,8 +995,14 @@ impl Coordinator {
         };
         let asked_raw = self.asked_at_ms.load(Ordering::Relaxed);
         let asked_at_ms = (asked_raw > 0).then(|| asked_raw.min(timestamp_ms));
+        let winner_device = self.winner_device.lock().unwrap().clone();
+        let phone = winner_device
+            .as_ref()
+            .filter(|device| device.kind == "phone");
         crate::history::HistoryEntry {
-            winner_device: self.winner_device.lock().unwrap().clone(),
+            device_name: phone.map(|device| device.name.clone()),
+            platform: phone.and_then(|device| device.platform.clone()),
+            winner_device,
             id: request.id.clone(),
             timestamp_ms,
             asked_at_ms,
@@ -1708,18 +1719,18 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn restoring_a_note_decision_keeps_the_routed_reply_for_history() {
+    fn recoverable_pair(
+        dir: &std::path::Path,
+        is_note: bool,
+    ) -> (Arc<Coordinator>, Arc<Coordinator>) {
         use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
-        use crate::history::{NoteDelivery, NoteReply};
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("recovery.sqlite3");
+        let path = dir.join("recovery.sqlite3");
         let call = Call::new();
         let task = serde_json::from_value(serde_json::json!({
             "message": { "text": "Original note" },
             "questions": [],
-            "isMarkdown": false, "source": "test", "lang": "en", "async": true
+            "isMarkdown": false, "source": "test", "lang": "en", "async": is_note
         }))
         .unwrap();
         let saved = Request {
@@ -1737,9 +1748,65 @@ mod tests {
             (&restored, Arc::new(Store::open(&path).unwrap()), true),
         ] {
             let mut inner = holder.inner.lock().unwrap();
-            inner.request.r#async = true;
+            inner.request.r#async = is_note;
             inner.request.recovery = Some(RequestContext::new(store, saved.id.clone(), replay));
         }
+        (coordinator, restored)
+    }
+
+    #[tokio::test]
+    async fn device_attribution_survives_recovery_without_changing_request_ownership() {
+        use crate::daemon::recovery::Receipt;
+        use crate::history::{is_own, WinnerDevice};
+        use crate::ios::store::JournalResult;
+
+        for (id, kind, platform) in [
+            ("phone-a", "phone", Some("android")),
+            ("phone-b", "phone", Some("ios")),
+            ("mac:peer", "mac", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (original, restored) = recoverable_pair(dir.path(), false);
+            let receipt = Receipt {
+                phone_id: id.into(),
+                winner_device: Some(WinnerDevice {
+                    kind: kind.into(),
+                    name: "Sample device".into(),
+                    platform: platform.map(str::to_owned),
+                }),
+                client_msg_id: "answer".into(),
+                hash: "test-hash".into(),
+                result: JournalResult {
+                    msg_type: "answer.ack".into(),
+                    body: serde_json::json!({"status": "accepted"}),
+                },
+                at_ms: 1,
+            };
+            let mut result = answer_with_notes(ChannelAction::Send, Vec::new());
+            result.source_channel_id = "ios".into();
+            assert!(original.try_submit_identified(result.clone(), &receipt, None, None));
+            assert!(restored.restore_answer().unwrap());
+            for coordinator in [original, restored] {
+                let request = coordinator.inner.lock().unwrap().request.clone();
+                let entry = coordinator.history_entry(&request, &result, &[], vec![], 123, None);
+                assert!(is_own(&entry));
+                assert_eq!(coordinator.mac_winner.load(Ordering::SeqCst), kind == "mac");
+                assert_eq!(entry.winner_device, receipt.winner_device);
+                assert_eq!(
+                    entry.device_name.as_deref(),
+                    platform.map(|_| "Sample device")
+                );
+                assert_eq!(entry.platform.as_deref(), platform);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn restoring_a_note_decision_keeps_the_routed_reply_for_history() {
+        use crate::history::{NoteDelivery, NoteReply};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (coordinator, restored) = recoverable_pair(dir.path(), true);
         let reply = NoteReply {
             delivery: NoteDelivery::Wake,
             text: "follow-up".into(),

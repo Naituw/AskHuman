@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // A finished setup in two lines (docs/specs/ios-setup-experience.md §6.2, §9): what is connected
-// (or that the broker is not), with the way back to the steps, and the test question that proves
-// the whole chain on demand.
+// (or that the broker is not), with the way back to the steps and a test question.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { injectIosChannel } from "./iosChannelContext";
@@ -58,7 +57,7 @@ const testText = computed(() => {
         {{ stepsOpen ? t("settings.channels.ios.stepsHide") : t("settings.channels.ios.stepsShow") }}
       </a>
     </div>
-    <!-- A real question to the phone, answered there: it proves broker, relay, push and key at once. -->
+    <!-- A reply confirms the round trip. The phone verifies background FCM delivery separately. -->
     <div class="ios-ready-line ios-try">
       <span class="ios-try-text" data-testid="ios-try-text">{{ testText }}</span>
       <span class="spacer"></span>

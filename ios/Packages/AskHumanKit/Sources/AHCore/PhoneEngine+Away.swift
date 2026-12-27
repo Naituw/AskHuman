@@ -25,7 +25,7 @@ extension PhoneEngine {
     /// The Mac answers and has away mode: an older Mac would take the message for noise and the user would think it was on.
     private func requireAwayMac(_ macId: String) throws {
         guard let mac = macs[macId], mac.sync == .synced else { throw BackendError.macOffline }
-        guard (mac.caps ?? mac.record.caps).away else { throw BackendError.invalid("This Mac has no away mode.") }
+        guard (mac.caps ?? mac.record.caps).away else { throw BackendError.invalid(String(localized: "This computer has no away mode.")) }
     }
 }
 
