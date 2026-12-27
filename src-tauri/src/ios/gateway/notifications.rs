@@ -269,6 +269,9 @@ impl Actor {
                 ProbePhase::Failed
             };
         }
+        if status == "gone" {
+            reg.verified = false;
+        }
         if reg.status != status || probe_nonce.is_some() {
             reg.status = status.into();
             self.store.save_state();
