@@ -263,7 +263,8 @@ struct AwayStartSheet: View {
                 .padding(10)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .onChange(of: note) { _, text in
-                    if text.count > AwayNote.maxCharacters { note = String(text.prefix(AwayNote.maxCharacters)) }
+                    let limited = AwayNote.limited(text)
+                    if text != limited { note = limited }
                 }
                 .accessibilityIdentifier("away-note")
             Text("Every automatic reply carries this sentence while away mode is on.")

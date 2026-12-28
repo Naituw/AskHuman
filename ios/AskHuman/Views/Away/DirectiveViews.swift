@@ -125,7 +125,7 @@ struct DirectivePanel: View {
     private var noteBinding: Binding<String> {
         Binding(
             get: { composer.directive?.note ?? "" },
-            set: { text in composer.directive?.note = String(text.prefix(AwayNote.maxCharacters)) }
+            set: { text in composer.directive?.note = AwayNote.limited(text) }
         )
     }
 

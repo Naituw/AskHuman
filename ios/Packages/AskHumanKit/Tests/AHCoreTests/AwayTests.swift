@@ -107,6 +107,12 @@ final class AwayTests: XCTestCase {
         XCTAssertNil(AwayNote.clean("  \n "))
         XCTAssertEqual(AwayNote.clean(" a "), "a")
         XCTAssertEqual(AwayNote.clean(String(repeating: "x", count: 900))?.count, AwayNote.maxCharacters)
+        let prefix = String(repeating: "字", count: AwayNote.maxCharacters - 1)
+        let accent = "e\u{301}"
+        XCTAssertEqual(AwayNote.limited(prefix + accent), prefix)
+        let full = String(prefix.dropLast()) + accent
+        XCTAssertEqual(AwayNote.clean(full + "x")?.unicodeScalars.count, AwayNote.maxCharacters)
+        XCTAssertEqual(AwayNote.clean(full + "x"), full)
     }
 
     func testASessionIsSetAndClearedOnItsOwn() async throws {

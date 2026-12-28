@@ -37,8 +37,18 @@ public enum AwayNote {
     /// The Mac keeps at most this many characters (the engine's `NOTE_MAX_CHARS`).
     public static let maxCharacters = 500
 
+    /// The Mac counts Unicode scalars. Keep a composed character whole at the boundary.
+    public static func limited(_ text: String) -> String {
+        var remaining = maxCharacters
+        return String(text.prefix { character in
+            remaining -= character.unicodeScalars.count
+            return remaining >= 0
+        })
+    }
+
     public static func clean(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return String(trimmed.prefix(maxCharacters))
+        guard let raw else { return nil }
+        let note = limited(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        return note.isEmpty ? nil : note
     }
 }
