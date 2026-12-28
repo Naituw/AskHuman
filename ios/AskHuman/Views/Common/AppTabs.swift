@@ -18,7 +18,9 @@ struct AppTabs<Content: View, Overlay: View>: UIViewControllerRepresentable {
         let banner = UIHostingController(rootView: overlay())
         banner.sizingOptions = .intrinsicContentSize
         host.overlay = banner
-        host.tabs.mode = .tabBar
+        // On Duo, forcing tabBar during launch can make the vertical bar consume the entire
+        // bottom safe area when the phone unfolds. Automatic still shows tabs for our flat list.
+        if UIDevice.current.userInterfaceIdiom != .phone { host.tabs.mode = .tabBar }
         host.tabs.tabs = AppTab.allCases.map { tab in
             let page = UIHostingController(rootView: content(tab))
             let item = UITab(title: tab.title, image: UIImage(systemName: tab.symbol), identifier: tab.rawValue) { _ in page }

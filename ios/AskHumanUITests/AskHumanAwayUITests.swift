@@ -170,11 +170,13 @@ final class AskHumanAwayUITests: XCTestCase {
 
     func testTheStripShowsOnEveryTabAndEndsInOneTap() {
         launch("awayOn")
-        requireElement("away-strip")
+        // A zero-height content area leaves the strip visible over the navigation bar.
+        let middle = app.windows.firstMatch.frame.midY
+        XCTAssertGreaterThan(requireElement("away-strip").frame.minY, middle)
         shot("away-3-strip-agents")
         for (en, zh) in [("Inbox", "收件箱"), ("Todos", "待办"), ("History", "历史"), ("Computers", "电脑"), ("Agents", "Agents")] {
             tab(en, zh).tap()
-            XCTAssertTrue(element("away-strip").waitForExistence(timeout: 5), "the strip on the \(en) tab")
+            XCTAssertGreaterThan(requireElement("away-strip").frame.minY, middle, "the strip on the \(en) tab")
         }
         requireElement("away-end").tap()
         XCTAssertTrue(gone("away-strip"), "ending is one tap, no question")
