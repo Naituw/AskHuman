@@ -1,6 +1,7 @@
 //! Recoverable callers wait on durable requests instead of owning their lifetime through a socket.
 
 use super::*;
+use crate::agents::collab::supervision::SupervisorNoticesCheckpoint;
 use crate::daemon::handoff::Intent;
 use crate::daemon::recovery::{
     Call, ClientOperation, Event, Outcome, OwnedCall, OwnedEffect, Request, RequestContext, Saved,
@@ -259,7 +260,20 @@ impl Runtime {
         true
     }
 
-    pub(super) fn restore_antigravity_trees(&self, trees: &antigravity_tree::Trees) -> Result<()> {
+    pub(super) fn checkpoint_handoff_state(&self, state: &ServerState) -> Result<()> {
+        self.store.set_metadata(
+            "antigravity_tree_checkpoint",
+            &state.antigravity_trees.checkpoint(),
+        )?;
+        self.store.set_metadata(
+            "collab_notices_checkpoint",
+            &collab::checkpoint_notices(state),
+        )?;
+        self.store
+            .set_metadata("collab_pending_pointers", &collab::pending_pointers(state))
+    }
+
+    pub(super) fn restore_handoff_state(&self, state: &ServerState) -> Result<()> {
         if let Some(checkpoint) = self
             .store
             .metadata::<Option<antigravity_tree::AntigravityTreeCheckpoint>>(
@@ -267,9 +281,18 @@ impl Runtime {
             )?
             .flatten()
         {
-            trees.restore(checkpoint);
+            state.antigravity_trees.restore(checkpoint);
             self.store
                 .set_metadata("antigravity_tree_checkpoint", &Option::<()>::None)?;
+        }
+        if let Some(saved) = self
+            .store
+            .metadata::<Option<Vec<SupervisorNoticesCheckpoint>>>("collab_notices_checkpoint")?
+            .flatten()
+        {
+            collab::restore_notices(state, saved);
+            self.store
+                .set_metadata("collab_notices_checkpoint", &Option::<()>::None)?;
         }
         Ok(())
     }
@@ -328,7 +351,7 @@ impl Runtime {
                 self.store
                     .set_metadata("multiplex_checkpoint", &Option::<()>::None)?;
             }
-            self.restore_antigravity_trees(&state.antigravity_trees)?;
+            self.restore_handoff_state(state)?;
             self.initialized.store(true, Ordering::SeqCst);
         }
         self.maintain()?;
@@ -1469,12 +1492,7 @@ impl Runtime {
             }
             self.store
                 .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(state))?;
-            self.store.set_metadata(
-                "antigravity_tree_checkpoint",
-                &state.antigravity_trees.checkpoint(),
-            )?;
-            self.store
-                .set_metadata("collab_pending_pointers", &collab::pending_pointers(state))?;
+            self.checkpoint_handoff_state(state)?;
             anyhow::ensure!(
                 lifecycle::fingerprint_at(&target.path).same_as(&target.fingerprint),
                 "update target changed during handoff"
@@ -1592,6 +1610,7 @@ impl Runtime {
         for key in [
             "multiplex_checkpoint",
             "antigravity_tree_checkpoint",
+            "collab_notices_checkpoint",
             "collab_pending_pointers",
         ] {
             if let Err(error) = self.store.set_metadata(key, &Option::<()>::None) {
@@ -1662,7 +1681,7 @@ async fn restores_antigravity_tree_before_hooks_and_keeps_subsequent_child_stop(
         .unwrap();
     let runtime = Runtime::open_at(&path, &state.registry).unwrap();
     let trees = &state.antigravity_trees;
-    runtime.restore_antigravity_trees(trees).unwrap();
+    runtime.restore_handoff_state(&state).unwrap();
     assert!(trees.has_running_descendants("supervisor"));
     assert!(!trees.parked_on_tasks("supervisor"));
     assert_eq!(

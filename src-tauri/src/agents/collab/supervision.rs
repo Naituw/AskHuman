@@ -1,6 +1,6 @@
 //! Session-local supervision state. Pending questions live only in RequestRegistry.
 use super::{timeline::ActivityTimelineStore, ActivityKind, AgentKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
@@ -22,7 +22,7 @@ struct Child {
     approved: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoticeKind {
     TurnEnd,
@@ -31,7 +31,7 @@ pub enum NoticeKind {
     ChildExitedError,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildNotice {
     pub id: String,
@@ -41,6 +41,14 @@ pub struct ChildNotice {
     pub child_title: Option<String>,
     pub kind: NoticeKind,
     pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupervisorNoticesCheckpoint {
+    pub kind: AgentKind,
+    pub session_id: String,
+    pub notices: Vec<ChildNotice>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -268,6 +276,40 @@ impl SupervisionStore {
             .unwrap_or_default()
     }
 
+    pub fn checkpoint_notices(&self) -> Vec<SupervisorNoticesCheckpoint> {
+        self.notices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, notices)| !notices.is_empty())
+            .map(
+                |((kind, session_id), notices)| SupervisorNoticesCheckpoint {
+                    kind: *kind,
+                    session_id: session_id.clone(),
+                    notices: notices.clone(),
+                },
+            )
+            .collect()
+    }
+
+    pub fn restore_notices(
+        &self,
+        saved: Vec<SupervisorNoticesCheckpoint>,
+        is_active: impl Fn(AgentKind, &str) -> bool,
+    ) {
+        let mut notices = self.notices.lock().unwrap();
+        for mut entry in saved {
+            if entry.notices.is_empty() || !is_active(entry.kind, &entry.session_id) {
+                continue;
+            }
+            let current = notices.entry((entry.kind, entry.session_id)).or_default();
+            entry.notices.append(current);
+            let mut seen = HashSet::new();
+            entry.notices.retain(|n| seen.insert(n.id.clone()));
+            *current = entry.notices;
+        }
+    }
+
     pub fn drain_notices(&self, kind: AgentKind, id: &str) -> Vec<ChildNotice> {
         self.notices
             .lock()
@@ -384,6 +426,40 @@ mod tests {
     use super::*;
     use crate::agents::LifecycleEvent;
     use crate::ipc::{ToolPhase, ToolReport};
+
+    #[test]
+    fn restored_notices_precede_live_notices_once_for_active_supervisors() {
+        let previous = SupervisionStore::default();
+        let sup = (AgentKind::Claude, "parent".into());
+        let inactive = (AgentKind::Codex, "gone".into());
+        let notice = |id: &str, kind| ChildNotice {
+            id: id.into(),
+            at: 1,
+            child_kind: AgentKind::Pi,
+            child_session_id: "child".into(),
+            child_title: None,
+            kind,
+            summary: "Update".into(),
+        };
+        previous.push_notice(&sup, notice("first", NoticeKind::ChildNote));
+        previous.push_notice(&sup, notice("second", NoticeKind::TurnEnd));
+        previous.push_notice(&inactive, notice("other", NoticeKind::Failed));
+        let saved = previous.checkpoint_notices();
+        assert_eq!(saved.len(), 2);
+
+        let restored = SupervisionStore::default();
+        restored.push_notice(&sup, notice("new", NoticeKind::ChildExitedError));
+        restored.push_notice(&sup, notice("first", NoticeKind::ChildNote));
+        let active = |kind, id: &str| kind == sup.0 && id == sup.1;
+        restored.restore_notices(saved.clone(), active);
+        restored.restore_notices(saved, active);
+        assert!(restored.notices(&inactive).is_empty());
+        let notices = restored.notices(&sup);
+        assert_eq!(
+            notices.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["first", "second", "new"]
+        );
+    }
 
     #[test]
     fn asks_require_real_tool_progress_and_have_an_absolute_limit() {

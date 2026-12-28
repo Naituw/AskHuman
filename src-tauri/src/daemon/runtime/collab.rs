@@ -6,7 +6,7 @@ use super::{
 use crate::agents::collab::{
     supervision::{
         format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Routing, Session,
-        INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
+        SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
     },
     ReplyQuestionAnswer,
 };
@@ -2059,6 +2059,26 @@ pub(super) fn pending_pointers(state: &ServerState) -> HashSet<String> {
         .collect()
 }
 
+pub(super) fn checkpoint_notices(state: &ServerState) -> Vec<SupervisorNoticesCheckpoint> {
+    let store = &state.collab_supervision;
+    let _routing = store.routing.lock().unwrap();
+    let mut saved = store.checkpoint_notices();
+    saved.retain(|entry| {
+        state
+            .agents
+            .has_active_session(entry.kind, &entry.session_id)
+    });
+    saved
+}
+
+pub(super) fn restore_notices(state: &ServerState, saved: Vec<SupervisorNoticesCheckpoint>) {
+    let store = &state.collab_supervision;
+    let _routing = store.routing.lock().unwrap();
+    store.restore_notices(saved, |kind, sid| {
+        state.agents.has_active_session(kind, sid)
+    });
+}
+
 pub(super) struct DeferredPointers<'a>(&'a std::sync::Mutex<Routing>, u64);
 
 impl DeferredPointers<'_> {
@@ -3893,6 +3913,7 @@ mod tests {
 
 #[cfg(test)]
 mod supervision_tests {
+    use super::super::live_update::Runtime;
     use super::*;
     use crate::agents::interject::PollOutcome;
     #[cfg(unix)]
@@ -4407,26 +4428,116 @@ mod supervision_tests {
         }
     }
 
+    fn handoff_fixture(dir: &std::path::Path) -> Arc<ServerState> {
+        let state = fixture(dir);
+        for (child, sup) in [("first", "pending"), ("second", "read")] {
+            state
+                .agents
+                .upsert_working(AgentKind::Antigravity, sup, None, None);
+            state
+                .agents
+                .set_supervisor(CHILD, child, AgentKind::Antigravity, sup)
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn handoff_restores_notices_and_wakes_only_the_undelivered_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = handoff_fixture(dir.path());
+        freeze_wakes(&previous);
+        for id in ["pending", "read"] {
+            previous.antigravity_trees.park_for_test(id);
+        }
+        assert!(child_note(&previous, &task("first", false), "note-1"));
+        assert!(turn_ended(&previous, CHILD, "second", false));
+        let PollOutcome::Message { delivery, .. } = previous.interject.poll("read") else {
+            panic!("missing turn-end pointer");
+        };
+        hook_consumed(&previous, AgentKind::Antigravity, "read", delivery);
+        assert!(wakes_settled(&previous));
+        let pending = HashSet::from(["pending".to_owned()]);
+        assert_eq!(pending_pointers(&previous), pending);
+
+        let state = handoff_fixture(dir.path());
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&previous).unwrap();
+        let _gate = state.agent_controls.send_gate.lock().await;
+        runtime.restore(&state).await.unwrap();
+
+        assert!(state.registry.in_flight_entries().is_empty());
+        let sup = (AgentKind::Antigravity, "pending".into());
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+        let notices = state.collab_supervision.notices(&sup);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, "note-1");
+        assert_eq!(notices[0].kind, NoticeKind::ChildNote);
+        assert_eq!(
+            state.collab_supervision.notices(&(sup.0, "read".into()))[0].kind,
+            NoticeKind::TurnEnd
+        );
+        assert_eq!(pending_pointers(&state), pending);
+        assert_eq!(
+            state.collab_supervision.routing.lock().unwrap().in_flight,
+            HashSet::from([sup])
+        );
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_notices_checkpoint")
+                .unwrap(),
+            Some(Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn background_restore_skips_notices_drained_after_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = fixture(dir.path());
+        assert!(turn_ended(&previous, CHILD, "first", false));
+        let state = fixture(dir.path());
+        assert!(state.agents.force_idle(SID));
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&previous).unwrap();
+        runtime.restore_handoff_state(&state).unwrap();
+        assert_eq!(
+            inbox(&state, &caller(), None, false, false)["notices"][0]["kind"],
+            "turnEnd"
+        );
+
+        runtime.restore(&state).await.unwrap();
+        assert!(checkpoint_notices(&state).is_empty());
+        assert!(pending_pointers(&state).is_empty());
+        assert!(wakes_settled(&state));
+    }
+
+    #[test]
+    fn discarded_handoff_clears_the_notice_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        assert!(child_note(&state, &task("first", false), "note-1"));
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&state).unwrap();
+        runtime.discard_handoff_checkpoints();
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_notices_checkpoint")
+                .unwrap(),
+            Some(Value::Null)
+        );
+    }
+
     #[tokio::test]
     async fn handoff_only_reannounces_supervisors_with_an_undelivered_pointer() {
-        use super::super::live_update::Runtime;
         use crate::daemon::recovery::{Call, Request, RequestContext, Task};
         let dir = tempfile::tempdir().unwrap();
-        let setup = || {
-            let state = fixture(dir.path());
-            for (child, sup) in [("first", "pending"), ("second", "read")] {
-                state
-                    .agents
-                    .upsert_working(AgentKind::Antigravity, sup, None, None);
-                state
-                    .agents
-                    .set_supervisor(CHILD, child, AgentKind::Antigravity, sup)
-                    .unwrap();
-            }
-            state
-        };
-        let previous = setup();
-        let state = setup();
+        let previous = handoff_fixture(dir.path());
+        let state = handoff_fixture(dir.path());
         let runtime =
             Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
         for child in ["first", "second"] {
@@ -4456,17 +4567,7 @@ mod supervision_tests {
         }
         let pending = pending_pointers(&previous);
         assert_eq!(pending, HashSet::from(["pending".to_owned()]));
-        runtime
-            .store
-            .set_metadata("collab_pending_pointers", &pending)
-            .unwrap();
-        runtime
-            .store
-            .set_metadata(
-                "antigravity_tree_checkpoint",
-                &previous.antigravity_trees.checkpoint(),
-            )
-            .unwrap();
+        runtime.checkpoint_handoff_state(&previous).unwrap();
 
         let gate = state.agent_controls.send_gate.lock().await;
         runtime.restore(&state).await.unwrap();

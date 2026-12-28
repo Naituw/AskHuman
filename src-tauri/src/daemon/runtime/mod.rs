@@ -1341,33 +1341,8 @@ async fn serve(
     let agents = Arc::new(AgentRegistry::load(
         &failure_confirmations.retention_snapshot(),
     ));
-    let registry = RequestRegistry::new();
-    // Hooks can arrive before the background request restore starts.
-    let antigravity_trees = antigravity_tree::Trees::default();
-    let recovery = loop {
-        match live_update::Runtime::open(&registry).and_then(|runtime| {
-            runtime.restore_antigravity_trees(&antigravity_trees)?;
-            Ok(runtime)
-        }) {
-            Ok(runtime) => break Some(runtime),
-            Err(error)
-                if error
-                    .chain()
-                    .any(|cause| cause.is::<super::recovery::IncompatibleSchemaError>()) =>
-            {
-                log(&format!(
-                    "fatal: incompatible request recovery database: {error}"
-                ));
-                return 1;
-            }
-            Err(error) => {
-                log(&format!("waiting to open request recovery: {error}"));
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    };
     let collab_notify = Arc::new(tokio::sync::Notify::new());
-    let state = Arc::new(ServerState {
+    let mut state = ServerState {
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
             collab_notify.clone(),
         ),
@@ -1392,8 +1367,8 @@ async fn serve(
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
         remote: Default::default(),
-        registry,
-        recovery,
+        registry: RequestRegistry::new(),
+        recovery: None,
         popup_announcement: Default::default(),
         popup_focus: Mutex::new(PopupFocusArbiter::new()),
         popup_inbox: Mutex::new(super::popup_inbox::Host::default()),
@@ -1409,7 +1384,7 @@ async fn serve(
         update: Mutex::new(init_update_snapshot()),
         agents,
         agent_controls: crate::agents::control::ControlStore::load(),
-        antigravity_trees,
+        antigravity_trees: Default::default(),
         failure_confirmations,
         interject: crate::agents::interject::InterjectStore::load(),
         #[cfg(test)]
@@ -1430,7 +1405,31 @@ async fn serve(
         ios: Default::default(),
         todo_questions: Default::default(),
         native_titles: Arc::new(crate::agents::native_title::SystemWriter),
-    });
+    };
+    // Hooks can arrive before the background request restore starts.
+    state.recovery = loop {
+        match live_update::Runtime::open(&state.registry).and_then(|runtime| {
+            runtime.restore_handoff_state(&state)?;
+            Ok(runtime)
+        }) {
+            Ok(runtime) => break Some(runtime),
+            Err(error)
+                if error
+                    .chain()
+                    .any(|cause| cause.is::<super::recovery::IncompatibleSchemaError>()) =>
+            {
+                log(&format!(
+                    "fatal: incompatible request recovery database: {error}"
+                ));
+                return 1;
+            }
+            Err(error) => {
+                log(&format!("waiting to open request recovery: {error}"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    };
+    let state = Arc::new(state);
     // Waiting for the inherited children starts before anything else can need the answer (the
     // restore below asks whether a kept popup host is still there).
     state.inherited.start();
