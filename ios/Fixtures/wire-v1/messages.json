@@ -54,6 +54,7 @@
     {"type": "push.state", "name": "probe-accepted", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "accepted"}},
     {"type": "push.state", "name": "probe-failed", "body": {"status": "error", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "failed"}},
     {"type": "push.deliver", "name": "alert", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw", "kind": "alert", "collapseId": "rq-req1", "payload": {"eid": "AAECAwQFBgcICQoLDA0ODw", "k": "ask", "rid": "req1", "mac": "Home Mac", "agent": "Codex", "project": "SampleApp", "session": "Review changes", "text": "Choose an option", "ts": 1792900000000}}},
+    {"type": "push.deliver", "name": "question-requiring-reply", "body": {"eventId": "ICEiIyQlJicoKSorLC0uLw", "kind": "alert", "collapseId": "rq-req2", "payload": {"eid": "ICEiIyQlJicoKSorLC0uLw", "k": "ask", "rid": "req2", "mac": "Home Mac", "agent": "Codex", "project": "SampleApp", "text": "Choose a migration plan", "ts": 1792900002000, "requiresReply": true}}},
     {"type": "push.deliver", "name": "withdrawal", "body": {"eventId": "EBESExQVFhcYGRobHB0eHw", "kind": "replace", "collapseId": "rq-req1", "payload": {"eid": "EBESExQVFhcYGRobHB0eHw", "k": "resolved", "rid": "req1", "mac": "Home Mac", "agent": "", "project": "", "text": "", "ts": 1792900001000}}},
     {"type": "push.ack", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw"}},
     {"type": "push.unregister", "body": {}},

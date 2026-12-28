@@ -804,6 +804,7 @@ impl Actor {
             .unwrap_or(now);
         let plain = PushPlain {
             eid: None,
+            requires_reply: false,
             k: format!("follow.{kind}"),
             rid: Some(agent_key.to_string()),
             mac: self.mac_name(),

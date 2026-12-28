@@ -36,6 +36,7 @@ data class PushPlain(
     val eid: String? = null,
     val rid: String? = null,
     val session: String? = null,
+    val requiresReply: Boolean = false,
 )
 
 @Serializable

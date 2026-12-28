@@ -246,7 +246,9 @@ public struct PairCode: Codable, Equatable, Sendable {
 /// Authenticated notification payload shared by MQTT and the push relay.
 public struct PushPlain: Codable, Equatable, Sendable {
     public var eid: String?
-    /// `ask`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed`, `resolved` or `probe`.
+    /// Only synchronous questions need a reply. Audible notes and legacy questions also use `ask`.
+    @OmitFalse public var requiresReply: Bool
+    /// `ask`, `note`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed`, `resolved` or `probe`.
     public var k: String
     /// Request id (or agent key for follow events).
     public var rid: String?
@@ -263,9 +265,10 @@ public struct PushPlain: Codable, Equatable, Sendable {
 
     public init(
         k: String, rid: String? = nil, mac: String, agent: String, project: String, session: String? = nil, text: String,
-        ts: Int64, eid: String? = nil
+        ts: Int64, eid: String? = nil, requiresReply: Bool = false
     ) {
         self.eid = eid
+        self.requiresReply = requiresReply
         self.k = k
         self.rid = rid
         self.mac = mac

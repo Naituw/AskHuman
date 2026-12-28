@@ -4008,6 +4008,16 @@
         }
       }
     },
+    "In Settings → Focus → Sleep or Do Not Disturb → Apps, allow Time Sensitive Notifications. This also lets them through from other apps." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“设置 → 专注模式 → 睡眠或勿扰 → App”中允许即时通知。这也会放行其他 App 的即时通知。"
+          }
+        }
+      }
+    },
     "In progress" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5146,6 +5156,16 @@
         }
       }
     },
+    "Not supported" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持"
+          }
+        }
+      }
+    },
     "Not synced" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5292,6 +5312,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂时没有内容。"
+          }
+        }
+      }
+    },
+    "Notification sounds are off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知声音已关闭"
           }
         }
       }
@@ -6239,6 +6269,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这台电脑的提问和确认现在会发到本设备。"
+          }
+        }
+      }
+    },
+    "Questions and permission requests from all paired computers can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于所有已配对电脑上待你处理的提问和权限确认。在“睡眠”或“勿扰”中允许即时通知后，这些提醒可穿透专注模式。设备静音时不会响铃。"
           }
         }
       }
@@ -9175,6 +9215,16 @@
         }
       }
     },
+    "Time Sensitive Notifications" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统即时通知"
+          }
+        }
+      }
+    },
     "Title" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9581,6 +9631,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在上传附件"
+          }
+        }
+      }
+    },
+    "Urgent notifications" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧急通知（即时通知）"
           }
         }
       }
@@ -10123,6 +10183,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "连不上你的电脑"
+          }
+        }
+      }
+    },
+    "Your notification settings haven’t changed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知设置未更改。"
           }
         }
       }

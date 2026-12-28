@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import AHCore
 import AHProtocol
 import AHStore
@@ -255,8 +256,29 @@ private struct MacRow: View {
 private struct NotificationRow: View {
     @Environment(AppStore.self) private var store
     @Environment(PushCoordinator.self) private var push
+    @State private var saveFailed = false
 
     var body: some View {
+        Toggle(isOn: Binding(
+            get: { push.urgentNotifications },
+            set: { enabled in
+                do { try push.setUrgentNotifications(enabled) }
+                catch { saveFailed = true }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Urgent notifications")
+                Text("Questions and permission requests from all paired computers can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("urgent-notifications")
+        .alert("Could not save", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your notification settings haven’t changed.")
+        }
+
         switch push.authorization {
         case .authorized:
             LabeledContent("Notifications") {
@@ -267,6 +289,24 @@ private struct NotificationRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("push-status")
             }
+            LabeledContent("Time Sensitive Notifications") {
+                switch push.timeSensitiveSetting {
+                case .enabled: Text("On")
+                case .disabled: Text("Off")
+                case .notSupported: Text("Not supported")
+                @unknown default: Text("Unknown")
+                }
+            }
+            .accessibilityIdentifier("time-sensitive-status")
+            if push.soundSetting == .disabled {
+                Label("Notification sounds are off", systemImage: "speaker.slash")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if push.urgentNotifications {
+                Text("In Settings → Focus → Sleep or Do Not Disturb → Apps, allow Time Sensitive Notifications. This also lets them through from other apps.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("Open Settings") { push.openSystemSettings() }
         case .notDetermined, .unknown:
             VStack(alignment: .leading, spacing: 8) {
                 Text("Turn on notifications so a new question reaches you even when AskHuman is closed.").font(.footnote).foregroundStyle(.secondary)

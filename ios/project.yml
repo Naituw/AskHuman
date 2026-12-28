@@ -59,6 +59,7 @@ targets:
       path: AskHuman/AskHuman.entitlements
       properties:
         aps-environment: development
+        com.apple.developer.usernotifications.time-sensitive: true
         keychain-access-groups:
           - $(AppIdentifierPrefix)com.naituw.humaninloop.ios.shared
     info:

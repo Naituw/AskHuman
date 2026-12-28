@@ -32,12 +32,18 @@ public struct DecryptedPush: Equatable, Sendable {
 
     public var macId: String
     public var plain: PushPlain
+    private let urgentNotifications: Bool
 
     public var kind: Kind { Kind(plain.k) }
 
-    public init(macId: String, plain: PushPlain) {
+    public var isTimeSensitive: Bool {
+        urgentNotifications && (kind == .confirm || (kind == .ask && plain.requiresReply))
+    }
+
+    public init(macId: String, plain: PushPlain, urgentNotifications: Bool = false) {
         self.macId = macId
         self.plain = plain
+        self.urgentNotifications = urgentNotifications
     }
 }
 
@@ -80,6 +86,6 @@ public enum PushDecryptor {
         guard plain.ts <= nowMs + Wire.clockSkewMs, nowMs - plain.ts <= Wire.pushMaxAgeMs else {
             return .failure(.stale)
         }
-        return .success(DecryptedPush(macId: pairing.macId, plain: plain))
+        return .success(DecryptedPush(macId: pairing.macId, plain: plain, urgentNotifications: vault.urgentNotifications))
     }
 }

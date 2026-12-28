@@ -260,6 +260,7 @@ impl Actor {
         }
         let plain = PushPlain {
             eid: Some(crypto::new_msg_id()),
+            requires_reply: false,
             k: "probe".into(),
             rid: None,
             mac: self.mac_name(),

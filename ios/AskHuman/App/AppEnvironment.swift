@@ -225,7 +225,9 @@ final class AppEnvironment {
         self.launch = launch
         let defaults = UserDefaults.standard
         let drafts: DraftStore
+        let vault: Vault
         if launch.mock {
+            vault = Vault(secrets: MemorySecretStore())
             let backend = MockBackend(
                 scenario: launch.scenario, latency: launch.latency, syncDelay: launch.syncDelay, cachedInbox: launch.cachedInbox,
                 summariesOnly: launch.summariesOnly
@@ -288,7 +290,7 @@ final class AppEnvironment {
         } else {
             let group = Bundle.main.object(forInfoDictionaryKey: "AHKeychainGroup") as? String
             let secrets = KeychainSecretStore(service: "com.naituw.humaninloop.ios", accessGroup: group)
-            let vault = Vault(secrets: secrets)
+            vault = Vault(secrets: secrets)
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("AskHuman", isDirectory: true)
             let local = LocalStore(root: support)
@@ -327,7 +329,7 @@ final class AppEnvironment {
         store.describeError = { $0.userMessage }
         store.pageIsCovered = { PageEditing.isCovered }
         store.pageIsVisible = { PageEditing.isVisible }
-        push = PushCoordinator(store: store, simulated: launch.mock)
+        push = PushCoordinator(store: store, vault: vault, simulated: launch.mock)
         if let tab = launch.tab { store.tab = tab }
         Self.current = self
         AppDiagnostics.install(store: store)

@@ -21,6 +21,8 @@ enum NotificationText {
         if push.kind == .resolved || push.kind == .note {
             content.interruptionLevel = .passive
             content.sound = nil
+        } else if push.isTimeSensitive {
+            content.interruptionLevel = .timeSensitive
         }
     }
 

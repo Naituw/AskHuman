@@ -3023,10 +3023,14 @@ registry!(
 
 /// Authenticated notification payload shared by MQTT and the push relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushPlain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eid: Option<String>,
-    /// `ask`, `confirm`, `follow.done`, `follow.failed`, `probe` or `resolved` (older Macs also sent
+    /// True for a synchronous question. Audible notes also use `ask`, but never require a reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_reply: bool,
+    /// `ask`, `note`, `confirm`, `follow.done`, `follow.failed`, `probe` or `resolved` (older Macs also sent
     /// `follow.waiting`).
     pub k: String,
     /// Request id (or agent key for follow events).
@@ -3646,6 +3650,7 @@ mod tests {
     fn the_session_title_is_optional_in_both_directions() {
         let plain = |session: Option<&str>| PushPlain {
             eid: None,
+            requires_reply: false,
             k: "ask".into(),
             rid: Some("r".into()),
             mac: "Home".into(),

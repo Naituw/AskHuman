@@ -14,6 +14,7 @@ public final class Vault: @unchecked Sendable {
         static let phone = "phone.id"
         static let broker = "broker"
         static let push = "push"
+        static let urgentNotifications = "notifications.urgent"
         static let pairingPrefix = "pairing."
     }
 
@@ -85,6 +86,15 @@ public final class Vault: @unchecked Sendable {
     }
 
     // MARK: push
+
+    /// One local preference for every computer, shared with the notification extension.
+    public var urgentNotifications: Bool {
+        read(Bool.self, Account.urgentNotifications) ?? false
+    }
+
+    public func setUrgentNotifications(_ enabled: Bool) throws {
+        try secrets.set(JSONEncoder().encode(enabled), for: Account.urgentNotifications)
+    }
 
     private func pushAccount(_ url: String) -> String {
         Account.push + "." + SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()

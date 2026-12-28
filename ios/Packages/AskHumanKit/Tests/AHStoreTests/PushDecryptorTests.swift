@@ -6,8 +6,8 @@ final class PushDecryptorTests: XCTestCase {
     private let macId = "mac-home"
     private let key = Data(repeating: 7, count: 32)
 
-    private func makeVault() throws -> Vault {
-        let vault = Vault(secrets: MemorySecretStore())
+    private func makeVault(secrets: MemorySecretStore = MemorySecretStore()) throws -> Vault {
+        let vault = Vault(secrets: secrets)
         try vault.savePairing(PairingRecord(
             macId: macId, macName: "Home", phoneId: "p", kid: 1, m2p: key, p2m: Data(repeating: 9, count: 32),
             pairedAt: Date(timeIntervalSince1970: 0), caps: Caps(newTask: false, interject: false, watch: false)
@@ -47,6 +47,39 @@ final class PushDecryptorTests: XCTestCase {
         let push = try PushDecryptor.decrypt(userInfo: info, vault: makeVault(), now: baseNow).get()
         XCTAssertEqual(push.kind, .note)
         XCTAssertEqual(push.plain.rid, "req-1")
+    }
+
+    func testUrgentNotificationsApplyToQuestionsAndPermissionsFromAllComputers() throws {
+        let secrets = MemorySecretStore()
+        let app = try makeVault(secrets: secrets)
+        let nse = Vault(secrets: secrets)
+        var second = try XCTUnwrap(app.pairing(macId: macId))
+        second.macId = "mac-other"
+        try app.savePairing(second)
+
+        func urgent(_ kind: String, requiresReply: Bool = false, sender: String? = nil) throws -> Bool {
+            var message = plain(kind: kind)
+            message.requiresReply = requiresReply
+            var info = try userInfo(sealedWith: key, sender: sender, plain: message)
+            // A hint outside the authenticated preview cannot turn a note into a question.
+            info["requiresReply"] = true
+            return try PushDecryptor.decrypt(userInfo: info, vault: nse, now: baseNow).get().isTimeSensitive
+        }
+
+        XCTAssertFalse(try urgent("ask", requiresReply: true))
+        XCTAssertFalse(try urgent("confirm"))
+        try app.setUrgentNotifications(true)
+        for sender in [macId, second.macId] {
+            XCTAssertTrue(try urgent("ask", requiresReply: true, sender: sender))
+            XCTAssertTrue(try urgent("confirm", sender: sender))
+            XCTAssertFalse(try urgent("ask", sender: sender), "Audible notes and legacy asks have no reply flag")
+        }
+        for kind in ["note", "resolved", "follow.done", "follow.waiting", "follow.failed", "follow.incomplete", "probe", "future"] {
+            XCTAssertFalse(try urgent(kind, requiresReply: true), kind)
+        }
+        try app.setUrgentNotifications(false)
+        XCTAssertFalse(try urgent("ask", requiresReply: true, sender: second.macId))
+        XCTAssertFalse(try urgent("confirm"))
     }
 
     func testAnEnvelopeThatCarriesItsVersionIsAcceptedToo() throws {

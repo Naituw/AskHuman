@@ -1653,6 +1653,7 @@ async fn note_alert_controls_the_push_envelope_without_changing_the_request_targ
             envelope::open(&phone.keys.as_ref().unwrap().m2p, Scope::Push, &push.ah).unwrap();
         let plain: PushPlain = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(plain.k, plain_kind);
+        assert!(!plain.requires_reply);
         assert_eq!(plain.rid.as_deref(), Some(id));
     }
 }
@@ -1683,6 +1684,7 @@ async fn a_phone_in_the_background_is_reached_by_push_only() {
     let plain = envelope::open(&keys.m2p, Scope::Push, &push.ah).unwrap();
     let plain: PushPlain = serde_json::from_slice(&plain).unwrap();
     assert_eq!(plain.k, "ask");
+    assert!(plain.requires_reply);
     assert_eq!(plain.rid.as_deref(), Some("req1"));
     assert_eq!(plain.mac, "Test Mac");
     assert_eq!(plain.agent, "Codex");
@@ -1690,6 +1692,7 @@ async fn a_phone_in_the_background_is_reached_by_push_only() {
     assert_eq!(plain.text, "Pick a deployment strategy");
     let wire_json = serde_json::to_string(&push).unwrap();
     assert!(!wire_json.contains("deployment"));
+    assert!(!wire_json.contains("requiresReply"));
 }
 
 #[tokio::test(start_paused = true)]

@@ -981,6 +981,7 @@ impl Actor {
         let quiet = view.ask.as_ref().is_some_and(|a| a.r#async) && !view.note_alert;
         let plain = PushPlain {
             eid: Some(eid.clone()),
+            requires_reply: view.ask.as_ref().is_some_and(|a| !a.r#async),
             k: if quiet {
                 "note".into()
             } else {
@@ -1031,6 +1032,7 @@ impl Actor {
     ) {
         let plain = PushPlain {
             eid: Some(crypto::new_msg_id()),
+            requires_reply: false,
             k: "resolved".into(),
             rid: Some(request_id.into()),
             mac: self.mac_name(),
