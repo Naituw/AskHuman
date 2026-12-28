@@ -1,5 +1,12 @@
 import XCTest
 
+extension XCUIApplication {
+    // The vertical rail on Duo exposes its named buttons without a TabBar ancestor.
+    var namedTabButtons: XCUIElementQuery {
+        tabBars.firstMatch.exists ? tabBars.buttons : buttons
+    }
+}
+
 /// End-to-end flows through the real UI over the mock backend (`-AHMock YES`), in English or Chinese
 /// (`TEST_RUNNER_AH_UI_LANG=zh-Hans`). The screenshots taken on the way are attached to the result.
 @MainActor
@@ -133,8 +140,8 @@ final class AskHumanUITests: XCTestCase {
         requireElement("answered-count").label
     }
 
-    private func tab(_ index: Int) {
-        let button = app.tabBars.buttons.element(boundBy: index)
+    private func tab(_ label: String) {
+        let button = app.namedTabButtons[label]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
     }
@@ -185,7 +192,7 @@ final class AskHumanUITests: XCTestCase {
         XCTAssertLessThan(bar.frame.height, 70, "bar is \(bar.frame)")
         let first = requireElement("inbox-row-req-permission")
         XCTAssertLessThan(first.frame.minY, bar.frame.maxY + 60, "the list starts right under the bar")
-        tab(1)
+        tab("Agents")
         _ = requireElement("agent-row-\(workingAgent)")
         XCTAssertLessThan(app.navigationBars.firstMatch.frame.height, 70)
     }
@@ -772,14 +779,15 @@ final class AskHumanUITests: XCTestCase {
         requireElement("option-0-0").tap()
         requireElement("send-button").tap()
         XCTAssertTrue(gone("inbox-row-req-select", timeout: 15))
-        tab(3)  // Inbox, Agents, Todos, History, Macs
+        tab(localized("History", "历史"))
         _ = requireElement("history-row-req-select")
     }
 
     // MARK: Macs and pairing
 
     func testMacsTabListsTheMacsAndOpensOne() {
-        launch(extra: ["-AHTab", "macs"])
+        launch()
+        tab(localized("Connect", "互联"))
         let home = requireElement("mac-row-\(homeMac)")
         _ = requireElement("mac-row-\(officeMac)")
         shot("40-macs")
@@ -901,17 +909,17 @@ final class AskHumanUITests: XCTestCase {
         shot("63-macs-reminder")
         // The month is at 0.9 GB: a step of 2 GB has nothing to say yet, and neither has a step that is off.
         choose(localized("Every 2 GB", "每 2 GB"))
-        tab(0)
+        tab(localized("Inbox", "收件箱"))
         _ = requireElement("inbox-row-req-select")
         XCTAssertTrue(gone("notice-traffic", timeout: 5), "close to 2 GB it is not")
-        tab(4)
+        tab(localized("Connect", "互联"))
         choose(localized("Off", "已关闭"))
-        tab(0)
+        tab(localized("Inbox", "收件箱"))
         _ = requireElement("inbox-row-req-select")
         XCTAssertTrue(gone("notice-traffic", timeout: 5), "off means off")
-        tab(4)
+        tab(localized("Connect", "互联"))
         choose(localized("Every 1 GB", "每 1 GB"))
-        tab(0)
+        tab(localized("Inbox", "收件箱"))
         _ = requireElement("notice-traffic")
     }
 

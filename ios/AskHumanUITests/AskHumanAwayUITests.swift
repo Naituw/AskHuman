@@ -70,9 +70,7 @@ final class AskHumanAwayUITests: XCTestCase {
     }
 
     private func tab(_ en: String, _ zh: String) -> XCUIElement {
-        // The vertical tab rail exposes the same named buttons without a TabBar ancestor.
-        let buttons = app.tabBars.firstMatch.exists ? app.tabBars.buttons : app.buttons
-        return buttons[localized(en, zh)]
+        app.namedTabButtons[localized(en, zh)]
     }
 
     private func openRequest(_ id: String) {

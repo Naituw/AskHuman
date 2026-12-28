@@ -48,10 +48,10 @@ final class AskHumanLiveUITests: XCTestCase {
             }
             XCTAssertTrue(allow.exists, "the system asked nothing")
             allow.tap()
-            XCTAssertTrue(app.tabBars.buttons["Inbox"].waitForExistence(timeout: 40), "the pairing sheet did not close")
+            XCTAssertTrue(app.namedTabButtons["Inbox"].waitForExistence(timeout: 40), "the pairing sheet did not close")
             // The simulator hands out a device token; the phone registers it with the relay ("On" in
             // the Macs tab) and the Mac gets the handle (the host polls for it).
-            app.tabBars.buttons["Connect"].tap()
+            app.namedTabButtons["Connect"].tap()
             var status = requireElement("push-status", timeout: 40)
             let started = Date()
             var relaunches = 0
@@ -66,8 +66,8 @@ final class AskHumanLiveUITests: XCTestCase {
                     relaunches += 1
                     app.terminate()
                     app.launch()
-                    XCTAssertTrue(app.tabBars.buttons["Connect"].waitForExistence(timeout: 60), "the app did not come back")
-                    app.tabBars.buttons["Connect"].tap()
+                    XCTAssertTrue(app.namedTabButtons["Connect"].waitForExistence(timeout: 60), "the app did not come back")
+                    app.namedTabButtons["Connect"].tap()
                     status = requireElement("push-status", timeout: 60)
                 }
             }
@@ -75,7 +75,7 @@ final class AskHumanLiveUITests: XCTestCase {
             shot("notifications-status")
             let state = rendezvous("push-registered", "phone=\(phoneSide) relaunches=\(relaunches) after=\(Int(Date().timeIntervalSince(started) * 1000))")
             XCTAssertEqual(state, "ok", "the Mac holds no push handle for this phone (the phone says: \(phoneSide))")
-            app.tabBars.buttons["Inbox"].tap()
+            app.namedTabButtons["Inbox"].tap()
             shot("inbox-after-pairing")
         }
 
@@ -143,7 +143,7 @@ final class AskHumanLiveUITests: XCTestCase {
             // The host reports a working session the way an Agent's own hooks do. The app has no follow
             // button: the launch option follows that session as soon as the Mac lists it.
             _ = rendezvous("agent-start")
-            app.tabBars.buttons["Agents"].tap()
+            app.namedTabButtons["Agents"].tap()
             let row = requireElement("agent-row-claude:live-agent", timeout: 60)
             shot("agents-list")
             row.tap()
@@ -222,13 +222,13 @@ final class AskHumanLiveUITests: XCTestCase {
         try step("the answered requests are in the history") {
             // Return to the list before checking the next part of the flow.
             app.navigationBars.buttons.firstMatch.tap()
-            app.tabBars.buttons["History"].tap()
+            app.namedTabButtons["History"].tap()
             _ = requireRow("history-row-", timeout: 40)
             shot("history")
         }
 
         try step("unpair from the phone") {
-            app.tabBars.buttons["Connect"].tap()
+            app.namedTabButtons["Connect"].tap()
             requireRow("mac-row-", timeout: 40).tap()
             shot("mac-detail")
             reveal("Unpair device", by: \.buttons)

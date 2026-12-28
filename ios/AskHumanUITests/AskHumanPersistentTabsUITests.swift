@@ -32,7 +32,7 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
     private func checkTabs(clearOf ids: [String], file: StaticString = #filePath, line: UInt = #line) {
         let controls = ids.map { require($0, file: file, line: line) }
         for name in tabNames {
-            let tab = app.tabBars.buttons[name]
+            let tab = app.namedTabButtons[name]
             XCTAssertTrue(tab.waitForExistence(timeout: 10), name, file: file, line: line)
             XCTAssertTrue(tab.isHittable, name, file: file, line: line)
             for control in controls {
@@ -95,8 +95,8 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         dismissKeyboard()
         checkTabs(clearOf: ["send-button"])
         shot("request-tabs")
-        app.tabBars.buttons["History"].tap()
-        app.tabBars.buttons["Inbox"].tap()
+        app.namedTabButtons["History"].tap()
+        app.namedTabButtons["Inbox"].tap()
         XCTAssertTrue((require("answer-text-0").value as? String)?.contains("Keep this answer draft.") == true)
         checkTabs(clearOf: ["send-button"])
     }
@@ -128,7 +128,7 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         launch(["-AHOpen", "req-permission"])
         checkTabs(clearOf: ["submit-button"])
         shot("confirmation-tabs")
-        app.tabBars.buttons["Agents"].tap()
+        app.namedTabButtons["Agents"].tap()
         require("agent-row-claude:cc-flaky")
     }
 
@@ -139,8 +139,8 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         type("Also run the build.", into: "interject-field", send: "interject-send")
         dismissKeyboard()
         checkTabs(clearOf: ["interject-field", "interject-send"])
-        app.tabBars.buttons["Connect"].tap()
-        app.tabBars.buttons["Agents"].tap()
+        app.namedTabButtons["Connect"].tap()
+        app.namedTabButtons["Agents"].tap()
         XCTAssertTrue((require("interject-field").value as? String)?.contains("Also run the build.") == true)
     }
 

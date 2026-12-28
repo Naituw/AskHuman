@@ -248,7 +248,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
 
         let row = element("inbox-row-req-select")
         becomes(row, "isHittable == false")
-        let inbox = app.tabBars.buttons[language == "en" ? "Inbox" : "收件箱"]
+        let inbox = app.namedTabButtons[language == "en" ? "Inbox" : "收件箱"]
         XCTAssertTrue(inbox.isSelected)
         inbox.tap()
         becomes(row, "isHittable == true")
@@ -264,7 +264,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         try XCTSkipIf(isTiled, "The sidebar only floats in a narrower split view.")
         let row = require(rowID)
         becomes(row, "isHittable == true")
-        let button = app.tabBars.buttons[label]
+        let button = app.namedTabButtons[label]
         XCTAssertTrue(button.isSelected)
 
         if picksItem {
@@ -733,7 +733,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
         title("Plan the users table migration")
 
         // Revealing the sidebar manually proves the new request actually arrived in the queue.
-        let inbox = app.tabBars.buttons[language == "en" ? "Inbox" : "收件箱"]
+        let inbox = app.namedTabButtons[language == "en" ? "Inbox" : "收件箱"]
         inbox.tap()
         becomes(require("inbox-row-req-live-1", timeout: 20), "isHittable == true", timeout: 20)
     }
