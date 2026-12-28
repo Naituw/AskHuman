@@ -11,7 +11,6 @@
 }
 .markdown-body [data-md-before] { --md-start: var(--md-gap); margin-inline-start: var(--md-start); }
 .markdown-body [data-md-after] { --md-end: var(--md-gap); margin-inline-end: var(--md-end); }
-.markdown-body a.md-todo-ref,
 .markdown-body :not(pre) > code {
   --md-gap: .25em;
   display: inline-block;
@@ -64,50 +63,62 @@
   background: transparent;
 }
 
-/* The leading ring conveys progress without adding characters to search, selection or notes. */
+/* WebKit inverts masks on inline icons. Choose the SVG here so an explicit theme overrides the OS. */
 .markdown-body a.md-todo-ref {
-  padding: 0 0.6em 0 0.5em;
-  border-radius: 999px;
+  --todo-ring-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(60,60,67,0.6)' stroke-width='2.6'/%3E%3C/svg%3E");
+  --todo-ring-claimed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%231857c8' stroke-width='2.6'/%3E%3Cpath d='M8 2a6 6 0 0 0 0 12Z' fill='%231857c8'/%3E%3C/svg%3E");
+  --todo-ring-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%23ff9500'/%3E%3C/svg%3E");
+  --todo-ring-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%2334c759'/%3E%3C/svg%3E");
+  --todo-ring-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(60,60,67,0.6)' stroke-width='2.6' stroke-dasharray='3.6 2.8'/%3E%3C/svg%3E");
+  --md-gap: .25em;
+  display: inline;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  padding: 0.14em 0.48em 0.14em 0.42em;
+  border-radius: 6px;
   background: var(--md-code-bg, var(--code-bg));
   color: var(--md-body, var(--fg));
   text-decoration: none;
-  line-height: 1.55;
+  line-height: 1.78;
+}
+.theme-dark .markdown-body a.md-todo-ref {
+  --todo-ring-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(235,235,245,0.6)' stroke-width='2.6'/%3E%3C/svg%3E");
+  --todo-ring-claimed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%2375b2ff' stroke-width='2.6'/%3E%3Cpath d='M8 2a6 6 0 0 0 0 12Z' fill='%2375b2ff'/%3E%3C/svg%3E");
+  --todo-ring-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%23ff9f0a'/%3E%3C/svg%3E");
+  --todo-ring-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%2330d158'/%3E%3C/svg%3E");
+  --todo-ring-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(235,235,245,0.6)' stroke-width='2.6' stroke-dasharray='3.6 2.8'/%3E%3C/svg%3E");
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .markdown-body a.md-todo-ref {
+    --todo-ring-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(235,235,245,0.6)' stroke-width='2.6'/%3E%3C/svg%3E");
+    --todo-ring-claimed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%2375b2ff' stroke-width='2.6'/%3E%3Cpath d='M8 2a6 6 0 0 0 0 12Z' fill='%2375b2ff'/%3E%3C/svg%3E");
+    --todo-ring-waiting: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%23ff9f0a'/%3E%3C/svg%3E");
+    --todo-ring-done: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.3' fill='%2330d158'/%3E%3C/svg%3E");
+    --todo-ring-gone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='rgba(235,235,245,0.6)' stroke-width='2.6' stroke-dasharray='3.6 2.8'/%3E%3C/svg%3E");
+  }
 }
 .markdown-body a.md-todo-ref::before {
-  content: "";
-  display: inline-block;
-  box-sizing: border-box;
-  width: 0.62em;
-  height: 0.62em;
-  margin-right: 0.4em;
-  border: 0.13em solid var(--text-secondary, var(--fg2));
-  border-radius: 50%;
-  vertical-align: 0;
+  content: "\2060";
+  display: inline;
+  padding-inline-start: 1.02em;
+  pointer-events: none;
+  background: var(--todo-ring, var(--todo-ring-open)) left center / .64em .64em no-repeat;
 }
-.markdown-body a.md-todo-ref:is(.is-claimed, [data-todo-state="claimed"])::before {
-  border-color: var(--md-link, var(--link));
-  background: linear-gradient(90deg, var(--md-link, var(--link)) 50%, transparent 50%);
+.markdown-body a.md-todo-ref:is(.is-claimed, [data-todo-state="claimed"]) {
+  --todo-ring: var(--todo-ring-claimed);
 }
 .markdown-body a.md-todo-ref:is(.is-waiting, [data-todo-state="waiting"]) {
+  --todo-ring: var(--todo-ring-waiting);
   background: rgba(255, 149, 0, 0.18);
 }
-.markdown-body a.md-todo-ref:is(.is-waiting, [data-todo-state="waiting"])::before {
-  border-color: var(--accent-orange, var(--wait));
-  background: var(--accent-orange, var(--wait));
-}
 .markdown-body a.md-todo-ref:is(.is-done, [data-todo-state="done"]) {
+  --todo-ring: var(--todo-ring-done);
   color: var(--text-secondary, var(--fg2));
-}
-.markdown-body a.md-todo-ref:is(.is-done, [data-todo-state="done"])::before {
-  border-color: var(--accent-green, var(--ok));
-  background: var(--accent-green, var(--ok));
 }
 .markdown-body a.md-todo-ref:is(.is-gone, [data-todo-state="gone"]) {
+  --todo-ring: var(--todo-ring-gone);
   color: var(--text-secondary, var(--fg2));
   text-decoration: line-through;
-}
-.markdown-body a.md-todo-ref:is(.is-gone, [data-todo-state="gone"])::before {
-  border-style: dashed;
 }
 .markdown-body a.md-todo-ref:is(.is-unavailable, [data-todo-unavailable]) {
   color: var(--text-secondary, var(--fg2));
@@ -132,7 +143,7 @@
   padding-inline-start: 1.08em;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='currentColor' stroke-linejoin='round' stroke-linecap='round' stroke-width='1.72'%3E%3Cstyle%3E:root{color:%231857c8}@media(prefers-color-scheme:dark){:root{color:%2375b2ff}}%3C/style%3E%3Cpath d='M7.4 3H4.9C3.52 3 2.6 3.93 2.6 5.27v7.8c0 1.42.91 2.33 2.32 2.33h7.82c1.36 0 2.26-.9 2.26-2.33v-2.5M8.1 9.9l7.14-7.14m-5.02.04h5.03v5.02'/%3E%3C/svg%3E") left center / .91em .91em no-repeat;
 }
-.markdown-body a:is(.md-inline-unavailable, .is-unavailable)::before {
+.markdown-body a:is(.md-inline-unavailable, .is-unavailable, [data-todo-unavailable])::before {
   opacity: .58;
 }
 .markdown-body a:is([data-md-file="md"], [data-md-file="mdx"], [data-md-file="markdown"]) {
