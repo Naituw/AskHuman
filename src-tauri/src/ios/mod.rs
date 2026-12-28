@@ -20,6 +20,7 @@ pub mod todos_view;
 pub mod traffic;
 pub mod transport;
 pub mod views;
+pub mod webpush;
 pub mod wire;
 
 #[cfg(test)]

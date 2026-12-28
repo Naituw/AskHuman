@@ -888,6 +888,8 @@ export default {
           apns: "APNs",
           fcm_verified: "FCM (Verified)",
           fcm_unverified: "FCM (Unverified)",
+          unifiedpush_verified: "UnifiedPush (Verified)",
+          unifiedpush_unverified: "UnifiedPush (Unverified)",
           bg_mqtt: "Background MQTT",
           hybrid: "Hybrid",
           none: "Foreground only",

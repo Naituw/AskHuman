@@ -104,12 +104,19 @@ private fun MacRuntimeState.presence() = stringResource(when {
 internal val MacRuntimeState.fcmVerified: Boolean
     get() = pushState?.let { it.provider == "fcm" && it.verified == true && it.status == "ok" } == true
 
+internal val MacRuntimeState.unifiedPushVerified: Boolean
+    get() = pushState?.let { it.provider == "unifiedpush" && it.verified == true && it.status == "ok" } == true
+
 @Composable
-internal fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean, unified: Boolean): String {
-    if (unified) return stringResource(R.string.delivery_transport_unifiedpush)
+internal fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean): String {
     val fcm = stringResource(if (fcmVerified) R.string.delivery_transport_fcm_verified else R.string.delivery_transport_fcm_unverified)
+    val unified = stringResource(
+        if (unifiedPushVerified) R.string.delivery_transport_unifiedpush_verified
+        else R.string.delivery_transport_unifiedpush_unverified,
+    )
     val mqtt = persistent && bgMqttSupported
     return when {
+        mode == DeliveryMode.UNIFIED_PUSH -> unified
         mode == DeliveryMode.HYBRID && mqtt -> "${stringResource(R.string.delivery_transport_bg_mqtt)} · $fcm"
         mode == DeliveryMode.BG_MQTT && mqtt -> stringResource(R.string.delivery_transport_bg_mqtt)
         mode == DeliveryMode.FCM || mode == DeliveryMode.HYBRID -> fcm
@@ -183,7 +190,6 @@ fun MacsSettingsScreen(
         }
     }
     val unified = remember { UnifiedPushTransport(context) }
-    var unifiedSelected by rememberSaveable { mutableStateOf(unified.distributorPackage != null) }
     val serviceRevision = transportRevision("mqtt-service")
     val blocked = remember(serviceRevision) { controller.capabilities.wasPersistentMqttStartBlocked(context) }
     val guide = if (controller.capabilities.supportsPersistentMqtt) controller.capabilities.romKeepaliveSteps(context) else null
@@ -225,13 +231,13 @@ fun MacsSettingsScreen(
                 if (liveDevice != null) cachedDevice = liveDevice
                 cachedDevice?.let { device ->
                     MacDetailSubScreen(
-                        controller, device, device.transport(state.deliveryMode, persistent, unifiedSelected && !demo),
+                        controller, device, device.transport(state.deliveryMode, persistent),
                         popToRootTick, active = isActive,
                     ) { selected = null }
                 }
             }
             SettingsRoute.Delivery -> DeliverySetupSubScreen(
-                controller, state, prefs, unified, unifiedSelected, { unifiedSelected = it },
+                controller, state, prefs, unified,
                 guide, blocked, initialProbeMacId, onConsumedProbeMacId, demo, ::leaveDelivery,
             )
             SettingsRoute.Root -> TabRoot(compactBottomBar) {
@@ -274,7 +280,7 @@ fun MacsSettingsScreen(
                                 CalmNoticeRow(Icons.Rounded.Info, MaterialTheme.colorScheme.onSurfaceVariant,
                                     stringResource(R.string.macs_demo_active_body))
                             } else {
-                                DeliverySummaryRow(controller, state, prefs.deliveryMode, persistent, unified, unifiedSelected) {
+                                DeliverySummaryRow(controller, state, prefs.deliveryMode, persistent, unified) {
                                     delivery = true
                                 }
                             }
@@ -337,7 +343,7 @@ private fun SettingsPageBar(title: String, back: () -> Unit) {
 @Composable
 private fun DeliverySetupSubScreen(
     controller: AppController, state: EngineState, prefs: UserPreferences,
-    unified: UnifiedPushTransport, unifiedSelected: Boolean, onUnifiedSelected: (Boolean) -> Unit,
+    unified: UnifiedPushTransport,
     guide: RomGuideInfo?, blocked: Boolean, initialProbeMacId: String?, onConsumedProbeMacId: () -> Unit,
     demo: Boolean, back: () -> Unit,
 ) {
@@ -351,7 +357,7 @@ private fun DeliverySetupSubScreen(
                 Text(stringResource(R.string.macs_demo_active_body))
                 PreferenceSwitch(stringResource(R.string.macs_demo_title), true, controller::setDemoMode)
             } else {
-                DeliverySetupSection(controller, state, prefs, unified, unifiedSelected, onUnifiedSelected,
+                DeliverySetupSection(controller, state, prefs, unified,
                     guide, blocked, initialProbeMacId, onConsumedProbeMacId)
             }
             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))

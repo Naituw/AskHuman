@@ -218,6 +218,30 @@ class PushRelayAndNotificationLogicTest {
     }
 
     @Test
+    fun unifiedPushIngressRespectsModeAndAllowsProbes() {
+        val alertBytes = sealPush(key, mac, KID_PAIR, ask.copy(eid = randomEventId()))
+        for (mode in listOf(DeliveryMode.FOREGROUND_ONLY, DeliveryMode.BG_MQTT, DeliveryMode.FCM)) {
+            store.preferences = store.preferences.copy(deliveryMode = mode)
+            val suppressed = ingress.encrypted(alertBytes, "rq-a", PushTransportKind.UNIFIED_PUSH, { error("Fallback") }) {
+                error("UnifiedPush disabled")
+            }
+            assertEquals(NotificationOutcome.INVALID, suppressed)
+        }
+        store.preferences = store.preferences.copy(deliveryMode = DeliveryMode.UNIFIED_PUSH)
+        val posted = ingress.encrypted(alertBytes, "rq-a", PushTransportKind.UNIFIED_PUSH, { error("Invalid") }) {
+            NotificationOutcome.POSTED
+        }
+        assertEquals(NotificationOutcome.POSTED, posted)
+
+        val probeBytes = sealPush(key, mac, KID_PAIR, ask.copy(k = "probe", rid = null, eid = randomEventId()))
+        val probeResult = ingress.encrypted(probeBytes, "probe", PushTransportKind.UNIFIED_PUSH, { error("Invalid") }) {
+            assertEquals(DecryptedPush.Kind.PROBE, it.kind)
+            NotificationOutcome.POSTED
+        }
+        assertEquals(NotificationOutcome.POSTED, probeResult)
+    }
+
+    @Test
     fun phoneEngineRetriesTheSameMqttEventUntilThePresenterSucceeds() = runBlocking {
         val delivery = PushDeliver(requireNotNull(ask.eid), "alert", "rq-a", ask)
         val attempts = mutableListOf<NotificationOutcome>()

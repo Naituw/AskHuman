@@ -474,6 +474,8 @@ impl Actor {
                         handle,
                         env,
                         expires_at,
+                        p256dh: None,
+                        auth: None,
                         status: "ok".into(),
                     })
                 }

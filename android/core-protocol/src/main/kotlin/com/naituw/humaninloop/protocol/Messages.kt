@@ -66,6 +66,7 @@ data class Caps(
     val watch: Boolean,
     val bgMqttPush: Boolean = false,
     val pushProbe: Boolean = false,
+    val unifiedPush: Boolean = false,
     val trafficUsage: Boolean = false,
     val trafficSync: Boolean = false,
     val liveUpdate: Boolean = false,
@@ -218,6 +219,8 @@ data class PushRegister(
     val expiresAt: Long,
     val provider: String? = null,
     val verified: Boolean? = null,
+    val p256dh: String? = null,
+    val auth: String? = null,
 ) : WireMessage
 
 @Serializable

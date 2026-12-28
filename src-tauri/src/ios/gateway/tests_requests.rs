@@ -2946,6 +2946,8 @@ async fn register_fcm(phone: &mut TestPhone, verified: Option<bool>) -> u64 {
             handle: "v2.test".into(),
             env: "production".into(),
             expires_at: BASE_MS / 1000 + 86400,
+            p256dh: None,
+            auth: None,
         })
         .await;
     let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
@@ -3402,4 +3404,134 @@ async fn offline_withdrawal_and_displayed_reconciliation_send_one_replacement() 
     assert_eq!(replacement.collapse_id, alert.collapse_id);
     assert_ne!(replacement.event_id, alert.event_id);
     assert!(!phone.gets(t::PUSH_DELIVER, 5 * SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unifiedpush_registration_probe_verification_and_direct_delivery_without_relay() {
+    let fx = Fixture::new().await;
+    // Clear the relay URL to prove UnifiedPush dispatches directly with zero public relay dependency.
+    fx.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(|actor| {
+            actor.cfg.relay_url = String::new();
+        })))
+        .unwrap();
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.hello().await;
+
+    let sample_p256dh =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    let sample_auth = "BTBZMqHH6r4Tts7J_aSIgg";
+
+    // Reject missing WebPush keys or invalid scheme with structured error + unchanged missing state.
+    phone
+        .send(&wire::PushRegister {
+            provider: Some("unifiedpush".into()),
+            verified: Some(true),
+            handle: "https://ntfy.example.com/up_secret".into(),
+            env: "direct".into(),
+            expires_at: BASE_MS / 1000 + 86400,
+            p256dh: None,
+            auth: None,
+        })
+        .await;
+    let err: wire::ErrorBody = phone.recv_body(t::ERROR).await;
+    assert_eq!(err.code, "invalid_push_registration");
+    let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(state.status, "missing");
+
+    // Valid UnifiedPush registration always starts unverified until a matching probe ACK returns.
+    phone
+        .send(&wire::PushRegister {
+            provider: Some("unifiedpush".into()),
+            verified: Some(true),
+            handle: "https://ntfy.example.com/up_secret".into(),
+            env: "direct".into(),
+            expires_at: BASE_MS / 1000 + 86400,
+            p256dh: Some(sample_p256dh.into()),
+            auth: Some(sample_auth.into()),
+        })
+        .await;
+    let reg_state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(reg_state.status, "ok");
+    assert_eq!(reg_state.provider.as_deref(), Some("unifiedpush"));
+    assert_eq!(reg_state.verified, Some(false));
+    let gen = reg_state.reg_generation.unwrap();
+    assert_eq!(
+        fx.gateway.state().await.unwrap().phones[0]
+            .push_transport
+            .as_deref(),
+        Some("unifiedpush_unverified")
+    );
+
+    // Unverified UnifiedPush must NOT dispatch alerts yet.
+    phone.set_presence(false, false).await;
+    deliver_ask(&fx, "req-unverified");
+    fx.settle().await;
+    assert_eq!(fx.pusher.unified_count(), 0);
+    assert_eq!(fx.pusher.count(), 0);
+
+    // Run lock-screen probe verification end-to-end.
+    phone.set_presence(true, true).await;
+    phone
+        .send(&wire::PushProbe {
+            probe_nonce: "up-probe-1".into(),
+            reg_generation: gen,
+            delay_secs: Some(5),
+        })
+        .await;
+    phone.set_presence(false, false).await;
+    let sent = probe_status(&mut phone, gen, "sent").await;
+    assert_eq!(sent.verified, Some(false));
+    let accepted = probe_status(&mut phone, gen, "accepted").await;
+    assert_eq!(accepted.verified, Some(false));
+    assert_eq!(fx.pusher.unified_count(), 1);
+    let probe_delivery = fx.pusher.last_unified().unwrap();
+    assert_eq!(
+        probe_delivery.endpoint,
+        "https://ntfy.example.com/up_secret"
+    );
+    assert_eq!(probe_delivery.p256dh, sample_p256dh);
+    assert_eq!(probe_delivery.auth, sample_auth);
+    assert_eq!(probe_delivery.ttl_secs, 300);
+    assert_eq!(probe_delivery.urgency, "high");
+    assert_eq!(probe_delivery.topic, None);
+
+    // Phone acknowledges lock-screen probe -> verified becomes true.
+    phone.set_presence(true, true).await;
+    phone
+        .send(&wire::PushProbeAck {
+            probe_nonce: "up-probe-1".into(),
+            reg_generation: gen,
+        })
+        .await;
+    let verified: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(verified.provider.as_deref(), Some("unifiedpush"));
+    assert_eq!(verified.verified, Some(true));
+    assert_eq!(
+        fx.gateway.state().await.unwrap().phones[0]
+            .push_transport
+            .as_deref(),
+        Some("unifiedpush_verified")
+    );
+
+    // Verified UnifiedPush catches up pending alerts and dispatches new offline requests directly with RFC 8030 topic & urgency.
+    phone.set_presence(false, false).await;
+    deliver_ask(&fx, "req-live");
+    fx.settle().await;
+    assert_eq!(fx.pusher.unified_count(), 3);
+    assert_eq!(fx.pusher.count(), 0);
+    let alert = fx.pusher.last_unified().unwrap();
+    assert_eq!(alert.ttl_secs, 86_400);
+    assert_eq!(alert.urgency, "high");
+    assert_eq!(alert.topic.as_deref(), Some("rq-req-live"));
+
+    // 410 Gone marks the subscription gone & unverified and notifies the phone.
+    *fx.pusher.outcome.lock().unwrap() = Some(PushOutcome::Gone);
+    fx.gateway
+        .resolve_and_wait("req-live", Resolution::Expired)
+        .await;
+    let gone: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(gone.status, "gone");
+    assert_eq!(gone.verified, Some(false));
 }

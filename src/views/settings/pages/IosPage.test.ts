@@ -499,7 +499,7 @@ describe("IosPage", () => {
     it("shows reported delivery independently from the default platform icon and local overrides", async () => {
       const phones = [
         { ...phone, push: "ok" },
-        ...["fcm_verified", "fcm_unverified", "bg_mqtt", "hybrid", "none"].map((pushTransport, i) => ({
+        ...["fcm_verified", "fcm_unverified", "unifiedpush_verified", "unifiedpush_unverified", "bg_mqtt", "hybrid", "none"].map((pushTransport, i) => ({
           ...phone, phoneId: `android-${i}`, name: "Android", platform: "android", pushTransport,
           icon: i === 1 ? "android-tablet" : null, iconOverride: i === 2 ? "server" : null,
         })),
@@ -508,10 +508,17 @@ describe("IosPage", () => {
       const wrapper = mountPage();
       await flushPromises();
       expect(wrapper.findAll(".ios-device .push-transport").map(badge => badge.text())).toEqual([
-        "APNs", "FCM (Verified)", "FCM (Unverified)", "Background MQTT", "Hybrid", "Foreground only",
+        "APNs",
+        "FCM (Verified)",
+        "FCM (Unverified)",
+        "UnifiedPush (Verified)",
+        "UnifiedPush (Unverified)",
+        "Background MQTT",
+        "Hybrid",
+        "Foreground only",
       ]);
       expect(wrapper.findAll(".ios-device .device-icon").map(icon => icon.attributes("data-device-icon"))).toEqual([
-        "iphone", "android-phone", "android-tablet", "server", "android-phone", "android-phone",
+        "iphone", "android-phone", "android-tablet", "server", "android-phone", "android-phone", "android-phone", "android-phone",
       ]);
       wrapper.unmount();
     });

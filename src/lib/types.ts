@@ -2151,7 +2151,7 @@ export interface SecretActions {
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */
 export interface IosPhone {
   platform?: "ios" | "android";
-  pushTransport?: "apns" | "fcm_verified" | "fcm_unverified" | "bg_mqtt" | "hybrid" | "none";
+  pushTransport?: "apns" | "fcm_verified" | "fcm_unverified" | "unifiedpush_verified" | "unifiedpush_unverified" | "bg_mqtt" | "hybrid" | "none";
   direct?: boolean;
   phoneId: string;
   name: string;

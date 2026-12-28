@@ -709,6 +709,7 @@ pub(super) fn desktop_caps() -> Caps {
     Caps {
         bg_mqtt_push: true,
         push_probe: true,
+        unified_push: true,
         traffic_usage: true,
         traffic_sync: false,
         live_update: true,

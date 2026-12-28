@@ -14,6 +14,7 @@ interface Vault {
     val pairings: Map<String, PairedMacSecret>
     val pushRegistrations: Map<String, CachedPushRegistration>
     val pendingProbeAcks: List<PendingProbeAck>
+    val unifiedPushKeyPair: UnifiedPushKeyPair?
 
     fun pairing(macId: String): PairedMacSecret? = pairings[macId]
     fun saveBroker(broker: BrokerConfig?)
@@ -24,6 +25,7 @@ interface Vault {
 
     fun savePushRegistration(registration: CachedPushRegistration)
     fun removePushRegistration(relayUrl: String)
+    fun saveUnifiedPushKeyPair(keyPair: UnifiedPushKeyPair?)
     fun savePendingProbeAck(ack: PendingProbeAck)
     fun removePendingProbeAck(macId: String, probeNonce: String)
 
@@ -48,6 +50,7 @@ private data class VaultState(
     val pairings: Map<String, PairedMacSecret> = emptyMap(),
     val pushRegistrations: Map<String, CachedPushRegistration> = emptyMap(),
     val pendingProbeAcks: List<PendingProbeAck> = emptyList(),
+    val unifiedPushKeyPair: UnifiedPushKeyPair? = null,
 )
 
 private fun openVault(file: File, cipher: VaultCipher?): Vault {
@@ -77,6 +80,7 @@ private class SnapshotVault(initial: VaultState, private val persist: (VaultStat
     override fun pairing(macId: String) = state.pairings[macId]?.snapshot()
     override val pushRegistrations get() = state.pushRegistrations
     override val pendingProbeAcks get() = state.pendingProbeAcks
+    override val unifiedPushKeyPair get() = state.unifiedPushKeyPair
 
     @Synchronized
     private fun update(transform: VaultState.() -> VaultState) {
@@ -111,6 +115,10 @@ private class SnapshotVault(initial: VaultState, private val persist: (VaultStat
 
     override fun removePushRegistration(relayUrl: String) = update {
         copy(pushRegistrations = pushRegistrations - normalizeRelayUrl(relayUrl))
+    }
+
+    override fun saveUnifiedPushKeyPair(keyPair: UnifiedPushKeyPair?) = update {
+        copy(unifiedPushKeyPair = keyPair)
     }
 
     override fun savePendingProbeAck(ack: PendingProbeAck) = update {

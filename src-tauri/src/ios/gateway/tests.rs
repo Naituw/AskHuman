@@ -566,6 +566,8 @@ async fn push_registration_is_stored_and_acknowledged() {
             handle: "new-handle".into(),
             env: "prod".into(),
             expires_at: BASE_MS / 1000 + 1000,
+            p256dh: None,
+            auth: None,
         })
         .await;
     let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
@@ -595,6 +597,8 @@ async fn apns_accepts_both_handle_versions_at_pairing_and_rotation() {
                 handle: next.into(),
                 env: "prod".into(),
                 expires_at: BASE_MS / 1000 + 1000,
+                p256dh: None,
+                auth: None,
             })
             .await;
         let state: wire::PushState = phone.recv_body(t::PUSH_STATE).await;

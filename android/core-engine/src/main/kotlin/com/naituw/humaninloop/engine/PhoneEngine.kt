@@ -28,6 +28,7 @@ class PhoneEngine(
     internal val nowMs: () -> Long = System::currentTimeMillis,
     internal val onProbeStarted: ((String, PushProbe) -> Unit)? = null,
     private val onPushDisabled: suspend () -> Unit = {},
+    private val onUnifiedPushDisabled: suspend () -> Unit = {},
     internal val notificationLock: Any = Any(),
     internal val onNotificationEvent: ((EngineEvent) -> Boolean)? = null,
 ) : BackendOperations() {
@@ -159,21 +160,28 @@ class PhoneEngine(
     }
 
     override suspend fun setDeliveryMode(mode: DeliveryMode) {
-        val disabled = command {
+        val (disabledFcm, disabledUnified) = command {
             val previous = current.deliveryMode
-            if (previous == mode) return@command false
+            if (previous == mode) return@command false to false
             val disablingFcm = previous.fcm && !mode.fcm
-            if (disablingFcm) disablePush(null)
+            val disablingUnified = previous.unifiedPush && !mode.unifiedPush
+            if (disablingFcm) disablePush(null, provider = "fcm")
+            if (disablingUnified) disablePush(null, provider = "unifiedpush")
             store.preferences = store.preferences.copy(deliveryMode = mode)
             current = current.copy(deliveryMode = mode)
-            if (!previous.fcm && mode.fcm) pushDisabled.clear()
+            if ((!previous.fcm && mode.fcm) || (!previous.unifiedPush && mode.unifiedPush)) {
+                pushDisabled.clear()
+            }
             if (previous.persistent != mode.persistent) disconnect()
-            if (mode.fcm && !previous.fcm) current.macs.keys.forEach { registerIfNeeded(it) }
+            if ((mode.fcm && !previous.fcm) || (mode.unifiedPush && !previous.unifiedPush)) {
+                current.macs.keys.forEach { registerIfNeeded(it) }
+            }
             connectIfNeeded()
-            disablingFcm
+            disablingFcm to disablingUnified
         }
         // Registration holds the transport mutex while submitting its handle to this actor.
-        if (disabled) onPushDisabled()
+        if (disabledFcm) onPushDisabled()
+        if (disabledUnified) onUnifiedPushDisabled()
     }
 
     override suspend fun shutdown() {
@@ -305,11 +313,19 @@ class PhoneEngine(
 
     override suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
-        force: Boolean, targetMacId: String?,
-    ) = command { registerHandle(provider, handle, env, expiresAtSec, tokenDigest, relayUrl, force, targetMacId) }
+        force: Boolean, targetMacId: String?, p256dh: String?, auth: String?,
+    ) = command { registerHandle(provider, handle, env, expiresAtSec, tokenDigest, relayUrl, force, targetMacId, p256dh, auth) }
     override suspend fun unregisterPush(macId: String?) {
-        command { disablePush(macId) }
-        if (macId == null) onPushDisabled()
+        val (disabledFcm, disabledUnified) = command {
+            val fcm = current.deliveryMode.fcm
+            val unified = current.deliveryMode.unifiedPush
+            disablePush(macId)
+            fcm to unified
+        }
+        if (macId == null) {
+            if (disabledFcm) onPushDisabled()
+            if (disabledUnified) onUnifiedPushDisabled()
+        }
     }
     override suspend fun startFcmProbe(macId: String, delaySecs: Int) = command { probe(macId, delaySecs) }
     override suspend fun onIncomingPushDeliver(macId: String, deliver: PushDeliver) =

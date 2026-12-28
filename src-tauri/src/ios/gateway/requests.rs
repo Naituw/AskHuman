@@ -1081,6 +1081,33 @@ impl Actor {
         );
         let reg_generation = reg.reg_generation;
         let probe_nonce = (plain.k == "probe").then(|| plain.text.clone());
+        let unified_delivery = if reg.provider.as_deref() == Some("unifiedpush") {
+            let (Some(p256dh), Some(auth)) = (reg.p256dh.clone(), reg.auth.clone()) else {
+                return;
+            };
+            let ttl_secs = match plain.k.as_str() {
+                "probe" => 300,
+                "resolved" => 3600,
+                _ => 86_400,
+            };
+            let urgency = match (plain.k.as_str(), kind) {
+                ("resolved", _) | (_, "replace") => "low",
+                ("note", _) => "normal",
+                _ => "high",
+            };
+            Some(super::super::webpush::UnifiedPushDelivery {
+                endpoint: reg.handle.clone(),
+                p256dh,
+                auth,
+                ttl_secs,
+                urgency: urgency.to_string(),
+                topic: (plain.k != "probe").then(|| collapse_id.to_string()),
+                collapse_id: collapse_id.to_string(),
+                ah: env.clone(),
+            })
+        } else {
+            None
+        };
         let push = RelayPush {
             handle: reg.handle,
             kind: kind.to_string(),
@@ -1097,9 +1124,14 @@ impl Actor {
         let collapse_id = collapse_id.to_string();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let outcome = pusher
-                .send(&relay_url, &push, reg.provider.as_deref())
-                .await;
+            let outcome = match unified_delivery {
+                Some(delivery) => pusher.send_unified_push(&delivery).await,
+                None => {
+                    pusher
+                        .send(&relay_url, &push, reg.provider.as_deref())
+                        .await
+                }
+            };
             // Same shape as the daemon's own lines, so a push can be matched with its request.
             eprintln!(
                 "[askhuman-daemon {}] {}",

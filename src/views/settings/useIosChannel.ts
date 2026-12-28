@@ -503,7 +503,11 @@ export function useIosChannel() {
       testHint.value = service !== "direct" && isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
       testRelay.value = { apns: failure.apns, fcm: failure.fcm };
       const noRelayNeeded = activePhones.value.length > 0 && activePhones.value.every(
-        phone => phone.pushTransport === "bg_mqtt" || phone.pushTransport === "none",
+        phone =>
+          phone.pushTransport === "bg_mqtt" ||
+          phone.pushTransport === "unifiedpush_verified" ||
+          phone.pushTransport === "unifiedpush_unverified" ||
+          phone.pushTransport === "none",
       );
       const optionalRelay = failure.kind === "relay" && (noRelayNeeded || failure.fcm || failure.apns);
       testTone.value = optionalRelay ? "warn" : "err";

@@ -69,6 +69,8 @@ async fn foreground_fallback_survives_an_expired_registration_while_deferred() {
         env: "sandbox".into(),
         handle: "ticket".into(),
         expires_at: o.host.now_ms() / 1000 + 4,
+        p256dh: None,
+        auth: None,
     };
     phone.send(&reg).await;
     phone.recv(t::PUSH_STATE).await;

@@ -25,6 +25,7 @@ use crate::ios::transport::{
     BrokerTransport, LoopbackBroker, LoopbackTransport, TransportEvent, Will,
 };
 use crate::ios::views::AssetSource;
+use crate::ios::webpush::UnifiedPushDelivery;
 use crate::ios::wire::{
     self, t, AgentRef, AgentView, AskView, CanInterject, Caps, ConfirmChoiceView,
     ConfirmDetailView, ConfirmView, Msg, OptionView, PairCode, Presence, ProjectRef, QuestionView,
@@ -528,6 +529,7 @@ impl Host for TestHost {
         Caps {
             bg_mqtt_push: true,
             push_probe: true,
+            unified_push: true,
             traffic_usage: true,
             traffic_sync: false,
             live_update: false,
@@ -942,6 +944,7 @@ pub fn sample_choices() -> TaskChoices {
 #[derive(Default)]
 pub struct FakePusher {
     pub sent: Mutex<Vec<RelayPush>>,
+    pub sent_unified: Mutex<Vec<UnifiedPushDelivery>>,
     pub outcome: Mutex<Option<PushOutcome>>,
 }
 
@@ -952,6 +955,14 @@ impl FakePusher {
 
     pub fn last(&self) -> Option<RelayPush> {
         self.sent.lock().unwrap().last().cloned()
+    }
+
+    pub fn unified_count(&self) -> usize {
+        self.sent_unified.lock().unwrap().len()
+    }
+
+    pub fn last_unified(&self) -> Option<UnifiedPushDelivery> {
+        self.sent_unified.lock().unwrap().last().cloned()
     }
 }
 
@@ -964,6 +975,15 @@ impl PushClient for FakePusher {
         _provider: Option<&str>,
     ) -> PushOutcome {
         self.sent.lock().unwrap().push(push.clone());
+        self.outcome
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(PushOutcome::Accepted)
+    }
+
+    async fn send_unified_push(&self, delivery: &UnifiedPushDelivery) -> PushOutcome {
+        self.sent_unified.lock().unwrap().push(delivery.clone());
         self.outcome
             .lock()
             .unwrap()

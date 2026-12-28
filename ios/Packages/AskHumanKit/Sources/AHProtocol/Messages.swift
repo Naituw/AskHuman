@@ -9,6 +9,7 @@ import Foundation
 public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var bgMqttPush: Bool
     @OmitFalse public var pushProbe: Bool
+    @OmitFalse public var unifiedPush: Bool
     @OmitFalse public var trafficUsage: Bool
     @OmitFalse public var trafficSync: Bool
     @OmitFalse public var liveUpdate: Bool
@@ -85,10 +86,11 @@ public struct Caps: Codable, Equatable, Sendable {
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
         batchNoteAck: Bool = false,
         taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false,
-        bgMqttPush: Bool = false, pushProbe: Bool = false, localTransfer: Bool = false
+        bgMqttPush: Bool = false, pushProbe: Bool = false, unifiedPush: Bool = false, localTransfer: Bool = false
     ) {
         self.bgMqttPush = bgMqttPush
         self.pushProbe = pushProbe
+        self.unifiedPush = unifiedPush
         self.sessionMarks = sessionMarks
         self.assetPreview = assetPreview
         self.htmlBlocks = htmlBlocks
@@ -122,6 +124,7 @@ public struct Caps: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bgMqttPush = try c.decodeIfPresent(Bool.self, forKey: .bgMqttPush) ?? false
         pushProbe = try c.decodeIfPresent(Bool.self, forKey: .pushProbe) ?? false
+        unifiedPush = try c.decodeIfPresent(Bool.self, forKey: .unifiedPush) ?? false
         newTask = try c.decode(Bool.self, forKey: .newTask)
         taskSkills = try c.decodeIfPresent(Bool.self, forKey: .taskSkills) ?? false
         interject = try c.decode(Bool.self, forKey: .interject)
@@ -387,13 +390,20 @@ public struct PushRegister: WireMessage {
 
     public var provider: String?
     public var verified: Bool?
+    public var p256dh: String?
+    public var auth: String?
 
-    public init(handle: String, env: String, expiresAt: Int64, provider: String? = nil, verified: Bool? = nil) {
+    public init(
+        handle: String, env: String, expiresAt: Int64, provider: String? = nil, verified: Bool? = nil,
+        p256dh: String? = nil, auth: String? = nil
+    ) {
         self.provider = provider
         self.verified = verified
         self.handle = handle
         self.env = env
         self.expiresAt = expiresAt
+        self.p256dh = p256dh
+        self.auth = auth
     }
 }
 

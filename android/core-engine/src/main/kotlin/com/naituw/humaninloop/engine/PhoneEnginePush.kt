@@ -29,33 +29,75 @@ internal suspend fun PhoneEngine.acceptDelivery(id: String, delivery: PushDelive
     if (event != null) emit(event)
 }
 
-private val PhoneEngine.registration: CachedPushRegistration?
+private val PhoneEngine.fcmRegistration: CachedPushRegistration?
     get() = broker?.let { vault.pushRegistration(it.relayUrl) }
 
+private val PhoneEngine.unifiedPushRegistration: CachedPushRegistration?
+    get() = vault.pushRegistration(UNIFIED_PUSH_VAULT_KEY)
+
+private fun PhoneEngine.registrationFor(provider: String? = null): CachedPushRegistration? = when (provider) {
+    "unifiedpush" -> unifiedPushRegistration
+    "fcm" -> fcmRegistration
+    else -> if (current.deliveryMode.unifiedPush) unifiedPushRegistration else fcmRegistration
+}
+
 private val PhoneEngine.activeFcm: CachedPushRegistration?
-    get() = registration?.takeIf { it.provider == "fcm" && it.handle.isNotBlank() && it.expiresAtSec > nowMs() / 1000 }
+    get() = fcmRegistration?.takeIf { it.provider == "fcm" && it.handle.isNotBlank() && it.expiresAtSec > nowMs() / 1000 }
+
+private val PhoneEngine.activeUnifiedPush: CachedPushRegistration?
+    get() = unifiedPushRegistration?.takeIf {
+        it.provider == "unifiedpush" && it.handle.isNotBlank() &&
+            !it.p256dh.isNullOrBlank() && !it.auth.isNullOrBlank() &&
+            it.expiresAtSec > nowMs() / 1000
+    }
+
+private fun PhoneEngine.activeExternalRegistration(): CachedPushRegistration? = when {
+    current.deliveryMode.unifiedPush -> activeUnifiedPush
+    current.deliveryMode.fcm -> activeFcm
+    else -> null
+}
+
+private fun MacRuntimeState.supportsExternalProvider(provider: String): Boolean = when (provider) {
+    "unifiedpush" -> caps.pushProbe && caps.unifiedPush
+    "fcm" -> caps.pushProbe
+    else -> false
+}
 
 internal fun PhoneEngine.restoredPushState(id: String): PushState? {
     if (id in pushDisabled) return null
-    val reg = activeFcm ?: return null
+    val reg = when {
+        store.preferences.deliveryMode.unifiedPush -> activeUnifiedPush
+        store.preferences.deliveryMode.fcm -> activeFcm
+        else -> null
+    } ?: return null
     if (!reg.isMacVerifiedLive(id, nowMs() / 1000)) return null
     val generation = reg.verifiedByMac[id] ?: return null
-    return PushState("ok", "fcm", verified = true, regGeneration = generation.toULong())
+    return PushState("ok", reg.provider, verified = true, regGeneration = generation.toULong())
 }
 
 internal suspend fun PhoneEngine.registerHandle(
     provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
     force: Boolean = false, targetMacId: String? = null,
+    p256dh: String? = null, auth: String? = null,
 ) {
-    // A relay request started before a mode change may complete after unregister.
-    if (started && !current.deliveryMode.fcm) return
-    require(provider == "fcm" && handle.length in 1..2048)
+    val isUnified = provider == "unifiedpush"
+    require((provider == "fcm" || isUnified) && handle.length in 1..2048)
+    if (isUnified) {
+        require(!p256dh.isNullOrBlank() && !auth.isNullOrBlank()) { "UnifiedPush requires p256dh and auth" }
+    }
+    // A registration started before a mode change may complete after unregister.
+    if (started && ((isUnified && !current.deliveryMode.unifiedPush) || (!isUnified && !current.deliveryMode.fcm))) return
+
+    val storageKey = if (isUnified) UNIFIED_PUSH_VAULT_KEY else normalizeRelayUrl(relayUrl)
     val nowSec = nowMs() / 1000
-    val old = vault.pushRegistration(relayUrl)
-    val active = old?.takeIf { it.matchesFcmToken(env, tokenDigest, nowSec) }
+    val old = vault.pushRegistration(storageKey)
+    val active = old?.takeIf {
+        if (isUnified) it.matchesUnifiedPush(handle, p256dh!!, auth!!, nowSec)
+        else it.matchesFcmToken(env, tokenDigest, nowSec)
+    }
     // Avoid silently replacing a live verified handle during background checks; allow explicit user refresh.
     if (!force && active != null && active.handle != handle && active.verifiedByMac.isNotEmpty()) return
-    // Relay handles are stateless per-mint tokens: refreshing one Mac keeps other Macs' still-valid verified handles live.
+    // Refreshing one Mac keeps other Macs' still-valid verified handles live.
     val scopedRefresh = force && targetMacId != null && active != null
     val preservedVerified = when {
         scopedRefresh -> active!!.verifiedByMac.filterKeys { it != targetMacId && active.isMacVerifiedLive(it, nowSec) }
@@ -67,12 +109,15 @@ internal suspend fun PhoneEngine.registerHandle(
         !force && active?.handle == handle -> preservedVerified.keys.associateWith { active.expiresAtForMac(it) }
         else -> emptyMap()
     }
+    val tokenKind = if (isUnified) "unifiedpush_endpoint" else (old?.tokenKind ?: "fcm_token")
     val registration = CachedPushRegistration(
-        normalizeRelayUrl(relayUrl), provider, tokenDigest, old?.tokenKind ?: "fcm_token", env, handle, expiresAtSec,
+        storageKey, provider, tokenDigest, tokenKind, env, handle, expiresAtSec,
         preservedVerified, preservedExpiry,
+        p256dh = if (isUnified) p256dh else null,
+        auth = if (isUnified) auth else null,
     )
     vault.savePushRegistration(registration)
-    if (registration.relayUrl != broker?.let { normalizeRelayUrl(it.relayUrl) }) return
+    if (!isUnified && registration.relayUrl != broker?.let { normalizeRelayUrl(it.relayUrl) }) return
     if (scopedRefresh) {
         pushDisabled.remove(targetMacId)
     } else {
@@ -98,8 +143,9 @@ internal suspend fun PhoneEngine.registerIfNeeded(id: String) {
         sendUnregister(id)
         return
     }
-    if (id in pushDisabled || !current.deliveryMode.fcm) return
-    val reg = activeFcm ?: return
+    if (id in pushDisabled) return
+    val reg = activeExternalRegistration() ?: return
+    if (!mac.supportsExternalProvider(reg.provider)) return
     val nowSec = nowMs() / 1000
     val macExpired = id in reg.verifiedByMac && !reg.isMacVerifiedLive(id, nowSec)
     if (macExpired) {
@@ -111,10 +157,18 @@ internal suspend fun PhoneEngine.registerIfNeeded(id: String) {
     } else {
         // The gateway rotates the generation on every registration, even for an unchanged handle.
         val state = mac.pushState
-        if (state?.provider == "fcm" && state.regGeneration != null && state.status != "gone") return
+        if (state?.provider == reg.provider && state.regGeneration != null && state.status != "gone") return
         if (reg.isMacVerifiedLive(id, nowSec) || vault.pendingProbeAcks.any { it.macId == id }) return
     }
-    val request = PushRegister(reg.handle, reg.env, reg.expiresAtSec, provider = "fcm", verified = false)
+    val request = PushRegister(
+        handle = reg.handle,
+        env = reg.env,
+        expiresAt = reg.expiresAtSec,
+        provider = reg.provider,
+        verified = false,
+        p256dh = reg.p256dh,
+        auth = reg.auth,
+    )
     peer.registering = send(id, request) != null
 }
 
@@ -150,7 +204,9 @@ internal fun PhoneEngine.stopProbe(id: String) {
 
 private suspend fun PhoneEngine.sendUnregister(id: String) {
     if (id in unregisterPackets.values) return
-    val generation = current.macs[id]?.pushState?.regGeneration ?: registration?.verifiedByMac?.get(id)?.toULong()
+    val generation = current.macs[id]?.pushState?.regGeneration
+        ?: fcmRegistration?.verifiedByMac?.get(id)?.toULong()
+        ?: unifiedPushRegistration?.verifiedByMac?.get(id)?.toULong()
     val packet = send(id, PushUnregister(generation)) ?: return
     unregisterPackets[packet] = id
 }
@@ -162,8 +218,9 @@ internal fun PhoneEngine.clearPendingUnregister(id: String) {
     }
 }
 
-internal suspend fun PhoneEngine.disablePush(macId: String?) {
-    val reg = registration
+internal suspend fun PhoneEngine.disablePush(macId: String?, provider: String? = null) {
+    val targetProvider = provider ?: if (current.deliveryMode.unifiedPush) "unifiedpush" else "fcm"
+    val reg = registrationFor(targetProvider)
     val ids = current.macs.keys.filter { macId == null || it == macId }
     val prefs = store.preferences
     store.preferences = prefs.copy(pendingPushUnregisterMacIds = prefs.pendingPushUnregisterMacIds + ids)
@@ -176,12 +233,16 @@ internal suspend fun PhoneEngine.disablePush(macId: String?) {
         updateMac(id) { it.copy(pushState = null, probeStatus = null) }
     }
     if (macId == null) {
-        // All relay handles backed by this installation's Firebase token become unusable.
         for (cached in vault.pushRegistrations.values) {
-            if (cached.provider == "fcm") vault.removePushRegistration(cached.relayUrl)
+            if (cached.provider == targetProvider) vault.removePushRegistration(cached.relayUrl)
         }
     } else if (reg != null) {
-        vault.savePushRegistration(reg.copy(verifiedByMac = reg.verifiedByMac - macId))
+        vault.savePushRegistration(
+            reg.copy(
+                verifiedByMac = reg.verifiedByMac - macId,
+                verifiedExpiryByMac = reg.verifiedExpiryByMac - macId,
+            ),
+        )
     }
 }
 
@@ -189,7 +250,8 @@ internal fun PhoneEngine.pushState(id: String, state: PushState) {
     val mac = current.macs[id] ?: return
     val peer = sessions[id] ?: return
     if (!mac.online || !mac.caps.pushProbe || id in pushDisabled) return
-    val reg = registration
+    val provider = state.provider
+    val reg = registrationFor(provider)
     val generation = state.regGeneration
     val last = mac.pushState?.regGeneration ?: reg?.verifiedByMac?.get(id)?.toULong()
     if (last != null && generation != null && generation < last) return
@@ -213,7 +275,9 @@ internal fun PhoneEngine.pushState(id: String, state: PushState) {
             return
         }
     }
-    if (generation != null && reg != null && state.provider == "fcm" && current.deliveryMode.fcm) {
+    val matchesActiveMode = (provider == "fcm" && current.deliveryMode.fcm) ||
+        (provider == "unifiedpush" && current.deliveryMode.unifiedPush)
+    if (generation != null && reg != null && matchesActiveMode) {
         // Registration alone provides a probe target. Only a verified state survives as proof of delivery.
         val verified = if (state.verified == true) reg.verifiedByMac + (id to generation.toLong())
             else reg.verifiedByMac - id
@@ -223,7 +287,7 @@ internal fun PhoneEngine.pushState(id: String, state: PushState) {
         peer.registering = false
     }
     val newlyVerified = state.verified == true && mac.pushState?.verified != true
-    // When MQTT delivers the device ACK before the relay HTTP response, the gateway emits verified=true with probeStatus="accepted".
+    // When MQTT delivers the device ACK before the HTTP response, the gateway emits verified=true with probeStatus="accepted".
     val ackedRepeat = activeWindow != null && state.verified == true &&
         state.probeStatus == "accepted" && (mac.probeStatus == "received" || activeWindow.ackSent)
     val status = when {
@@ -245,8 +309,15 @@ internal fun PhoneEngine.pushState(id: String, state: PushState) {
 
 internal suspend fun PhoneEngine.probe(id: String, delaySecs: Int): String {
     val mac = current.macs.getValue(id)
-    check(current.deliveryMode.fcm && mac.online && mac.caps.pushProbe && id !in pushDisabled &&
-        mac.pushState?.status != "gone") { "FCM probe unavailable" }
+    val expectedProvider = when {
+        current.deliveryMode.unifiedPush -> "unifiedpush"
+        current.deliveryMode.fcm -> "fcm"
+        else -> null
+    }
+    check(
+        expectedProvider != null && mac.online && mac.supportsExternalProvider(expectedProvider) &&
+            id !in pushDisabled && mac.pushState?.status != "gone" && mac.pushState?.provider == expectedProvider,
+    ) { "Push probe unavailable" }
     val generation = checkNotNull(mac.pushState?.regGeneration) {
         "Waiting for push registration"
     }

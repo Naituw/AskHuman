@@ -21,7 +21,7 @@ object MockScenarios {
     const val PREVIEW = "cursor:preview"
 
     val caps = Caps(
-        true, true, true, bgMqttPush = true, pushProbe = true, trafficUsage = true, taskSkills = true,
+        true, true, true, bgMqttPush = true, pushProbe = true, unifiedPush = true, trafficUsage = true, taskSkills = true,
         todos = true, answerTodos = true, away = true, annotations = true, attachmentAnnotations = true,
         htmlAnnotations = true, notes = true, batchNoteAck = true, sessionHistory = true, historyPictures = true,
         leanAgents = true, binary = true, assetPreview = true, htmlBlocks = true, attachmentLinks = true,

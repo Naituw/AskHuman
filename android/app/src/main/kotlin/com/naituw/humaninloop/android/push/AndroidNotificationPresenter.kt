@@ -65,8 +65,13 @@ internal class NotificationIngress(
     ): NotificationOutcome {
         val result = decryptor.decrypt(ah, collapseId)
         val probe = (result as? DecryptedPush)?.kind == Kind.PROBE
-        if (probe && source != PushTransportKind.FCM) return NotificationOutcome.INVALID
+        if (probe && source != PushTransportKind.FCM && source != PushTransportKind.UNIFIED_PUSH) {
+            return NotificationOutcome.INVALID
+        }
         if (!probe && source == PushTransportKind.FCM && !store.preferences.deliveryMode.acceptsFcm) {
+            return NotificationOutcome.INVALID
+        }
+        if (!probe && source == PushTransportKind.UNIFIED_PUSH && !store.preferences.deliveryMode.acceptsUnifiedPush) {
             return NotificationOutcome.INVALID
         }
         when (result) {
@@ -269,6 +274,10 @@ class AndroidNotificationPresenter(
             CoroutineScope(Dispatchers.IO).launch { engine.flushPendingProbeAcks() }
         }
         return outcome
+    }
+
+    internal fun postVaultLockedFallback(): NotificationOutcome = synchronized(trayLock) {
+        fallback(app.getString(R.string.push_unlock_required))
     }
 
     private fun fallback(text: String) =

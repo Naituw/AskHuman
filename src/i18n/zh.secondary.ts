@@ -885,6 +885,8 @@ export default {
           apns: "APNs",
           fcm_verified: "FCM（已验证）",
           fcm_unverified: "FCM（未验证）",
+          unifiedpush_verified: "UnifiedPush（已验证）",
+          unifiedpush_unverified: "UnifiedPush（未验证）",
           bg_mqtt: "后台 MQTT",
           hybrid: "混合兜底",
           none: "仅前台",

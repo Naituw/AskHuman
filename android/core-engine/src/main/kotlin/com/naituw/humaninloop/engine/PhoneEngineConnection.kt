@@ -10,6 +10,7 @@ import java.io.IOException
 
 internal val DeliveryMode.persistent get() = this == DeliveryMode.BG_MQTT || this == DeliveryMode.HYBRID
 internal val DeliveryMode.fcm get() = this == DeliveryMode.FCM || this == DeliveryMode.HYBRID
+internal val DeliveryMode.unifiedPush get() = this == DeliveryMode.UNIFIED_PUSH
 
 internal class PeerSession(val nonce: String, val deferred: Boolean) {
     var inboxRev: ULong? = null
@@ -312,6 +313,10 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
         is ErrorBody -> when (message.code) {
             "not_paired" -> removeMac(id, notifyPeer = false)
             "not_found" -> send(id, Resync("inbox"))
+            "invalid_push_registration" -> {
+                sessions[id]?.registering = false
+                emit(EngineEvent.Error(message.message ?: message.code, id))
+            }
             else -> emit(EngineEvent.Error(message.message ?: message.code, id))
         }
         is PushDeliver -> acceptDelivery(id, message)

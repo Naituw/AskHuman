@@ -61,9 +61,11 @@ interface RemoteBackend {
     suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
         force: Boolean = false, targetMacId: String? = null,
+        p256dh: String? = null, auth: String? = null,
     )
     suspend fun unregisterPush(macId: String? = null)
     suspend fun startFcmProbe(macId: String, delaySecs: Int = 12): String
+    suspend fun startPushProbe(macId: String, delaySecs: Int = 12): String = startFcmProbe(macId, delaySecs)
     suspend fun onIncomingPushDeliver(macId: String, deliver: PushDeliver)
     suspend fun flushPendingProbeAcks()
 

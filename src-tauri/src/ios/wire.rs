@@ -322,6 +322,8 @@ pub struct Caps {
     #[serde(default, skip_serializing_if = "is_false")]
     pub push_probe: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub unified_push: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub traffic_usage: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub traffic_sync: bool,
@@ -652,6 +654,10 @@ pub struct PushRegister {
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
 }
 msg!(PushRegister, t::PUSH_REGISTER);
 
@@ -3428,6 +3434,7 @@ mod tests {
         let caps = |lean_agents: bool| Caps {
             bg_mqtt_push: false,
             push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3558,6 +3565,7 @@ mod tests {
         let caps = |annotations: bool| Caps {
             bg_mqtt_push: false,
             push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3728,6 +3736,7 @@ mod tests {
         let caps = |session_history: bool| Caps {
             bg_mqtt_push: false,
             push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -4004,6 +4013,7 @@ mod tests {
         let caps = |history_pictures: bool| Caps {
             bg_mqtt_push: false,
             push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -4165,6 +4175,7 @@ mod tests {
         let caps = |asset_preview: bool| Caps {
             bg_mqtt_push: false,
             push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,

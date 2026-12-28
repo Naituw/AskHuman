@@ -5,6 +5,7 @@ use super::{Actor, PhoneState};
 use crate::ios::crypto;
 use crate::ios::push::PushOutcome;
 use crate::ios::store::{PhoneRecord, PushReg};
+use crate::ios::webpush;
 use crate::ios::wire::{self, PushDeliver, PushPlain};
 
 pub(super) struct Probe {
@@ -49,10 +50,15 @@ impl Actor {
     fn relay_registration(&self, phone_id: &str, now: i64) -> Option<&PushReg> {
         let phone = self.store.state.phone(phone_id)?;
         let reg = phone.push.as_ref()?;
+        let has_target = if reg.provider.as_deref() == Some("unifiedpush") {
+            reg.p256dh.is_some() && reg.auth.is_some()
+        } else {
+            !self.cfg.effective_relay_url().is_empty()
+        };
         (phone.state == PhoneState::Active
             && reg.status != "gone"
             && reg.expires_at > now / 1000
-            && !self.cfg.effective_relay_url().is_empty()
+            && has_target
             && self.store.keys(phone_id).is_some())
         .then_some(reg)
     }
@@ -106,6 +112,13 @@ impl Actor {
                     "fcm_unverified"
                 }
             }
+            (_, Some(reg)) if reg.provider.as_deref() == Some("unifiedpush") => {
+                if reg.verified {
+                    "unifiedpush_verified"
+                } else {
+                    "unifiedpush_unverified"
+                }
+            }
             (_, Some(reg)) if reg.verified => "apns",
             _ => "none",
         }
@@ -135,19 +148,52 @@ impl Actor {
 
     pub(super) fn on_push_register(&mut self, phone_id: &str, reg: wire::PushRegister) {
         let provider = reg.provider.as_deref().unwrap_or("apns");
-        if reg.handle.is_empty() || reg.handle.len() > 2048 || !matches!(provider, "apns" | "fcm") {
+        if reg.handle.is_empty()
+            || reg.handle.len() > 2048
+            || !matches!(provider, "apns" | "fcm" | "unifiedpush")
+        {
             return;
         }
+        let (p256dh, auth) = if provider == "unifiedpush" {
+            let valid_url = webpush::validate_unifiedpush_url(&reg.handle);
+            let valid_key = reg
+                .p256dh
+                .as_deref()
+                .ok_or_else(|| "UnifiedPush registration is missing p256dh".to_string())
+                .and_then(webpush::validate_p256dh);
+            let valid_auth = reg
+                .auth
+                .as_deref()
+                .ok_or_else(|| "UnifiedPush registration is missing auth secret".to_string())
+                .and_then(webpush::validate_auth);
+            if let Err(reason) = valid_url.and(valid_key).and(valid_auth) {
+                self.send(
+                    phone_id,
+                    &wire::ErrorBody {
+                        reference: String::new(),
+                        code: "invalid_push_registration".into(),
+                        message: Some(reason),
+                    },
+                );
+                self.send_push_state(phone_id);
+                return;
+            }
+            (reg.p256dh, reg.auth)
+        } else {
+            (None, None)
+        };
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
             phone.last_reg_generation += 1;
             phone.push = Some(PushReg {
-                // Only a matching probe ACK can activate a new FCM generation.
+                // Only a matching probe ACK can activate a new FCM or UnifiedPush generation.
                 verified: provider == "apns" && reg.verified.unwrap_or(true),
                 provider: reg.provider,
                 reg_generation: phone.last_reg_generation,
                 handle: reg.handle,
                 env: reg.env,
                 expires_at: reg.expires_at,
+                p256dh,
+                auth,
                 status: "ok".into(),
             });
             self.rt.get_mut(phone_id).unwrap().probe = None;
@@ -173,7 +219,8 @@ impl Actor {
     pub(super) fn on_push_probe(&mut self, phone_id: &str, req: wire::PushProbe) {
         let now = self.now();
         if !self.relay_registration(phone_id, now).is_some_and(|reg| {
-            reg.provider.as_deref() == Some("fcm") && reg.reg_generation == req.reg_generation
+            matches!(reg.provider.as_deref(), Some("fcm" | "unifiedpush"))
+                && reg.reg_generation == req.reg_generation
         }) {
             return;
         }

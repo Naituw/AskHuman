@@ -123,6 +123,7 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 # tokio-tungstenite already use (no second aws-lc-rs provider in the process).
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
 webpki-roots = "0.26"
 chacha20poly1305 = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets"] }

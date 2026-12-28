@@ -349,6 +349,8 @@
     <string name="delivery_transport_fcm_verified">FCM Verified</string>
     <string name="delivery_transport_fcm_unverified">FCM Unverified</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>
+    <string name="delivery_transport_unifiedpush_verified">UnifiedPush Verified</string>
+    <string name="delivery_transport_unifiedpush_unverified">UnifiedPush Unverified</string>
     <string name="delivery_transport_foreground">Foreground only</string>
     <string name="pairing_title">Add a computer</string>
     <string name="pairing_instructions">On your computer, open AskHuman Settings → Remote control → Multi-Device Interconnect. Choose a broker and select Pair a new phone. Direct mode is for iOS only.</string>

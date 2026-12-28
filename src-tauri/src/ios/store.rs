@@ -72,7 +72,11 @@ pub struct PushReg {
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
-    /// `ok`, `gone` or `error` (relay verdict of the last push).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    /// `ok`, `gone` or `error` (relay or UnifiedPush endpoint verdict of the last push).
     pub status: String,
 }
 

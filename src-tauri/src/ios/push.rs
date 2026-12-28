@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
+use super::webpush::{self, UnifiedPushDelivery};
 use super::wire::RelayPush;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,11 @@ pub enum PushOutcome {
 #[async_trait]
 pub trait PushClient: Send + Sync {
     async fn send(&self, relay_url: &str, push: &RelayPush, provider: Option<&str>) -> PushOutcome;
+
+    async fn send_unified_push(&self, delivery: &UnifiedPushDelivery) -> PushOutcome {
+        let _ = delivery;
+        PushOutcome::Failed("UnifiedPush not supported".into())
+    }
 }
 
 /// APNs gets a short retry. The FCM relay handles its own retries within a longer deadline.
@@ -212,6 +218,10 @@ impl PushClient for HttpPushClient {
             result = self.attempt(&url, push, timeout).await;
         }
         result.unwrap_or_else(PushOutcome::Failed)
+    }
+
+    async fn send_unified_push(&self, delivery: &UnifiedPushDelivery) -> PushOutcome {
+        webpush::send_direct(delivery).await
     }
 }
 

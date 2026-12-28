@@ -349,6 +349,8 @@
     <string name="delivery_transport_fcm_verified">FCM 已验证</string>
     <string name="delivery_transport_fcm_unverified">FCM 未验证</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>
+    <string name="delivery_transport_unifiedpush_verified">UnifiedPush 已验证</string>
+    <string name="delivery_transport_unifiedpush_unverified">UnifiedPush 未验证</string>
     <string name="delivery_transport_foreground">仅前台</string>
     <string name="pairing_title">添加电脑</string>
     <string name="pairing_instructions">在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。选择 Broker，然后点击「配对新手机」。直连模式仅限 iOS。</string>

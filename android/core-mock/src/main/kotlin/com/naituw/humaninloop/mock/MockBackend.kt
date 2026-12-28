@@ -59,7 +59,7 @@ class MockBackend(
         data = data.copy(foreground = foreground, watches = data.watches.mapValues { (key, value) ->
             value.copy(active = foreground && data.macs[key.macId]?.online == true)
         })
-        if (!foreground && data.deliveryMode in setOf(DeliveryMode.FCM, DeliveryMode.FOREGROUND_ONLY)) shutdown()
+        if (!foreground && data.deliveryMode in setOf(DeliveryMode.FCM, DeliveryMode.UNIFIED_PUSH, DeliveryMode.FOREGROUND_ONLY)) shutdown()
         else if (foreground && data.connection == ConnectionState.Disconnected) reconnect()
     }
 
@@ -296,7 +296,7 @@ class MockBackend(
 
     override suspend fun registerPushHandle(
         provider: String, handle: String, env: String, expiresAtSec: Long, tokenDigest: String, relayUrl: String,
-        force: Boolean, targetMacId: String?,
+        force: Boolean, targetMacId: String?, p256dh: String?, auth: String?,
     ) {
         for (id in data.macs.keys.filter { targetMacId == null || it == targetMacId }) mac(id) {
             it.copy(pushState = PushState("ok", provider, false, (it.pushState?.regGeneration ?: 0uL) + 1u))

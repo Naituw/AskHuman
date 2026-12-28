@@ -33,6 +33,9 @@ class EncryptedPush(
 internal val DeliveryMode.acceptsFcm: Boolean
     get() = this == DeliveryMode.FCM || this == DeliveryMode.HYBRID
 
+internal val DeliveryMode.acceptsUnifiedPush: Boolean
+    get() = this == DeliveryMode.UNIFIED_PUSH
+
 class AskHumanFirebaseMessagingService : FirebaseMessagingService() {
     override fun onCreate() {
         super.onCreate()

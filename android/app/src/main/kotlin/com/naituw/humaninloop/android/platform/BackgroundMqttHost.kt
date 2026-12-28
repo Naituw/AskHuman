@@ -7,6 +7,7 @@ import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
 import com.naituw.humaninloop.android.push.FcmPushTransport
 import com.naituw.humaninloop.android.push.NotificationOutcome
+import com.naituw.humaninloop.android.push.UnifiedPushTransport
 import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.PhoneEngine
@@ -46,6 +47,7 @@ object BackgroundMqttHost {
             appVersion = BuildConfig.VERSION_NAME,
             onProbeStarted = presenter::expectProbe,
             onPushDisabled = FcmPushTransport(app)::disable,
+            onUnifiedPushDisabled = UnifiedPushTransport(app)::disableLocalOnly,
             notificationLock = AndroidNotificationPresenter.trayLock,
             onNotificationEvent = { event ->
                 if (event is EngineEvent.MacUnpaired) {

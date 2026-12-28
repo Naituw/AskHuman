@@ -28,7 +28,8 @@ data class FeatureCapabilities(
         M1 -> Caps(
             newTask = false, interject = false, watch = false,
             notes = caps.notes, batchNoteAck = caps.batchNoteAck, assetPreview = caps.assetPreview,
-            binary = caps.binary, trafficUsage = caps.trafficUsage, bgMqttPush = caps.bgMqttPush, pushProbe = caps.pushProbe,
+            binary = caps.binary, trafficUsage = caps.trafficUsage, bgMqttPush = caps.bgMqttPush,
+            pushProbe = caps.pushProbe, unifiedPush = caps.unifiedPush,
         )
         M2 -> caps.copy(todos = false, answerTodos = false, sessionHistory = false, historyPictures = false,
             messageRefs = false, sessionMarks = false)

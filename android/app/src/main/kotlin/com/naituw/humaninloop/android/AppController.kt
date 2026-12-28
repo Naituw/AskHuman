@@ -7,6 +7,7 @@ import com.naituw.humaninloop.android.platform.FlavorCapabilities
 import com.naituw.humaninloop.android.platform.FlavorCapabilitiesProvider
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
 import com.naituw.humaninloop.android.push.FcmPushTransport
+import com.naituw.humaninloop.android.push.UnifiedPushTransport
 import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.android.store.AndroidStores
 import com.naituw.humaninloop.android.store.R as StoreR
@@ -157,6 +158,7 @@ class AppController private constructor(private val appContext: Context) {
                 if (!_demoMode.value) {
                     realBackend.flushPendingProbeAcks()
                     FcmPushTransport(appContext).renewIfDue()
+                    UnifiedPushTransport(appContext).renewIfDue()
                 }
             }
         }

@@ -201,7 +201,7 @@ data class TrafficReminder(val gigabytes: Long, val reached: Boolean) {
     }
 }
 
-enum class DeliveryMode { BG_MQTT, FCM, HYBRID, FOREGROUND_ONLY }
+enum class DeliveryMode { BG_MQTT, FCM, HYBRID, UNIFIED_PUSH, FOREGROUND_ONLY }
 
 @Serializable
 data class UserPreferences(

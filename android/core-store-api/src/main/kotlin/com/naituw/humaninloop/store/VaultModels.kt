@@ -72,6 +72,17 @@ fun normalizeRelayUrl(url: String): String {
     }
 }
 
+const val UNIFIED_PUSH_VAULT_KEY = "unifiedpush://direct"
+
+@Serializable
+data class UnifiedPushKeyPair(
+    val privateKeyPkcs8: String,
+    val p256dh: String,
+    val auth: String,
+) {
+    override fun toString() = "UnifiedPushKeyPair(…)"
+}
+
 @Serializable
 data class CachedPushRegistration(
     val relayUrl: String,
@@ -83,9 +94,14 @@ data class CachedPushRegistration(
     val expiresAtSec: Long,
     val verifiedByMac: Map<String, Long> = emptyMap(),
     val verifiedExpiryByMac: Map<String, Long> = emptyMap(),
+    val p256dh: String? = null,
+    val auth: String? = null,
 ) {
     fun matchesFcmToken(environment: String, digest: String, nowSec: Long): Boolean =
         provider == "fcm" && env == environment && tokenDigest == digest && expiresAtSec > nowSec
+
+    fun matchesUnifiedPush(endpoint: String, key: String, authSecret: String, nowSec: Long): Boolean =
+        provider == "unifiedpush" && handle == endpoint && p256dh == key && auth == authSecret && expiresAtSec > nowSec
 
     fun expiresAtForMac(macId: String): Long = verifiedExpiryByMac[macId] ?: expiresAtSec
 

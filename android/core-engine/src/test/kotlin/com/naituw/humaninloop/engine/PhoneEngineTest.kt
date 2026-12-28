@@ -20,7 +20,7 @@ import java.io.IOException
 private const val NOW = 1_798_358_400_000L
 private const val USER = "fixture"
 private const val RELAY = "https://push.example.invalid"
-private val CAPS = Caps(true, true, true, bgMqttPush = true, pushProbe = true, todos = true,
+private val CAPS = Caps(true, true, true, bgMqttPush = true, pushProbe = true, unifiedPush = true, todos = true,
     sessionMarks = true, sessionHistory = true, binary = true, assetPreview = true, batchNoteAck = true)
 
 class PhoneEngineTest {
@@ -44,11 +44,13 @@ class PhoneEngineTest {
             local: LocalStore = store,
             clock: () -> Long = { NOW },
             onPushDisabled: suspend () -> Unit = {},
+            onUnifiedPushDisabled: suspend () -> Unit = {},
             wrapClient: (MqttClient) -> MqttClient = { it },
         ) = PhoneEngine(
             vault, local, mqttFactory = { wrapClient(broker.makeClient(it).also(clients::add)) },
             dispatcher = StandardTestDispatcher(test.testScheduler), nowMs = clock, capabilities = features,
             onPushDisabled = onPushDisabled,
+            onUnifiedPushDisabled = onUnifiedPushDisabled,
             onNotificationEvent = onNotificationEvent, onProbeStarted = { _, probe -> probes.add(probe) },
         )
 
@@ -958,6 +960,59 @@ class PhoneEngineTest {
             receive(PushState("ok", "fcm", false, 9u))
             assertEquals(9uL, engine.state.value.macs.getValue(id).pushState?.regGeneration)
             assertNull(vault.pushRegistration(RELAY)?.verifiedByMac?.get(id))
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun unifiedPushRegistersWithWebPushKeysVerifiesViaProbeAndUnregistersOnModeChange() = runTest {
+        with(Lab(this, DeliveryMode.UNIFIED_PUSH)) {
+            setup(id)
+            var unifiedDisabledCalls = 0
+            val engine = engine(onUnifiedPushDisabled = { unifiedDisabledCalls++ })
+            startForeground(engine)
+            ack()
+
+            val keys = WebPushCrypto.generateKeys()
+            val endpoint = "https://ntfy.example.com/up_test"
+            engine.registerPushHandle(
+                provider = "unifiedpush",
+                handle = endpoint,
+                env = "direct",
+                expiresAtSec = NOW / 1000 + 86_400,
+                tokenDigest = "up-digest",
+                relayUrl = UNIFIED_PUSH_VAULT_KEY,
+                p256dh = keys.p256dh,
+                auth = keys.auth,
+            )
+
+            val reg = all<PushRegister>().single()
+            assertEquals("unifiedpush", reg.provider)
+            assertEquals(endpoint, reg.handle)
+            assertEquals(false, reg.verified)
+            assertEquals(keys.p256dh, reg.p256dh)
+            assertEquals(keys.auth, reg.auth)
+
+            receive(PushState("ok", "unifiedpush", false, 3u))
+            val nonce = engine.startPushProbe(id, delaySecs = 5)
+            assertEquals(nonce, probes.single().probeNonce)
+            assertEquals(3uL, probes.single().regGeneration)
+            receive(PushState("ok", "unifiedpush", false, 3u, "accepted"))
+            vault.savePendingProbeAck(PendingProbeAck(id, nonce, 3L, NOW, wasBackgroundLocked = true))
+            engine.flushPendingProbeAcks()
+            assertEquals(nonce, all<PushProbeAck>().single().probeNonce)
+            receive(PushState("ok", "unifiedpush", true, 3u))
+
+            val mac = engine.state.value.macs.getValue(id)
+            assertEquals(true, mac.pushState?.verified)
+            assertEquals("verified", mac.probeStatus)
+            assertEquals(3L, vault.pushRegistration(UNIFIED_PUSH_VAULT_KEY)?.verifiedByMac?.get(id))
+
+            // Switching out of UNIFIED_PUSH sends PushUnregister and disables local distributor registration.
+            engine.setDeliveryMode(DeliveryMode.FOREGROUND_ONLY)
+            assertEquals(1, all<PushUnregister>().size)
+            assertEquals(1, unifiedDisabledCalls)
+            assertNull(vault.pushRegistration(UNIFIED_PUSH_VAULT_KEY))
             engine.shutdown()
         }
     }

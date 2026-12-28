@@ -190,7 +190,8 @@ function pushWarning(phone: IosPhone): string {
   background: var(--bg-elevated);
   color: var(--text-secondary);
 }
-.push-transport[data-transport="fcm_unverified"] {
+.push-transport[data-transport="fcm_unverified"],
+.push-transport[data-transport="unifiedpush_unverified"] {
   color: var(--accent-orange);
 }
 </style>
