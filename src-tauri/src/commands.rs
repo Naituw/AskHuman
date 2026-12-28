@@ -5668,8 +5668,8 @@ async fn resolve_local_terminal_workspace_trust(
     match assessment {
         TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
         TrustAssessment::InheritableWorktree { .. } => {}
-        TrustAssessment::Untrusted => {
-            let task = crate::client::new_task_trust_confirm(lang, kind, workspace);
+        TrustAssessment::Untrusted | TrustAssessment::Distrusted => {
+            let task = crate::client::new_task_trust_confirm(lang, kind, workspace, &assessment);
             let result = crate::client::run_confirm_async(task).await;
             match result.and_then(|r| StandaloneTrustAction::from_action_id(&r.action_id)) {
                 Some(StandaloneTrustAction::TrustAndLaunch) => {}
@@ -5680,11 +5680,12 @@ async fn resolve_local_terminal_workspace_trust(
             }
         }
     }
-    let outcome =
-        tokio::task::spawn_blocking(move || workspace_trust::grant_live(kind, &cwd, &cfg))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("{e:#}"))?;
+    let outcome = tokio::task::spawn_blocking(move || {
+        workspace_trust::grant_live(kind, &cwd, &cfg, &assessment)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
     Ok(outcome.pass_pi_approve_flag)
 }
 

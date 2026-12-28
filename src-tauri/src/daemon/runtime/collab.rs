@@ -663,7 +663,7 @@ struct AuthDecision {
 
 enum ApprovalAction<'a> {
     Spawn {
-        untrusted_workspace: bool,
+        trust: &'a TrustAssessment,
         permission: SpawnPermission,
         inherited_yolo: bool,
         label: Option<&'a str>,
@@ -698,10 +698,7 @@ impl ApprovalAction<'_> {
     fn untrusted_workspace(&self) -> bool {
         matches!(
             self,
-            Self::Spawn {
-                untrusted_workspace: true,
-                ..
-            }
+            Self::Spawn { trust, .. } if trust.needs_approval()
         )
     }
 }
@@ -906,7 +903,7 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
             effort,
             detached,
             task,
-            ..
+            trust,
         } => {
             let (perm_short, perm_desc, perm_mode) = match permission {
                 SpawnPermission::ReadOnly => (
@@ -972,13 +969,14 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                     "{caller_summary_ref} wants to start a {to_name} child session for the task below"
                 )
             };
-            let summary = match (untrusted_workspace, zh) {
+            let mut summary = match (untrusted_workspace, zh) {
                 (true, true) => format!("{summary}。允许后将同时为 {to_name} 信任 {cwd_display}"),
                 (true, false) => {
                     format!("{summary}. Approving also trusts {cwd_display} for {to_name}")
                 }
                 _ => summary,
             };
+            trust.warn_about_override(lang, &mut summary);
             let summary = if *permission == SpawnPermission::Yolo {
                 format!("{summary} · {perm_short}")
             } else {
@@ -2159,6 +2157,7 @@ async fn place_and_bind(
     Ok(started)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn authorize_standalone_workspace_trust(
     state: &Arc<ServerState>,
     lang: Lang,
@@ -2167,6 +2166,7 @@ async fn authorize_standalone_workspace_trust(
     caller_title: Option<&str>,
     agent: AgentKind,
     cwd: &str,
+    assessment: &TrustAssessment,
 ) -> Result<StandaloneTrustAction, String> {
     let requester_summary = caller_kind.map(|kind| {
         let requester = format_agent_ref(kind, caller_title, caller_sid);
@@ -2183,6 +2183,7 @@ async fn authorize_standalone_workspace_trust(
             agent,
             cwd,
             requester_summary.as_deref(),
+            assessment,
         ),
         popup_edit: None,
         source: match lang {
@@ -2410,7 +2411,7 @@ async fn spawn(
     };
 
     let lang = Lang::resolve(&cfg.general.language);
-    let untrusted_workspace = matches!(trust_assessment, TrustAssessment::Untrusted);
+    let untrusted_workspace = trust_assessment.needs_approval();
     let inheritable = matches!(
         trust_assessment,
         TrustAssessment::InheritableWorktree { .. }
@@ -2423,7 +2424,7 @@ async fn spawn(
             to_kind: agent,
             cwd: &cwd,
             action: ApprovalAction::Spawn {
-                untrusted_workspace,
+                trust: &trust_assessment,
                 permission,
                 inherited_yolo,
                 label: label.as_deref(),
@@ -2453,6 +2454,7 @@ async fn spawn(
             caller.title(),
             agent,
             &cwd,
+            &trust_assessment,
         )
         .await?
         {
@@ -2527,7 +2529,12 @@ async fn spawn(
                 let grant_state = Arc::clone(state);
                 let cfg = cfg.clone();
                 match tokio::task::spawn_blocking(move || {
-                    grant_state.grant_workspace_trust(agent, std::path::Path::new(&cwd), &cfg)
+                    grant_state.grant_workspace_trust(
+                        agent,
+                        std::path::Path::new(&cwd),
+                        &cfg,
+                        &trust_assessment,
+                    )
                 })
                 .await
                 .map_err(|e| e.to_string())?
@@ -5970,7 +5977,7 @@ mod tests {
             to_kind: AgentKind::Pi,
             cwd,
             action: ApprovalAction::Spawn {
-                untrusted_workspace: true,
+                trust: &TrustAssessment::Distrusted,
                 permission: SpawnPermission::Yolo,
                 inherited_yolo: false,
                 label: None,
@@ -5998,6 +6005,11 @@ mod tests {
                 .any(|c| matches!(c, '\u{2600}'..='\u{27bf}' | '\u{1f300}'..='\u{1faff}')));
             assert!(spec.title.contains(title));
             assert!(spec.detail.summary.contains(summary));
+            assert!(spec.detail.summary.contains(if lang == Lang::Zh {
+                "明确"
+            } else {
+                "explicitly distrusted"
+            }));
             assert!(spec.detail.summary.contains(cwd));
             assert!(spec.detail.summary.contains("YOLO"));
             assert!(spec.detail.body_md.contains(body));
@@ -8437,7 +8449,7 @@ mod supervision_tests {
                 to_kind: AgentKind::Codex,
                 cwd: "/tmp",
                 action: ApprovalAction::Spawn {
-                    untrusted_workspace: false,
+                    trust: &TrustAssessment::AlreadyTrusted,
                     permission: SpawnPermission::Yolo,
                     inherited_yolo,
                     label: None,
@@ -8475,7 +8487,7 @@ mod supervision_tests {
             to_kind: AgentKind::Codex,
             cwd: "/Users/me/SampleApp",
             action: ApprovalAction::Spawn {
-                untrusted_workspace: false,
+                trust: &TrustAssessment::AlreadyTrusted,
                 permission: SpawnPermission::ReadOnly,
                 inherited_yolo: false,
                 label: Some("review-1"),

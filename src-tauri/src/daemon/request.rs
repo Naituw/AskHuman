@@ -2534,8 +2534,14 @@ mod tests {
             AgentKind::Pi,
         ] {
             for lang in [Lang::En, Lang::Zh] {
-                let task =
-                    || crate::client::new_task_trust_confirm(lang, kind, "/Users/me/SampleApp");
+                let task = || {
+                    crate::client::new_task_trust_confirm(
+                        lang,
+                        kind,
+                        "/Users/me/SampleApp",
+                        &crate::integrations::workspace_trust::TrustAssessment::Untrusted,
+                    )
+                };
                 let (collab, _collab_rx) = registry
                     .create_collab_confirm(task(), None, None, std::time::Duration::from_secs(60))
                     .unwrap();

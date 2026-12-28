@@ -2097,13 +2097,16 @@ pub(crate) fn new_task_trust_confirm(
     lang: crate::i18n::Lang,
     kind: crate::agents::AgentKind,
     workspace: &str,
+    assessment: &crate::integrations::workspace_trust::TrustAssessment,
 ) -> crate::ipc::ConfirmTask {
     use crate::i18n::Lang;
     use crate::integrations::workspace_trust;
     crate::ipc::ConfirmTask {
         development: None,
         caller_cwd: Some(workspace.into()),
-        spec: workspace_trust::build_standalone_trust_confirm_spec(lang, kind, workspace, None),
+        spec: workspace_trust::build_standalone_trust_confirm_spec(
+            lang, kind, workspace, None, assessment,
+        ),
         popup_edit: None,
         source: match lang {
             Lang::Zh => "新建任务",

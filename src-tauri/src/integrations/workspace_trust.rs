@@ -123,6 +123,22 @@ pub enum TrustAssessment {
         worktree_root: PathBuf,
     },
     Untrusted,
+    Distrusted,
+}
+
+impl TrustAssessment {
+    pub fn needs_approval(&self) -> bool {
+        matches!(self, Self::Untrusted | Self::Distrusted)
+    }
+
+    pub fn warn_about_override(&self, lang: Lang, summary: &mut String) {
+        if *self == Self::Distrusted {
+            summary.insert_str(0, match lang {
+                Lang::Zh => "此目录已被明确标为不信任。授予信任将更改该决定。\n",
+                Lang::En => "This folder was explicitly distrusted. Granting trust will override that decision.\n",
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -276,7 +292,7 @@ pub fn assess_with_roots(
     let cwd = canonical(cwd);
     match explicit_trust_with_roots(kind, &cwd, roots) {
         ExplicitTrust::Trusted => return TrustAssessment::AlreadyTrusted,
-        ExplicitTrust::Distrusted => return TrustAssessment::Untrusted,
+        ExplicitTrust::Distrusted => return TrustAssessment::Distrusted,
         ExplicitTrust::Unknown => {}
     }
     if inherit_worktree_trust {
@@ -408,13 +424,28 @@ fn explicit_trust_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots)
     }
 }
 
-fn atomic_write_preserving_mode(path: &Path, content: &[u8]) -> Result<()> {
-    let target = match fs::canonicalize(path) {
-        Ok(resolved) => resolved,
-        Err(e) if e.kind() == ErrorKind::NotFound => path.to_path_buf(),
-        Err(e) => return Err(e.into()),
-    };
-    let path = target.as_path();
+fn config_target(path: &Path) -> Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(resolved) => Ok(resolved),
+        Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => Ok(path.to_owned()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn read_config(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("Reading {}", path.display())),
+    }
+}
+
+fn atomic_write_preserving_mode(
+    config: &Path,
+    path: &Path,
+    source: Option<&str>,
+    content: &[u8],
+) -> Result<()> {
     fs::create_dir_all(path.parent().context("missing config parent")?)?;
     let mut name = path.file_name().context("missing config name")?.to_owned();
     name.push(format!(".askhuman-trust.{}.tmp", uuid::Uuid::new_v4()));
@@ -442,6 +473,11 @@ fn atomic_write_preserving_mode(path: &Path, content: &[u8]) -> Result<()> {
         file.flush()?;
         file.sync_all()?;
         drop(file);
+        // Native Agents do not take our integration lock.
+        ensure!(
+            config_target(config)? == path && read_config(path)?.as_deref() == source,
+            "Trust settings changed while editing"
+        );
         fs::rename(&tmp, path)?;
         Ok(())
     })();
@@ -455,12 +491,13 @@ pub fn grant_live(
     kind: AgentKind,
     cwd: &Path,
     cfg: &crate::config::AppConfig,
+    expected: &TrustAssessment,
 ) -> Result<TrustGrantOutcome> {
     if !supports_terminal_trust(kind) {
         return Ok(TrustGrantOutcome::default());
     }
     let _mutation_lock = crate::integrations::mutation_lock::IntegrationMutationLock::acquire()?;
-    grant_unlocked(kind, cwd, &TrustRoots::live_for(kind, cfg))
+    grant_unlocked(kind, cwd, &TrustRoots::live_for(kind, cfg), expected)
 }
 
 #[cfg(test)]
@@ -468,6 +505,18 @@ pub fn grant_with_roots(
     kind: AgentKind,
     cwd: &Path,
     roots: &TrustRoots,
+) -> Result<TrustGrantOutcome> {
+    let cwd = cwd.canonicalize()?;
+    let expected = assess_with_roots(kind, &cwd, true, roots);
+    grant_checked_with_roots(kind, &cwd, roots, &expected)
+}
+
+#[cfg(test)]
+pub fn grant_checked_with_roots(
+    kind: AgentKind,
+    cwd: &Path,
+    roots: &TrustRoots,
+    expected: &TrustAssessment,
 ) -> Result<TrustGrantOutcome> {
     if !supports_terminal_trust(kind) {
         return Ok(TrustGrantOutcome::default());
@@ -478,10 +527,15 @@ pub fn grant_with_roots(
             .lock_dir
             .join(format!("workspace-trust-{}.lock", kind.as_str())),
     )?;
-    grant_unlocked(kind, cwd, roots)
+    grant_unlocked(kind, cwd, roots, expected)
 }
 
-fn grant_unlocked(kind: AgentKind, cwd: &Path, roots: &TrustRoots) -> Result<TrustGrantOutcome> {
+fn grant_unlocked(
+    kind: AgentKind,
+    cwd: &Path,
+    roots: &TrustRoots,
+    expected: &TrustAssessment,
+) -> Result<TrustGrantOutcome> {
     let path = match kind {
         AgentKind::Antigravity => &roots.agy_settings_json,
         AgentKind::Claude => &roots.claude_json,
@@ -490,29 +544,38 @@ fn grant_unlocked(kind: AgentKind, cwd: &Path, roots: &TrustRoots) -> Result<Tru
         AgentKind::Pi => &roots.pi_trust_json,
         AgentKind::Dsh | AgentKind::Cursor => return Ok(TrustGrantOutcome::default()),
     };
-    let cwd = canonical(cwd);
-    ensure!(cwd.is_dir(), "Not a workspace directory: {}", cwd.display());
+    ensure!(
+        cwd.is_dir() && cwd.canonicalize()? == cwd,
+        "Workspace changed since approval: {}",
+        cwd.display()
+    );
+    let destination = config_target(path)?;
+    let original = read_config(&destination)?;
+    // Re-read both sides of inheritance under the writer lock. A manual grant can
+    // override a refusal only when that refusal was disclosed on the card.
+    let inherit = matches!(expected, TrustAssessment::InheritableWorktree { .. });
+    let current = assess_with_roots(kind, cwd, inherit, roots);
+    if current == TrustAssessment::AlreadyTrusted {
+        return Ok(TrustGrantOutcome {
+            wrote_config: false,
+            pass_pi_approve_flag: kind == AgentKind::Pi,
+        });
+    }
+    ensure!(
+        &current == expected,
+        "Workspace trust changed since approval"
+    );
     let target = cwd.to_str().context("workspace path is not UTF-8")?;
     let toml = matches!(kind, AgentKind::Codex | AgentKind::Grok);
-    let source = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            if toml {
-                String::new()
-            } else {
-                "{}".into()
-            }
-        }
-        Err(e) => return Err(e).with_context(|| format!("Reading {}", path.display())),
-    };
+    let source = original.as_deref().unwrap_or(if toml { "" } else { "{}" });
     let edit = if toml {
-        edit_toml(kind, &source, target)
+        edit_toml(kind, source, target)
     } else {
-        edit_json(kind, &source, target)
+        edit_json(kind, source, target)
     }
     .with_context(|| format!("Editing {}", path.display()))?;
     if let Some(text) = &edit {
-        atomic_write_preserving_mode(path, text.as_bytes())
+        atomic_write_preserving_mode(path, &destination, original.as_deref(), text.as_bytes())
             .with_context(|| format!("Writing {}", path.display()))?;
     }
     Ok(TrustGrantOutcome {
@@ -667,6 +730,7 @@ pub fn build_standalone_trust_confirm_spec(
     kind: AgentKind,
     cwd: &str,
     requester_summary: Option<&str>,
+    assessment: &TrustAssessment,
 ) -> ConfirmSpec {
     let zh = lang == Lang::Zh;
     let agent = kind.label();
@@ -681,6 +745,7 @@ pub fn build_standalone_trust_confirm_spec(
         (false, true) => format!("{agent} does not yet trust {cwd}. Approval trusts this folder and starts {agent} with --approve to skip the initial trust prompt."),
         (false, false) => format!("{agent} does not yet trust {cwd}. Approval adds this folder to {agent}’s trust settings so startup skips the initial trust prompt."),
     };
+    assessment.warn_about_override(lang, &mut summary);
     if let Some(requester) = requester_summary {
         summary.push('\n');
         summary.push_str(requester);
@@ -937,6 +1002,45 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_grant_cannot_overwrite_a_new_refusal_or_revoked_inheritance() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let wt = linked(dir.path(), true);
+        let cwd = &wt.worktree_root;
+        grant_with_roots(Codex, &wt.main_checkout, &roots).unwrap();
+        let inherited = assess_with_roots(Codex, cwd, true, &roots);
+        let grant =
+            |expected: &TrustAssessment| grant_checked_with_roots(Codex, cwd, &roots, expected);
+        fs::write(&roots.codex_config_toml, "").unwrap();
+        assert!(grant(&inherited).is_err());
+        let key = serde_json::to_string(cwd).unwrap();
+        let refusal = format!("[projects.{key}]\ntrust_level = 'untrusted'\n");
+        fs::write(&roots.codex_config_toml, &refusal).unwrap();
+        for previous in [inherited, Untrusted] {
+            assert!(grant(&previous).is_err());
+            assert_eq!(
+                fs::read_to_string(&roots.codex_config_toml).unwrap(),
+                refusal
+            );
+        }
+        assert!(grant(&TrustAssessment::Distrusted).unwrap().wrote_config);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_workspace_cannot_redirect_a_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let wt = linked(dir.path(), true);
+        let cwd = &wt.worktree_root;
+        let old = dir.path().join("renamed");
+        fs::rename(cwd, &old).unwrap();
+        std::os::unix::fs::symlink(&old, cwd).unwrap();
+        assert!(grant_checked_with_roots(Pi, cwd, &roots, &Untrusted).is_err());
+        assert!(!roots.pi_trust_json.exists());
+    }
+
+    #[test]
     fn explicit_distrust_blocks_inheritance_from_a_trusted_main_checkout() {
         let dir = tempfile::tempdir().unwrap();
         let roots = roots(dir.path());
@@ -965,7 +1069,7 @@ mod tests {
             assert!(is_trusted_with_roots(kind, &wt.main_checkout, &roots));
             assert_eq!(
                 assess_with_roots(kind, &wt.worktree_root, true, &roots),
-                Untrusted,
+                TrustAssessment::Distrusted,
                 "{kind:?}"
             );
         }
@@ -989,6 +1093,42 @@ mod tests {
         );
         assert!(paths_match("/", "///"));
         assert!(!paths_match("/", ""));
+    }
+
+    #[test]
+    fn a_concurrent_config_edit_is_preserved_and_the_temp_file_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("settings.json");
+        let updated = r#"{"model":"new"}"#;
+        fs::write(&path, updated).unwrap();
+        for previous in [None, Some("{}")] {
+            assert!(atomic_write_preserving_mode(&path, &path, previous, b"{}").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_or_retargeted_config_link_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let path = &roots.codex_config_toml;
+        std::os::unix::fs::symlink("missing", path).unwrap();
+        assert!(grant_with_roots(Codex, dir.path(), &roots).is_err());
+        assert!(path.is_symlink());
+        let first = dir.path().join("first");
+        fs::write(&first, "").unwrap();
+        fs::write(dir.path().join("missing"), "").unwrap();
+        assert!(atomic_write_preserving_mode(
+            path,
+            &first.canonicalize().unwrap(),
+            Some(""),
+            b"changed"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "");
+        assert_eq!(fs::read_to_string(first).unwrap(), "");
     }
 
     #[cfg(unix)]
@@ -1103,7 +1243,7 @@ mod tests {
         ];
         for (kind, path, source, preserved) in cases {
             fs::write(path, &source).unwrap();
-            assert_eq!(assess_with_roots(kind, &cwd, true, &roots), Untrusted);
+            assert!(assess_with_roots(kind, &cwd, true, &roots).needs_approval());
             let grant = || grant_with_roots(kind, &cwd, &roots).unwrap();
             assert_eq!(
                 grant(),
@@ -1254,6 +1394,7 @@ mod tests {
                     kind,
                     "/SampleApp",
                     Some("Requester"),
+                    &TrustAssessment::Distrusted,
                 );
                 spec.validate().unwrap();
                 for id in [
@@ -1270,6 +1411,11 @@ mod tests {
                     }
                 }
                 assert!(spec.detail.summary.contains("Requester"));
+                assert!(spec.detail.summary.contains(if lang == Lang::Zh {
+                    "明确"
+                } else {
+                    "explicitly distrusted"
+                }));
                 assert_eq!(spec.detail.summary.contains("--approve"), kind == Pi);
                 assert_eq!(spec.dismiss_action_id, "cancel");
                 assert_eq!(

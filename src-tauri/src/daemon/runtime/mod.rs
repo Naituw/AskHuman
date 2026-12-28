@@ -585,12 +585,15 @@ impl ServerState {
         kind: AgentKind,
         cwd: &std::path::Path,
         cfg: &AppConfig,
+        expected: &crate::integrations::workspace_trust::TrustAssessment,
     ) -> anyhow::Result<crate::integrations::workspace_trust::TrustGrantOutcome> {
         #[cfg(test)]
         if let Some(roots) = &self.trust_roots {
-            return crate::integrations::workspace_trust::grant_with_roots(kind, cwd, roots);
+            return crate::integrations::workspace_trust::grant_checked_with_roots(
+                kind, cwd, roots, expected,
+            );
         }
-        crate::integrations::workspace_trust::grant_live(kind, cwd, cfg)
+        crate::integrations::workspace_trust::grant_live(kind, cwd, cfg, expected)
     }
 
     /// 当前生效配置的快照。启动时 `load()` 初始化、config_watch 变更后刷新（`on_config_changed`），

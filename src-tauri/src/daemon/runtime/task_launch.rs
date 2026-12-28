@@ -635,9 +635,10 @@ fn resolve_daemon_terminal_workspace_trust<'a>(
         match assessment {
             TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
             TrustAssessment::InheritableWorktree { .. } => {}
-            TrustAssessment::Untrusted => {
+            TrustAssessment::Untrusted | TrustAssessment::Distrusted => {
                 let lang = Lang::resolve(&cfg.general.language);
-                let task = crate::client::new_task_trust_confirm(lang, kind, workspace);
+                let task =
+                    crate::client::new_task_trust_confirm(lang, kind, workspace, &assessment);
                 let result = super::run_internal_collab_confirm(
                     state,
                     task,
@@ -656,11 +657,12 @@ fn resolve_daemon_terminal_workspace_trust<'a>(
             }
         }
         let state = Arc::clone(state);
-        let outcome =
-            tokio::task::spawn_blocking(move || state.grant_workspace_trust(kind, &cwd, &cfg))
-                .await
-                .map_err(|e| StartError::Terminal(e.into()))?
-                .map_err(StartError::Terminal)?;
+        let outcome = tokio::task::spawn_blocking(move || {
+            state.grant_workspace_trust(kind, &cwd, &cfg, &assessment)
+        })
+        .await
+        .map_err(|e| StartError::Terminal(e.into()))?
+        .map_err(StartError::Terminal)?;
         Ok(outcome.pass_pi_approve_flag)
     })
 }
