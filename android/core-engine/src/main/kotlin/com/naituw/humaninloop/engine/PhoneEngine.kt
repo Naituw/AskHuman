@@ -62,7 +62,7 @@ class PhoneEngine(
         mailbox.trySend(action)
     }
 
-    private suspend fun <T> command(action: suspend () -> T): T {
+    internal suspend fun <T> command(action: suspend () -> T): T {
         val reply = CompletableDeferred<T>()
         mailbox.send {
             val result = runCatching { action() }
@@ -93,6 +93,13 @@ class PhoneEngine(
     internal val directPeers = mutableMapOf<String, DirectPeerRuntime>()
     internal val directAccel = mutableMapOf<String, DirectAccelRuntime>()
     internal val directAccelUnreachable = mutableSetOf<String>()
+    internal val pages = mutableMapOf<String, PageSession>()
+    internal val previewBrokerBucket = BrokerRateBucket(nowMs)
+    internal val resolvedAssets = mutableMapOf<Pair<String, String>, AssetRef>()
+    internal var lastNetworkPath: Pair<Boolean, String>? = null
+    internal var linkProbeToken: ByteArray? = null
+    internal var linkProbeTimer: Job? = null
+    internal val lastRepairAt = mutableMapOf<String, Long>()
     internal val discoveredServices = mutableMapOf<String, DiscoveredDirectService>()
     internal var directBrowserJob: Job? = null
     internal var nextDirectPacketId = -1
@@ -187,6 +194,15 @@ class PhoneEngine(
         return mqttOk && directOk
     }
 
+    override suspend fun onNetworkPathChanged(satisfied: Boolean, interfaceFingerprint: String) =
+        command { handleNetworkPathChanged(satisfied, interfaceFingerprint) }
+
+    override suspend fun checkLink(macId: String) =
+        command { handleCheckLink(macId) }
+
+    override suspend fun openLocalPreview(macId: String, broker: Boolean): LocalPreviewChannel =
+        openLocalPreviewImpl(macId, broker)
+
     override suspend fun setDeliveryMode(mode: DeliveryMode) {
         val (disabledFcm, disabledUnified) = command {
             val previous = current.deliveryMode
@@ -226,6 +242,10 @@ class PhoneEngine(
     override suspend fun shutdown() {
         command {
             started = false
+            finishAllPages()
+            linkProbeTimer?.cancel()
+            linkProbeTimer = null
+            linkProbeToken = null
             dropAllBrokerDirectAccel(notifyMac = false)
             disconnect()
             stopAllDirectPeers()
@@ -243,6 +263,8 @@ class PhoneEngine(
     override suspend fun unpairMac(macId: String) = command { removeMac(macId, notifyPeer = true) }
     override suspend fun forgetAll() = command {
         endPairing(null)
+        finishAllPages()
+        resolvedAssets.clear()
         for (id in current.macs.keys.toList()) removeMac(id, notifyPeer = true, forgettingAll = true)
         dropAllBrokerDirectAccel(notifyMac = false)
         directAccelUnreachable.clear()

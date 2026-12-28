@@ -391,6 +391,20 @@ internal suspend fun PhoneEngine.awaitDirectProbes(
     return allAlive
 }
 
+internal suspend fun PhoneEngine.ensureDirectPeerReady(macId: String, timeoutMs: Long = 3_000L): Boolean {
+    val dial = command {
+        if (!isDirectMac(macId)) return@command null
+        val peer = directPeer(macId)
+        if (peer.connection != null) return@command null
+        connectDirectPeer(macId, resetBackoff = true)
+        peer.dialJob
+    }
+    if (dial != null) {
+        withTimeoutOrNull(timeoutMs) { dial.join() }
+    }
+    return command { directPeers[macId]?.connection != null }
+}
+
 internal suspend fun PhoneEngine.receiveDirectFrame(macId: String, payload: ByteArray) {
     val frame = try { parseFrame(payload) } catch (_: IllegalArgumentException) { return }
     if (frame.sender != macId) return
@@ -398,7 +412,7 @@ internal suspend fun PhoneEngine.receiveDirectFrame(macId: String, payload: Byte
     if (frame.kid != secret.kid) return
     val topic = topicDown(DIRECT_USER, vault.phoneId)
     val opened = try { openMessage(secret.m2p, topic, frame) } catch (_: IllegalArgumentException) { return }
-    handleOpenedMacMessage(macId, opened)
+    handleOpenedMacMessage(macId, opened, fromBroker = false, wireBytes = payload.size)
 }
 
 internal fun PhoneEngine.dialDirectPairing(attempt: PairAttempt) {

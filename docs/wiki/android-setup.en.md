@@ -27,7 +27,7 @@ AskHuman channel test mobile
 AskHuman channel mobile status
 ```
 
-**Broker mode (cross-network / cellular):** supply the broker password through standard input. When the phone and computer are on the same LAN or Tailnet in the foreground, Android automatically upgrades traffic onto an encrypted **Direct LAN** channel (zero broker traffic billing) and falls back seamlessly to the broker when switching networks or entering the background.
+**Broker mode (cross-network / cellular):** supply the broker password through standard input. When the phone and computer are on the same LAN or Tailnet in the foreground, Android automatically upgrades traffic onto an encrypted **Direct LAN** channel (zero broker traffic billing), supports tunneling `localhost` dev server previews directly to Android WebView (with optional broker fallback away from LAN) plus content-defined delta downloads for large HTML attachments, and falls back seamlessly to the broker when switching networks or entering the background.
 
 ```bash
 AskHuman channel set mobile --enable --host <host> --username <username> --password-stdin

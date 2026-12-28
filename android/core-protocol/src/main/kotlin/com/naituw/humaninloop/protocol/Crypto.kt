@@ -112,7 +112,7 @@ fun rawDeflate(bytes: ByteArray): ByteArray {
     }
 }
 
-fun rawInflate(bytes: ByteArray): ByteArray {
+fun rawInflate(bytes: ByteArray, maxBytes: Int = MAX_PLAINTEXT_BYTES): ByteArray {
     val inflater = Inflater(true)
     try {
         inflater.setInput(bytes)
@@ -120,7 +120,7 @@ fun rawInflate(bytes: ByteArray): ByteArray {
         val buffer = ByteArray(16 * 1024)
         while (!inflater.finished()) {
             // Read at most one byte past the limit, even for highly compressible input.
-            val remaining = MAX_PLAINTEXT_BYTES - output.size()
+            val remaining = maxBytes - output.size()
             val count = inflater.inflate(buffer, 0, minOf(buffer.size, remaining + 1))
             require(count <= remaining) { "Inflated plaintext too large" }
             require(count > 0 || inflater.finished()) { "Truncated DEFLATE stream" }
@@ -134,10 +134,12 @@ fun rawInflate(bytes: ByteArray): ByteArray {
     }
 }
 
-fun sha256Hex(bytes: ByteArray): String {
+fun sha256Bytes(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): ByteArray {
     val digest = SHA256Digest()
-    digest.update(bytes, 0, bytes.size)
+    digest.update(bytes, offset, length)
     val output = ByteArray(digest.digestSize)
     digest.doFinal(output, 0)
-    return Hex.toHexString(output)
+    return output
 }
+
+fun sha256Hex(bytes: ByteArray): String = Hex.toHexString(sha256Bytes(bytes))

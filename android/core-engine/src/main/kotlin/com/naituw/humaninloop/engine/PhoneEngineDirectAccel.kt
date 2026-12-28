@@ -12,6 +12,7 @@ internal class DirectAccelRuntime(val macId: String, val linkId: String) {
     var readerJob: Job? = null
     var dialJob: Job? = null
     var offerTimer: Job? = null
+    val waiters = mutableListOf<CompletableDeferred<Boolean>>()
 }
 
 /**
@@ -25,20 +26,57 @@ internal fun shouldUseBrokerDirectAccel(message: WireMessage): Boolean = when (m
     else -> true
 }
 
+/**
+ * Shares a single LAN direct acceleration attempt across concurrent callers (automatic post-snapshot
+ * upgrade and explicit local web preview opens). When [explicit] is true, retries even if a prior
+ * attempt marked the Mac unreachable on the current network path.
+ */
+internal suspend fun PhoneEngine.ensureDirectAccel(macId: String, explicit: Boolean = false): Boolean {
+    val waiter = command {
+        if (!started || !current.foreground || isDirectMac(macId)) return@command null
+        if (brokerConnection !is ConnectionState.Connected) return@command null
+        val mac = current.macs[macId] ?: return@command null
+        if (!mac.online || !mac.fullSynced || !mac.caps.localTransfer || !mac.caps.binary) return@command null
+        val existing = directAccel[macId]
+        if (existing?.connection != null) return@command CompletableDeferred(true)
+        if (!explicit && (!autoDirectAcceleration || macId in directAccelUnreachable)) return@command null
+        if (existing != null) {
+            return@command CompletableDeferred<Boolean>().also { existing.waiters.add(it) }
+        }
+        val deferred = CompletableDeferred<Boolean>()
+        if (!startDirectAccelAttempt(macId, explicit = explicit, initialWaiter = deferred)) {
+            null
+        } else {
+            deferred
+        }
+    } ?: return false
+    return waiter.await()
+}
+
 internal suspend fun PhoneEngine.maybeAutoConnectDirectAccel(macId: String) {
     if (!started || !autoDirectAcceleration || !current.foreground || isDirectMac(macId)) return
     if (brokerConnection !is ConnectionState.Connected) return
     val mac = current.macs[macId] ?: return
     if (!mac.online || !mac.fullSynced || !mac.caps.localTransfer || !mac.caps.binary) return
     if (macId in directAccel || macId in directAccelUnreachable) return
+    startDirectAccelAttempt(macId, explicit = false, initialWaiter = null)
+}
 
+private suspend fun PhoneEngine.startDirectAccelAttempt(
+    macId: String,
+    explicit: Boolean,
+    initialWaiter: CompletableDeferred<Boolean>?,
+): Boolean {
+    if (explicit) directAccelUnreachable.remove(macId)
     val linkId = randomDeviceId()
     val runtime = DirectAccelRuntime(macId, linkId)
+    if (initialWaiter != null) runtime.waiters.add(initialWaiter)
     directAccel[macId] = runtime
     val sent = sendOverMqtt(macId, DirectRequest(id = linkId), priority = true)
     if (sent == null) {
         directAccel.remove(macId)
-        return
+        completeDirectAccelWaiters(runtime, false)
+        return false
     }
     runtime.offerTimer = scope.launch {
         delay(DIRECT_OFFER_TIMEOUT_MS)
@@ -48,9 +86,17 @@ internal suspend fun PhoneEngine.maybeAutoConnectDirectAccel(macId: String) {
             }
         }
     }
+    return true
 }
 
-internal fun PhoneEngine.onDirectOffer(macId: String, offer: DirectOffer) {
+private fun completeDirectAccelWaiters(runtime: DirectAccelRuntime, connected: Boolean) {
+    if (runtime.waiters.isEmpty()) return
+    val list = runtime.waiters.toList()
+    runtime.waiters.clear()
+    for (w in list) w.complete(connected)
+}
+
+internal suspend fun PhoneEngine.onDirectOffer(macId: String, offer: DirectOffer) {
     if (isDirectMac(macId)) return
     val runtime = directAccel[macId]?.takeIf {
         it.linkId == offer.id && it.dialJob == null && it.connection == null
@@ -67,7 +113,7 @@ internal fun PhoneEngine.onDirectOffer(macId: String, offer: DirectOffer) {
     }
 }
 
-private fun PhoneEngine.finishDirectAccel(macId: String, linkId: String, result: DirectDialResult?) {
+private suspend fun PhoneEngine.finishDirectAccel(macId: String, linkId: String, result: DirectDialResult?) {
     val runtime = directAccel[macId]?.takeIf { it.linkId == linkId } ?: run {
         result?.connection?.close()
         return
@@ -81,11 +127,13 @@ private fun PhoneEngine.finishDirectAccel(macId: String, linkId: String, result:
     if (!sessionAlive) {
         result?.connection?.close()
         directAccel.remove(macId)
+        completeDirectAccelWaiters(runtime, false)
         return
     }
     if (result == null) {
         directAccel.remove(macId)
         directAccelUnreachable.add(macId)
+        completeDirectAccelWaiters(runtime, false)
         return
     }
     directAccelUnreachable.remove(macId)
@@ -93,6 +141,8 @@ private fun PhoneEngine.finishDirectAccel(macId: String, linkId: String, result:
     updateMac(macId) {
         it.copy(directAccelerated = true, directAddress = "${result.target.host}:${result.target.port}")
     }
+    completeDirectAccelWaiters(runtime, true)
+    promoteHtmlDownloadsToDirect(macId)
     runtime.readerJob = scope.launch {
         try {
             while (isActive) {
@@ -126,7 +176,7 @@ private suspend fun PhoneEngine.receiveBrokerDirectFrame(macId: String, payload:
     if (secret.isDirect || frame.kid != secret.kid) return
     val topic = topicDown(user, vault.phoneId)
     val opened = try { openMessage(secret.m2p, topic, frame) } catch (_: IllegalArgumentException) { return }
-    handleOpenedMacMessage(macId, opened)
+    handleOpenedMacMessage(macId, opened, fromBroker = false, wireBytes = payload.size)
 }
 
 internal fun PhoneEngine.sendOverBrokerDirectAccel(
@@ -159,8 +209,10 @@ internal suspend fun PhoneEngine.onBrokerDirectAccelLost(macId: String, connecti
     runtime.connection = null
     connection.close()
     directAccel.remove(macId)
+    completeDirectAccelWaiters(runtime, false)
     directAccelUnreachable.add(macId)
     updateMac(macId) { it.copy(directAccelerated = false, directAddress = null) }
+    if (pages[macId]?.broker == false) finishPage(macId)
 
     val peer = sessions[macId] ?: return
     val mac = current.macs[macId] ?: return
@@ -186,10 +238,15 @@ internal suspend fun PhoneEngine.dropBrokerDirectAccel(macId: String, notifyMac:
     val runtime = directAccel.remove(macId) ?: return
     val hadConnection = runtime.connection != null
     runtime.offerTimer?.cancel()
+    runtime.offerTimer = null
     runtime.dialJob?.cancel()
+    runtime.dialJob = null
     runtime.readerJob?.cancel()
+    runtime.readerJob = null
     runtime.connection?.close()
     runtime.connection = null
+    completeDirectAccelWaiters(runtime, false)
+    if (pages[macId]?.broker == false) finishPage(macId)
     if (macId in current.macs) {
         updateMac(macId) { it.copy(directAccelerated = false, directAddress = null) }
     }

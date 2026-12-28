@@ -7,6 +7,11 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import java.io.IOException
+import java.security.SecureRandom
+
+private const val LINK_PROBE_TIMEOUT_MS = 4_000L
+private const val LINK_REPAIR_COOLDOWN_MS = 10_000L
+private val probeRandom = SecureRandom()
 
 internal val DeliveryMode.persistent get() = this == DeliveryMode.BG_MQTT || this == DeliveryMode.HYBRID
 internal val DeliveryMode.fcm get() = this == DeliveryMode.FCM || this == DeliveryMode.HYBRID
@@ -203,6 +208,9 @@ private suspend fun PhoneEngine.connectionLost(reason: String, permanent: Boolea
 
 internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     reconnectJob?.cancel()
+    linkProbeTimer?.cancel()
+    linkProbeTimer = null
+    linkProbeToken = null
     if (clean) backoff.onDisconnected()
     if (clean && brokerConnection is ConnectionState.Connected) publishPresence(false, false)
     reader?.cancelAndJoin()
@@ -216,6 +224,7 @@ internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     brokerConnection = ConnectionState.Disconnected
     val brokerMacIds = current.macs.keys.filter { !isDirectMac(it) }.toSet()
     for (id in brokerMacIds) {
+        finishPage(id)
         dropBrokerDirectAccel(id, notifyMac = false)
         directAccelUnreachable.remove(id)
         sessions.remove(id)
@@ -237,6 +246,7 @@ private fun MacRuntimeState.offline() =
     copy(online = false, syncDeferred = false, fullSynced = false, directAccelerated = false, directAddress = if (isDirect) directAddress else null)
 
 internal suspend fun PhoneEngine.peerOffline(id: String) {
+    finishPage(id)
     dropBrokerDirectAccel(id, notifyMac = false)
     directAccelUnreachable.remove(id)
     sessions.remove(id)
@@ -247,6 +257,126 @@ internal suspend fun PhoneEngine.peerOffline(id: String) {
     })
     if (watchingTodos == id) watchingTodos = null
     routeTodos()
+}
+
+internal suspend fun PhoneEngine.handleNetworkPathChanged(satisfied: Boolean, interfaceFingerprint: String) {
+    val previous = lastNetworkPath
+    if (previous != null && previous.first == satisfied && previous.second == interfaceFingerprint) return
+    lastNetworkPath = satisfied to interfaceFingerprint
+    if (!started) return
+
+    if (previous != null) {
+        stopAllDirectPeers(resetBackoff = true)
+        for (id in directAccel.keys.toList()) {
+            val conn = directAccel[id]?.connection
+            if (conn != null) onBrokerDirectAccelLost(id, conn)
+            else dropBrokerDirectAccel(id, notifyMac = false)
+        }
+        directAccelUnreachable.clear()
+    }
+
+    if (satisfied) {
+        startDirectPeers(resetBackoff = true)
+        pairing?.takeIf { it.isDirect }?.let { dialDirectPairing(it) }
+    } else if (previous?.first == true && brokerConnection is ConnectionState.Connected) {
+        disconnect(clean = false)
+        return
+    }
+
+    val wantsBroker = (current.foreground || current.deliveryMode.persistent) &&
+        (hasBrokerMacs() || pairing?.isDirect == false)
+    if (!satisfied || !wantsBroker) return
+
+    val permanentErr = (brokerConnection as? ConnectionState.Error)?.permanent == true
+    when {
+        permanentErr -> Unit
+        mqtt == null -> {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            backoff.onConfigChanged()
+            connectIfNeeded()
+        }
+        brokerConnection is ConnectionState.Connected -> {
+            for (id in current.macs.keys.toList()) maybeAutoConnectDirectAccel(id)
+            if (previous != null && previous.second != interfaceFingerprint && linkProbeToken == null) {
+                probeBrokerLink()
+            }
+        }
+    }
+}
+
+internal suspend fun PhoneEngine.handleCheckLink(macId: String) {
+    if (!started || !current.foreground || macId !in current.macs) return
+    if (isDirectMac(macId)) {
+        connectDirectPeer(macId, resetBackoff = true)
+        if (current.macs[macId]?.fullSynced == true) {
+            send(macId, Resync("inbox"))
+            send(macId, Resync("agents"))
+        }
+        return
+    }
+    val now = nowMs()
+    val last = lastRepairAt[macId]
+    if (last != null && now - last < LINK_REPAIR_COOLDOWN_MS) return
+    lastRepairAt[macId] = now
+    when {
+        brokerConnection is ConnectionState.Connected -> {
+            probeBrokerLink()
+            mendSession(macId)
+        }
+        mqtt == null -> {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            if ((brokerConnection as? ConnectionState.Error)?.permanent == true) {
+                brokerConnection = ConnectionState.Disconnected
+            }
+            backoff.onConfigChanged()
+            connectIfNeeded()
+        }
+    }
+}
+
+private suspend fun PhoneEngine.mendSession(macId: String) {
+    val mac = current.macs[macId] ?: return
+    if (mac.online && mac.fullSynced) {
+        send(macId, Resync("inbox"))
+    } else if (mac.online || macId !in sessions) {
+        hello(macId)
+    }
+}
+
+internal fun PhoneEngine.probeBrokerLink() {
+    val user = broker?.username ?: return
+    val client = mqtt ?: return
+    if (brokerConnection !is ConnectionState.Connected) return
+    val token = ByteArray(16).also(probeRandom::nextBytes)
+    linkProbeToken = token
+    linkProbeTimer?.cancel()
+    linkProbeTimer = scope.launch {
+        delay(LINK_PROBE_TIMEOUT_MS)
+        post { onBrokerLinkProbeTimedOut(token) }
+    }
+    val topic = topicDown(user, vault.phoneId)
+    scope.launch {
+        val published = try {
+            client.publish(topic, token, retain = false, priority = true) != null
+        } catch (_: Exception) {
+            false
+        }
+        if (!published) post { onBrokerLinkProbeTimedOut(token) }
+    }
+}
+
+private suspend fun PhoneEngine.onBrokerLinkProbeTimedOut(token: ByteArray) {
+    val active = linkProbeToken ?: return
+    if (!active.contentEquals(token)) return
+    linkProbeToken = null
+    linkProbeTimer?.cancel()
+    linkProbeTimer = null
+    if (!started || brokerConnection !is ConnectionState.Connected) return
+    disconnect(clean = false)
+    backoff.onConfigChanged()
+    connectIfNeeded()
 }
 
 private fun PhoneEngine.presence(online: Boolean, foreground: Boolean) = WireCodec.json.encodeToString(
@@ -419,24 +549,42 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
         }
         return
     }
+    val down = topic == topicDown(user, vault.phoneId)
+    if (down && linkProbeToken?.contentEquals(event.payload) == true) {
+        linkProbeToken = null
+        linkProbeTimer?.cancel()
+        linkProbeTimer = null
+        return
+    }
     val frame = try { parseFrame(event.payload) } catch (_: IllegalArgumentException) { return }
     val id = frame.sender
-    val down = topic == topicDown(user, vault.phoneId)
     val attempt = pairing?.takeIf { !it.isDirect }
     if (attempt != null && id == attempt.code.macId && receivePair(attempt, topic, frame, down)) return
     if (!down) return
     val secret = vault.pairing(id) ?: return
     if (secret.isDirect || frame.kid != secret.kid) return
     val opened = try { openMessage(secret.m2p, topic, frame) } catch (_: IllegalArgumentException) { return }
-    handleOpenedMacMessage(id, opened)
+    handleOpenedMacMessage(id, opened, fromBroker = true, wireBytes = event.payload.size)
 }
 
-internal suspend fun PhoneEngine.handleOpenedMacMessage(id: String, opened: OpenedMessage) {
+internal suspend fun PhoneEngine.handleOpenedMacMessage(
+    id: String,
+    opened: OpenedMessage,
+    fromBroker: Boolean = false,
+    wireBytes: Int = 0,
+) {
     val head = opened.head
     val now = nowMs()
     if (head.ts !in now - CLOCK_SKEW_MS..now + CLOCK_SKEW_MS) return
     val blob = (opened as? OpenedMessage.Blob)?.bytes
-    if (blob != null && (head.t != WireType.ASSET_CHUNK || "data" in head.b.jsonObject)) return
+    if (blob != null) {
+        val allowed = when (head.t) {
+            WireType.ASSET_CHUNK -> "data" !in head.b.jsonObject
+            WireType.HTML_CHUNK, WireType.PREVIEW_DATA -> true
+            else -> false
+        }
+        if (!allowed) return
+    }
     val message = try { WireCodec.decode(head) } catch (_: IllegalArgumentException) { return }
     val cutoff = now - DEDUP_WINDOW_SECS * 1000L
     while (received.isNotEmpty() && received.entries.first().value <= cutoff) received.remove(received.keys.first())
@@ -470,9 +618,16 @@ internal suspend fun PhoneEngine.handleOpenedMacMessage(id: String, opened: Open
                 is InboxSnapshot, is RequestNew, is RequestFull, is RequestResolved, is AnswerAck,
                 is ConfirmAck, is NoteAckBatchAck -> requestMessage(id, peer, message)
                 is AssetChunk -> receiveChunk(id, message, blob)
+                is HtmlChunk -> receiveHtmlChunk(id, message, blob)
                 is AssetError -> failAsset(id, message)
-                is AssetLink -> links.remove(id to message.reqId)?.complete(message.asset)
+                is AssetLink -> {
+                    message.asset?.let { resolvedAssets[id to it.assetId] = it }
+                    links.remove(id to message.reqId)?.complete(message.asset)
+                }
                 is UploadAck -> uploadAck(id, message)
+                is PreviewReady -> readyPage(id, message.id)
+                is PreviewData -> receivePage(id, message, blob, fromBroker, wireBytes)
+                is PreviewEnd -> finishPage(id, message.id)
                 is TodoProjects, is ProjectTodos, is TodoAck, is TodoDetail, is TodoChanged -> todoMessage(id, message)
                 is SessionHistory -> receiveHistory(id, message)
                 is HistoryExchange -> {

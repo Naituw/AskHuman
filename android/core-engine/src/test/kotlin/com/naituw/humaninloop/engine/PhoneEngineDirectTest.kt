@@ -272,7 +272,9 @@ class PhoneEngineDirectTest {
                 collapseId = "req-bg",
                 payload = PushPlain("ask", mac.macName, "Agent", "Proj", "Background ping", System.currentTimeMillis(), rid = "req-bg"),
             )
-            val notified = async { engine.events.filterIsInstance<EngineEvent.NotificationReceived>().first() }
+            val notified = async(start = CoroutineStart.UNDISPATCHED) {
+                engine.events.filterIsInstance<EngineEvent.NotificationReceived>().first()
+            }
             mac.sendToPhone(push)
             assertEquals(push.eventId, withTimeout(3_000L) { notified.await().deliver.eventId })
             val ackMsg = withTimeout(3_000L) {

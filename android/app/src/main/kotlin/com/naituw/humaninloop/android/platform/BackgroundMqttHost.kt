@@ -41,7 +41,10 @@ object BackgroundMqttHost {
 
     @Synchronized
     fun get(context: Context, factory: (Context) -> RemoteBackend = ::createEngine): RemoteBackend =
-        instance ?: factory(context.applicationContext).also { instance = it }
+        instance ?: factory(context.applicationContext).also { engine ->
+            instance = engine
+            NetworkPathMonitor.ensureRegistered(context.applicationContext, engine)
+        }
 
     private fun createEngine(app: Context): RemoteBackend {
         val stores = AndroidStoreFactory.create(app)

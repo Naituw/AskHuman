@@ -27,7 +27,7 @@ AskHuman channel test mobile
 AskHuman channel mobile status
 ```
 
-**Broker 模式（跨网 / 蜂窝网络）：**请通过标准输入提供 Broker 密码。当手机与电脑处于同一局域网或 Tailnet 且 App 在前台时，Android 会自动协商端到端加密的**局域网直连加速**（零 Broker 流量计费），切到蜂窝网络或退入后台时无缝回退到 Broker。
+**Broker 模式（跨网 / 蜂窝网络）：**请通过标准输入提供 Broker 密码。当手机与电脑处于同一局域网或 Tailnet 且 App 在前台时，Android 会自动协商端到端加密的**局域网直连加速**（零 Broker 流量计费），支持直接预览电脑上的 `localhost` 本地开发网页（跨网时可按需回退 Broker 隧道）与大型 HTML 附件内容块增量下载，切到蜂窝网络或退入后台时无缝回退到 Broker。
 
 ```bash
 AskHuman channel set mobile --enable --host <主机> --username <用户名> --password-stdin

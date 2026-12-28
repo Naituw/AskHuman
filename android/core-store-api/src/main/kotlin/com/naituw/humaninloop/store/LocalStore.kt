@@ -4,6 +4,8 @@ import com.naituw.humaninloop.protocol.MAX_ASSET_BYTES
 import com.naituw.humaninloop.protocol.PushPlain
 import com.naituw.humaninloop.protocol.SESSION_TITLE_HISTORY_MAX
 import com.naituw.humaninloop.protocol.SessionTitleChange
+import com.naituw.humaninloop.protocol.decodeBase64Url
+import com.naituw.humaninloop.protocol.encodeBase64Url
 import com.naituw.humaninloop.protocol.sha256Hex
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -64,6 +66,8 @@ interface LocalStore {
 
     fun saveAsset(key: AssetKey, bytes: ByteArray, sha256: String? = null): Boolean
     fun asset(key: AssetKey, sha256: String? = null): ByteArray?
+    fun saveHtmlBlockMap(macId: String, assetId: String, map: ByteArray) = Unit
+    fun htmlBlockMaps(macId: String): List<Pair<String, ByteArray>> = emptyList()
     fun clearAssets()
 }
 
@@ -200,6 +204,7 @@ private class Store(
         files.save("titles.json", titleTimelines().filterNot { it.macId == macId })
         files.save("assets.json", assets().filterNot { it.key.macId == macId })
         files.removeTree("assets/$id")
+        files.remove("html-maps/$id.json")
     }
 
     @Synchronized
@@ -394,11 +399,35 @@ private class Store(
     }
 
     @Synchronized
+    override fun saveHtmlBlockMap(macId: String, assetId: String, map: ByteArray) {
+        val path = "html-maps/${pathKey(macId)}.json"
+        val existing = files.load<List<CachedHtmlMap>>(path).orEmpty().filterNot { it.assetId == assetId }
+        val next = (listOf(CachedHtmlMap(assetId, encodeBase64Url(map))) + existing).take(8)
+        files.save(path, next)
+    }
+
+    @Synchronized
+    override fun htmlBlockMaps(macId: String): List<Pair<String, ByteArray>> {
+        val path = "html-maps/${pathKey(macId)}.json"
+        return files.load<List<CachedHtmlMap>>(path).orEmpty().mapNotNull { entry ->
+            try {
+                entry.assetId to decodeBase64Url(entry.mapBase64)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+    }
+
+    @Synchronized
     override fun clearAssets() {
         files.remove("assets.json")
         files.removeTree("assets")
+        files.removeTree("html-maps")
     }
 }
+
+@Serializable
+private data class CachedHtmlMap(val assetId: String, val mapBase64: String)
 
 @Serializable
 private data class CachedAsset(val key: AssetKey, val digest: String, val size: Int) {

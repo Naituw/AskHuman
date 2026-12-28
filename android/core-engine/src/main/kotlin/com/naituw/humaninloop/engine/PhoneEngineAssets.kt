@@ -18,21 +18,31 @@ internal class Download(val expectedHash: String?) {
     var start = 0
     val indices = mutableSetOf<Int>()
     var timeout: Job? = null
+    var html: HtmlDownload? = null
 }
 
-private fun PhoneEngine.originalHash(mac: String, assetId: String): String? {
+private fun PhoneEngine.assetMeta(mac: String, assetId: String): AssetRef? {
     for (item in current.inbox) {
         if (item.macId != mac) continue
         val view = item.view ?: continue
         val files = view.ask?.message?.files.orEmpty() + view.inlineAssets.mapNotNull { it.asset }
-        files.find { it.assetId == assetId }?.let { return it.sha256 }
+        files.find { it.assetId == assetId }?.let { return it }
     }
-    return null
+    for ((key, exchange) in current.historyExchanges) {
+        if (key.macId != mac) continue
+        val files = exchange.pictures + exchange.inlineAssets.mapNotNull { it.asset } + exchange.qs.flatMap { it.pictures }
+        files.find { it.assetId == assetId }?.let { return it }
+    }
+    return resolvedAssets[mac to assetId]
 }
+
+private fun PhoneEngine.originalHash(mac: String, assetId: String): String? =
+    assetMeta(mac, assetId)?.sha256
 
 internal suspend fun PhoneEngine.beginDownload(key: AssetKey): CompletableDeferred<ByteArray> {
     require(key.variant == null || key.variant == "preview")
-    val hash = originalHash(key.macId, key.assetId)
+    val meta = assetMeta(key.macId, key.assetId)
+    val hash = meta?.sha256
     val original = key.copy(variant = null)
     store.asset(original, hash)?.let { return CompletableDeferred(it) }
     if (key.variant != null) store.asset(key)?.let { return CompletableDeferred(it) }
@@ -41,14 +51,34 @@ internal suspend fun PhoneEngine.beginDownload(key: AssetKey): CompletableDeferr
     downloads[target]?.let { return it.result }
     check(current.foreground && mac.online) { COMPUTER_OFFLINE }
     val download = Download(hash)
+    if (target.variant == null &&
+        !isDirectMac(key.macId) &&
+        directAccel[key.macId]?.connection == null &&
+        capabilities.binary &&
+        mac.caps.binary &&
+        mac.caps.htmlBlocks &&
+        meta != null &&
+        meta.mime == "text/html" &&
+        meta.size > ASSET_CHUNK_BYTES.toULong()
+    ) {
+        download.html = HtmlDownload()
+    }
     downloads[target] = download
     requestWindow(target, download)
     return download.result
 }
 
 private suspend fun PhoneEngine.requestWindow(key: AssetKey, download: Download) {
-    val get = AssetGet(key.assetId, download.start.toULong(), MAX_ASSET_CHUNKS_PER_GET.toULong(), key.variant)
-    if (send(key.macId, get) == null) return failDownload(key, COMPUTER_OFFLINE)
+    val mac = current.macs[key.macId]
+    val html = download.html
+    val sent = if (html != null && mac != null && mac.caps.htmlBlocks && mac.caps.binary && capabilities.binary) {
+        send(key.macId, html.nextRequest(key.assetId))
+    } else {
+        download.html = null
+        val get = AssetGet(key.assetId, download.start.toULong(), MAX_ASSET_CHUNKS_PER_GET.toULong(), key.variant)
+        send(key.macId, get)
+    }
+    if (sent == null) return failDownload(key, COMPUTER_OFFLINE)
     download.timeout?.cancel()
     download.timeout = scope.launch {
         delay(30_000)
@@ -60,13 +90,74 @@ private suspend fun PhoneEngine.requestWindow(key: AssetKey, download: Download)
     }
 }
 
+private suspend fun PhoneEngine.restartHtmlAsOriginal(key: AssetKey, download: Download) {
+    download.html = null
+    download.buffer = null
+    download.hash = null
+    download.start = 0
+    download.indices.clear()
+    download.timeout?.cancel()
+    download.timeout = null
+    requestWindow(key, download)
+}
+
+internal suspend fun PhoneEngine.promoteHtmlDownloadsToDirect(macId: String) {
+    val promoted = downloads.entries.filter { (key, dl) -> key.macId == macId && dl.html != null }
+    for ((key, dl) in promoted) {
+        restartHtmlAsOriginal(key, dl)
+    }
+}
+
+internal suspend fun PhoneEngine.receiveHtmlChunk(mac: String, chunk: HtmlChunk, blob: ByteArray?) {
+    val key = AssetKey(mac, chunk.assetId, null)
+    val download = downloads[key] ?: return
+    val html = download.html ?: return
+    if (html.ticket != chunk.ticket) return
+    val data = blob ?: return restartHtmlAsOriginal(key, download)
+    val step = try {
+        html.receive(chunk, data, mac, store)
+    } catch (_: IllegalArgumentException) {
+        // The file on the Mac may have changed between the manifest and a range read.
+        return restartHtmlAsOriginal(key, download)
+    }
+    when (step) {
+        HtmlDownload.Step.Waiting -> return
+        is HtmlDownload.Step.More -> requestWindow(key, download)
+        is HtmlDownload.Step.Complete -> {
+            val bytes = step.bytes
+            val digest = sha256Hex(bytes)
+            val required = download.expectedHash
+            if ((html.digest == null && required == null) ||
+                listOfNotNull(html.digest, required).any { !it.equals(digest, ignoreCase = true) }
+            ) return failDownload(key, "Asset checksum mismatch")
+            store.saveAsset(key, bytes, digest)
+            if (html.map.isNotEmpty()) store.saveHtmlBlockMap(mac, key.assetId, html.map)
+            downloads.remove(key)
+            download.timeout?.cancel()
+            download.result.complete(bytes)
+            downloads.remove(key.copy(variant = "preview"))?.let {
+                it.timeout?.cancel()
+                it.result.complete(bytes)
+            }
+        }
+    }
+}
+
 private fun PhoneEngine.failDownload(key: AssetKey, reason: String) {
     val download = downloads.remove(key) ?: return
     download.timeout?.cancel()
     download.result.completeExceptionally(IOException(reason))
 }
 
-internal fun PhoneEngine.failAsset(mac: String, error: AssetError) {
+internal suspend fun PhoneEngine.failAsset(mac: String, error: AssetError) {
+    if (error.reason == "changed") {
+        val original = AssetKey(mac, error.assetId, null)
+        val dl = downloads[original]
+        if (dl?.html != null) {
+            restartHtmlAsOriginal(original, dl)
+            return
+        }
+    }
     downloads.keys.filter { it.macId == mac && it.assetId == error.assetId }.forEach { failDownload(it, error.reason) }
 }
 

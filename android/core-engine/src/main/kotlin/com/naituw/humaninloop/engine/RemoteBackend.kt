@@ -18,6 +18,13 @@ interface RemoteBackend {
     suspend fun reconnectUngracefully() = reconnect()
     /** Probe the live connection with a bounded PINGREQ/PINGRESP check; returns false if disconnected. */
     suspend fun probeConnection(timeoutMs: Long = 6_000L, minIdleMs: Long = 0L): Boolean = true
+    /** Notify the engine of OS network path switches (Wi-Fi <-> cellular, VPN, reconnect). */
+    suspend fun onNetworkPathChanged(satisfied: Boolean, interfaceFingerprint: String) = Unit
+    /** Probe and mend a Mac session when foreground alerts arrive out of step with inbox state. */
+    suspend fun checkLink(macId: String) = Unit
+    /** Open an end-to-end encrypted localhost preview tunnel (Direct LAN first, optional Broker fallback). */
+    suspend fun openLocalPreview(macId: String, broker: Boolean = false): LocalPreviewChannel =
+        throw LocalPreviewException.Unsupported()
     suspend fun setDeliveryMode(mode: DeliveryMode)
     suspend fun shutdown()
 

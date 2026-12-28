@@ -10,11 +10,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -40,55 +36,12 @@ import kotlinx.coroutines.withContext
 
 class PersistentMqttService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java)!! }
     private val alarmManager by lazy { getSystemService(AlarmManager::class.java)!! }
-    private var activeNet: Network? = null
     private var started = false
     private var backend: RemoteBackend? = null
     private var connection: ConnectionState = ConnectionState.Connecting
     private var foreground = false
     private var anyDirectOnline = false
-
-    private val networks = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val prev = activeNet
-            val switching = prev != null && prev != network
-            activeNet = network
-            BackgroundMqttHost.online.value = true
-            // Switch sockets on network handover, or cancel exponential backoff immediately when returning online.
-            when {
-                switching -> reconnect(clean = false)
-                connection !is ConnectionState.Connected && connection !is ConnectionState.Connecting -> reconnect(clean = false)
-                else -> refresh()
-            }
-        }
-
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            if (network != activeNet) return
-            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                BackgroundMqttHost.online.value = true
-                val err = connection as? ConnectionState.Error
-                if (err != null && !err.permanent) {
-                    reconnect(clean = false)
-                }
-            }
-        }
-
-        override fun onLost(network: Network) {
-            if (network != activeNet) return
-            val fallback = connectivity.activeNetwork?.takeIf { it != network }
-            if (fallback != null) {
-                activeNet = fallback
-                BackgroundMqttHost.online.value = true
-                reconnect(clean = false)
-            } else {
-                activeNet = null
-                BackgroundMqttHost.online.value = false
-                // Drop the dead socket immediately without blocking on clean DISCONNECT timeouts.
-                reconnect(clean = false)
-            }
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -130,10 +83,10 @@ class PersistentMqttService : Service() {
         }
         if (!started) {
             started = true
-            activeNet = connectivity.activeNetwork
-            BackgroundMqttHost.online.value = activeNet != null
             BackgroundMqttHost.acquireForFrame = { acquireForFrame() }
-            connectivity.registerDefaultNetworkCallback(networks, Handler(mainLooper))
+            scope.launch {
+                BackgroundMqttHost.online.collect { refresh() }
+            }
             scope.launch {
                 val engine = try {
                     withContext(Dispatchers.IO) {
@@ -241,9 +194,7 @@ class PersistentMqttService : Service() {
         }
         scope.cancel()
         if (started) {
-            connectivity.unregisterNetworkCallback(networks)
             BackgroundMqttHost.acquireForFrame = null
-            BackgroundMqttHost.online.value = true
         }
         super.onDestroy()
     }

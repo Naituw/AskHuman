@@ -27,6 +27,10 @@ internal suspend fun PhoneEngine.acceptDelivery(id: String, delivery: PushDelive
     }
     send(id, PushAck(delivery.eventId))
     if (event != null) emit(event)
+    val rid = delivery.payload.rid
+    if (current.foreground && delivery.payload.k != "resolved" && rid != null && RequestKey(id, rid) !in requests) {
+        handleCheckLink(id)
+    }
 }
 
 private fun PhoneEngine.relayUrlFor(macId: String): String =

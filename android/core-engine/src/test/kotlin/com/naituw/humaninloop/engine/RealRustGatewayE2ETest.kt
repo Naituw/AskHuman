@@ -8,13 +8,18 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit.SECONDS
 
@@ -291,6 +296,249 @@ class RealRustGatewayE2ETest {
                     phone["foreground"] == JsonPrimitive(true) &&
                     phone["direct"] == JsonPrimitive(true)
             }
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun localPreviewTunnelServesRealLoopbackHttpOverDirectAndBroker(): Unit = runBlocking {
+        Assumptions.assumeTrue(binaryPath.isNotBlank() && File(binaryPath).canExecute())
+        val broker = File(System.getProperty("askhuman.repo.root"), "ios/Tools/local-broker/broker.js")
+        root = Files.createTempDirectory("ah-preview-").toFile()
+        val devServer = ServerSocket(0, 16, InetAddress.getByName(HOST))
+        val devPort = devServer.localPort
+        val serverJob = launch(Dispatchers.IO) {
+            try {
+                while (isActive) {
+                    val client = devServer.accept()
+                    launch(Dispatchers.IO) {
+                        client.use { s ->
+                            val reqBytes = ByteArray(4096)
+                            val n = s.getInputStream().read(reqBytes)
+                            val reqText = if (n > 0) reqBytes.copyOf(n).decodeToString() else ""
+                            val body = "hello-from-mac-loopback:${reqText.lineSequence().firstOrNull().orEmpty()}"
+                            val response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                            s.getOutputStream().write(response.encodeToByteArray())
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Server closed on teardown.
+            }
+        }
+        try {
+            child("node", broker.absolutePath, "--port", "0", "--host", HOST, "--user", "$USERNAME:$PASSWORD") {
+                val line = CompletableFuture.supplyAsync { it.inputReader().readLine() }.get(15, SECONDS)
+                check(line != null && line.startsWith("READY ")) { "Local MQTT broker did not start" }
+                val ready = Json.parseToJsonElement(line.removePrefix("READY ")).jsonObject
+                val port = ready.getValue("port").jsonPrimitive.int
+                configure(port)
+                try {
+                    awaitStatus("Rust broker connection") { it["connected"] == JsonPrimitive(true) }
+                    exerciseLocalPreview(devPort)
+                } finally {
+                    cli("daemon", "stop", "--force")
+                }
+            }
+        } finally {
+            runCatching { devServer.close() }
+            serverJob.cancel()
+            root.deleteRecursively()
+        }
+    }
+
+    private suspend fun exerciseLocalPreview(devPort: Int): Unit = coroutineScope {
+        val vault = InMemoryVault()
+        val store = InMemoryLocalStore()
+        val engine = PhoneEngine(
+            vault = vault,
+            store = store,
+            mqttFactory = { traffic ->
+                val client = RealMqttClient(traffic)
+                object : MqttClient by client {
+                    override suspend fun connect(config: MqttConfig) = client.connect(config.copy(insecureLocal = true))
+                }
+            },
+            directDialer = RealDirectDialer(connectTimeoutMs = 3_000L),
+            allowDirectLoopback = true,
+            autoDirectAcceleration = true,
+        )
+        try {
+            engine.start()
+            engine.setForeground(true)
+            val macId = pair(engine)
+            awaitPresence(vault.phoneId, foreground = true)
+
+            // 1. Direct LAN tunnel (broker = false)
+            val (directResponse, directUsage) = runRealPreviewRequest(engine, macId, devPort, useBroker = false)
+            assertTrue(directResponse.contains("200 OK"), directResponse)
+            assertTrue(directResponse.contains("hello-from-mac-loopback:GET /direct-ping HTTP/1.1"), directResponse)
+            assertEquals(0L, directUsage)
+
+            // 2. Broker fallback tunnel (broker = true)
+            val (brokerResponse, brokerUsage) = runRealPreviewRequest(engine, macId, devPort, useBroker = true)
+            assertTrue(brokerResponse.contains("200 OK"), brokerResponse)
+            assertTrue(brokerResponse.contains("hello-from-mac-loopback:GET /broker-ping HTTP/1.1"), brokerResponse)
+            assertTrue(brokerUsage > 0L, "Expected positive broker usage estimate, got $brokerUsage")
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    private suspend fun runRealPreviewRequest(
+        engine: PhoneEngine,
+        macId: String,
+        devPort: Int,
+        useBroker: Boolean,
+    ): Pair<String, Long> = coroutineScope {
+        val channel = engine.openLocalPreview(macId, broker = useBroker)
+        val ready = CompletableDeferred<Unit>()
+        var usageBytes = 0L
+        val proxy = LocalWebProxy(channel, authorize = { it == devPort })
+        val proxyPort = proxy.start()
+        val pump = launch(Dispatchers.IO) {
+            for (event in channel.events) {
+                when (event) {
+                    LocalPreviewChannel.Event.Ready -> ready.complete(Unit)
+                    is LocalPreviewChannel.Event.Data -> proxy.receive(event.bytes)
+                    is LocalPreviewChannel.Event.Usage -> usageBytes = event.bytes
+                }
+            }
+            ready.completeExceptionally(AssertionError("Preview channel closed before ready"))
+        }
+        try {
+            await("preview.ready (broker=$useBroker)") { ready.await() }
+            val path = if (useBroker) "/broker-ping" else "/direct-ping"
+            val auth = "Basic " + Base64.getEncoder().encodeToString("AskHuman:${proxy.password}".encodeToByteArray())
+            val rawResponse = withContext(Dispatchers.IO) {
+                Socket(HOST, proxyPort).use { s ->
+                    s.soTimeout = 10_000
+                    val req = buildString {
+                        append("GET http://mac.localhost:$devPort$path HTTP/1.1\r\n")
+                        append("Host: mac.localhost:$devPort\r\n")
+                        append("Proxy-Authorization: $auth\r\n")
+                        append("Proxy-Connection: keep-alive\r\n\r\n")
+                    }
+                    s.getOutputStream().write(req.encodeToByteArray())
+                    s.getOutputStream().flush()
+                    s.getInputStream().readBytes().decodeToString()
+                }
+            }
+            rawResponse to usageBytes
+        } finally {
+            pump.cancel()
+            proxy.stop()
+            channel.close()
+        }
+    }
+
+    @Test
+    fun htmlDeltaDownloadReusesUnchangedBlocksOverRealRustGateway(): Unit = runBlocking {
+        Assumptions.assumeTrue(binaryPath.isNotBlank() && File(binaryPath).canExecute())
+        val broker = File(System.getProperty("askhuman.repo.root"), "ios/Tools/local-broker/broker.js")
+        root = Files.createTempDirectory("ah-html-").toFile()
+        try {
+            child("node", broker.absolutePath, "--port", "0", "--host", HOST, "--user", "$USERNAME:$PASSWORD") {
+                val line = CompletableFuture.supplyAsync { it.inputReader().readLine() }.get(15, SECONDS)
+                check(line != null && line.startsWith("READY ")) { "Local MQTT broker did not start" }
+                val ready = Json.parseToJsonElement(line.removePrefix("READY ")).jsonObject
+                val port = ready.getValue("port").jsonPrimitive.int
+                configure(port)
+                try {
+                    awaitStatus("Rust broker connection") { it["connected"] == JsonPrimitive(true) }
+                    exerciseHtmlDeltaDownload()
+                } finally {
+                    cli("daemon", "stop", "--force")
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private suspend fun exerciseHtmlDeltaDownload(): Unit = coroutineScope {
+        val vault = InMemoryVault()
+        val store = InMemoryLocalStore()
+        val engine = PhoneEngine(
+            vault = vault,
+            store = store,
+            mqttFactory = { traffic ->
+                val client = RealMqttClient(traffic)
+                object : MqttClient by client {
+                    override suspend fun connect(config: MqttConfig) = client.connect(config.copy(insecureLocal = true))
+                }
+            },
+            autoDirectAcceleration = false,
+        )
+        try {
+            engine.start()
+            engine.setForeground(true)
+            val macId = pair(engine)
+            awaitPresence(vault.phoneId, foreground = true)
+
+            // Build two >240 KB HTML documents with high-entropy pseudo-random paragraphs so DEFLATE
+            // still leaves distinct blocks and v2 reuses ~95% of v1's content-defined blocks.
+            val rng = java.util.Random(42L)
+            val sharedBody = buildString(250_000) {
+                append("<!doctype html><html><body>")
+                repeat(2400) { idx ->
+                    append("<section id=\"s").append(idx).append("\">")
+                    repeat(80) { append(('a'.code + rng.nextInt(26)).toChar()) }
+                    append("</section>\n")
+                }
+            }
+            val v1Bytes = "$sharedBody<footer>version-one</footer></body></html>".encodeToByteArray()
+            val v2Bytes = "$sharedBody<footer>version-two-edited</footer></body></html>".encodeToByteArray()
+            assertTrue(v1Bytes.size > ASSET_CHUNK_BYTES)
+            val v1File = root.resolve("report-v1.html").apply { writeBytes(v1Bytes) }
+            val v2File = root.resolve("report-v2.html").apply { writeBytes(v2Bytes) }
+
+            fun brokerBytesOut(): Long {
+                val status = Json.parseToJsonElement(cli("channel", "ios", "status", "--json")).jsonObject
+                return status["traffic"]?.jsonObject?.get("bytesOut")?.jsonPrimitive?.long ?: 0L
+            }
+
+            // 1. Download v1 over Broker via asset.html.get / asset.html.chunk
+            val bytesBeforeV1 = brokerBytesOut()
+            askHuman("Review v1 HTML", "-f", v1File.absolutePath, "-o!", "OK") { ask ->
+                val item = await("v1 request") {
+                    engine.state.first { it.inbox.singleOrNull()?.view?.ask != null }.inbox.single()
+                }
+                val asset = item.view!!.ask!!.message.files.single()
+                assertEquals("text/html", asset.mime)
+                val downloaded = engine.fetchAsset(macId, asset.assetId)
+                assertArrayEquals(v1Bytes, downloaded)
+                assertEquals(1, store.htmlBlockMaps(macId).size, "Expected HTML block map cached for v1")
+                engine.openRequest(macId, item.requestId)
+                engine.submitAnswer(macId, item.requestId, listOf(AnswerItem(q = 0, sel = listOf(0))))
+                ask.successOutput("v1 answer")
+                await("v1 cleared") { engine.state.first { it.inbox.isEmpty() } }
+            }
+            val bytesAfterV1 = brokerBytesOut()
+            val deltaV1 = bytesAfterV1 - bytesBeforeV1
+            assertTrue(deltaV1 > 80_000L, "Expected v1 transfer > 80 KB over broker, got $deltaV1")
+
+            // 2. Download v2 — should reuse ~95% of cached blocks and transfer far fewer bytes!
+            askHuman("Review v2 HTML", "-f", v2File.absolutePath, "-o!", "OK") { ask ->
+                val item = await("v2 request") {
+                    engine.state.first { it.inbox.singleOrNull()?.view?.ask != null }.inbox.single()
+                }
+                val asset = item.view!!.ask!!.message.files.single()
+                val downloaded = engine.fetchAsset(macId, asset.assetId)
+                assertArrayEquals(v2Bytes, downloaded)
+                assertEquals(2, store.htmlBlockMaps(macId).size, "Expected HTML block map cached for v2")
+                engine.openRequest(macId, item.requestId)
+                engine.submitAnswer(macId, item.requestId, listOf(AnswerItem(q = 0, sel = listOf(0))))
+                ask.successOutput("v2 answer")
+                await("v2 cleared") { engine.state.first { it.inbox.isEmpty() } }
+            }
+            val deltaV2 = brokerBytesOut() - bytesAfterV1
+            assertTrue(
+                deltaV2 in 1L..(deltaV1 / 2),
+                "Expected v2 delta ($deltaV2 B) to be less than half of v1 ($deltaV1 B)",
+            )
         } finally {
             engine.shutdown()
         }

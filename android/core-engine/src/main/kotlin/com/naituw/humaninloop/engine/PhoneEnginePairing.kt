@@ -239,8 +239,11 @@ internal fun PhoneEngine.updateInfo(id: String, info: MacInfo) {
 
 internal suspend fun PhoneEngine.removeMac(id: String, notifyPeer: Boolean, forgettingAll: Boolean = false) {
     if (notifyPeer) send(id, Unpair)
+    finishPage(id)
     dropBrokerDirectAccel(id, notifyMac = false)
     directAccelUnreachable.remove(id)
+    lastRepairAt.remove(id)
+    resolvedAssets.keys.removeAll { it.first == id }
     stopDirectPeer(id)
     directPeers.remove(id)
     peerOffline(id)

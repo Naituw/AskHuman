@@ -39,6 +39,7 @@ import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.android.webview.*
+import com.naituw.humaninloop.engine.LocalPreviewTarget
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.engine.messageAreaText
 import com.naituw.humaninloop.markdown.*
@@ -104,6 +105,8 @@ internal class AttachmentBrowser(
         private set
     var current by mutableIntStateOf(0)
     var external by mutableStateOf<String?>(null)
+    var localPreviewConfirm by mutableStateOf<Pair<String, LocalPreviewTarget>?>(null)
+    var activeLocalPreview by mutableStateOf<LocalPreviewTarget?>(null)
     val canAnnotate get() = editable()
     private val known = mutableMapOf<AttachmentAnnotationTarget, Document>()
     private val macId get() = editor.key.macId
@@ -161,7 +164,11 @@ internal class AttachmentBrowser(
                 onOpenTodo(action.id)
             }
             is LinkAction.ExternalWeb -> external = action.url
-            is LinkAction.Localhost -> notice(R.string.attachment_localhost)
+            is LinkAction.Localhost -> {
+                val target = LocalPreviewTarget.parse(action.url)
+                if (target != null) localPreviewConfirm = action.url to target
+                else notice(R.string.attachment_localhost)
+            }
             is LinkAction.Rejected -> notice(R.string.attachment_invalid_link)
             is LinkAction.LocalFile -> scope.launchUi(editor.context) {
                 val ref = refs.find { action.refKey in it.refKeys }
@@ -241,6 +248,29 @@ internal class AttachmentBrowser(
 @Composable
 internal fun AttachmentDialogs(browser: AttachmentBrowser, mac: MacRuntimeState) {
     if (browser.gallery.isNotEmpty()) AttachmentViewerSheet(browser, mac)
+    browser.activeLocalPreview?.let { target ->
+        LocalPreviewDialog(target = target, mac = mac, backend = browser.editor.backend) {
+            browser.activeLocalPreview = null
+        }
+    }
+    browser.localPreviewConfirm?.let { (rawUrl, target) ->
+        AlertDialog(
+            onDismissRequest = { browser.localPreviewConfirm = null },
+            title = { Text(stringResource(R.string.local_preview_open_port_title, target.port, mac.displayName)) },
+            text = { Text(rawUrl) },
+            dismissButton = {
+                TextButton(onClick = { browser.localPreviewConfirm = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    browser.localPreviewConfirm = null
+                    browser.activeLocalPreview = target
+                }) { Text(stringResource(R.string.action_open)) }
+            },
+        )
+    }
     browser.external?.let { url ->
         val context = LocalContext.current
         AlertDialog(onDismissRequest = { browser.external = null }, title = { Text(stringResource(R.string.attachment_open_browser)) },
