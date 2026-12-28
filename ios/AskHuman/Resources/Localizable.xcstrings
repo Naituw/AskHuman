@@ -627,6 +627,16 @@
         }
       }
     },
+    "%lld paused · %lld away" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 台暂停 · %2$lld 台离开"
+          }
+        }
+      }
+    },
     "%lld pending requests" : {
       "localizations" : {
         "en" : {
@@ -1074,16 +1084,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "符"
-          }
-        }
-      }
-    },
-    "A computer did not answer. Away mode is still on there." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有一台电脑没有响应，它上面的离开模式仍然开着。"
           }
         }
       }
@@ -1570,6 +1570,16 @@
         }
       }
     },
+    "Answer in the original chat or terminal for existing and new sessions. Resuming only affects new questions. Sessions you turned off stay off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停后，直接在终端或原对话中回答 Agent。已有和新开的会话都会暂停接管。恢复后只接收新问题，单独停用的会话保持停用。"
+          }
+        }
+      }
+    },
     "Answer your Agents from here" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1650,6 +1660,16 @@
         }
       }
     },
+    "Approvals, errors and native Codex questions may still appear. You can still answer pending questions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限审批、出错提醒和 Codex 原生提问仍可能出现。已有待答可继续回答。"
+          }
+        }
+      }
+    },
     "Ask before acting" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1669,6 +1689,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此会话的 AskHuman"
+          }
+        }
+      }
+    },
+    "AskHuman paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停接管"
           }
         }
       }
@@ -1759,6 +1789,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "离开中"
+          }
+        }
+      }
+    },
+    "Away & pause" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开与暂停"
           }
         }
       }
@@ -2059,6 +2099,16 @@
         }
       }
     },
+    "Change question mode?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换提问模式？"
+          }
+        }
+      }
+    },
     "Change the filter to see the others." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2185,6 +2235,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请为每个问题选择一个选项。"
+          }
+        }
+      }
+    },
+    "Choose computers and mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择电脑并设置模式"
           }
         }
       }
@@ -2649,6 +2709,16 @@
         }
       }
     },
+    "Could not change question mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能更改提问模式"
+          }
+        }
+      }
+    },
     "Could not do that" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2665,16 +2735,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法下载原图"
-          }
-        }
-      }
-    },
-    "Could not end away mode" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法结束离开模式"
           }
         }
       }
@@ -4248,6 +4308,16 @@
         }
       }
     },
+    "Last known · offline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线 · 上次状态"
+          }
+        }
+      }
+    },
     "Last output before error" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4380,6 +4450,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "低"
+          }
+        }
+      }
+    },
+    "Manage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理"
           }
         }
       }
@@ -4630,6 +4710,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有新内容"
+          }
+        }
+      }
+    },
+    "New questions follow your existing settings. Sessions you turned off stay off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新问题按原有设置提问。单独停用的会话保持停用。"
           }
         }
       }
@@ -5925,6 +6015,16 @@
         }
       }
     },
+    "Pause AskHuman" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停接管"
+          }
+        }
+      }
+    },
     "Permissions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6239,6 +6339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "第 %1$lld 题，共 %2$lld 题"
+          }
+        }
+      }
+    },
+    "Question mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提问模式"
           }
         }
       }
@@ -6781,6 +6891,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "结果未知"
+          }
+        }
+      }
+    },
+    "Resume" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复"
+          }
+        }
+      }
+    },
+    "Resume AskHuman" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复接管"
           }
         }
       }
@@ -8927,6 +9057,16 @@
         }
       }
     },
+    "This computer is paused. This setting applies when it resumes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑已暂停接管。恢复后，此会话按这里的设置提问。"
+          }
+        }
+      }
+    },
     "This computer needs an update" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9171,6 +9311,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅此会话"
+          }
+        }
+      }
+    },
+    "This session stays off when the computer resumes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电脑恢复接管后，此会话仍不使用 AskHuman。"
           }
         }
       }

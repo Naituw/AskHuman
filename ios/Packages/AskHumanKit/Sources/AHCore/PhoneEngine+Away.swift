@@ -6,9 +6,12 @@ import AHProtocol
 // `MacState.away` like any change made on the Mac itself.
 
 extension PhoneEngine {
-    public func setAway(macId: String, on: Bool, note: String?) async throws {
+    public func setAway(macId: String, on: Bool, note: String?, muteAll: Bool? = nil) async throws {
         try requireAwayMac(macId)
-        let message = AwaySet(clientMsgId: Bytes.newMsgId(), on: on, note: AwayNote.clean(note))
+        if muteAll != nil && macs[macId]?.away?.muteAll == nil {
+            throw BackendError.invalid(String(localized: "Update AskHuman on this computer first"))
+        }
+        let message = AwaySet(clientMsgId: Bytes.newMsgId(), on: on, note: AwayNote.clean(note), muteAll: muteAll)
         guard await send(message, to: macId) else { throw BackendError.macOffline }
     }
 

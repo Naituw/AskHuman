@@ -232,7 +232,13 @@ private struct MacRow: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    if mac.link != .online, let seen = mac.lastSeenAt {
+                    if mac.away?.muteAll == true {
+                        Text("·").foregroundStyle(.secondary)
+                        Text("AskHuman paused").foregroundStyle(AwayStyle.paused)
+                    } else if mac.away?.global != nil {
+                        Text("·").foregroundStyle(.secondary)
+                        Text("Away").foregroundStyle(AwayStyle.tint)
+                    } else if mac.link != .online, let seen = mac.lastSeenAt {
                         Text("· last seen \(Text(seen, style: .relative)) ago")
                     }
                 }

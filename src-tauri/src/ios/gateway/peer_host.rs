@@ -626,8 +626,8 @@ impl Actor {
         let mut body = self
             .host
             .away()
-            .map(|v| away_state(self.mac_away_rev, v).to_value())
-            .unwrap_or_else(|| serde_json::json!({"rev":self.mac_away_rev}));
+            .map(|v| away_state(self.revs.away, v).to_value())
+            .unwrap_or_else(|| serde_json::json!({"rev":self.revs.away}));
         body["clientMsgId"] = op.into();
         if let Some(error) = error {
             body["error"] = error.into();
@@ -647,7 +647,7 @@ impl Actor {
             }
             return;
         }
-        let ok = self.host.apply_mac_away(&set);
+        let ok = self.host.away_apply(&super::away_operation(&set));
         self.tick_away();
         let body = self.mac_away_reply(&set.client_msg_id, (!ok).then_some("unsupported"));
         self.store.journal_finish(

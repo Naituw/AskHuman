@@ -327,6 +327,10 @@
     {"type": "task.status", "name": "full", "body": {"clientMsgId": "c8", "stage": "watching", "reason": "matched", "agentKey": "claude:s9", "launchTarget": "terminal"}},
     {"type": "slot.take", "body": {"clientMsgId": "c10"}},
     {"type": "slot.state", "body": {"rev": 5, "active": true, "autoActivation": false}},
+    {"type": "away.state", "name": "paused", "body": {"rev": 4, "muteAll": true, "pausedSinceMs": 1792900000100, "sessions": [{"sessionId": "s-mute", "mode": "mute", "sinceMs": 1792900000000, "replies": 0}], "escalatedWaiting": 0}},
+    {"type": "away.state", "name": "resumed", "body": {"rev": 5, "muteAll": false, "sessions": [{"sessionId": "s-mute", "mode": "mute", "sinceMs": 1792900000000, "replies": 0}], "escalatedWaiting": 0}},
+    {"type": "away.set", "name": "pause", "body": {"clientMsgId": "a5", "on": false, "muteAll": true}},
+    {"type": "away.set", "name": "resume", "body": {"clientMsgId": "a6", "on": false, "muteAll": false}},
     {"type": "away.state", "name": "off", "body": {"rev": 0, "sessions": [], "escalatedWaiting": 0}},
     {"type": "away.state", "name": "on", "body": {"rev": 3, "global": {"sinceMs": 1792900000000, "note": "keep going, do not touch prod", "replies": 6},
       "sessions": [

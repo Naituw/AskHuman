@@ -2225,6 +2225,9 @@ public struct AwaySession: Codable, Equatable, Hashable, Sendable {
 
 /// The Mac's away state: sent after `hello`, on every change and on `resync` of the `away` stream.
 public struct AwayState: WireMessage {
+    /// Absent on computers that only understand away mode.
+    public var muteAll: Bool?
+    public var pausedSinceMs: Int64?
     public static let type = "away.state"
     public var rev: UInt64
     public var global: AwayGlobal?
@@ -2232,7 +2235,10 @@ public struct AwayState: WireMessage {
     /// Questions that reached the user as escalations and still wait for an answer.
     public var escalatedWaiting: Int
 
-    public init(rev: UInt64, global: AwayGlobal? = nil, sessions: [AwaySession] = [], escalatedWaiting: Int = 0) {
+    public init(rev: UInt64, global: AwayGlobal? = nil, sessions: [AwaySession] = [], escalatedWaiting: Int = 0,
+                muteAll: Bool? = nil, pausedSinceMs: Int64? = nil) {
+        self.muteAll = muteAll
+        self.pausedSinceMs = pausedSinceMs
         self.rev = rev
         self.global = global
         self.sessions = sessions
@@ -2242,12 +2248,14 @@ public struct AwayState: WireMessage {
 
 /// Turn the global away switch on (with an optional note for the Agents) or off.
 public struct AwaySet: WireMessage {
+    public var muteAll: Bool?
     public static let type = "away.set"
     public var clientMsgId: String
     public var on: Bool
     public var note: String?
 
-    public init(clientMsgId: String, on: Bool, note: String? = nil) {
+    public init(clientMsgId: String, on: Bool, note: String? = nil, muteAll: Bool? = nil) {
+        self.muteAll = muteAll
         self.clientMsgId = clientMsgId
         self.on = on
         self.note = note

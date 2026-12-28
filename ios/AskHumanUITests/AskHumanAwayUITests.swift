@@ -152,6 +152,20 @@ final class AskHumanAwayUITests: XCTestCase {
         shot("away-2-strip")
     }
 
+    func testPausingOneComputerUsesTheExistingStripAndRestoresFromComputers() {
+        launch("away")
+        requireElement("away-moon").tap()
+        requireElement("question-mode").buttons[localized("Pause AskHuman", "暂停接管")].tap()
+        XCTAssertFalse(element("away-note").exists)
+        XCTAssertFalse(requireElement("away-start").isEnabled)
+        requireElement("away-mac-mockhomemacmacmacmacmacmac").tap()
+        requireElement("away-start").tap()
+        requireElement("away-strip")
+        tab("Computers", "电脑").tap()
+        requireElement("away-end").tap()
+        XCTAssertTrue(gone("away-strip"))
+    }
+
     func testTheStripShowsOnEveryTabAndEndsInOneTap() {
         launch("awayOn")
         requireElement("away-strip")

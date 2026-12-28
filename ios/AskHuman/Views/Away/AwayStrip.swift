@@ -1,10 +1,8 @@
 import SwiftUI
 import AHCore
 
-// The strip above the tab bar while away mode is on (docs/specs/special-replies.md D31): tinted in the teal of the
-// system's Sleep Focus (`AwayStyle`), so that it is not taken for a toolbar and forgotten. From iOS 26 it is tinted
-// Liquid Glass; before, a material under the tint. The place is the same either way: the app draws it itself instead
-// of the system's bottom accessory, which only exists on iOS 26.
+// Away and pause share the same bottom strip. The tint distinguishes automatic replies
+// from a pause, including on systems before Liquid Glass.
 
 extension View {
     /// Shows the away strip at the foot of a tab's root page, above the tab bar. A page pushed over the root has no
@@ -16,37 +14,44 @@ extension View {
 
 struct AwayStrip: View {
     @Environment(AppStore.self) private var store
+    @State private var managing = false
     @State private var ending = false
     @State private var problem = false
 
     var body: some View {
         let away = store.away
         ZStack {
-            if away.isGlobal {
+            if !away.active.isEmpty {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     content(away: away, now: context.date)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.snappy, value: away.isGlobal)
-        .alert("Could not end away mode", isPresented: $problem) {
+        .animation(.snappy, value: away.active)
+        .sheet(isPresented: $managing) { AwayStartSheet() }
+        .alert("Could not change question mode", isPresented: $problem) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("A computer did not answer. Away mode is still on there.")
+            Text("The computer did not answer. Try again when it is online.")
         }
     }
 
     private func content(away: AwayOverview, now: Date) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "moon.fill")
+        let paused = !away.paused.isEmpty
+        let mixed = paused && away.isGlobal
+        let manage = away.singleActive?.online != true
+        let title: LocalizedStringKey = mixed ? "Question mode" : paused ? "AskHuman paused" : "Away mode is on"
+        let action: LocalizedStringKey = manage ? "Manage" : paused ? "Resume" : "End"
+        return HStack(spacing: 12) {
+            Image(systemName: mixed ? "slider.horizontal.3" : paused ? "pause.fill" : "moon.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 .background(.white.opacity(0.22), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Away mode is on")
+                Text(title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 let detail = AwayTexts.stripDetail(away, now: now)
@@ -60,13 +65,13 @@ struct AwayStrip: View {
             .foregroundStyle(.white)
             Spacer(minLength: 8)
             Button {
-                end()
+                if let mac = away.singleActive, mac.online { end(mac.id) } else { managing = true }
             } label: {
                 Group {
-                    if ending { ProgressView().tint(AwayStyle.onWhite) } else { Text("End") }
+                    if ending { ProgressView().tint(AwayStyle.onWhite) } else { Text(action) }
                 }
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(AwayStyle.onWhite)
+                .foregroundStyle(paused ? AwayStyle.paused : AwayStyle.onWhite)
                 .frame(minWidth: 40)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
@@ -79,17 +84,17 @@ struct AwayStrip: View {
         .padding(.leading, 10)
         .padding(.trailing, 10)
         .padding(.vertical, 8)
-        .modifier(AwayStripBackground())
+        .modifier(AwayStripBackground(tint: paused ? AwayStyle.paused : AwayStyle.tint))
         .pageMargins()
         .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("away-strip")
     }
 
-    private func end() {
+    private func end(_ id: String) {
         ending = true
         Task {
-            let failed = await store.endAway()
+            let failed = await store.setMode(.normal, macIds: [id])
             ending = false
             if !failed.isEmpty { problem = true }
         }
@@ -98,12 +103,13 @@ struct AwayStrip: View {
 
 /// The strip's body: tinted glass from iOS 26, a material under the tint before.
 private struct AwayStripBackground: ViewModifier {
+    let tint: Color
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
-            content.glassEffect(.regular.tint(AwayStyle.tint), in: .capsule)
+            content.glassEffect(.regular.tint(tint), in: .capsule)
         } else {
             content
-                .background(AwayStyle.tint.opacity(0.94), in: Capsule())
+                .background(tint.opacity(0.94), in: Capsule())
                 .background(.ultraThinMaterial, in: Capsule())
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
         }

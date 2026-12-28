@@ -113,6 +113,37 @@ async fn a_phone_turns_away_mode_on_with_a_note_and_off_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pause_is_a_phone_revision_and_legacy_end_cannot_resume_it() {
+    let (fx, mut phone) = live().await;
+    phone.send(&session_set("opt-out", "mute")).await;
+    let before: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(before.mute_all, Some(false));
+    phone
+        .send(&wire::AwaySet {
+            mute_all: Some(true),
+            ..set(false, None)
+        })
+        .await;
+    let paused: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(paused.rev, before.rev + 1);
+    assert_eq!(paused.mute_all, Some(true));
+    assert!(paused.paused_since_ms.is_some() && paused.global.is_none());
+    fx.host.away_engine.apply(&AwayOp::End, BASE_MS as u64);
+    assert!(fx.host.away().unwrap().paused_since_ms.is_some());
+    phone
+        .send(&wire::AwaySet {
+            mute_all: Some(false),
+            ..set(false, None)
+        })
+        .await;
+    let resumed: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(resumed.rev, paused.rev + 1);
+    assert_eq!(resumed.mute_all, Some(false));
+    assert!(resumed.paused_since_ms.is_none());
+    assert_eq!(resumed.sessions, before.sessions);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_setting_names_the_session_by_the_agents_own_id() {
     let (fx, mut phone) = live().await;
     phone.send(&session_set("abc-123", "mute")).await;

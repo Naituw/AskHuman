@@ -1795,6 +1795,9 @@ pub struct AwaySession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwayState {
+    /// Kept outside global so older phones never mistake a pause for automatic replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_since_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mute_all: Option<bool>,
     pub rev: u64,

@@ -50,6 +50,10 @@ public struct AnswerDirectiveChoice: Sendable, Equatable {
     }
 }
 
+public enum ComputerMode: Sendable, Hashable {
+    case normal, away, paused
+}
+
 /// The Macs' away states added up, for the strip above the tab bar and the start sheet.
 public struct AwayOverview: Equatable, Sendable {
     public struct Entry: Equatable, Sendable, Identifiable {
@@ -60,6 +64,16 @@ public struct AwayOverview: Equatable, Sendable {
         /// The Mac has away mode at all (older Macs do not).
         public var supported: Bool
         public var global: AwayGlobal?
+        public var muteAll: Bool?
+        public var pausedSinceMs: Int64?
+        public var mode: ComputerMode {
+            if muteAll == true { return .paused }
+            return global == nil ? .normal : .away
+        }
+
+        public func canSet(_ mode: ComputerMode) -> Bool {
+            online && supported && (mode != .paused || muteAll != nil)
+        }
         /// Sessions of this Mac that are away on their own / stopped using AskHuman.
         public var awaySessions: Int
         public var muteSessions: Int
@@ -73,7 +87,7 @@ public struct AwayOverview: Equatable, Sendable {
             let sessions = mac.away?.sessions ?? []
             return Entry(
                 id: mac.id, name: mac.name, online: mac.link == .online, supported: mac.caps.away,
-                global: mac.away?.global,
+                global: mac.away?.global, muteAll: mac.away?.muteAll, pausedSinceMs: mac.away?.pausedSinceMs,
                 awaySessions: sessions.filter { $0.mode == "away" }.count,
                 muteSessions: sessions.filter { $0.mode == "mute" }.count,
                 escalatedWaiting: mac.away?.escalatedWaiting ?? 0
@@ -82,10 +96,12 @@ public struct AwayOverview: Equatable, Sendable {
     }
 
     /// Macs whose global switch is on.
-    public var globalMacs: [Entry] { macs.filter { $0.global != nil } }
+    public var globalMacs: [Entry] { macs.filter { $0.mode == .away } }
+    public var active: [Entry] { macs.filter { $0.mode != .normal } }
+    public var paused: [Entry] { macs.filter { $0.mode == .paused } }
+    public var singleActive: Entry? { active.count == 1 ? active.first : nil }
 
-    /// The global switch is on somewhere: the strip shows, and its "End" turns those off. A session that is away
-    /// on its own shows on its row only.
+    /// A computer is automatically replying. A pause has its own strip action.
     public var isGlobal: Bool { !globalMacs.isEmpty }
 
     /// Sessions away on their own, over all Macs.
@@ -119,6 +135,7 @@ public struct AwayOverview: Equatable, Sendable {
 
     /// Whether the Agent's session is away right now: its own setting, else the Mac's global switch.
     public static func isAway(agent: AgentView, on mac: MacState?) -> Bool {
+        if mac?.away?.muteAll == true { return false }
         switch mode(of: agent, on: mac) {
         case .away: return true
         case .mute, .normal: return false

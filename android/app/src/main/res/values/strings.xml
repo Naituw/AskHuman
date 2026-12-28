@@ -39,7 +39,6 @@
     <string name="action_settings">Settings</string>
     <string name="action_new_task">New Task</string>
     <string name="action_end_away">End away</string>
-    <string name="action_end_all_away">End all away</string>
     <string name="action_find">Find in page</string>
     <string name="action_add_annotation">Add annotation</string>
     <string name="action_more">More actions</string>
@@ -169,8 +168,6 @@
     <string name="agents_phase_working">Working</string>
     <string name="agents_phase_idle">Idle</string>
     <string name="agents_phase_ended">Ended</string>
-    <string name="agents_start_away">Start Away Mode</string>
-    <string name="agents_end_all_away">End All Away</string>
     <string name="agents_open_request">Open request</string>
     <string name="agents_following_desc">Following completion</string>
     <string name="agents_badge_silent">Silent</string>
@@ -186,7 +183,7 @@
     <string name="agent_detail_mode_follow">Follow Computer</string>
     <string name="agent_detail_mode_away">Away</string>
     <string name="agent_detail_mode_normal">Normal</string>
-    <string name="agent_detail_mode_mute">Mute</string>
+    <string name="agent_detail_mode_mute">Stop using AskHuman</string>
     <string name="agent_detail_live_watch">Live Watch</string>
     <string name="agent_detail_watch_paused">Watch paused</string>
     <string name="agent_detail_watch_update_mac">Update AskHuman on the computer to use Live Watch.</string>
@@ -198,7 +195,20 @@
     <string name="agent_detail_withdrawn">Message withdrawn</string>
     <string name="agent_detail_already_read">The agent already read this message.</string>
     <string name="agent_detail_sent_no_notify">Delivered. Result notification limit reached.</string>
-    <string name="away_sheet_title">Away Mode</string>
+    <string name="mode_title">Away &amp; pause</string>
+    <string name="mode_question">Question mode</string>
+    <string name="mode_paused">AskHuman paused</string>
+    <string name="mode_pause">Pause AskHuman</string>
+    <string name="mode_resume">Resume</string>
+    <string name="mode_manage">Manage</string>
+    <string name="mode_change">Change question mode?</string>
+    <string name="mode_counts">Paused %1$d · Away %2$d</string>
+    <string name="mode_update">Update AskHuman on this computer first</string>
+    <string name="mode_pause_body">Answer in the original chat or terminal for existing and new sessions. Resuming only affects new questions. Sessions you turned off stay off.</string>
+    <string name="mode_normal_body">New questions follow your existing settings. Sessions you turned off stay off.</string>
+    <string name="mode_exceptions">Approvals, errors and native Codex questions may still appear. You can still answer pending questions.</string>
+    <string name="mode_session_off">This session stays off when the computer resumes.</string>
+    <string name="mode_session_paused">This computer is paused. This setting applies when it resumes.</string>
     <string name="away_sheet_body">The selected computers will ask agents to use their best judgment and continue. Escalated questions can still reach you.</string>
     <string name="away_sheet_instructions">Auto-reply instructions (optional)</string>
     <string name="away_sheet_start">Start Away</string>

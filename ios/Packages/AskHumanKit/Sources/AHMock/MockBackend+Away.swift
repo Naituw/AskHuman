@@ -5,11 +5,15 @@ import AHCore
 // Away mode in the mock: the Macs keep a state of their own, changes publish it like the real Macs' pushes.
 
 extension MockBackend {
-    public func setAway(macId: String, on: Bool, note: String?) async throws {
+    public func setAway(macId: String, on: Bool, note: String?, muteAll: Bool? = nil) async throws {
         try requireAwayMac(macId)
-        awayCalls.append(AwayCall(macId: macId, sessionId: nil, setting: on ? "on" : "off", note: AwayNote.clean(note)))
+        awayCalls.append(AwayCall(macId: macId, sessionId: nil, setting: muteAll == true ? "pause" : on ? "on" : "off", note: AwayNote.clean(note)))
         await pause(0.2)
         changeAway(macId) { away in
+            if away.muteAll == true && muteAll == nil { return }
+            if let muteAll { away.muteAll = muteAll }
+            away.pausedSinceMs = muteAll == true ? MockData.ms(now()) : nil
+            if !on { away.sessions.removeAll { $0.mode == "normal" } }
             away.global = on ? AwayGlobal(sinceMs: MockData.ms(now()), note: AwayNote.clean(note), replies: 0) : nil
         }
     }
@@ -33,6 +37,7 @@ extension MockBackend {
         changeAway(macId) { away in
             switch (directive.kind, directive.scope) {
             case ("away", "global"):
+                if away.muteAll == true { return }
                 away.global = AwayGlobal(sinceMs: MockData.ms(now()), note: directive.note, replies: 0)
             case ("away", _):
                 guard let session else { return }

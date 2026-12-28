@@ -22,10 +22,30 @@ enum AwayTexts {
         return durationFormatter.string(from: seconds) ?? ""
     }
 
+    static func status(_ mode: ComputerMode) -> LocalizedStringKey {
+        switch mode {
+        case .paused: "AskHuman paused"
+        case .away: "Away"
+        case .normal: "Normal"
+        }
+    }
+
     /// The second line of the strip: how long, how many automatic replies so far, and for how many Macs.
     static func stripDetail(_ away: AwayOverview, now: Date) -> String {
+        if away.active.count > 1 && !away.paused.isEmpty {
+            if away.isGlobal { return String(localized: "\(away.paused.count) paused · \(away.globalMacs.count) away") }
+            return String(localized: "\(away.paused.count) computers")
+        }
         var parts: [String] = []
-        if let since = away.since {
+        if let mac = away.singleActive {
+            if away.macs.count > 1 { parts.append(mac.name) }
+            if !mac.online { parts.append(String(localized: "Last known · offline")) }
+            else if let ms = mac.pausedSinceMs {
+                let elapsed = duration(since: Date(timeIntervalSince1970: Double(ms) / 1000), now: now)
+                parts.append(String(localized: "For \(elapsed)"))
+            }
+        }
+        if let since = away.since, away.singleActive?.online != false {
             parts.append(String(localized: "For \(duration(since: since, now: now))"))
         }
         if away.replies > 0 {

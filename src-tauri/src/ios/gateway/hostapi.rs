@@ -191,6 +191,7 @@ impl TodoApplied {
 /// The gateway adds the revision and sends it as `away.state`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AwayView {
+    pub paused_since_ms: Option<i64>,
     pub global: Option<crate::ios::wire::AwayGlobal>,
     /// Sessions of a known Agent that were set on their own.
     pub sessions: Vec<crate::ios::wire::AwaySession>,
@@ -204,6 +205,11 @@ impl AwayView {
     /// the phone lists).
     pub fn from_snapshot(snapshot: &crate::daemon::away::AwaySnapshot) -> Self {
         Self {
+            paused_since_ms: snapshot
+                .global
+                .as_ref()
+                .filter(|g| g.mute_all)
+                .map(|g| g.since_ms as i64),
             global: snapshot
                 .global
                 .as_ref()

@@ -187,22 +187,6 @@ pub trait Host: Send + Sync + 'static {
             error: Some("unsupported".into()),
         }
     }
-    fn mute_all(&self) -> bool {
-        false
-    }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
-        if set.mute_all.is_some() {
-            return false;
-        }
-        self.away_apply(&if set.on {
-            AwayOp::Start {
-                note: set.note.clone(),
-            }
-        } else {
-            AwayOp::End
-        })
-    }
-
     fn update_status(&self) -> Option<String> {
         None
     }
@@ -1152,8 +1136,6 @@ pub(crate) struct Actor {
     pub last_slot: Option<SlotInfo>,
     /// Last away picture announced to the phones (`None` until the first tick).
     pub last_away: Option<AwayView>,
-    last_mute_all: Option<bool>,
-    mac_away_rev: u64,
     /// The marks table as the last tick read it (`None` until the first look).
     last_marks: Option<Arc<Vec<wire::MarkEntry>>>,
 
@@ -1306,8 +1288,6 @@ impl Actor {
             todos: todos::TodoLive::default(),
             last_slot: None,
             last_away: None,
-            last_mute_all: None,
-            mac_away_rev: 0,
             last_marks: None,
             dirty: false,
             last_flush_ms: now,
@@ -2276,10 +2256,6 @@ impl Actor {
             ) {
                 body["receiveRev"] = receiver.receive_rev.into();
             }
-            if msg_type == t::AWAY_STATE {
-                body["muteAll"] = self.host.mute_all().into();
-                body["rev"] = self.mac_away_rev.into();
-            }
             if matches!(msg_type, t::WATCH_FRAME | t::WATCH_CLOSED) {
                 body["generation"] = receiver.watch_generation.into();
             }
@@ -2892,32 +2868,18 @@ impl Actor {
             .last_away
             .replace(view.clone())
             .is_some_and(|old| old != view);
-        let mute = self.host.mute_all();
-        let mute_changed = self
-            .last_mute_all
-            .replace(mute)
-            .is_some_and(|old| old != mute);
-        if !away_changed && !mute_changed {
+        if !away_changed {
             return;
         }
-        self.mac_away_rev += 1;
-        if away_changed {
-            self.revs.away += 1;
-        }
+        self.revs.away += 1;
         let state = away_state(self.revs.away, view);
         for key in self.live_recipients() {
-            if away_changed || self.mac_receiver(&key).is_some() {
-                self.send(&key, &state);
-            }
+            self.send(&key, &state);
         }
     }
 
     fn on_away_set(&mut self, phone_id: &str, message_id: &str, set: wire::AwaySet) {
-        let op = if set.on {
-            AwayOp::Start { note: set.note }
-        } else {
-            AwayOp::End
-        };
+        let op = away_operation(&set);
         self.apply_away(phone_id, message_id, &op);
     }
 
@@ -2994,10 +2956,33 @@ impl Actor {
     }
 }
 
+/// Legacy start/end commands only affect away mode. An explicit muteAll value selects
+/// a computer-wide mode, including the deliberate transition from pause to automatic replies.
+fn away_operation(set: &wire::AwaySet) -> AwayOp {
+    use crate::daemon::away::GlobalMode;
+    match set.mute_all {
+        None if set.on => AwayOp::Start {
+            note: set.note.clone(),
+        },
+        None => AwayOp::End,
+        Some(mute) => AwayOp::SetGlobal {
+            mode: if mute {
+                GlobalMode::Mute
+            } else if set.on {
+                GlobalMode::Away
+            } else {
+                GlobalMode::Off
+            },
+            note: set.note.clone(),
+        },
+    }
+}
+
 /// The wire form of the away picture.
 fn away_state(rev: u64, view: AwayView) -> wire::AwayState {
     wire::AwayState {
-        mute_all: None,
+        mute_all: Some(view.paused_since_ms.is_some()),
+        paused_since_ms: view.paused_since_ms,
         rev,
         global: view.global,
         sessions: view.sessions,

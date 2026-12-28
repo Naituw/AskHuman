@@ -39,7 +39,6 @@
     <string name="action_settings">设置</string>
     <string name="action_new_task">新任务</string>
     <string name="action_end_away">结束离开</string>
-    <string name="action_end_all_away">结束全部离开</string>
     <string name="action_find">页内查找</string>
     <string name="action_add_annotation">添加附注</string>
     <string name="action_more">更多操作</string>
@@ -169,8 +168,6 @@
     <string name="agents_phase_working">工作中</string>
     <string name="agents_phase_idle">空闲</string>
     <string name="agents_phase_ended">已结束</string>
-    <string name="agents_start_away">开启离开模式</string>
-    <string name="agents_end_all_away">结束全部离开</string>
     <string name="agents_open_request">打开请求</string>
     <string name="agents_following_desc">已关注完成通知</string>
     <string name="agents_badge_silent">静默</string>
@@ -186,7 +183,7 @@
     <string name="agent_detail_mode_follow">跟随电脑</string>
     <string name="agent_detail_mode_away">离开模式</string>
     <string name="agent_detail_mode_normal">正常</string>
-    <string name="agent_detail_mode_mute">静音</string>
+    <string name="agent_detail_mode_mute">不再使用 AskHuman</string>
     <string name="agent_detail_live_watch">实时观察</string>
     <string name="agent_detail_watch_paused">观察已暂停</string>
     <string name="agent_detail_watch_update_mac">请更新电脑上的 AskHuman 以使用实时观察。</string>
@@ -198,7 +195,20 @@
     <string name="agent_detail_withdrawn">已撤回</string>
     <string name="agent_detail_already_read">Agent 已读取这条消息。</string>
     <string name="agent_detail_sent_no_notify">消息已发送，结果通知已达关注上限。</string>
-    <string name="away_sheet_title">离开模式</string>
+    <string name="mode_title">离开与暂停</string>
+    <string name="mode_question">提问模式</string>
+    <string name="mode_paused">已暂停接管</string>
+    <string name="mode_pause">暂停接管</string>
+    <string name="mode_resume">恢复</string>
+    <string name="mode_manage">管理</string>
+    <string name="mode_change">切换提问模式？</string>
+    <string name="mode_counts">%1$d 台暂停 · %2$d 台离开</string>
+    <string name="mode_update">请先更新这台电脑上的 AskHuman</string>
+    <string name="mode_pause_body">暂停后，直接在终端或原对话中回答 Agent。已有和新开的会话都会暂停接管。恢复后只接收新问题，单独停用的会话保持停用。</string>
+    <string name="mode_normal_body">新问题按原有设置提问。单独停用的会话保持停用。</string>
+    <string name="mode_exceptions">权限审批、出错提醒和 Codex 原生提问仍可能出现。已有待答可继续回答。</string>
+    <string name="mode_session_off">电脑恢复接管后，此会话仍不使用 AskHuman。</string>
+    <string name="mode_session_paused">这台电脑已暂停接管。恢复后，此会话按这里的设置提问。</string>
     <string name="away_sheet_body">选中的电脑将告知 Agent 自主判断并继续推进。升级的重要问题仍会通知你。</string>
     <string name="away_sheet_instructions">自动回复附言（可选）</string>
     <string name="away_sheet_start">开启离开模式</string>

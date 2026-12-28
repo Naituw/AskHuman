@@ -1079,6 +1079,7 @@ data class AwayState(
     @EncodeDefault val sessions: List<AwaySession> = emptyList(),
     @EncodeDefault val escalatedWaiting: Int = 0,
     val muteAll: Boolean? = null,
+    val pausedSinceMs: Long? = null,
 ) : WireMessage
 
 @Serializable

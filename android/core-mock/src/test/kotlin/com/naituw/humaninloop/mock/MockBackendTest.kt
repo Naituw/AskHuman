@@ -91,12 +91,32 @@ class MockBackendTest {
         assertTrue(state.value.taskSkills.getValue(STUDIO).skills.isNotEmpty())
         val id = mock.createTask(STUDIO, TaskCreate("job", PROJECT, "codex", "ask", "Check links"))
         assertEquals("launched", state.value.tasks.getValue(id).stage)
-        mock.setAway(listOf(STUDIO, LAPTOP), true, "Finish the tests")
-        mock.setSessionAway(STUDIO, REVIEW, "off")
+        mock.setMode(listOf(STUDIO, LAPTOP), ComputerMode.AWAY, "Finish the tests")
+        mock.setSessionAway(STUDIO, REVIEW, "mute")
         assertTrue(state.value.macs.values.all { it.away?.global?.note == "Finish the tests" })
         assertEquals("review", state.value.macs.getValue(STUDIO).away?.sessions?.single()?.sessionId)
-        mock.setAway(listOf(STUDIO), false)
+        mock.setMode(listOf(STUDIO), ComputerMode.NORMAL)
         assertNull(state.value.macs.getValue(STUDIO).away?.global)
+    }
+
+    @Test
+    fun pauseAndResumeArePerComputerAndPreserveSessionOptOut() = runTest {
+        val mock = MockBackend()
+        fun studio() = mock.state.value.macs.getValue(STUDIO)
+        assertFalse(studio().copy(away = AwayState(1u)).canSet(ComputerMode.PAUSED))
+        assertFalse(studio().copy(online = false).canSet(ComputerMode.PAUSED))
+        mock.setSessionAway(STUDIO, REVIEW, "mute")
+        mock.setMode(listOf(STUDIO), ComputerMode.PAUSED)
+        assertEquals(ComputerMode.PAUSED, studio().mode)
+        assertNotNull(studio().away?.pausedSinceMs)
+        mock.setMode(listOf(LAPTOP), ComputerMode.AWAY)
+        mock.setMode(listOf(LAPTOP), ComputerMode.NORMAL)
+        assertEquals(ComputerMode.PAUSED, studio().mode)
+        mock.setMode(listOf(STUDIO), ComputerMode.NORMAL)
+        assertEquals(ComputerMode.NORMAL, studio().mode)
+        assertEquals("mute", studio().away?.sessions?.single()?.mode)
+        mock.setSessionAway(STUDIO, REVIEW, "follow")
+        assertTrue(studio().away!!.sessions.isEmpty())
     }
 
     @Test

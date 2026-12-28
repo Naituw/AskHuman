@@ -124,7 +124,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     // away mode
     /// Turns the Mac's global away switch on (with a note the Agents see) or off. The new state comes back as
     /// `MacState.away`. Throws `.macOffline` when the Mac cannot be reached.
-    func setAway(macId: String, on: Bool, note: String?) async throws
+    func setAway(macId: String, on: Bool, note: String?, muteAll: Bool?) async throws
     /// Sets or clears what one Agent session does on its own (`sessionId` is the Agent's own id).
     func setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) async throws
 

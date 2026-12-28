@@ -551,6 +551,8 @@ pub struct TrayMacPeerInfo {
     pub online: bool,
     pub receive_paused: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute_all: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub away: bool,
     /// Unix milliseconds that Mac's global away switch went on, as last heard (`away` only; absent
     /// from a daemon that predates the field).

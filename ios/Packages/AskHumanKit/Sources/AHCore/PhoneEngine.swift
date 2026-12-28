@@ -1214,7 +1214,13 @@ struct MacRuntime {
         epoch = nil
         slot = nil
         slotRev = nil
-        away = nil
+        // Preserve only the active computer mode for the read-only offline indicator.
+        if let previous = away, previous.muteAll == true || previous.global != nil {
+            away = AwayState(rev: previous.rev, global: previous.global, muteAll: previous.muteAll,
+                             pausedSinceMs: previous.pausedSinceMs)
+        } else {
+            away = nil
+        }
         awayRev = nil
         marksRev = nil
         inboxRev = nil

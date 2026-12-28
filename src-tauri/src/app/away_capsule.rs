@@ -110,9 +110,9 @@ pub fn view_model(
     let own: Vec<_> = away
         .sessions
         .iter()
-        .filter(|s| s.mode == SessionMode::Away)
+        .filter(|s| !away.is_paused() && s.mode == SessionMode::Away)
         .collect();
-    let mut view = if let Some(global) = &away.global {
+    let mut view = if let Some(global) = away.global.as_ref().filter(|g| !g.mute_all) {
         CapsuleView {
             scope: "all".to_string(),
             since_ms: global.since_ms,
@@ -833,6 +833,7 @@ mod tests {
             online,
             receive_paused: false,
             away: since.is_some(),
+            mute_all: false,
             away_since_ms: since,
         }
     }
@@ -907,6 +908,7 @@ mod tests {
     #[test]
     fn a_mac_that_did_not_say_since_when_has_no_start_time() {
         let macs = capsule_macs(&[crate::ipc::TrayMacPeerInfo {
+            mute_all: false,
             away_since_ms: None,
             ..peer("a", "Studio", true, Some(1))
         }]);

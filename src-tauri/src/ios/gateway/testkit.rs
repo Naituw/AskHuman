@@ -51,7 +51,6 @@ pub struct TestHost {
     start: tokio::time::Instant,
     name: String,
     pub remote: Mutex<Vec<(String, String, Value)>>,
-    pub muted: AtomicBool,
     pub mac_requests: Mutex<Vec<super::MacPairingRequest>>,
     pub traces: Mutex<Vec<String>>,
     pub slot: Mutex<SlotInfo>,
@@ -232,7 +231,6 @@ impl TestHost {
             batch_note_ack: true,
             submission_receipts: Mutex::default(),
             remote: Default::default(),
-            muted: AtomicBool::new(false),
             mac_requests: Mutex::default(),
             traces: Mutex::default(),
             recovery: Mutex::new(None),
@@ -407,21 +405,6 @@ impl Host for TestHost {
     }
     fn on_remote_session_edit(&self, id: &str, result: &wire::SessionEditResult) {
         self.remote_event(id, wire::t::SESSION_EDIT_RESULT, result.to_value());
-    }
-    fn mute_all(&self) -> bool {
-        self.muted.load(Ordering::SeqCst)
-    }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
-        if let Some(mute) = set.mute_all {
-            self.muted.store(mute, Ordering::SeqCst);
-        }
-        self.away_apply(&if set.on {
-            crate::daemon::away::AwayOp::Start {
-                note: set.note.clone(),
-            }
-        } else {
-            crate::daemon::away::AwayOp::End
-        })
     }
     async fn read_transcript_page(
         &self,

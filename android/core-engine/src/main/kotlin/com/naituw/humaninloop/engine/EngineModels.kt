@@ -57,6 +57,8 @@ data class PairingSession(
     val reason: String? = null,
 )
 
+enum class ComputerMode { NORMAL, AWAY, PAUSED }
+
 data class MacRuntimeState(
     val macId: String,
     val name: String,
@@ -80,6 +82,12 @@ data class MacRuntimeState(
     val directAddress: String? = null,
 ) {
     val displayName get() = aliasName ?: name
+    val mode: ComputerMode get() = when {
+        away?.muteAll == true -> ComputerMode.PAUSED
+        away?.global != null -> ComputerMode.AWAY
+        else -> ComputerMode.NORMAL
+    }
+    fun canSet(mode: ComputerMode) = online && caps.away && (mode != ComputerMode.PAUSED || away?.muteAll != null)
     val viaDirect get() = isDirect || directAccelerated
     val bgMqttSupported get() = caps.bgMqttPush
     val notificationReady get() = online && bgMqttSupported

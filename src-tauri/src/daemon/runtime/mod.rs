@@ -2263,6 +2263,9 @@ async fn answer_interject_poll(
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
     use crate::prompts;
+    if !stop_drain {
+        away_ops::resume_on_hook(state, session_id);
+    }
     let (poll, split) = if kind == AgentKind::Grok {
         let render = if stop_drain {
             prompts::stop_interjection_prompt
@@ -8253,6 +8256,50 @@ mod tests {
         assert_consumption(&state, AgentKind::Claude, None);
         source.complete_claimed(&[id]);
         assert_consumption(&state, AgentKind::Claude, Some("AskHumanAnswer"));
+    }
+
+    #[tokio::test]
+    async fn resumed_session_gets_one_reminder_only_on_a_live_tool_hook() {
+        use crate::daemon::away::{AskFacts, AwayOp, GlobalMode, Verdict};
+        use crate::ipc::InterjectAction;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "session", None, None);
+        let set =
+            |mode| super::away_ops::apply_away_op(&state, &AwayOp::SetGlobal { mode, note: None });
+        set(GlobalMode::Mute);
+        let facts = AskFacts {
+            session_key: Some("sid:session"),
+            whats_next: false,
+            is_async: false,
+            escalate: false,
+            escalation_reason: None,
+            lang: crate::i18n::Lang::En,
+            todo_offer: None,
+        };
+        assert!(matches!(
+            state.away.judge(&facts, super::now_ms()),
+            Verdict::Reply(_)
+        ));
+        set(GlobalMode::Off);
+        assert_eq!(state.interject.pending_count("session"), 0);
+        let poll = |stop| {
+            send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"codex","event":"activity","session_id":"session",
+                    "interject_poll":true,"stop_drain":stop,
+                }),
+            )
+        };
+        assert_eq!(poll(true).await, Some(InterjectAction::None));
+        set(GlobalMode::Mute);
+        assert_eq!(poll(false).await, Some(InterjectAction::None));
+        set(GlobalMode::Off);
+        assert_eq!(poll(false).await, Some(InterjectAction::Message));
+        assert_eq!(poll(false).await, Some(InterjectAction::None));
     }
 
     #[tokio::test]

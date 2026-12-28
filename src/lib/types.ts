@@ -64,6 +64,7 @@ export type AwaySessionMode = "away" | "mute" | "normal";
 export type AwaySessionSetting = "follow" | AwaySessionMode;
 
 export interface AwayGlobalView {
+  muteAll?: boolean;
   sinceMs: number;
   note?: string | null;
   /** Automatic replies handed out since the switch went on. */

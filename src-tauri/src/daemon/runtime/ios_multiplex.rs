@@ -836,6 +836,7 @@ impl RemoteBridge {
                 },
                 online: h.online,
                 receive_paused: h.paused,
+                mute_all: h.away.as_ref().and_then(|a| a.mute_all).unwrap_or(false),
                 away: h.away.as_ref().is_some_and(|a| a.global.is_some()),
                 away_since_ms: h
                     .away

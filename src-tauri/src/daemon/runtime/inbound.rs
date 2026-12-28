@@ -1920,17 +1920,17 @@ pub(super) async fn handle_inbound(state: &Arc<ServerState>, channel_id: &str, t
         Parsed::Command(Command::Away(note)) => {
             activate_channel_on_action(state, channel_id, &config, lang).await;
             let op = crate::daemon::away::AwayOp::Start { note: note.clone() };
-            super::away_ops::apply_away_op(state, &op);
-            let _ = reply_channel_text(
-                channel_id,
-                &config,
-                &crate::autochannel::away_on_receipt(note.as_deref(), prefix, lang),
-            )
-            .await;
+            let snapshot = super::away_ops::apply_away_op(state, &op);
+            let receipt = if snapshot.is_paused() {
+                crate::i18n::tr(lang, "away.paused").to_owned()
+            } else {
+                crate::autochannel::away_on_receipt(note.as_deref(), prefix, lang)
+            };
+            let _ = reply_channel_text(channel_id, &config, &receipt).await;
         }
         Parsed::Command(Command::Back) => {
             activate_channel_on_action(state, channel_id, &config, lang).await;
-            let was_on = super::away_ops::away_snapshot(state).global.is_some();
+            let was_on = super::away_ops::away_snapshot(state).is_away();
             super::away_ops::apply_away_op(state, &crate::daemon::away::AwayOp::End);
             let _ = reply_channel_text(
                 channel_id,

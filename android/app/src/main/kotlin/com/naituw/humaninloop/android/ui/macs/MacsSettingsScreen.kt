@@ -43,6 +43,9 @@ import com.naituw.humaninloop.android.platform.RomGuideInfo
 import com.naituw.humaninloop.android.ui.TabRoot
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.agents.AwayModeSheet
+import com.naituw.humaninloop.android.ui.agents.label
+import com.naituw.humaninloop.engine.ComputerMode
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.protocol.DeviceIcon
@@ -156,8 +159,9 @@ private fun MacIdentity(
                     mac.directAccelerated -> " · ${stringResource(R.string.status_via_direct_accel)}"
                     else -> ""
                 }
+                val mode = if (mac.mode != ComputerMode.NORMAL) " · " + stringResource(mac.mode.label()) else ""
                 Text(
-                    "${mac.presence()}$viaSuffix · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}",
+                    "${mac.presence()}$viaSuffix$mode · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -244,7 +248,7 @@ fun MacsSettingsScreen(
                 if (liveDevice != null) cachedDevice = liveDevice
                 cachedDevice?.let { device ->
                     MacDetailSubScreen(
-                        controller, device, device.transport(state.deliveryMode, persistent),
+                        controller, state, device, device.transport(state.deliveryMode, persistent),
                         popToRootTick, active = isActive,
                     ) { selected = null }
                 }
@@ -395,12 +399,14 @@ private fun DeliverySetupSubScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacDetailSubScreen(
-    controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, active: Boolean, close: () -> Unit,
+    controller: AppController, state: EngineState, mac: MacRuntimeState, transport: String, popToRootTick: Int, active: Boolean, close: () -> Unit,
 ) {
     val backend = controller.backend
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    var showMode by rememberSaveable(mac.macId) { mutableStateOf(false) }
+    if (showMode && active) AwayModeSheet(controller, state, mac.macId) { showMode = false }
     var alias by rememberSaveable(mac.macId, mac.aliasName) { mutableStateOf(mac.aliasName.orEmpty()) }
     val dirty = alias.trim() != mac.aliasName.orEmpty()
     var saving by remember { mutableStateOf(false) }
@@ -478,6 +484,17 @@ private fun MacDetailSubScreen(
                         stringResource(R.string.macs_channel_auto),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (mac.caps.away) {
+                    GroupedListDivider()
+                    TextButton(
+                        enabled = mac.online, onClick = { showMode = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                    ) {
+                        Text(stringResource(R.string.mode_question), Modifier.weight(1f))
+                        Text(stringResource(mac.mode.label()))
+                    }
                 }
                 if (!active) {
                     GroupedListDivider()

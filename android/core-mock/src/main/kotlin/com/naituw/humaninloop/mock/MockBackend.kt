@@ -221,13 +221,19 @@ class MockBackend(
             is SlotTake -> mac(macId) { it.copy(slot = SlotInfo(true, true)) }
             is AwaySet -> mac(macId) {
                 val old = it.away ?: AwayState(0u)
-                it.copy(away = old.copy(rev = old.rev + 1u, global = if (message.on) AwayGlobal(nowMs(), message.note) else null))
+                if (old.muteAll == true && message.muteAll == null) return@mac it
+                it.copy(away = old.copy(
+                    rev = old.rev + 1u, global = if (message.on) AwayGlobal(nowMs(), message.note) else null,
+                    muteAll = message.muteAll ?: old.muteAll,
+                    pausedSinceMs = if (message.muteAll == true) nowMs() else null,
+                    sessions = if (message.on) old.sessions else old.sessions.filterNot { s -> s.mode == "normal" },
+                ))
             }
             is AwaySessionSet -> mac(macId) {
                 val old = it.away ?: AwayState(0u)
                 val sessions = old.sessions.filterNot { session -> session.sessionId == message.sessionId }
                 val update = AwaySession(message.sessionId, message.setting, nowMs(), message.note)
-                it.copy(away = old.copy(rev = old.rev + 1u, sessions = if (message.setting == "inherit") sessions else sessions + update))
+                it.copy(away = old.copy(rev = old.rev + 1u, sessions = if (message.setting == "follow") sessions else sessions + update))
             }
             is TaskOptionsGet -> data = data.copy(taskOptions = data.taskOptions + (macId to MockScenarios.options.copy(reqId = message.reqId)))
             is TaskSkillsGet -> {

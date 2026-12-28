@@ -262,11 +262,14 @@ fun AgentDetailScreen(
 
 @Composable
 private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (String) -> Unit) {
+    val away = mac.away?.global != null
     val modes = mapOf(
-        "follow" to R.string.agent_detail_mode_follow, "away" to R.string.agent_detail_mode_away,
-        "normal" to R.string.agent_detail_mode_normal, "mute" to R.string.agent_detail_mode_mute,
+        "follow" to R.string.agent_detail_mode_follow,
+        if (away) "normal" to R.string.agent_detail_mode_normal else "away" to R.string.agent_detail_mode_away,
+        "mute" to R.string.agent_detail_mode_mute,
     )
-    val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode ?: "follow"
+    val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode
+        ?.takeIf { it in modes } ?: "follow"
     var expanded by remember(mac.online) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -294,6 +297,11 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
             }
         }
     }
+    if (mac.away?.muteAll == true) Text(
+        stringResource(if (current == "mute") R.string.mode_session_off else R.string.mode_session_paused),
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 private fun JsonObject?.field(key: String) = (this?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

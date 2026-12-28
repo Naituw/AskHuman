@@ -503,7 +503,8 @@ pub(crate) async fn apply_remote_away(
                         &host,
                         &wire::AwaySet {
                             on: mode == GlobalMode::Away,
-                            mute_all: Some(mode == GlobalMode::Mute),
+                            mute_all: matches!(op, AwayOp::SetGlobal { .. })
+                                .then_some(mode == GlobalMode::Mute),
                             note,
                             client_msg_id: id.into(),
                         },

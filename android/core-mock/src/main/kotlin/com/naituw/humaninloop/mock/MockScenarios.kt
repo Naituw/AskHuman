@@ -286,7 +286,7 @@ object MockScenarios {
         val mark = MarkEntry(REVIEW, "i:rocket", "indigo", nowMs.toULong(), "Launch")
         fun mac(id: String, name: String, icon: String) = MacRuntimeState(
             id, name, icon = icon, online = true, epoch = "demo", caps = caps, slot = SlotInfo(true, true),
-            away = AwayState(1u), pendingCount = inbox.count { it.macId == id }, lastSeenAtMs = nowMs,
+            away = AwayState(1u, muteAll = false), pendingCount = inbox.count { it.macId == id }, lastSeenAtMs = nowMs,
             marks = if (id == STUDIO) mapOf(REVIEW to mark) else emptyMap(), marksRev = 1u, fullSynced = true,
         )
         val todo = TodoItem("t1", "Repeat the launch benchmark on a tablet", (nowMs - 55_000).toULong(), claimedBy = "Codex")

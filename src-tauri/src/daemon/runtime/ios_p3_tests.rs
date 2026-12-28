@@ -170,7 +170,7 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
         state.away.effective(Some("sid:future")),
         Effective::Mute { .. }
     ));
-    assert!(h.mute_all());
+    assert!(h.away().unwrap().paused_since_ms.is_some());
     assert!(!state.away.is_away());
     assert!(h.away().unwrap().global.is_none());
     let legacy: wire::AwayState =
@@ -181,11 +181,9 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
         .unwrap()
         .get("muteAll")
         .is_none());
-    assert!(h.apply_mac_away(&wire::AwaySet {
-        client_msg_id: "end".into(),
-        on: false,
-        note: None,
-        mute_all: Some(false)
+    assert!(h.away_apply(&AwayOp::SetGlobal {
+        mode: GlobalMode::Off,
+        note: None
     }));
     assert!(matches!(
         state.away.effective(Some("sid:future")),
@@ -195,6 +193,7 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
 
 fn away_since(since_ms: i64) -> wire::AwayState {
     wire::AwayState {
+        paused_since_ms: None,
         mute_all: None,
         rev: 1,
         global: Some(wire::AwayGlobal {

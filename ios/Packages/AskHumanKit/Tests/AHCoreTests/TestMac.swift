@@ -87,6 +87,7 @@ final class TestMac: @unchecked Sendable {
     // Away mode: see `TestMac+Away.swift`.
     var awayRev: UInt64 = 1
     var awayGlobal: AwayGlobal?
+    var muteAll: Bool?
     var awaySessions: [AwaySession] = []
     var awayEscalated = 0
     /// Whether the Mac replies to a change with a fresh `away.state` (a Mac that lost the message does not).

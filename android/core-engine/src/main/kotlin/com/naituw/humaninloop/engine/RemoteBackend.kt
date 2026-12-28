@@ -91,7 +91,7 @@ interface RemoteBackend {
     suspend fun loadTaskSkills(macId: String, workspaceId: String, agentKind: String)
     suspend fun loadTaskTodos(macId: String, workspaceId: String)
     suspend fun createTask(macId: String, task: TaskCreate): String
-    suspend fun setAway(macIds: Collection<String>, enabled: Boolean, instruction: String? = null)
+    suspend fun setMode(macIds: Collection<String>, mode: ComputerMode, instruction: String? = null)
     suspend fun setSessionAway(macId: String, agentKey: String, mode: String)
 
     suspend fun selectTodoSource(source: TodoSource)
@@ -192,10 +192,19 @@ abstract class BackendOperations : RemoteBackend {
         return task.clientMsgId
     }
 
-    override suspend fun setAway(macIds: Collection<String>, enabled: Boolean, instruction: String?) {
-        val note = instruction?.trim()?.takeIf { it.isNotEmpty() }
+    override suspend fun setMode(macIds: Collection<String>, mode: ComputerMode, instruction: String?) {
+        val note = instruction?.trim()?.takeIf { mode == ComputerMode.AWAY && it.isNotEmpty() }
         require(note == null || note.codePointCount(0, note.length) <= 500)
-        for (id in macIds.distinct()) submit(id, AwaySet(randomMsgId(), enabled, note))
+        for (id in macIds.distinct()) {
+            val mac = state.value.macs.getValue(id)
+            check(mac.canSet(mode))
+            val mute = when {
+                mode == ComputerMode.PAUSED -> true
+                mac.mode == ComputerMode.PAUSED -> false
+                else -> null
+            }
+            submit(id, AwaySet(randomMsgId(), mode == ComputerMode.AWAY, note, mute))
+        }
     }
 
     override suspend fun setSessionAway(macId: String, agentKey: String, mode: String) {

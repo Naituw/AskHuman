@@ -234,14 +234,32 @@ const awayGlyphs = computed(() => glyphModes(away.value));
 const selOwnMode = computed(() => (sel.value && !isRemoteSel.value ? ownMode(away.value, sel.value.sessionId) : null));
 // The per-session AskHuman setting is made in the header's menu; the list row says when it is not the usual one.
 const canSetAway = computed(() => !!sel.value && !isRemoteSel.value && sel.value.state !== "ended");
-const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!away.value.global));
-const crossAwayScope = ref<string>("allOnline");
+const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!away.value.global && !away.value.global.muteAll));
+const crossAwayScope = ref<string>("local");
 const crossAwayBusy = ref(false);
 const crossAwayNote = ref("");
 const crossAwayMenuOpen = ref(false);
+const confirmMode = ref<"mute" | "away" | null>(null);
+
 let awayMutationGen = 0;
 // The other paired Macs that are in away mode, offline ones included (they keep their switch).
 const awayMacList = computed(() => awayMacs(remoteHosts.value));
+
+function toggleModeMenu(): void {
+  confirmMode.value = null;
+  crossAwayMenuOpen.value = !crossAwayMenuOpen.value;
+}
+
+function chooseMode(mode: "away" | "mute"): void {
+  const scope = crossAwayScope.value;
+  const includes = (id: string) => scope === "allOnline" || id === scope;
+  const local = includes("local") ? away.value.global : null;
+  const switching = mode === "away"
+    ? local?.muteAll || remoteHosts.value.some((h) => h.online && includes(h.hostId) && h.away?.muteAll)
+    : (local && !local.muteAll) || awayMacList.value.some((m) => m.online && includes(m.hostId));
+  if (switching) confirmMode.value = mode;
+  else void applyCrossMacAway(mode);
+}
 
 function formatAwayResults(results: Record<string, AwayResult>, ending = false): string {
   const applied: string[] = [];
@@ -269,7 +287,7 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
   crossAwayMenuOpen.value = false;
   const scopeId = scopeOverride ?? crossAwayScope.value;
   if (!v7Client) {
-    if (mode === "off") await onAwayEnd();
+    if (scopeId === "allAway") await onAwayEnd();
     else {
       try {
         away.value = await awayApply({ op: "setGlobal", mode, note: null });
@@ -290,7 +308,7 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
       ? { kind: "allAway" }
       : { kind: "host", id: scopeId };
   const operation =
-    mode === "off" ? { op: "end" } : { op: "setGlobal", mode, note: null };
+    scopeId === "allAway" ? { op: "end" } : { op: "setGlobal", mode, note: null };
   crossAwayBusy.value = true;
   try {
     const results = await new Promise<Record<string, AwayResult>>((resolve, reject) => {
@@ -315,7 +333,7 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
     // are still away, so a note about them would say it twice.
     const failedSome = Object.values(results).some((res) => res.status === "failed");
     crossAwayNote.value =
-      scopeId === "allAway" && !failedSome ? "" : formatAwayResults(results, scopeId === "allAway");
+      (scopeId === "allAway" || scopeOverride === "local") && !failedSome ? "" : formatAwayResults(results, scopeId === "allAway");
     const localRes = results.local;
     if (localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
       away.value = localRes.state as AwaySnapshot;
@@ -1813,21 +1831,29 @@ onBeforeUnmount(() => {
         :away-scope="hasRemoteHosts"
         @new-task="onNewTask"
         @toggle="sidebarOpen = false"
-        @away-scope="crossAwayMenuOpen = !crossAwayMenuOpen"
+        @away-scope="toggleModeMenu"
       />
       <!-- Where away mode or muting applies, when more than one Mac is paired. -->
       <div v-if="crossAwayMenuOpen" class="ws-pop" data-testid="cross-away-menu">
         <label class="ws-pop-label" for="cross-away-scope">{{ t("console.away.scopeLabel") }}</label>
-        <select id="cross-away-scope" v-model="crossAwayScope" class="ws-pop-select" data-testid="cross-away-scope">
+        <select id="cross-away-scope" v-model="crossAwayScope" @change="confirmMode = null" class="ws-pop-select" data-testid="cross-away-scope">
           <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
           <option value="local">{{ t("console.away.scopeLocal") }}</option>
-          <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
+          <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId" :disabled="!host.online">
             {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
+            {{ host.away?.muteAll ? " · " + t("console.away.modeMute") : "" }}
           </option>
         </select>
-        <div class="ws-pop-actions">
-          <button type="button" :disabled="crossAwayBusy" data-away-action="away" @click="applyCrossMacAway('away')">{{ t("console.away.modeAway") }}</button>
-          <button type="button" :disabled="crossAwayBusy" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
+        <template v-if="confirmMode">
+          <span class="ws-pop-label" role="status">{{ t(confirmMode === "away" ? "console.away.switchAway" : "console.away.switchPause") }}</span>
+          <div class="ws-pop-actions">
+            <button type="button" @click="confirmMode = null">{{ t("agents.confirmCancel") }}</button>
+            <button type="button" data-testid="mode-confirm" @click="applyCrossMacAway(confirmMode)">{{ t("agents.confirmOk") }}</button>
+          </div>
+        </template>
+        <div v-else class="ws-pop-actions">
+          <button type="button" :disabled="crossAwayBusy" data-away-action="away" @click="chooseMode('away')">{{ t("console.away.modeAway") }}</button>
+          <button type="button" :disabled="crossAwayBusy" data-away-action="mute" @click="chooseMode('mute')">{{ t("console.away.modeMute") }}</button>
           <button type="button" :disabled="crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
         </div>
       </div>
@@ -1913,7 +1939,7 @@ onBeforeUnmount(() => {
       :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
       :inert="paneMode === 'newtask'"
     >
-      <template v-if="!isLoading && !isEmpty">
+      <template v-if="!isLoading">
         <AwayBanner
           v-if="away.global || awayMacList.length > 0"
           :global="away.global ?? null"
@@ -1923,6 +1949,7 @@ onBeforeUnmount(() => {
           :mixed-note="crossAwayNote"
           @view-record="onAwayRecord"
           @end="onAwayEnd"
+          @resume="applyCrossMacAway('off', 'local')"
         />
         <div v-else-if="crossAwayNote" class="ws-notice" role="status" data-testid="cross-away-note">
           <span>{{ crossAwayNote }}</span>
@@ -2365,11 +2392,12 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 .ws-pop-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .ws-pop-actions button {
+  flex: 1 0 auto;
   height: 28px;
   padding: 0 4px;
   border: 0;

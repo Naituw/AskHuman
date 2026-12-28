@@ -654,26 +654,6 @@ impl Host for DaemonHost {
         )))
     }
 
-    fn mute_all(&self) -> bool {
-        self.state
-            .upgrade()
-            .is_some_and(|s| s.away.snapshot().global.is_some_and(|g| g.mute_all))
-    }
-
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
-        use crate::daemon::away::{AwayOp, GlobalMode};
-        self.away_apply(&AwayOp::SetGlobal {
-            mode: if set.mute_all == Some(true) {
-                GlobalMode::Mute
-            } else if set.on {
-                GlobalMode::Away
-            } else {
-                GlobalMode::Off
-            },
-            note: set.note.clone(),
-        })
-    }
-
     async fn read_transcript_page(
         &self,
         get: crate::ios::multiplex::wire::TranscriptGet,

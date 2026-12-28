@@ -81,6 +81,27 @@ final class AwayStoreTests: XCTestCase {
         XCTAssertEqual(all.suffix(2).map(\.setting), ["off", "off"], "one tap ends them all")
     }
 
+    func testEndingAwayOnAnotherComputerLeavesThePauseAndIndividualOptOutAlone() async throws {
+        await make(.awayOn)
+        let home = MockData.homeMacId
+        let office = MockData.officeMacId
+        let paused = await store.setMode(.paused, macIds: [home])
+        XCTAssertTrue(paused.isEmpty)
+        await eventually { self.store.away.singleActive?.mode == .paused }
+        let started = await store.setMode(.away, macIds: [office])
+        XCTAssertTrue(started.isEmpty)
+        await eventually { self.store.away.active.count == 2 }
+        let ended = await store.endAway()
+        XCTAssertTrue(ended.isEmpty)
+        await eventually { self.store.away.singleActive?.id == home }
+        XCTAssertEqual(store.away.singleActive?.mode, .paused)
+        let resumed = await store.setMode(.normal, macIds: [home])
+        XCTAssertTrue(resumed.isEmpty)
+        await eventually { self.store.away.active.isEmpty }
+        XCTAssertEqual(store.sessionMode(of: try agent(MockData.idleAgentKey)), .mute)
+        XCTAssertEqual(store.sessionMode(of: try agent(MockData.workingAgentKey)), .follow)
+    }
+
     func testAMacThatCannotBeReachedIsReportedAndTheOthersAreOn() async throws {
         await make(.away)
         await backend.setUnreachable([MockData.officeMacId])

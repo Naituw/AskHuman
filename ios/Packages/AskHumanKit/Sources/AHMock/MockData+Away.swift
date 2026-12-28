@@ -38,7 +38,7 @@ extension MockData {
             global: AwayGlobal(
                 sinceMs: ms(now.addingTimeInterval(-2_400)), note: "I'm in a meeting: go with your best judgement.", replies: 7
             ),
-            sessions: sessions, escalatedWaiting: 1
+            sessions: sessions, escalatedWaiting: 1, muteAll: false
         )
         if let home = state.macs.firstIndex(where: { $0.id == homeMacId }) { state.macs[home].away = away }
         if let item = state.inbox.firstIndex(where: { $0.requestId == escalatedRequestId }) {

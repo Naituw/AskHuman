@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.agents.AwayModeSheet
+import com.naituw.humaninloop.android.ui.agents.activeModes
+import com.naituw.humaninloop.engine.ComputerMode
 import com.naituw.humaninloop.engine.ConnectionState
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.store.TrafficReminder
@@ -42,91 +45,66 @@ internal fun CoroutineScope.launchUi(context: Context, action: suspend () -> Uni
     }
 }
 
-@Composable
-fun AwayActiveBanner(controller: AppController, state: EngineState, modifier: Modifier = Modifier) {
-    val away = state.macs.values.filter { it.away?.global != null }
-    if (away.isEmpty()) return
-    val awayMacIds = away.filter { it.online }.map { it.macId }
-    val context = LocalContext.current
-    val offlineSuffix = " (${stringResource(R.string.status_offline)})"
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-    ) {
-        Row(
-            Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(Icons.Rounded.Bedtime, null, Modifier.size(20.dp))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.away_banner_active), style = MaterialTheme.typography.titleSmall)
-                Text(
-                    away.joinToString { it.displayName + if (it.online) "" else offlineSuffix },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
-                )
-            }
-            FilledTonalButton(
-                enabled = awayMacIds.isNotEmpty(),
-                onClick = {
-                    controller.scope.launchUi(context) { controller.backend.setAway(awayMacIds, enabled = false) }
-                },
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = stringResource(if (away.size > 1) R.string.action_end_all_away else R.string.action_end_away),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
-    }
-}
-
 /**
  * Compact bottom strip shown above the navigation bar on root list tabs when Away mode is active,
  * matching iOS `AwayStrip.swift` without stealing header space on pushed detail screens.
  */
 @Composable
 fun AwayBottomStrip(controller: AppController, state: EngineState, modifier: Modifier = Modifier) {
-    val away = state.macs.values.filter { it.away?.global != null }
-    if (away.isEmpty()) return
-    val awayMacIds = away.filter { it.online }.map { it.macId }
+    val active = state.activeModes()
+    if (active.isEmpty()) return
+    val single = active.singleOrNull()
+    val manage = single?.online != true
+    val paused = active.count { it.mode == ComputerMode.PAUSED }
+    val mixed = paused in 1 until active.size
     val context = LocalContext.current
-    val offlineSuffix = " (${stringResource(R.string.status_offline)})"
+    var showSheet by rememberSaveable { mutableStateOf(false) }
+    if (showSheet) AwayModeSheet(controller, state) { showSheet = false }
+    val title = when {
+        mixed -> R.string.mode_title
+        paused > 0 -> R.string.mode_paused
+        else -> R.string.away_banner_active
+    }
+    val offlineSuffix = " (" + stringResource(R.string.status_offline) + ")"
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        color = if (paused > 0) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = if (paused > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onTertiaryContainer,
     ) {
         Row(
             Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Bedtime, null, Modifier.size(18.dp))
+            Icon(when {
+                mixed -> Icons.Rounded.Tune
+                paused > 0 -> Icons.Rounded.Pause
+                else -> Icons.Rounded.Bedtime
+            }, null, Modifier.size(18.dp))
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.away_banner_active), style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(title), style = MaterialTheme.typography.labelLarge)
                 Text(
-                    away.joinToString { it.displayName + if (it.online) "" else offlineSuffix },
+                    if (mixed) stringResource(R.string.mode_counts, paused, active.size - paused)
+                    else active.joinToString { it.displayName + if (it.online) "" else offlineSuffix },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                    color = LocalContentColor.current.copy(alpha = 0.85f),
                     maxLines = 1,
                 )
             }
             TextButton(
-                enabled = awayMacIds.isNotEmpty(),
                 onClick = {
-                    controller.scope.launchUi(context) { controller.backend.setAway(awayMacIds, enabled = false) }
+                    if (single == null || !single.online) showSheet = true
+                    else controller.scope.launchUi(context) { controller.backend.setMode(listOf(single.macId), ComputerMode.NORMAL) }
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = stringResource(if (away.size > 1) R.string.action_end_all_away else R.string.action_end_away),
+                    text = stringResource(when {
+                        manage -> R.string.mode_manage
+                        paused > 0 -> R.string.mode_resume
+                        else -> R.string.action_end_away
+                    }),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                 )

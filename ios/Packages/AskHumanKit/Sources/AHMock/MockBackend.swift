@@ -444,6 +444,9 @@ public actor MockBackend: RemoteBackend {
         if scenario == .away || scenario == .awayOn {
             // The Macs that know away mode are the ones that offer quick replies too.
             MockData.applyQuickReplies(to: &initial)
+            for index in initial.macs.indices where initial.macs[index].caps.away {
+                initial.macs[index].away = AwayState(rev: 0, muteAll: false)
+            }
         }
         if scenario == .awayOn {
             MockData.applyAwayOn(to: &initial, now: date)

@@ -178,6 +178,14 @@ pub fn status_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     match &state.global {
+        Some(global) if global.mute_all => lines.push(cfgio::t(
+            lang,
+            &format!(
+                "AskHuman paused on this computer since {}",
+                clock(global.since_ms)
+            ),
+            &format!("本机已暂停接管，{} 开始", clock(global.since_ms)),
+        )),
         Some(global) => {
             lines.push(cfgio::t(
                 lang,
@@ -216,6 +224,9 @@ pub fn status_lines(
     if let Some(key) = session_key {
         let own = state.sessions.get(key).map(|e| e.mode);
         let text = match (own, state.global.is_some()) {
+            (_, _) if state.is_paused() && own != Some(SessionMode::Mute) => {
+                cfgio::t(lang, "paused on this computer", "本机已暂停接管")
+            }
             (Some(SessionMode::Away), _) => cfgio::t(
                 lang,
                 "away (set for this session)",
@@ -448,6 +459,11 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
         exit(if report.errors.is_empty() { 0 } else { 1 });
     }
     match cfgio::block_on(crate::client::away_op(op)) {
+        Ok(snapshot)
+            if snapshot.is_paused() && matches!(command, Command::On { session: false, .. }) =>
+        {
+            fail(crate::i18n::tr(lang, "away.paused").into())
+        }
         Ok(_) => {
             print_line(&done_line(&command, lang));
             exit(0);
@@ -707,6 +723,7 @@ mod tests {
     fn state(global: bool, sessions: &[(&str, SessionMode)]) -> AwayState {
         AwayState {
             version: 1,
+            resume_on_hook: BTreeMap::new(),
             global: global.then(|| GlobalAway {
                 mute_all: false,
                 since_ms: 0,

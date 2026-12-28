@@ -31,6 +31,27 @@ final class AwayTests: XCTestCase {
         XCTAssertFalse(AwayOverview(macs: state.macs).isGlobal, "a session of its own is not the strip's business")
     }
 
+    func testPauseAndResumeKeepSessionOptOutAndLegacyComputersRejectPause() async throws {
+        let h = Harness()
+        await pairedWithAway(h, sessions: [AwaySession(sessionId: "opt", mode: "mute", sinceMs: 1)])
+        await eventually("legacy state") { await h.state().macs.first?.away != nil }
+        do {
+            try await h.engine.setAway(macId: h.mac.macId, on: false, note: nil, muteAll: true)
+            XCTFail("legacy computers would treat pause as away off")
+        } catch { XCTAssertEqual(h.mac.count(AwaySet.type), 0) }
+        h.mac.muteAll = false
+        await h.mac.changeAway { _, _ in }
+        await eventually("new state") { await h.state().macs.first?.away?.muteAll == false }
+        for paused in [true, false] {
+            try await h.engine.setAway(macId: h.mac.macId, on: false, note: nil, muteAll: paused)
+            await eventually("pause update") { await h.state().macs.first?.away?.muteAll == paused }
+            let overview = AwayOverview(macs: await h.state().macs)
+            XCTAssertFalse(overview.isGlobal)
+            XCTAssertEqual(overview.singleActive?.mode, paused ? .paused : nil)
+            XCTAssertEqual(overview.macs.first?.muteSessions, 1)
+        }
+    }
+
     func testAnOldOrRepeatedStateIsDropped() async throws {
         let h = Harness()
         await pairedWithAway(h, global: AwayGlobal(sinceMs: 1_000, note: "first"))
@@ -118,6 +139,21 @@ final class AwayTests: XCTestCase {
         } catch let error as BackendError {
             XCTAssertEqual(error, .macOffline)
         }
+        XCTAssertEqual(h.mac.count(AwaySet.type), 0)
+    }
+
+    func testOfflinePauseIsReadOnlyAndDoesNotKeepSessionState() async throws {
+        let h = Harness()
+        h.mac.muteAll = true
+        await pairedWithAway(h, sessions: [AwaySession(sessionId: "opt", mode: "mute", sinceMs: 1)])
+        await eventually("paused") { await h.state().macs.first?.away?.muteAll == true }
+        await h.mac.publishPresence(online: false)
+        await eventually("offline") { await h.state().macs.first?.link != .online }
+        let overview = AwayOverview(macs: await h.state().macs)
+        let mac = try XCTUnwrap(overview.singleActive)
+        XCTAssertEqual(mac.mode, .paused)
+        XCTAssertEqual(mac.muteSessions, 0)
+        XCTAssertFalse(mac.canSet(.normal))
         XCTAssertEqual(h.mac.count(AwaySet.type), 0)
     }
 

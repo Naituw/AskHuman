@@ -31,9 +31,6 @@ pub(super) fn apply_away_op(state: &Arc<ServerState>, op: &AwayOp) -> AwaySnapsh
     let outcome = state.away.apply(op, now_ms());
     if outcome.changed {
         log(&format!("away state changed by {op:?}"));
-        if let Some(key) = outcome.unmuted_session.as_deref() {
-            queue_unmute_notice(state, key);
-        }
         broadcast_away(state);
     }
     away_snapshot(state)
@@ -86,38 +83,12 @@ pub(super) async fn target_away(
     results
 }
 
-/// Tells a session it may use AskHuman again, through the interject queue only (spec D15): a
-/// message sent through another channel could start a new billed turn. A session without an Agent
-/// session id (MCP instance keys) has no queue and is simply no longer intercepted.
-fn queue_unmute_notice(state: &Arc<ServerState>, session_key: &str) {
-    let Some(session_id) = session_key.strip_prefix("sid:") else {
-        return;
-    };
-    use crate::agents::messenger::{MessageRequest, Sender};
-    let snapshot = state.agents.snapshot();
-    let Some(record) = inbound::find_agent_by_session(&snapshot, session_id) else {
-        return;
-    };
-    let Some(messenger) = agent_control::messenger(state, record, &|_, _| false) else {
-        return;
-    };
-    let sender = Sender::SystemNotice {
-        code: "unmute".into(),
-    };
-    if let Ok(adapter) = messenger.can_send(&sender) {
-        let request = MessageRequest::new(
-            messenger.kind,
-            session_id,
-            sender,
-            away::UNMUTE_NOTICE,
-            vec![],
-        );
-        match adapter.send_hook(&request, &state.interject) {
-            Some(crate::agents::messenger::DeliveryOutcome::Rejected { reason }) => {
-                log(&format!("cannot queue unmute notice: {reason}"))
-            }
-            _ => broadcast_agents_state(state),
-        }
+/// Only a live tool hook can consume this reminder. No outgoing message or new turn.
+pub(super) fn resume_on_hook(state: &Arc<ServerState>, session_id: &str) {
+    if state.away.take_resume(&away::sid_key(session_id)) {
+        state
+            .interject
+            .upsert_tagged_notice(session_id, "unmute", away::UNMUTE_NOTICE);
     }
 }
 
@@ -271,7 +242,11 @@ pub(super) fn finish_with_directive(
     }
     let request = entry.request();
     if let Some(op) = directive.to_op(entry.away_session_key.as_deref()) {
-        apply_away_op(state, &op);
+        let snapshot = apply_away_op(state, &op);
+        // An answer may predate the pause. Keep the answer, but don't claim away mode started.
+        if snapshot.is_paused() && directive.kind == away::DirectiveKind::Away {
+            return outcome;
+        }
     }
     let lang = Lang::resolve(&entry.show.lang);
     let todo_offer = request
@@ -485,6 +460,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pending_answer_cannot_replace_a_pause_with_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let (entry, mut rx) = state.registry.create(quiet_task(), None);
+        entry.set_directive(Some(Directive {
+            kind: DirectiveKind::Away,
+            scope: Scope::Global,
+            note: None,
+        }));
+        apply_away_op(
+            &state,
+            &AwayOp::SetGlobal {
+                mode: away::GlobalMode::Mute,
+                note: None,
+            },
+        );
+        entry.coordinator.submit(answer("A"));
+        let outcome = rx.recv().await.unwrap();
+        let original = outcome.stdout.clone();
+        let out = finish_with_directive(&state, &entry, outcome);
+        assert_eq!(out.stdout, original);
+        assert!(away_snapshot(&state).is_paused());
+    }
+
+    #[tokio::test]
     async fn a_directive_without_a_real_answer_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_mute_queues_the_unmute_notice_for_a_registered_session_only() {
+    fn leaving_mute_waits_for_an_actual_hook_and_skips_mcp_only_instances() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
         state.agents.apply_event(
@@ -569,6 +569,8 @@ mod tests {
         assert_eq!(state.interject.pending_count("abc"), 0);
         apply_away_op(&state, &mute("sid:abc", away::SessionSetting::Follow));
         apply_away_op(&state, &mute("mcp:inst", away::SessionSetting::Follow));
+        assert!(state.interject.queued_sessions().is_empty());
+        resume_on_hook(&state, "abc");
         assert_eq!(state.interject.full_text("abc"), "");
         assert!(state.interject.snapshot("abc").is_empty());
         assert!(matches!(

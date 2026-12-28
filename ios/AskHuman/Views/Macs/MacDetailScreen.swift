@@ -10,6 +10,7 @@ struct MacDetailScreen: View {
     @State private var alias = ""
     @State private var confirmUnpair = false
     @State private var taking = false
+    @State private var showMode = false
     @State private var problem: String?
 
     var body: some View {
@@ -81,6 +82,18 @@ struct MacDetailScreen: View {
                                 .font(.footnote)
                         }
                     }
+                    if let entry = store.away.macs.first(where: { $0.id == macId }), entry.supported {
+                        Button {
+                            showMode = true
+                        } label: {
+                            LabeledContent("Question mode") {
+                                Text(AwayTexts.status(entry.mode))
+                                Image(systemName: "chevron.right").font(.footnote)
+                            }
+                        }
+                        .disabled(!entry.online)
+                        .accessibilityIdentifier("computer-question-mode")
+                    }
                 } header: {
                     Text("Questions")
                 }
@@ -95,6 +108,7 @@ struct MacDetailScreen: View {
                     Text("The computer is told, and its keys are removed from this device. You can pair again at any time.")
                 }
             }
+            .sheet(isPresented: $showMode) { AwayStartSheet(computerID: macId) }
             .navigationTitle(mac.name)
             .navigationBarTitleDisplayMode(.inline)
             .alert("Rename computer", isPresented: $renaming) {

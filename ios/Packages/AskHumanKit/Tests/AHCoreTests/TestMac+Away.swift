@@ -6,7 +6,7 @@ import Foundation
 extension TestMac {
     func sendAwayState(to phoneId: String) async {
         let state = lock.withLock {
-            AwayState(rev: awayRev, global: awayGlobal, sessions: awaySessions, escalatedWaiting: awayEscalated)
+            AwayState(rev: awayRev, global: awayGlobal, sessions: awaySessions, escalatedWaiting: awayEscalated, muteAll: muteAll)
         }
         await sendDown(state, to: phoneId)
     }
@@ -16,6 +16,7 @@ extension TestMac {
         case AwaySet.type:
             guard let set = try? plain.body(as: AwaySet.self) else { return }
             lock.withLock {
+                if let mute = set.muteAll { muteAll = mute }
                 awayGlobal = set.on ? AwayGlobal(sinceMs: clock.nowMs(), note: set.note, replies: 0) : nil
                 awayRev += 1
             }

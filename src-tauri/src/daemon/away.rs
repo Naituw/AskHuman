@@ -115,6 +115,9 @@ pub struct AwayState {
     /// Keyed by session key (`sid:<agent session id>` or `mcp:<instance id>`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<String, SessionEntry>,
+    /// Session ids awaiting a hook-only reminder. Values are last contact times for retention.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resume_on_hook: BTreeMap<String, u64>,
 }
 
 /// Where an effective away setting comes from.
@@ -140,6 +143,10 @@ pub enum Effective {
 }
 
 impl AwayState {
+    pub fn is_paused(&self) -> bool {
+        self.global.as_ref().is_some_and(|g| g.mute_all)
+    }
+
     /// Mute beats away, a session entry beats the global switch (spec N1: mute > away > normal).
     pub fn effective(&self, key: Option<&str>) -> Effective {
         if let Some(global) = self.global.as_ref().filter(|g| g.mute_all) {
@@ -172,16 +179,14 @@ impl AwayState {
 
     /// True while the global switch or any session's own "away" setting is on.
     pub fn any_away(&self) -> bool {
-        self.global.as_ref().is_some_and(|g| !g.mute_all)
-            || self
-                .sessions
-                .values()
-                .any(|entry| entry.mode == SessionMode::Away)
+        !self.is_paused()
+            && (self.global.is_some()
+                || self.sessions.values().any(|s| s.mode == SessionMode::Away))
     }
 
     /// True when any part of the state would change how a question is handled.
     pub fn is_idle(&self) -> bool {
-        self.global.is_none() && self.sessions.is_empty()
+        self.global.is_none() && self.sessions.is_empty() && self.resume_on_hook.is_empty()
     }
 }
 
@@ -417,6 +422,10 @@ impl AwaySnapshot {
         }
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.global.as_ref().is_some_and(|g| g.mute_all)
+    }
+
     /// True while the global switch is on.
     pub fn is_away(&self) -> bool {
         self.global.as_ref().is_some_and(|g| !g.mute_all)
@@ -425,8 +434,8 @@ impl AwaySnapshot {
     /// True while the global switch is on or at least one session is away on its own (mute is not
     /// away mode): the desktop capsule and the welcome-back reminder exist for exactly this.
     pub fn any_away(&self) -> bool {
-        self.global.as_ref().is_some_and(|g| !g.mute_all)
-            || self.sessions.iter().any(|s| s.mode == SessionMode::Away)
+        !self.is_paused()
+            && (self.is_away() || self.sessions.iter().any(|s| s.mode == SessionMode::Away))
     }
 
     /// True when neither the global switch nor any session override is set: nothing to show.
@@ -577,7 +586,7 @@ pub fn guidance_with_offer(
 
 /// The interjection queued for a session when it leaves mute. English only, like the other fixed
 /// interjections (`QUICK_ASK_TEXT`): it is read by the Agent, not by the user.
-pub const UNMUTE_NOTICE: &str = "I turned AskHuman back on for this session. You may use it again.";
+pub const UNMUTE_NOTICE: &str = "AskHuman is enabled again. Resume the usual AskHuman protocol for new questions and completion. Do not repeat earlier questions.";
 
 // ===== Verdict =====
 
@@ -625,6 +634,15 @@ impl Inner {
             Effective::Normal => (Verdict::Deliver, changed),
             Effective::Mute { .. } => {
                 // Mute wins over everything, escalation included (spec N1).
+                let temporary = self.state.is_paused()
+                    && !key
+                        .and_then(|k| self.state.sessions.get(k))
+                        .is_some_and(|e| e.mode == SessionMode::Mute);
+                if temporary {
+                    if let Some(k) = key.filter(|k| k.starts_with("sid:")) {
+                        self.state.resume_on_hook.insert(k.to_owned(), now_ms);
+                    }
+                }
                 if let Some(global) = self.state.global.as_mut().filter(|g| g.mute_all) {
                     global.replies = global.replies.saturating_add(1);
                     changed = true;
@@ -635,7 +653,11 @@ impl Inner {
                 (
                     Verdict::Reply(AutoReply {
                         kind: AutoKind::Mute,
-                        text: guidance(AutoKind::Mute, facts.whats_next, None, facts.lang),
+                        text: if temporary {
+                            crate::i18n::tr(facts.lang, "away.reply.paused").to_owned()
+                        } else {
+                            guidance(AutoKind::Mute, facts.whats_next, None, facts.lang)
+                        },
                     }),
                     changed,
                 )
@@ -705,11 +727,12 @@ impl Inner {
         }
     }
 
-    /// Applies one state-changing operation. Returns whether persisted state changed and, when a
-    /// session just left mute, its key (the daemon queues the unmute notice for it).
-    fn apply(&mut self, op: &AwayOp, now_ms: u64) -> (bool, Option<String>) {
+    /// Returns whether persisted state changed.
+    fn apply(&mut self, op: &AwayOp, now_ms: u64) -> bool {
         match op {
-            AwayOp::State => (false, None),
+            AwayOp::State => false,
+            // Only an explicit computer mode change can replace a user pause.
+            AwayOp::Start { .. } | AwayOp::End if self.state.is_paused() => false,
             AwayOp::Start { note }
             | AwayOp::SetGlobal {
                 mode: GlobalMode::Away | GlobalMode::Mute,
@@ -730,10 +753,15 @@ impl Inner {
                     .filter(|g| g.mute_all == mute_all)
                 {
                     if global.note == note {
-                        return (false, None);
+                        return false;
                     }
                     global.note = note;
                 } else {
+                    if mute_all {
+                        self.state
+                            .sessions
+                            .retain(|_, e| e.mode != SessionMode::Normal);
+                    }
                     self.state.global = Some(GlobalAway {
                         mute_all,
                         since_ms: now_ms,
@@ -743,7 +771,7 @@ impl Inner {
                     });
                 }
                 self.nudges.clear();
-                (true, None)
+                true
             }
             AwayOp::End
             | AwayOp::SetGlobal {
@@ -757,7 +785,7 @@ impl Inner {
                     .sessions
                     .retain(|_, entry| entry.mode != SessionMode::Normal);
                 self.nudges.clear();
-                (changed || self.state.sessions.len() != before, None)
+                changed || self.state.sessions.len() != before
             }
             AwayOp::Session {
                 session_key,
@@ -766,14 +794,14 @@ impl Inner {
             } => {
                 let key = session_key.trim();
                 if key.is_empty() {
-                    return (false, None);
+                    return false;
                 }
                 let was_muted = self
                     .state
                     .sessions
                     .get(key)
                     .is_some_and(|e| e.mode == SessionMode::Mute);
-                let global_on = self.state.global.is_some();
+                let global_on = self.state.global.is_some() && !self.state.is_paused();
                 let mode = match setting {
                     SessionSetting::Follow => None,
                     SessionSetting::Away => Some(SessionMode::Away),
@@ -811,8 +839,9 @@ impl Inner {
                     }
                 }
                 self.nudges.remove(key);
-                let unmuted =
-                    (was_muted && mode != Some(SessionMode::Mute)).then(|| key.to_string());
+                if was_muted && mode != Some(SessionMode::Mute) && key.starts_with("sid:") {
+                    self.state.resume_on_hook.insert(key.to_owned(), now_ms);
+                }
                 // Touching `last_seen_ms` alone is not a change worth announcing.
                 let settled = |entry: Option<SessionEntry>| {
                     entry.map(|mut entry| {
@@ -820,10 +849,7 @@ impl Inner {
                         entry
                     })
                 };
-                (
-                    settled(self.state.sessions.get(key).cloned()) != settled(before),
-                    unmuted,
-                )
+                settled(self.state.sessions.get(key).cloned()) != settled(before)
             }
         }
     }
@@ -901,22 +927,17 @@ impl AwayEngine {
         )
     }
 
-    /// Applies one operation; returns the new snapshot, whether anything changed, and the key of a
-    /// session that just left mute.
+    /// Applies one operation and returns the resulting snapshot.
     pub fn apply(&self, op: &AwayOp, now_ms: u64) -> ApplyOutcome {
-        let (changed, unmuted, snapshot) = {
+        let (changed, snapshot) = {
             let mut inner = self.inner.lock().unwrap();
-            let (changed, unmuted) = inner.apply(op, now_ms);
-            (changed, unmuted, AwaySnapshot::from_state(&inner.state))
+            let changed = inner.apply(op, now_ms);
+            (changed, AwaySnapshot::from_state(&inner.state))
         };
         if changed {
             self.persist();
         }
-        ApplyOutcome {
-            changed,
-            unmuted_session: unmuted,
-            snapshot,
-        }
+        ApplyOutcome { changed, snapshot }
     }
 
     pub fn snapshot(&self) -> AwaySnapshot {
@@ -948,6 +969,21 @@ impl AwayEngine {
         inner.requested.insert(key.to_string(), now_ms);
     }
 
+    /// Called only by a natural, non-Stop hook. A second pause defers delivery.
+    pub fn take_resume(&self, key: &str) -> bool {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.state.resume_on_hook.contains_key(key)
+                || matches!(inner.state.effective(Some(key)), Effective::Mute { .. })
+            {
+                return false;
+            }
+            inner.state.resume_on_hook.remove(key);
+        }
+        self.persist();
+        true
+    }
+
     /// A session ended: its override and counters go away. Returns whether anything changed.
     pub fn session_ended(&self, key: &str) -> bool {
         let changed = {
@@ -955,6 +991,7 @@ impl AwayEngine {
             inner.nudges.remove(key);
             inner.requested.remove(key);
             let mut changed = inner.state.sessions.remove(key).is_some();
+            changed |= inner.state.resume_on_hook.remove(key).is_some();
             if let Some(global) = inner.state.global.as_mut() {
                 changed |= global.replies_by_session.remove(key).is_some();
             }
@@ -978,6 +1015,11 @@ impl AwayEngine {
                         <= SESSION_RETENTION_MS
             });
             let mut changed = inner.state.sessions.len() != before;
+            let pending = inner.state.resume_on_hook.len();
+            inner.state.resume_on_hook.retain(|key, seen| {
+                now_ms.saturating_sub(*seen) <= SESSION_RETENTION_MS || active_keys.contains(key)
+            });
+            changed |= inner.state.resume_on_hook.len() != pending;
             if let Some(global) = inner.state.global.as_mut() {
                 let keep: Vec<String> = global
                     .replies_by_session
@@ -1008,8 +1050,6 @@ impl AwayEngine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyOutcome {
     pub changed: bool,
-    /// Set when the operation moved a session out of mute.
-    pub unmuted_session: Option<String>,
     pub snapshot: AwaySnapshot,
 }
 
@@ -1527,21 +1567,65 @@ mod tests {
     }
 
     #[test]
-    fn leaving_mute_reports_the_session_for_the_unmute_notice() {
+    fn leaving_mute_marks_only_that_session_for_its_next_hook() {
         let e = engine();
         session(&e, "sid:a", SessionSetting::Mute, 1);
         let out = session(&e, "sid:a", SessionSetting::Follow, 2);
-        assert_eq!(out.unmuted_session.as_deref(), Some("sid:a"));
+        assert!(e.take_resume("sid:a"));
         assert!(out.changed);
         // Switching to another mode also leaves mute.
         session(&e, "sid:b", SessionSetting::Mute, 3);
-        let out = session(&e, "sid:b", SessionSetting::Away, 4);
-        assert_eq!(out.unmuted_session.as_deref(), Some("sid:b"));
+        session(&e, "sid:b", SessionSetting::Away, 4);
+        assert!(e.take_resume("sid:b"));
         // Re-selecting mute does not.
         session(&e, "sid:c", SessionSetting::Mute, 5);
         let out = session(&e, "sid:c", SessionSetting::Mute, 6);
-        assert_eq!(out.unmuted_session, None);
+        assert!(!e.take_resume("sid:c"));
         assert!(!out.changed);
+    }
+
+    #[test]
+    fn pause_survives_legacy_away_commands_and_resumes_only_affected_sessions_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("away.json");
+        let e = AwayEngine::load_from(&file);
+        let mode = |mode| AwayOp::SetGlobal { mode, note: None };
+        session(&e, "sid:opt", SessionSetting::Mute, 1);
+        session(&e, "sid:own", SessionSetting::Away, 2);
+        e.apply(&mode(GlobalMode::Mute), 3);
+        assert!(!e.any_away());
+        for key in ["sid:active", "sid:ended", "sid:opt", "sid:own", "mcp:only"] {
+            let Verdict::Reply(r) = e.judge(&facts(Some(key)), 4) else {
+                panic!()
+            };
+            assert_eq!(r.kind, AutoKind::Mute);
+            assert_eq!(r.text.contains("temporarily"), key != "sid:opt");
+        }
+        e.session_ended("sid:ended");
+        start(&e, 5);
+        assert!(!e.apply(&AwayOp::End, 6).changed);
+        assert!(e.snapshot().is_paused());
+        assert!(!e.take_resume("sid:active"));
+        let e = AwayEngine::load_from(&file);
+        e.apply(&mode(GlobalMode::Off), 7);
+        e.apply(&mode(GlobalMode::Mute), 8);
+        assert!(!e.take_resume("sid:active"));
+        e.apply(&mode(GlobalMode::Off), 9);
+        assert!(e.take_resume("sid:active"));
+        assert!(e.take_resume("sid:own"));
+        assert!(!e.take_resume("sid:active"));
+        for key in ["sid:ended", "sid:opt", "sid:new", "mcp:only"] {
+            assert!(!e.take_resume(key));
+        }
+        assert!(matches!(
+            e.effective(Some("sid:opt")),
+            Effective::Mute { .. }
+        ));
+        assert!(matches!(
+            e.effective(Some("sid:own")),
+            Effective::Away { .. }
+        ));
+        assert_eq!(e.effective(Some("sid:new")), Effective::Normal);
     }
 
     #[test]

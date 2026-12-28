@@ -33,6 +33,7 @@ import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.engine.ComputerMode
 import com.naituw.humaninloop.engine.AgentKey
 import com.naituw.humaninloop.engine.ConnectionState
 import com.naituw.humaninloop.engine.EngineState
@@ -76,7 +77,7 @@ fun AgentsScreen(
         }
     }
     val scope = rememberCoroutineScope()
-    val awayMacs = remember(state.macs) { state.awayMacIds() }
+    val activeModes = remember(state.macs) { state.activeModes() }
     val groups = remember(state.agents, visibleMacs) {
         visibleMacs.flatMap { mac -> state.agents[mac.macId].orEmpty().values.map { mac to it } }
             .sortedByDescending { it.second.lastActivityAt }
@@ -97,19 +98,32 @@ fun AgentsScreen(
                 if (state.macs.size > 1) {
                     MacFilterMenu(state, activeFilter) { filter = it }
                 }
-                if (state.macs.isNotEmpty()) {
-                    val away = awayMacs.isNotEmpty()
+                if (state.macs.values.any { it.caps.away }) {
+                    val single = activeModes.singleOrNull()
+                    val manage = activeModes.isNotEmpty() && single?.online != true
+                    val paused = single?.mode == ComputerMode.PAUSED
                     IconButton(onClick = {
-                        if (!away) showAway = true
+                        if (single == null || !single.online) showAway = true
                         else scope.launch {
                             error = null
-                            agentAction({ error = it }) { controller.backend.setAway(awayMacs, false) }
+                            agentAction({ error = it }) { controller.backend.setMode(listOf(single.macId), ComputerMode.NORMAL) }
                         }
                     }) {
                         Icon(
-                            if (away) Icons.Rounded.DarkMode else Icons.Outlined.DarkMode,
-                            stringResource(if (away) R.string.agents_end_all_away else R.string.agents_start_away),
-                            tint = if (away) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            when {
+                                manage -> Icons.Rounded.Tune
+                                paused -> Icons.Rounded.Pause
+                                single != null -> Icons.Rounded.DarkMode
+                                else -> Icons.Outlined.DarkMode
+                            },
+                            stringResource(when {
+                                manage -> R.string.mode_manage
+                                paused -> R.string.mode_resume
+                                single != null -> R.string.action_end_away
+                                else -> R.string.mode_title
+                            }),
+                            tint = if (single?.mode == ComputerMode.AWAY) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

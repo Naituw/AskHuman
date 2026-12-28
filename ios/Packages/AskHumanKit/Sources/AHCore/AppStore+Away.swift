@@ -15,27 +15,30 @@ extension AppStore {
     /// offline meanwhile): the others are on.
     @discardableResult
     public func startAway(macIds: [String], note: String) async -> [String] {
-        var failed: [String] = []
-        for id in macIds {
-            do {
-                try await backend.setAway(macId: id, on: true, note: note)
-            } catch {
-                failed.append(id)
-            }
-        }
-        return failed
+        await setMode(.away, macIds: macIds, note: note)
     }
 
-    /// Ends the global switch on every Mac that has it on (N9): one tap, no question. Returns the Macs that could not be
-    /// reached; the strip stays for those.
+    /// Away-only operations never clear a pause, even when ending several computers at once.
     @discardableResult
     public func endAway() async -> [String] {
+        await setMode(.normal, macIds: away.globalMacs.map(\.id))
+    }
+
+    @discardableResult
+    public func setMode(_ mode: ComputerMode, macIds: [String], note: String? = nil) async -> [String] {
         var failed: [String] = []
-        for mac in away.globalMacs {
+        let overview = away
+        for id in macIds {
+            guard let mac = overview.macs.first(where: { $0.id == id }), mac.canSet(mode) else {
+                failed.append(id)
+                continue
+            }
             do {
-                try await backend.setAway(macId: mac.id, on: false, note: nil)
+                // Omit muteAll for ordinary away start/end so that an unseen pause wins.
+                let mute: Bool? = mode == .paused ? true : mac.mode == .paused ? false : nil
+                try await backend.setAway(macId: id, on: mode == .away, note: mode == .away ? note : nil, muteAll: mute)
             } catch {
-                failed.append(mac.id)
+                failed.append(id)
             }
         }
         return failed

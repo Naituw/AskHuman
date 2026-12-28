@@ -51,6 +51,7 @@ mod icon_bytes {
     pub const ACTIVE: &[u8] = include_bytes!("../../icons/tray/tray-active.png");
     pub const STOPPED: &[u8] = include_bytes!("../../icons/tray/tray-stopped.png");
     pub const IDLE_ATTENTION: &[u8] = include_bytes!("../../icons/tray/tray-idle-attention.png");
+    pub const IDLE_PAUSED: &[u8] = include_bytes!("../../icons/tray/tray-idle-paused.png");
     /// Idle robot with a moon badge: away mode is on (`scripts/gen_tray_away_icon.py`).
     pub const IDLE_AWAY: &[u8] = include_bytes!("../../icons/tray/tray-idle-away.png");
     pub const STOPPED_ATTENTION: &[u8] =
@@ -122,6 +123,10 @@ impl TrayData {
         self.away.as_ref().is_some_and(|away| away.is_away())
     }
 
+    fn paused(&self) -> bool {
+        self.away.as_ref().is_some_and(|away| away.is_paused())
+    }
+
     /// Whether this Mac's menu bar should keep reminding of away mode: its own switch, or the
     /// switch of any paired Mac (an offline one keeps the state it was last heard in, so a Mac
     /// that was left away and then went offline still counts).
@@ -134,7 +139,7 @@ impl TrayData {
 /// on, plus every other Mac that is away and online. `None` when there is nothing to end here
 /// (an away Mac that is offline cannot be ended; its status row stays instead).
 fn away_end_label(data: &TrayData, lang: Lang) -> Option<String> {
-    let local = data.away.as_ref().is_some_and(|a| a.global.is_some());
+    let local = data.away_on();
     let remote: Vec<&str> = data
         .mac_peers
         .iter()
@@ -798,12 +803,14 @@ fn icon_source(
     active_requests: usize,
     integration_attention: bool,
     away: bool,
+    paused: bool,
 ) -> &'static [u8] {
     match (daemon_up, active_requests > 0, away, integration_attention) {
         (false, _, _, true) => icon_bytes::STOPPED_ATTENTION,
         (false, _, _, false) => icon_bytes::STOPPED,
         // Pending replies take priority over everything else, the "?" included (special-replies D24).
         (true, true, _, _) => icon_bytes::ACTIVE,
+        (true, false, _, _) if paused => icon_bytes::IDLE_PAUSED,
         // Away mode is a state the user chose and must not forget, so it outranks the
         // lower-severity integration reminder (which stays in the menu).
         (true, false, true, _) => icon_bytes::IDLE_AWAY,
@@ -817,10 +824,17 @@ fn icon_for(
     active_requests: usize,
     integration_attention: bool,
     away: bool,
+    paused: bool,
     dark: bool,
 ) -> Option<Image<'static>> {
     decode_icon(
-        icon_source(daemon_up, active_requests, integration_attention, away),
+        icon_source(
+            daemon_up,
+            active_requests,
+            integration_attention,
+            away,
+            paused,
+        ),
         dark,
     )
 }
@@ -906,6 +920,7 @@ pub fn refresh_tray(app: &AppHandle) {
             data.active_requests,
             attention,
             up && data.any_away(),
+            up && data.paused(),
             snapshot.dark_tray,
         )
     };
@@ -964,7 +979,10 @@ pub fn refresh_tray(app: &AppHandle) {
         TrayStatus::Stopped => i18n::tr(lang, "tray.tooltipStopped"),
     }
     .to_string();
-    if up && data.any_away() {
+    if up && data.paused() {
+        tip.push_str(" · ");
+        tip.push_str(i18n::tr(lang, "tray.paused"));
+    } else if up && data.any_away() {
         tip.push_str(" · ");
         tip.push_str(i18n::tr(lang, "tray.awayTooltip"));
     }
@@ -1011,11 +1029,12 @@ fn menu_signature(
         .iter()
         .map(|m| {
             format!(
-                "{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}",
                 m.host_id,
                 m.name,
                 m.online as u8,
                 m.receive_paused as u8,
+                m.mute_all as u8,
                 m.away as u8,
                 m.away_since_ms
                     .map(|since| fmt_away_for(since, lang))
@@ -1060,7 +1079,7 @@ fn menu_signature(
         .away
         .as_ref()
         .and_then(|a| a.global.as_ref())
-        .map(|g| fmt_away_for(g.since_ms, lang))
+        .map(|g| format!("{}:{}", g.mute_all, fmt_away_for(g.since_ms, lang)))
         .unwrap_or_default();
     format!(
         "{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}",
@@ -1571,47 +1590,105 @@ fn build_specs(
     if up {
         nodes.push(Node::separator("sep.away"));
         let mut actions = Vec::new();
-        // One status row for every Mac that is away (this one first), then a single way out that
-        // reaches all of them: ending away mode on one Mac and forgetting the others is what
-        // these rows are here to prevent. An away Mac that is offline only shows its row.
-        let local_global = data.away.as_ref().and_then(|a| a.global.as_ref());
-        if let Some(global) = local_global {
-            actions.push(Node::item(
-                "st.away",
-                i18n::tr(lang, "tray.awayStatus")
-                    .replace("{d}", &fmt_away_for(global.since_ms, lang)),
-                false,
-            ));
-        }
-        for peer in data.mac_peers.iter().filter(|m| m.away) {
-            actions.push(Node::item(
-                format!("st.away.mac:{}", peer.host_id),
-                away_mac_row(peer, lang),
-                false,
-            ));
-        }
-        if let Some(label) = away_end_label(data, lang) {
-            actions.push(Node::item("away_end", label, true));
-        }
-        if local_global.is_none() {
-            actions.push(Node::item(
-                "away_start",
-                i18n::tr(lang, "tray.awayStart").to_string(),
-                true,
-            ));
-        }
-        if !data.mac_peers.is_empty() {
-            let any_online_not_away =
-                !data.away_on() || data.mac_peers.iter().any(|m| m.online && !m.away);
-            if any_online_not_away {
+        let local = data.away.as_ref().and_then(|a| a.global.as_ref());
+        let paused = data.paused();
+        if let Some(global) = local {
+            if paused {
                 actions.push(Node::item(
-                    "away_all_start",
-                    i18n::tr(lang, "tray.awayAllStart").to_string(),
+                    "resume_local",
+                    i18n::tr(lang, "tray.resume"),
+                    true,
+                ));
+            } else if !data.mac_peers.iter().any(|m| m.online && m.away) {
+                actions.push(Node::item("away_end", i18n::tr(lang, "tray.awayEnd"), true));
+            } else {
+                actions.push(Node::item(
+                    "away_end_local",
+                    i18n::tr(lang, "tray.awayEndScoped")
+                        .replace("{scope}", i18n::tr(lang, "tray.awayThisMac")),
                     true,
                 ));
             }
+            let status = if paused {
+                "tray.pauseStatus"
+            } else {
+                "tray.awayStatus"
+            };
+            actions.push(Node::item(
+                if paused { "st.paused" } else { "st.away" },
+                i18n::tr(lang, status).replace("{d}", &fmt_away_for(global.since_ms, lang)),
+                false,
+            ));
+            actions.push(Node::separator("sep.switch_mode"));
+            if paused {
+                actions.push(Node::item(
+                    "switch_away",
+                    i18n::tr(lang, "tray.switchAway"),
+                    true,
+                ));
+            } else {
+                actions.push(Node::item(
+                    "switch_pause",
+                    i18n::tr(lang, "tray.switchPause"),
+                    true,
+                ));
+            }
+        } else {
+            actions.push(Node::item(
+                "st.local",
+                i18n::tr(lang, "tray.awayThisMac"),
+                false,
+            ));
+            actions.push(Node::item(
+                "away_start",
+                i18n::tr(lang, "tray.localAway"),
+                true,
+            ));
+            actions.push(Node::item(
+                "pause_local",
+                i18n::tr(lang, "tray.pause"),
+                true,
+            ));
         }
-        let label = if data.any_away() {
+        let mut remote = Vec::new();
+        for peer in data.mac_peers.iter().filter(|m| m.away || m.mute_all) {
+            let text = if peer.mute_all {
+                i18n::tr(lang, "tray.peerPaused").replace("{name}", &peer.name)
+            } else {
+                away_mac_row(peer, lang)
+            };
+            remote.push(Node::item(
+                format!("st.away.mac:{}", peer.host_id),
+                text,
+                false,
+            ));
+        }
+        if data.mac_peers.iter().any(|m| m.online && m.away) {
+            if let Some(label) = away_end_label(data, lang) {
+                remote.push(Node::item("away_end", label, true));
+            }
+        }
+        if !data.mac_peers.is_empty()
+            && (local.is_none()
+                || data
+                    .mac_peers
+                    .iter()
+                    .any(|m| m.online && !m.away && !m.mute_all))
+        {
+            let key = if paused || data.mac_peers.iter().any(|m| m.mute_all) {
+                "tray.awayAvailable"
+            } else {
+                "tray.awayAllStart"
+            };
+            remote.push(Node::item("away_all_start", i18n::tr(lang, key), true));
+        }
+        if !remote.is_empty() {
+            actions.push(Node::separator("sep.away_peers"));
+            actions.extend(remote);
+        }
+        let label = if paused {
+            "tray.paused"
+        } else if data.any_away() {
             "tray.awayActive"
         } else {
             "tray.awayMode"
@@ -1665,7 +1742,7 @@ fn build_specs(
                         true,
                         vec![
                             Node::item(pause_key, pause_label.to_string(), true),
-                            Node::item(away_key, away_label.to_string(), m.online),
+                            Node::item(away_key, away_label.to_string(), m.online && !m.mute_all),
                         ],
                     )
                 })
@@ -2327,13 +2404,51 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         "host_restart" => {
             app.state::<HostState>().probe(TrayProbe::Restart);
         }
-        // Away mode for every Agent, no note (special-replies D24); a scope or a note is chosen in
-        // the popup's menu instead.
-        "away_start" => {
-            tauri::async_runtime::spawn(async {
-                let _ =
-                    crate::client::away_op(crate::daemon::away::AwayOp::Start { note: None }).await;
-            });
+        "away_start" | "away_end_local" | "pause_local" | "resume_local" | "switch_pause"
+        | "switch_away" => {
+            use crate::daemon::away::{AwayOp, GlobalMode};
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+            let op = match id {
+                "away_start" => AwayOp::Start { note: None },
+                "away_end_local" => AwayOp::End,
+                _ => AwayOp::SetGlobal {
+                    mode: match id {
+                        "resume_local" => GlobalMode::Off,
+                        "switch_away" => GlobalMode::Away,
+                        _ => GlobalMode::Mute,
+                    },
+                    note: None,
+                },
+            };
+            let handle = app.clone();
+            let apply = move |confirmed| {
+                if confirmed {
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = crate::client::away_op(op).await {
+                            handle
+                                .dialog()
+                                .message(error)
+                                .title("AskHuman")
+                                .show(|_| {});
+                        }
+                    });
+                }
+            };
+            if matches!(id, "switch_away" | "switch_pause") {
+                let lang = app.state::<HostState>().lang();
+                let key = if id == "switch_away" {
+                    "tray.confirmAway"
+                } else {
+                    "tray.confirmPause"
+                };
+                app.dialog()
+                    .message(i18n::tr(lang, key))
+                    .title("AskHuman")
+                    .buttons(MessageDialogButtons::OkCancel)
+                    .show(apply);
+            } else {
+                apply(true);
+            }
         }
         // The way out ends away mode on this Mac and on every other Mac that has it on; one that
         // cannot be reached keeps its status row and is named in the dialog.
@@ -4249,25 +4364,34 @@ mod tests {
     #[test]
     fn pending_reply_icon_takes_priority_over_integration_attention() {
         assert_eq!(
-            icon_source(false, 0, true, false),
+            icon_source(false, 0, true, false, false),
             icon_bytes::STOPPED_ATTENTION
         );
         assert_eq!(
-            icon_source(true, 0, true, false),
+            icon_source(true, 0, true, false, false),
             icon_bytes::IDLE_ATTENTION
         );
-        assert_eq!(icon_source(true, 1, true, false), icon_bytes::ACTIVE);
-        assert_eq!(icon_source(true, 0, false, false), icon_bytes::IDLE);
+        assert_eq!(icon_source(true, 1, true, false, false), icon_bytes::ACTIVE);
+        assert_eq!(icon_source(true, 0, false, false, false), icon_bytes::IDLE);
     }
 
     #[test]
     fn away_icon_shows_the_moon_unless_a_question_is_waiting() {
         // The moon outranks the integration reminder, the "?" outranks the moon.
-        assert_eq!(icon_source(true, 0, false, true), icon_bytes::IDLE_AWAY);
-        assert_eq!(icon_source(true, 0, true, true), icon_bytes::IDLE_AWAY);
-        assert_eq!(icon_source(true, 2, false, true), icon_bytes::ACTIVE);
+        assert_eq!(
+            icon_source(true, 0, false, true, false),
+            icon_bytes::IDLE_AWAY
+        );
+        assert_eq!(
+            icon_source(true, 0, true, true, false),
+            icon_bytes::IDLE_AWAY
+        );
+        assert_eq!(icon_source(true, 2, false, true, false), icon_bytes::ACTIVE);
         // A stopped daemon cannot be away.
-        assert_eq!(icon_source(false, 0, false, true), icon_bytes::STOPPED);
+        assert_eq!(
+            icon_source(false, 0, false, true, false),
+            icon_bytes::STOPPED
+        );
         // The shipped asset decodes like every other tray icon.
         assert!(decode_icon(icon_bytes::IDLE_AWAY, false).is_some());
         assert!(decode_icon(icon_bytes::IDLE_AWAY, true).is_some());
@@ -4379,7 +4503,10 @@ mod tests {
     fn tray_menu_offers_to_turn_away_mode_on_when_it_is_off() {
         let nodes = menu_for(&TrayData::default());
         let nodes = away_items(&nodes);
-        assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
+        assert_eq!(
+            item(nodes, "away_start"),
+            ("Turn On Away Mode (Auto-Reply)", true)
+        );
         assert!(!has_item(nodes, "away_end"));
         assert!(!has_item(nodes, "st.away"));
     }
@@ -4492,6 +4619,31 @@ mod tests {
     }
 
     #[test]
+    fn pause_stays_in_the_existing_submenu_and_never_ends_with_a_peer() {
+        let mut a = away_snapshot(now_ms_u64());
+        a.global.as_mut().unwrap().mute_all = true;
+        let data = TrayData {
+            away: Some(a),
+            mac_peers: vec![mac_peer("peer", "Studio", true, Some(2))],
+            ..Default::default()
+        };
+        let nodes = menu_for(&data);
+        let items = away_items(&nodes);
+        assert_eq!(items[0].key(), "resume_local");
+        assert_eq!(item(items, "away_end"), ("End Away Mode (Studio)", true));
+        assert!(!has_item(items, "st.away"));
+        assert!(has_item(
+            away_items(&menu_for(&TrayData::default())),
+            "pause_local"
+        ));
+        assert_eq!(
+            icon_source(true, 0, false, true, true),
+            icon_bytes::IDLE_PAUSED
+        );
+        assert_eq!(icon_source(true, 1, false, true, true), icon_bytes::ACTIVE);
+    }
+
+    #[test]
     fn tray_menu_shows_how_long_away_mode_has_been_on_and_the_way_out() {
         let now = now_ms_u64();
         let nodes = menu_for(&TrayData {
@@ -4520,6 +4672,7 @@ mod tests {
             online,
             receive_paused: false,
             away: away_for_min.is_some(),
+            mute_all: false,
             away_since_ms: away_for_min.map(|m| now_ms_u64() - m * 60_000 - 1_000),
         }
     }
@@ -4585,7 +4738,10 @@ mod tests {
         assert!(has_item(nodes, "st.away.mac:stu"));
         assert_eq!(item(nodes, "away_end"), ("End Away Mode (Studio)", true));
         // This Mac is not away: it can still be turned on.
-        assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
+        assert_eq!(
+            item(nodes, "away_start"),
+            ("Turn On Away Mode (Auto-Reply)", true)
+        );
         // The menu bar icon and the tooltip follow any Mac that is away, not only this one.
         assert!(studio_only.any_away() && !studio_only.away_on());
 
@@ -5118,6 +5274,7 @@ mod tests {
                     online: true,
                     receive_paused: false,
                     away: false,
+                    mute_all: false,
                     away_since_ms: None,
                 },
                 ipc::TrayMacPeerInfo {
@@ -5126,6 +5283,7 @@ mod tests {
                     online: false,
                     receive_paused: true,
                     away: false,
+                    mute_all: false,
                     away_since_ms: None,
                 },
             ],
@@ -5139,6 +5297,7 @@ mod tests {
                     online: true,
                     receive_paused: true,
                     away: true,
+                    mute_all: false,
                     away_since_ms: Some(now_ms_u64() - 5_000),
                 },
                 base.mac_peers[1].clone(),
