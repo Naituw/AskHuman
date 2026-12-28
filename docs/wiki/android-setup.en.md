@@ -8,7 +8,7 @@ Answer Agent questions, inspect live sessions, steer running Agents, and manage 
 
 - A computer running AskHuman (macOS / Windows / Linux) and an Android 10 (API 29)+ phone or tablet;
 - An MQTT broker (EMQX Cloud Serverless, self-hosted Mosquitto, Cloudflare Workers, or flespi — see [Broker Guide](./ios-broker.en.md));
-- **Works with or without Google Play Services**: mainland China and de-Googled devices can use the built-in **Background MQTT** delivery mode (`direct` APK) with full encrypted previews and instant notification withdrawal; GMS devices with Google connectivity can use verified **Google FCM**.
+- **Works with or without Google Play Services**: mainland China and de-Googled devices can use the built-in **Background MQTT** delivery mode (`direct` APK) with full encrypted previews and instant notification withdrawal; GMS devices with Google connectivity can use verified **Google FCM**; users running ntfy, Sunup, or NextPush can use **UnifiedPush** on both flavors with zero public relay dependency.
 
 ---
 
@@ -35,7 +35,7 @@ Download the `direct` APK (`com.naituw.humaninloop.android`) from [GitHub Releas
 
 ### Google Play Flavor
 
-The `play` flavor (`com.naituw.humaninloop.android.play`) uses verified FCM + foreground MQTT and strips restricted background permissions at manifest level. Its separate application ID ensures Google Play never silently overwrites a sideloaded `direct` installation.
+The `play` flavor (`com.naituw.humaninloop.android.play`) uses verified **Google FCM** or **UnifiedPush** + foreground MQTT and strips restricted background permissions at manifest level. Its separate application ID ensures Google Play never silently overwrites a sideloaded `direct` installation.
 
 ---
 
@@ -53,13 +53,41 @@ Open **Computers → Push and background delivery** and select a mode.
 
 - **Background MQTT (`direct` APK)**: Uses one lightweight E2EE background MQTT connection (`o=1, fg=0` + `push.deliver`/`push.ack`) without syncing heavy snapshots in the background. Grant notification permission (Android 13+), exempt AskHuman from battery optimization (Doze), and follow the built-in OEM guide for HyperOS/MIUI, EMUI/HarmonyOS 4, ColorOS, OriginOS, or MagicOS. *(HarmonyOS NEXT 5+ is outside the native Android background-delivery guarantee.)*
 - **Google FCM (International / GMS)**: Register with the push relay and run the **6-step lock-screen FCM probe**. AskHuman activates FCM routing only after confirming an encrypted probe actually arrives while the phone is backgrounded and locked.
-- **UnifiedPush**: Select an installed UnifiedPush distributor (such as ntfy or Sunup) to share a single background connection across apps.
+- **UnifiedPush (`direct` & `play`)**: Share a single background push connection through an installed distributor (**ntfy**, **Sunup / Mozilla Autopush**, **NextPush**, **Conversations**, etc.) with **no Google Play Services and no AskHuman push relay required**. Your paired computer encrypts each AskHuman notification with **IETF RFC 8291 (`aes128gcm`)** and POSTs directly to your distributor endpoint so the push server sees only ciphertext.
+
+### Setting Up UnifiedPush (ntfy / Sunup / NextPush)
+
+1. Install a UnifiedPush distributor on Android and **exempt the distributor app from battery optimization** (and allow autostart on OEM ROMs).
+2. In AskHuman on Android, open **Computers → Push and background delivery** and select **UnifiedPush**.
+3. In the **UnifiedPush** card, pick your distributor and tap **Register with distributor**. Once the status shows **Endpoint registered**, AskHuman automatically syncs the endpoint and Keystore-backed P-256 subscription keys (`p256dh` / `auth`) to every online computer that supports `unifiedPush`.
+4. In **Verify UnifiedPush delivery**, tap **Send test in 12 seconds**, leave the app, and lock the screen immediately. After the encrypted probe arrives on the lock screen and acknowledges back, delivery switches to **UnifiedPush Verified** (matching `UnifiedPush (Verified)` in Desktop Multi-Device settings).
+
+#### Distributor Notes
+
+- **Self-hosted ntfy (recommended for reliability & private networks)**:
+  ```bash
+  docker run -d --name ntfy --restart unless-stopped \
+    -p 2586:80 \
+    -e NTFY_BASE_URL="https://ntfy.example.com" \
+    -e NTFY_BEHIND_PROXY="true" \
+    -e NTFY_UPSTREAM_BASE_URL="" \
+    binwiederhier/ntfy serve
+  ```
+  Install **ntfy** (from F-Droid or GitHub so it uses direct WebSocket instead of FCM), set your server as the default server in ntfy, and grant ntfy battery exemption. Plain `http://` endpoints are accepted for private LAN and Tailnet hosts (for example `http://ntfy.home.arpa:2586` or `http://ntfy.tailnet.ts.net:2586`) because the payload is still end-to-end encrypted with RFC 8291 + AskHuman AEAD.
+- **Public ntfy (`https://ntfy.sh`)**: Zero self-hosting required; subject to public rate limits.
+- **Sunup (Mozilla Autopush)**: Account-free Mozilla push distributor; natively compatible thanks to AskHuman's RFC 8291 `aes128gcm` support.
+
+#### Endpoint Security & Troubleshooting
+
+- **SSRF policy**: Paired computers only POST directly to `https://` endpoints and private LAN / Tailnet `http://` endpoints. Loopback (`localhost`, `127.0.0.0/8`, `::1`), link-local / cloud metadata addresses, public plaintext `http://`, embedded credentials, and HTTP 30x redirects are strictly blocked.
+- **Probe timed out**: Verify your computer can reach the UnifiedPush server (e.g., same LAN or Tailnet for private ntfy) and that the distributor app stays connected while the phone is locked.
+- **Expired subscriptions**: If the endpoint returns `404` or `410 Gone`, the computer marks push as gone and prompts Android to re-register.
 
 ---
 
 ## 5. Building from Source
 
-Building the `direct` APK for Background MQTT requires **no Firebase account, no `google-services.json`, and no custom push relay**:
+Building the `direct` APK for **Background MQTT** or **UnifiedPush** requires **no Firebase account, no `google-services.json`, and no custom push relay**:
 
 ```bash
 cd android

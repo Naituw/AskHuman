@@ -32,7 +32,7 @@ AskHuman 已在 iOS 端建立了完整的移动端体验（约 57.6K 行生产 S
 | **D6** | 大陆无 GMS 主力送达 | 采用**用户显式启用的 `FOREGROUND_SERVICE_SPECIAL_USE` 常驻单连接 MQTT** + **Mac 网关前后台分离轻量推送协议（`bgMqttPush` + `Hello.deferSync` + `push.deliver`/`push.ack`）**。严禁使用 Android 15 限 6 小时的 `dataSync` 与 Android 16 受配额限制的 WorkManager 保活。 |
 | **D7** | 海外 / GMS 主力送达 | 升级现有**腾讯云香港（`ap-hongkong`）`askhuman-relay`** 支持多 Provider（APNs + FCM HTTP v1），采用高优 data-only 加密消息本地解密。保留现有大陆 Mac 无需代理直达香港中继的关键路径；上线前实测香港 SCF 到 Google API 的出网连通性。 |
 | **D8** | 根治大陆假可用 FCM | **绝不因拿到 FCM Token 就自动切到纯 FCM**。必须由配对 Mac 发送带随机 `probeNonce` 的纯 FCM 加密测试推送，在后台锁屏下完成真机送达探针验证后方可激活为已验证推送；探针失败则保持或引导使用后台直连 MQTT（`play` 版提供重试或仅前台模式）。 |
-| **D9** | UnifiedPush 定位 | M1 在 Android 端定义可插拔 `PushTransport` 抽象与统一加密通知处理器；UnifiedPush 具体实现放到 **M3**，公共中继不盲转任意外部 endpoint（防 SSRF）。 |
+| **D9** | UnifiedPush 定位 | 双风味（`direct` / `play`）均内置一等 `DeliveryMode.UNIFIED_PUSH`，采用 **Mac 直连 + RFC 8291 (`aes128gcm`) 外层加密包裹 `ah` 内层密文 + RFC 8030 头**，复用 `D8` 锁屏探针验活；公共中继绝不盲转任意外部 URL，Mac 侧执行 URL + DNS 后置 IP 校验 + 禁 30x 跳转防 SSRF，且不依赖公共中继即可工作。 |
 | **D10** | 双构建风味与防覆盖包名 | 使用 Gradle Product Flavors 拆分 **`direct`**（GitHub Releases APK，`com.naituw.humaninloop.android`）与 **`play`**（Google Play AAB，`com.naituw.humaninloop.android.play`）。`play` 版在 Manifest 层剥离常驻 FGS、忽略电池优化与安装未知来源权限（M1 起即纳入 CI 编译与 Manifest 门禁）；**不同 `applicationId` 彻底杜绝 Google Play 静默把侧载 `direct` 版自动更新为无直连保活能力的 `play` 版**，两版共用同一 Firebase 项目与中继白名单。 |
 | **D11** | 协议与后端零破坏 | 保持 `wire-v1`、`proto=1`、MQTT 主题、`r="phone"`、内部渠道 ID `ios`、`channels.ios` 配置键、`~/.askhuman/ios/` 路径及 CLI `AskHuman channel ios`（可增 `mobile` 别名）完全兼容；仅以可选增量字段扩展 `platform`、`deviceIcon`、`bgMqttPush`、`deferSync` 与推送注册/探针元数据。 |
 | **D12** | 桌面端展示中性化 | 桌面端设置页「多设备互联」、安装引导（TestFlight + Android APK 双入口）、已配对设备列表（显示平台图标与真实送达通道状态）及历史来源文案升级为手机中性表达（中英文同步）。 |
@@ -135,9 +135,9 @@ app (main + direct | play)  -> 全部模块
 | --- | --- | --- |
 | `platform?: "ios" \| "android"` | `PairRequest`、`Hello`、`PhoneRecord`、`PhoneView`、`IosPhone` | 独立于已有角色语义的 `deviceKind`；旧版 iOS 缺省时 Mac 默认视为 `"ios"`。 |
 | `deviceIcon` 新增预设 | `src-tauri/src/ios/device_icon.rs`、`src/lib/deviceIcons.ts`、`AHProtocol/DeviceIcon.swift`、`core-protocol` | 新增 `"android-phone"`、`"android-tablet"`；未升级旧端按现有规则自动忽略未知图标值。 |
-| `PushRegister` 扩展与注销 | `push.register` 增加可选 `provider?: "apns" \| "fcm"`、`verified?: bool`（缺省 APNs 视为已验证）；`push.state` 增量返回 Mac 单调递增的 `regGeneration?: u64`；新增 `push.unregister`（手机 → Mac） | 解决当前 `gateway/mod.rs:2441–2459` 一收到句柄就标 `ok` 且忽略空句柄的问题：**Android 在 `pair.done` 中不携带未验证的 FCM 句柄**，仅对握手确认具备 `Caps.pushProbe == true` 的 Mac 发送 `push.register(provider="fcm", verified=false)` 并从 `push.state` 取回 `regGeneration`；**面对不含 `Caps.pushProbe` 的旧 Mac，严格保持 FCM 禁用**（因旧 Mac 既无法验证探针、也不认识 `push.unregister`，在 Mac 列表明确提示升级 Mac 即可）。用户切到“仅前台”或关闭 FCM 时发 `push.unregister` 明确清除 Mac 侧句柄。 |
-| `push.probe` / `push.probe.ack` | `Caps.pushProbe`（Mac → 手机）协商；手机 → Mac `push.probe{probeNonce, regGeneration, delaySecs}`；手机实收后回 `push.probe.ack{probeNonce, regGeneration}` | 手机点击开始测试后发送 `push.probe`（附带如 `delaySecs: 10–15` 缓冲窗口，提示用户立即切后台并锁屏）；Mac 在延迟后（或检测到手机退后台/断连后）仅在 `regGeneration` 匹配当前句柄时经 HTTP 中继发一条**纯 FCM** 加密探针（`k="probe"`，不走 MQTT 兜底），并在内存保留 5 分钟待确认窗口。**Android 仅在收到探针时处于后台且锁屏态（`!isForeground && keyguardManager.isDeviceLocked`）才认可通过**并落盘 `pendingProbeAck`（前台收到则提示“请先锁屏再重测”，防止前台假阳性）；随后在后台直连在线或 `play` 版点开通知/回到前台重连时回发 `push.probe.ack`，Mac 校验后将该 `regGeneration` 置为 `verified=true`。 |
-| `pushTransport`（派生展示态） | `PhoneView`、`IosPhone` | 由 Mac 派生并供桌面端展示真实送达状态：`apns` / `fcm_verified` / `fcm_unverified` / `bg_mqtt` / `hybrid` / `none`。 |
+| `PushRegister` 扩展与注销 | `push.register` 增加可选 `provider?: "apns" \| "fcm" \| "unifiedpush"`、`verified?: bool`（缺省 APNs 视为已验证）、以及 UnifiedPush 专用 RFC 8291 公钥与鉴权密钥 `p256dh?: string`、`auth?: string`；`Caps` 增加可选 `unifiedPush?: bool`；`push.state` 增量返回 Mac 单调递增的 `regGeneration?: u64`；新增 `push.unregister`（手机 → Mac） | 解决当前 `gateway/mod.rs:2441–2459` 一收到句柄就标 `ok` 且忽略空句柄的问题：**Android 在 `pair.done` 中不携带未验证的外部推送句柄**，FCM 仅对具备 `Caps.pushProbe == true` 的 Mac 发送 `push.register(provider="fcm", verified=false)`，UnifiedPush 仅对具备 `Caps.unifiedPush && Caps.pushProbe` 的 Mac 发送 `push.register(provider="unifiedpush", verified=false, p256dh, auth)`（Mac 注册时即校验 endpoint URL 与密钥，非法时返回 `invalid_push_registration`）；未升级旧 Mac 按缺省能力禁用并提示升级。用户切到其他模式或关闭推送时发 `push.unregister` 明确清除 Mac 侧句柄。 |
+| `push.probe` / `push.probe.ack` | `Caps.pushProbe`（Mac → 手机）协商；手机 → Mac `push.probe{probeNonce, regGeneration, delaySecs}`；手机实收后回 `push.probe.ack{probeNonce, regGeneration}` | 同时适用于 **FCM** 与 **UnifiedPush**。手机点击开始测试后发送 `push.probe`（附带如 `delaySecs: 10–15` 缓冲窗口，提示用户立即切后台并锁屏）；Mac 在延迟后（或检测到手机退后台/断连后）仅在 `regGeneration` 匹配当前句柄时经对应通道（FCM 中继或 UnifiedPush 直连端点）发一条加密探针（`k="probe"`，不走 MQTT 兜底），并在内存保留 5 分钟待确认窗口。**Android 仅在收到探针时处于后台且锁屏态（`!isForeground && keyguardManager.isDeviceLocked`）才认可通过**并落盘 `pendingProbeAck`（前台收到则提示“请先锁屏再重测”，防止前台假阳性）；随后在后台直连在线或点开通知/回到前台重连时回发 `push.probe.ack`，Mac 校验后将该 `regGeneration` 置为 `verified=true`。 |
+| `pushTransport`（派生展示态） | `PhoneView`、`IosPhone` | 由 Mac 派生并供桌面端展示真实送达状态：`apns` / `fcm_verified` / `fcm_unverified` / `unifiedpush_verified` / `unifiedpush_unverified` / `bg_mqtt` / `hybrid` / `none`。 |
 
 ### 4.3 后台轻量推送协议（`bgMqttPush` + `Hello.deferSync`）
 
@@ -248,12 +248,12 @@ Mac 网关中 `gateway/requests.rs::is_looking` 将任何 `o=1, fg=1` 的手机�
 Android 端不把业务逻辑分散到各推送通道，所有通道统一汇入一套认证通知管线：
 
 ```text
-  [BgMqttTransport (direct)] ──┐
-  [FcmTransport (direct/play)]─┼──► NotificationIngress (Decrypt + Freshness + Dedup + Tombstone)
-  [UnifiedPushTransport (M3)] ─┘            │
-                                            ▼
-                               AndroidNotificationPresenter
-                     (分频道展示 / 按 (macId, rid) 更新与 cancel / 深链路由)
+  [BgMqttTransport (direct)] ────────┐
+  [FcmTransport (direct/play)] ──────┼──► NotificationIngress (Decrypt + Freshness + Dedup + Tombstone)
+  [UnifiedPushTransport (direct/play)]┘          │
+                                                 ▼
+                                    AndroidNotificationPresenter
+                          (分频道展示 / 按 (macId, rid) 更新与 cancel / 深链路由)
 ```
 
 关键处理规则：
@@ -281,7 +281,10 @@ Android 端不把业务逻辑分散到各推送通道，所有通道统一汇入
   - 开启后台直连模式时，`CONNECT` 阶段即按**后台档 Keep Alive** 建连（首期默认 `60s`，真机门禁实测对比 `60s / 120s / 240s` 在大陆运营商 NAT 下的断连与耗电后再定稿）；
   - 前台活跃期间如需更快探活，可在同一连接上按更短间隔（如 30s）主动发 `PINGREQ`（允许比协商值更频繁，绝不可更稀疏）；
   - 仅在用户显式开关“后台直连模式”或切换纯 FCM 模式时重建连接。
-- **网络恢复与重启**：通过 `ConnectivityManager.registerDefaultNetworkCallback` 监听切网，有网时按有界抖动指数退避（1s → 120s）重连，无网时暂停，鉴权/配额永久错误时停转并提示；服务返回 `START_STICKY`，经用户开启后通过 `BOOT_COMPLETED`（首次解锁后触发）恢复直连。
+- **网络恢复、Doze 保活与重启**：
+  - 心跳时钟基于 `SystemClock.elapsedRealtime()`（跨 CPU 深度休眠持续走表），`PINGREQ` 后严格 10 秒内等待 `PINGRESP`，收帧与探活期间包裹短时 `PARTIAL_WAKE_LOCK` 并开启 TCP `SO_KEEPALIVE`；
+  - 后台连接态下通过 `AlarmManager.setAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP)` 按协商 Keep Alive 的 **70%** 调度保活唤醒（即便叠加 Android 75% 非精确闹钟批处理窗口，最晚触发点 `1.225×` 仍稳妥落在 Broker `1.5×` 超时线之前）；暖切回前台自动做 6 秒非阻塞僵死连接探活；
+  - 通过 `ConnectivityManager.registerDefaultNetworkCallback` 监听切网与 `NET_CAPABILITY_VALIDATED`（Captive Portal 放行即重连），断网时立即释放死连接、恢复在线即打断退避；服务返回 `START_STICKY`，同时监听 `BOOT_COMPLETED`（可选开关）与 `MY_PACKAGE_REPLACED`（覆盖升级后自恢复）。
 
 #### 国产 ROM 保活向导（M1 一等公民功能）
 
@@ -341,9 +344,24 @@ M1 内置中文保活配置向导与健康诊断页：
    - 在 **`direct` 版**上：保持或一键切回「后台直连 MQTT」，绝不静默丢消息；
    - 在 **`play` 版**上（无常驻 MQTT FGS）：提供网络排查、重试探针或显式切至「仅前台同步」模式，不误导用户去开启不存在的直连开关。
 
-### 5.4 UnifiedPush 预留（M3）
+### 5.4 UnifiedPush 端到端实现（RFC 8291 直连，`direct` / `play` 均支持）
 
-M1 定义 `PushTransport` 接口（能力探测、注册、探针测试、健康状态、注销）。M3 接入 UnifiedPush 后，已运行 ntfy / Sunup / 自建分发器的用户可选择复用同一条后台连接，采用 RFC 8291 Web Push 加密承载现有 `ah` 信封；为防止 SSRF，**公共中继不盲目转发任意用户提交的外部 URL**，优先支持 Mac 直发自建 UnifiedPush 端点或严格所有权/地址校验方案。
+已运行 **ntfy（公有或自建）、Sunup（Mozilla Autopush）、NextPush、Conversations、UP-FCM** 等 UnifiedPush 分发器的用户，可将多款开源 App 的后台长连接收敛到单一分发器进程，**同时无需 Google Play 服务、无需 AskHuman 公共推送中继**。由于 UnifiedPush 仅通过标准广播与用户自选分发器交互，不引入任何 Play 受限后台权限，因此 `direct` 与 `play` 双风味均可原生支持。
+
+- **密钥托管与双层端到端加密**：
+  - Android 端通过 `WebPushCrypto` 生成 P-256 订阅密钥对（`p256dh` 65 字节非压缩公钥 + PKCS#8 私钥）与 16 字节 `auth` 密钥，全部加密存入 Android Keystore 保护的 `Vault`（随「忘记全部电脑」自动销毁，绝不落盘明文 `SharedPreferences`）；
+  - 分发器通过 `NEW_ENDPOINT` 广播下发专用 endpoint 后，Android 自动向所有在线且宣告 `Caps.unifiedPush == true` 的电脑发送 `push.register(provider="unifiedpush", handle=endpoint, p256dh, auth, verified=false)`；
+  - Mac 守护进程（`src-tauri/src/ios/webpush.rs`）用内层已认证加密的 `ah` 信封组装 `{"ah": ..., "collapseId": ...}`，再按 **IETF RFC 8291 / RFC 8188 (`Content-Encoding: aes128gcm`)** 用接收方 `p256dh` + `auth` 做外层加密（Rust 加密与 Kotlin 解密均通过 RFC 8291 §5 Appendix A 官方测试向量互操作验证），使强校验 `aes128gcm` 的 Mozilla Autopush / Sunup 也能直接通过，同时推送服务器对内容与元数据完全不可见。
+- **RFC 8030 请求头与状态语义**：
+  - Mac 直接 HTTP POST 到 endpoint，携带 `Content-Type: application/octet-stream`、`Content-Encoding: aes128gcm`、`TTL`（探针 300s / 撤回 3600s / 通知 86400s）、`Urgency`（紧急请求与探针 `high`、普通留言 `normal`、撤回 `low`）及合规 32 字符 `Topic`（探针不设 Topic 防折叠）；
+  - `2xx` 记为 `Accepted`，`401/404/410` 记为 `Gone` 并推送 `push.state(status="gone")` 提示手机重新注册，`5xx` 短间隔重试一次。
+- **SSRF 与 DNS Rebinding 防护**：
+  - **公共中继绝不转发 UnifiedPush URL**；所有直连请求均由已配对的 Mac 发出；
+  - 手机注册前与 Mac 发送前双端校验 URL：允许 `https://` 与私有局域网 / Tailnet 网段 `http://`（RFC 1918、RFC 6598 CGNAT / Tailscale、IPv6 ULA），严格拦截 `localhost`、`127.0.0.0/8`、`::1`、云元数据与链路本地段（`169.254.0.0/16`、`fe80::/10`）、IPv4 映射回环、内嵌凭证及公网明文 `http://`；
+  - Mac 发送前通过 `lookup_host` 校验全部解析 IP 并以 `resolve_to_addrs` 绑定连接目标，同时配置 `redirect::Policy::none()` 禁止 HTTP 30x 跳转，从根源阻断 DNS Rebinding 与跳转 SSRF。
+- **锁屏验活与桌面展示**：
+  - 注册完成后默认处于 `verified = false`（`unifiedpush_unverified`），通过与 FCM 相同的 **D8 锁屏 `push.probe` / `push.probe.ack` 6 步验证流** 实测确认锁屏真送达后激活为 `verified = true`（`unifiedpush_verified`）；
+  - 桌面端「多设备互联」展示 `UnifiedPush（已验证 / 未验证）`，且对仅配对 UnifiedPush 手机的 Mac 豁免公共推送中继连通性检查。
 
 ---
 
@@ -362,7 +380,7 @@ M1 定义 `PushTransport` 接口（能力探测、注册、探针测试、健康
 | `REQUEST_INSTALL_PACKAGES` 应用内更新 | **支持**（GitHub Releases 版本检查 + SHA-256 校验） | **编译期剥离**（走 Play 商店更新） |
 | 国产 ROM 保活向导 | **支持** | 精简为常规通知/电池排查提示 |
 | FCM 推送 | **支持（延迟初始化）**；无 GMS 机型零崩溃、零启动开销；探针通过后可切纯 FCM 或混合兜底 | **主力推送**（含探针验证；失败时提供重试/网络排查/仅前台） |
-| 推送模式选项 | 后台直连 MQTT（大陆推荐）/ FCM（海外推荐）/ 混合兜底 / 仅前台 | FCM / 仅前台 |
+| 推送模式选项 | 后台直连 MQTT（大陆推荐）/ FCM（海外推荐）/ 混合兜底 / UnifiedPush / 仅前台 | FCM / UnifiedPush / 仅前台 |
 
 ### 6.2 为什么必须使用不同 `applicationId` + 统一签名策略
 

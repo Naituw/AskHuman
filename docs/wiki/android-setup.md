@@ -8,7 +8,7 @@ Agent 在电脑上提问，你在 Android 手机上回答。多台电脑可以�
 
 - 一台装有新版 AskHuman 的电脑（macOS / Windows / Linux）与一部 Android 10（API 29）及以上手机；
 - 一个自备的 MQTT Broker（国内推荐使用 EMQX Cloud Serverless 杭州节点或自建 Mosquitto，海外可用 Cloudflare Workers / flespi，见 [Broker 要求与选择](./ios-broker.md)）；
-- **无需 Google Play 服务、无需代理、无需企业账号**：中国大陆机型可直接开启内置「后台 MQTT」稳定接收加密推送与实时撤回；海外 / GMS 机型可使用验证后的 Google FCM。
+- **无需 Google Play 服务、无需代理、无需企业账号**：中国大陆机型可直接开启内置「后台 MQTT」稳定接收加密推送与实时撤回；海外 / GMS 机型可使用验证后的 Google FCM；已使用 ntfy / Sunup / NextPush 的用户可直接启用 **UnifiedPush**（双风味通用、无需公共中继）。
 
 ---
 
@@ -36,7 +36,7 @@ AskHuman channel test mobile
 
 ### 方式 B：Google Play 版（规划中）
 
-`play` 风味（包名 `com.naituw.humaninloop.android.play`）专为海外 GMS 环境设计，默认纯 FCM 并遵循 Google Play 后台权限政策，采用独立包名防止 Play 商店静默覆盖已安装的 `direct` 版。
+`play` 风味（包名 `com.naituw.humaninloop.android.play`）专为海外 GMS 环境设计，支持验证后的 **Google FCM** 与 **UnifiedPush**，遵循 Google Play 后台权限政策，采用独立包名防止 Play 商店静默覆盖已安装的 `direct` 版。
 
 ---
 
@@ -66,11 +66,50 @@ AskHuman channel test mobile
 2. 点击 **测试 Google FCM 送达**，按提示在倒计时内切回桌面并锁屏；App 只有在锁屏后台真实解密收到加密探针后才会激活 FCM 路由，避免大陆“能注册但收不到推送”的静默丢消息陷阱。
 3. 若 60 秒探针未达，App 会提示保持或切回「后台 MQTT」（`play` 版提供重试或仅前台模式）。
 
+### 共享单一后台长连接（推荐多开源 App / 自建用户：UnifiedPush）
+
+如果你手机上已经在运行 **ntfy**、**Sunup（Mozilla Autopush）** 或 **NextPush** 等 UnifiedPush 分发器（例如同时用于 Element、Mastodon、Nextcloud、Molly），可以启用 **UnifiedPush** 让所有 App 共享一条后台连接，**无需 Google Play 服务，也不依赖 AskHuman 公共推送中继**（`direct` 与 `play` 双版本均支持）。
+
+电脑端会采用 **IETF RFC 8291 (`aes128gcm`)** 外层加密包裹 AskHuman 已认证内层密文，直接 HTTP POST 到你的分发器端点——推送服务器对通知内容与标题完全不可见。
+
+#### 配置步骤
+
+1. 在 Android 上安装并配好任意一款 UnifiedPush 分发器（见下方推荐），并**为该分发器 App 开启电池不优化与自启动**。
+2. 在 AskHuman 手机端打开 **电脑 → 推送与后台送达**，选择 **UnifiedPush**。
+3. 在下方 **UnifiedPush** 卡片中选择分发器并点击 **注册分发器**，等待状态变为 **端点已注册**（AskHuman 会自动把端点与 Keystore 托管的 P-256 公钥同步给所有在线且已升级的新版电脑）。
+4. 在 **验证 UnifiedPush 送达** 卡片中点击 **12 秒后发送测试通知**，立即切回桌面并锁屏；待锁屏收到加密测试通知并回传确认后，状态即变为 **UnifiedPush 已验证**（电脑端多设备列表同步显示 `UnifiedPush（已验证）`）。
+
+#### 常见分发器配置要点
+
+- **自建 ntfy（最推荐，国内与私有网络最稳）**
+  1. 在你的公网服务器、家庭 NAS 或 Tailnet 主机部署 [ntfy](https://docs.ntfy.sh/)（例如 Docker）：
+     ```bash
+     docker run -d --name ntfy --restart unless-stopped \
+       -p 2586:80 \
+       -e NTFY_BASE_URL="https://ntfy.example.com" \
+       -e NTFY_BEHIND_PROXY="true" \
+       -e NTFY_UPSTREAM_BASE_URL="" \
+       binwiederhier/ntfy serve
+     ```
+     > 如果只在家庭局域网或 Tailnet（如 `http://ntfy.home.arpa:2586` 或 `http://ntfy.tailnet.ts.net:2586`）内使用且未挂反向代理，AskHuman 允许私有局域网与 Tailnet 网段的明文 `http://`（内层载荷仍为 RFC 8291 + AskHuman 双层端到端加密）。
+  2. 在手机上安装 **ntfy**（建议从 F-Droid / GitHub 获取以启用内置 WebSocket 直连，不依赖 FCM），在 ntfy 设置里将 **默认服务器** 改为你的自建地址，并授予 ntfy 电池优化白名单。
+  3. 回到 AskHuman 选择 `io.heckel.ntfy` 注册并完成锁屏测试。
+- **公有 ntfy（`https://ntfy.sh`）**
+  - 零自建开箱即用；但受公共速率限制影响，且中国大陆直连稳定性不如自建服务器。
+- **Sunup（Mozilla Autopush）**
+  - 无需注册账号、无需自建服务器，走 Mozilla 推送通道；AskHuman 已完整实现 RFC 8291 `aes128gcm`，可直接兼容 Sunup。
+
+#### 安全策略与常见问题排查
+
+- **URL 防 SSRF 策略**：出于安全考虑，电脑端仅直连 **`https://`** 以及**私有局域网 / Tailnet 网段 `http://`**，并严格禁止 `localhost` / 回环地址 / 云元数据地址 / 公网明文 `http://` 以及 HTTP 30x 跳转。如果分发器返回不受支持的地址，界面会明确提示。
+- **测试超时或收不到**：先确认**电脑端本身可以访问**你的 UnifiedPush 服务器（例如自建内网 ntfy 时电脑需在同一局域网或 Tailnet）；再检查分发器 App 是否已关闭省电优化并保持连接。
+- **失效自动提醒**：如果分发器服务端返回 `404` / `410 Gone`，电脑端会标记推送失效并通知手机重新注册。
+
 ---
 
 ## 5. 从源码自行编译
 
-从源码编译 `direct` APK 且使用后台 MQTT 时，**不需要 Firebase 账号、不需要 `google-services.json`、也不需要自建推送中继**：
+从源码编译 `direct` APK 且使用 **后台 MQTT** 或 **UnifiedPush** 时，**不需要 Firebase 账号、不需要 `google-services.json`、也不需要自建推送中继**：
 
 ```bash
 cd android
