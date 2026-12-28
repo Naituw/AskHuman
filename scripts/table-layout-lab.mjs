@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import MarkdownIt from "markdown-it";
 import ts from "typescript";
 import { minifySync } from "vite";
@@ -623,9 +624,6 @@ function buildRuntimeClientScript() {
   "use strict";
   const DATA = window.__LAB_DATA__;
   const ASSETS = window.__LAB_ASSETS__;
-  for (const key of Object.keys(ASSETS)) {
-    ASSETS[key] = ASSETS[key].map(i => window.__LAB_CSS__[i]).join("}");
-  }
   const DESKTOP_FACTORIES = window.__DESKTOP_FACTORIES__;
   const IOS_FACTORIES = window.__IOS_FACTORIES__;
 
@@ -1329,15 +1327,9 @@ export function buildLabHtml({
     };
   });
 
-  // A small edit can change every stylesheet hash. Share unchanged fragments across variants
-  // to keep the full before/after report below the offline preview limit.
-  const cssParts = new Map();
-  for (const [key, css] of Object.entries(cssAssets)) {
-    cssAssets[key] = css.split("}").map(part => {
-      if (!cssParts.has(part)) cssParts.set(part, cssParts.size);
-      return cssParts.get(part);
-    });
-  }
+  // Leave room for two different renderer bundles. Only data is compressed so the
+  // offline preview still runs static scripts under its content security policy.
+  const styles = gzipSync(JSON.stringify(cssAssets)).toString("base64");
 
   const labData = {
     generatedAt,
@@ -1418,13 +1410,16 @@ export function buildLabHtml({
 <div id="natural-probe" aria-hidden="true"></div>
 <script>
 window.__LAB_DATA__=${safeJsonForScript(labData)};
-window.__LAB_CSS__=${safeJsonForScript([...cssParts.keys()])};
-window.__LAB_ASSETS__=${safeJsonForScript(cssAssets)};
 window.__DESKTOP_FACTORIES__={};
 window.__IOS_FACTORIES__={};
 ${desktopFactoryDecls}
 ${iosFactoryDecls}
+window.__LAB_READY__=(async()=>{
+const bytes=Uint8Array.from(atob("${styles}"),c=>c.charCodeAt(0));
+const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+window.__LAB_ASSETS__=await new Response(stream).json();
 ${safeInlineScript(buildRuntimeClientScript())}
+})();
 </script>
 </body>
 </html>

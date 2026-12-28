@@ -159,6 +159,17 @@ describe("table-layout-lab CLI & HTML generator", () => {
     assert.equal(factoryMatches.length, 1);
   });
 
+  it("fits the offline preview when both Desktop and iOS renderers changed", () => {
+    const current = loadVariantFromDirectory(REPO_ROOT);
+    const base = {
+      ...current, id: "base", label: "Base",
+      desktopJs: current.desktopJs + "\n// previous Desktop renderer\n",
+      iosJs: current.iosJs + "\n// previous iOS renderer\n",
+    };
+    const built = buildLabHtml({ cases: BUILTIN_CASES, variants: [base, current] });
+    assert.ok(built.withinSandboxLimit, `expected <= ${HTML_SANDBOX_MAX_BYTES} bytes, got ${built.byteLength}`);
+  });
+
   it("flags the attachment grid with flush header and body cells in WebKit", {
     skip: process.platform !== "darwin" && "requires WKWebView",
   }, (t) => {

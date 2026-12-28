@@ -202,6 +202,7 @@ struct TableLayoutLabRunner {
 
             let delegate = LoaderDelegate()
             try await delegate.load(fileURL: htmlUrl, in: webView)
+            _ = try await webView.callAsyncJavaScript("await window.__LAB_READY__", arguments: [:], in: nil, contentWorld: .page)
 
             let platformsJson = try String(
                 data: JSONSerialization.data(withJSONObject: opts.platforms),
