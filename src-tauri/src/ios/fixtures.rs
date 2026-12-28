@@ -728,6 +728,8 @@ fn messages_fixture_round_trips_through_the_typed_models() {
         }
         seen.insert(ty.to_string());
     }
+    let child: wire::AgentView = serde_json::from_value(root["worktreeAgent"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(child).unwrap(), root["worktreeAgent"]);
     let probe: wire::PushPlain = serde_json::from_value(root["probePlain"].clone()).unwrap();
     assert_eq!(probe.k, "probe");
     assert_eq!(probe.text, "probe-1");

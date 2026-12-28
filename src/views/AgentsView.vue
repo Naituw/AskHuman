@@ -55,7 +55,7 @@ import type {
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
-import { sessionCollaboration, withAncestors } from "./console/tree";
+import { sessionCollaboration, sessionProjects } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -88,13 +88,10 @@ import {
 } from "../lib/desktopV7";
 import { awayMacs, emptyAway, glyphModes, ownMode, sessionChoices, sidKey } from "./console/away";
 import {
-  basename,
   compareProjectGroups,
-  compareSessions,
   stateWeight,
   type ConsoleFilter,
   type ProjectGroup,
-  UNKNOWN_PROJECT_KEY,
 } from "./console/model";
 
 const { t } = useI18n();
@@ -421,53 +418,20 @@ const macOptions = computed<MacOption[]>(() => {
 
 // ===== 边栏分组（R3）=====
 const groups = computed<ProjectGroup[]>(() => {
-  const map = new Map<string, { group: ProjectGroup; items: AgentRecord[] }>();
   const source = allAgents.value.filter(inHostFilter);
-  for (const a of source) {
-    const hostId = a.hostId ?? "local";
-    const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
-    const groupKey = hostId === "local" ? displayProjectPath(rawKey) : `${hostId}::${rawKey}`;
-    let entry = map.get(groupKey);
-    if (!entry) {
-      const remoteHost = hostId === "local" ? undefined : hostById.value.get(hostId);
-      entry = {
-        group: {
-          key: groupKey,
-          label:
-            rawKey === UNKNOWN_PROJECT_KEY
-              ? t("agents.unknownProject")
-              : a.projectName || basename(rawKey),
-          path: rawKey === UNKNOWN_PROJECT_KEY ? "" : rawKey,
-          items: [],
-          hostId,
-          hostName:
-            hostId === "local"
-              ? hasRemoteHosts.value
-                ? t("console.macs.thisMac")
-                : undefined
-              : remoteHost?.hostName || a.hostName || hostId,
-          hostIcon:
-            hostId === "local"
-              ? localHostIcon.value
-              : remoteHost?.hostIcon ?? a.hostIcon ?? null,
-          online: hostId === "local" ? true : remoteHost?.online ?? false,
-          hostStatus: hostId === "local" ? "online" : remoteHost ? hostStatusOf(remoteHost) : "offline",
-        },
-        items: [],
-      };
-      map.set(groupKey, entry);
-    }
-    entry.items.push(a);
+  const result = sessionProjects(source, filter.value === "all" ? undefined : passFilter);
+  for (const group of result) {
+    const local = group.hostId === "local";
+    const host = hostById.value.get(group.hostId);
+    if (!group.path) group.label = t("agents.unknownProject");
+    group.hostName = local
+      ? hasRemoteHosts.value ? t("console.macs.thisMac") : undefined
+      : host?.hostName || group.hostName || group.hostId;
+    group.hostIcon = local ? localHostIcon.value : host?.hostIcon ?? group.hostIcon ?? null;
+    group.online = local || (host?.online ?? false);
+    group.hostStatus = local ? "online" : host ? hostStatusOf(host) : "offline";
   }
-  const result: ProjectGroup[] = [];
-  for (const { group, items } of map.values()) {
-    items.sort(compareSessions);
-    group.items = filter.value === "all" ? items : withAncestors(items, passFilter);
-    if (!group.items.length) continue;
-    result.push(group);
-  }
-  result.sort(compareProjectGroups);
-  return result;
+  return result.sort(compareProjectGroups);
 });
 
 // 「最近项目」（C5）：workspace 索引里不在会话分组中的项目。

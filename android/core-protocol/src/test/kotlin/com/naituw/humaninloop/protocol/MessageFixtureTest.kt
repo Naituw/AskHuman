@@ -66,6 +66,15 @@ class MessageFixtureTest {
     }
 
     @Test
+    fun worktreeAgentRoundTrips() {
+        val value = root.getValue("worktreeAgent")
+        val child = WireCodec.json.decodeFromJsonElement<AgentView>(value)
+        assertEquals("/work/SampleApp/tests", child.cwd)
+        assertTrue(child.spawnedByCollab)
+        assertEquals(value, WireCodec.json.encodeToJsonElement(child))
+    }
+
+    @Test
     fun probePlainRoundTripsThroughRelayAndJson() {
         val value = root.getValue("probePlain")
         val probe = WireCodec.json.decodeFromJsonElement<PushPlain>(value)

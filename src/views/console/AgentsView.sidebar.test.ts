@@ -141,6 +141,24 @@ describe("the sidebar of the Agent window", () => {
     Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, button }), { pointerId: 1 });
   const side = (w: VueWrapper) => w.get(".agent-ws").attributes("style");
 
+  it("nests a worktree child while retaining its directory for recent projects and the root for new tasks", async () => {
+    const w = await open();
+    const base = { kind: "claude", startedAt: 1, lastActivity: 2 };
+    mocks.emitTauri("agents-updated", [
+      { ...base, sessionId: "child", title: "Review", cwd: "/work/app", state: "working", parentSessionId: "root", supervisorSessionId: "root" },
+      { ...base, sessionId: "root", title: "Plan", cwd: "/work/main", state: "idle" },
+    ]);
+    await flushPromises();
+    expect(w.findAll(".group")).toHaveLength(1);
+    expect(w.find(".recent-row").exists()).toBe(false);
+    expect(w.findAll(".sess-title").map(el => el.text())).toEqual(["Plan", "Review"]);
+    expect(w.get(".child-directory").attributes("title")).toBe("app\n/work/app");
+    expect(w.get(".tree-guide.edge").classes()).not.toContain("adopted");
+    await w.get(".group .plus-btn").trigger("click");
+    await vi.dynamicImportSettled();
+    expect(w.findComponent(NewTaskPane).props()).toMatchObject({ project: "/work/main", locked: true });
+  });
+
   describe("width", () => {
     it("is 264 points, and the edge between it and the page says so to a screen reader", async () => {
       const w = await open();

@@ -28,6 +28,7 @@ export interface RemoteAgentView {
   sessionId: string;
   title: string;
   project: RemoteProjectRef;
+  cwd?: string | null;
   state: string;
   startedAt: number;
   lastActivityAt: number;
@@ -228,7 +229,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     kind: view.kind as AgentKind,
     sessionId: view.sessionId,
     title: view.title || null,
-    cwd: view.project?.key || null,
+    cwd: view.cwd || view.project?.key || null,
     projectName: view.project?.name || undefined,
     startedAt,
     lastActivity,

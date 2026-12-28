@@ -186,6 +186,53 @@ pub enum CollabAction {
     },
 }
 
+/// Use the same visible edges when budgeting a limited list and rendering it.
+pub(crate) fn tree_parents(rows: &[serde_json::Value]) -> Vec<Option<usize>> {
+    let by_id: std::collections::HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| ((row["kind"].as_str(), row["sessionId"].as_str()), i))
+        .collect();
+    let parents: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let (kind, id) = if (row["state"] == "ended" && row["spawnedByCollab"] == true)
+                || (row["silent"] == true && row["supervisorSessionId"].is_null())
+            {
+                ("parentKind", "parentSessionId")
+            } else {
+                ("supervisorKind", "supervisorSessionId")
+            };
+            let id = row[id].as_str()?;
+            match row[kind].as_str() {
+                Some(kind) => by_id.get(&(Some(kind), Some(id))).copied(),
+                None => rows.iter().position(|r| r["sessionId"] == id),
+            }
+        })
+        .collect();
+
+    // Invalid chains must still produce a visible row.
+    parents
+        .iter()
+        .enumerate()
+        .map(|(i, &parent)| {
+            let mut cursor = parent;
+            for _ in 0..super::registry::AgentRegistry::MAX_GRAPH_DEPTH {
+                let Some(j) = cursor else { return parent };
+                if j == i {
+                    return None;
+                }
+                cursor = parents[j];
+            }
+            if cursor.is_none() {
+                parent
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// High-precision quiescence state for `agents list` / `agents read` / `agents wait` (D8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

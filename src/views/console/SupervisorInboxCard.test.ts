@@ -155,6 +155,9 @@ describe("AgentsView supervision", () => {
     await open(agent("child", {
       cwd: "/work/two", parentSessionId: "lead", spawnedByCollab: true, state: "ended",
     }), { ...lead, cwd: "/work/one" });
+    expect(w.findAll(".group")).toHaveLength(1);
+    expect(w.findAll(".sess").map(row => row.attributes("data-session-key"))).toEqual(["lead", "child"]);
+    await w.get(".proj-toggle").trigger("click");
     expect(w.find('[data-session-key="lead"]').exists()).toBe(false);
     const link = w.get(".collab-strip button");
     expect(link.text()).toBe("Parent: Team lead");

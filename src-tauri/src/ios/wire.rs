@@ -1338,6 +1338,9 @@ pub struct AgentView {
     pub session_id: String,
     pub title: String,
     pub project: ProjectRef,
+    /// Session directory, which can differ from the resolved project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// `working`, `idle`, `waiting` or `ended`.
     pub state: String,
     /// Unix milliseconds.

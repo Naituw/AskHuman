@@ -173,6 +173,7 @@ fn agent_view_with(
         session_id: session_id.to_string(),
         title: text(rec, "title").trim().to_string(),
         project: projects.of(text(rec, "cwd")),
+        cwd: optional_text("cwd"),
         state: state.to_string(),
         started_at: secs("startedAt") as i64 * 1000,
         last_activity_at: secs("lastActivity") as i64 * 1000,
@@ -539,6 +540,7 @@ mod tests {
         assert_eq!(view.key, "claude:s-1");
         assert_eq!(view.kind_label, "Claude Code");
         assert_eq!(view.title, "Refactor idle exit");
+        assert_eq!(view.cwd.as_deref(), Some("/tmp"));
         assert_eq!(view.state, "working");
         assert_eq!(view.started_at, 1_700_000_000_000);
         assert_eq!(view.last_activity_at, 1_700_000_100_000);

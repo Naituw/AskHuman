@@ -350,9 +350,9 @@ fn list(
 ) -> Value {
     let title = title.map(|s| s.to_lowercase());
     let source = rows;
-    let mut rows: Vec<_> = rows
-        .iter()
-        .filter(|r| {
+    let mut rows: Vec<_> = (0..source.len())
+        .filter(|&i| {
+            let r = &source[i];
             (all || r["state"] != "ended")
                 && title.as_ref().is_none_or(|t| {
                     r["title"]
@@ -363,32 +363,25 @@ fn list(
                 })
         })
         .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r["lastActivity"].as_u64()));
+    rows.sort_by_key(|&i| std::cmp::Reverse(source[i]["lastActivity"].as_u64()));
     if all && tree {
         // Spend the limit on complete paths so a retained child always has its ancestors.
-        let by_id: HashMap<_, _> = source.iter().map(|r| (key(r), r)).collect();
+        let parents = crate::agents::collab::tree_parents(source);
         let mut kept = HashSet::new();
         let mut tree_rows = Vec::new();
         for row in rows {
             let mut path = Vec::new();
             let mut node = Some(row);
-            while let Some(r) = node {
-                if kept.contains(&key(r)) || path.len() > AgentRegistry::MAX_GRAPH_DEPTH {
+            while let Some(i) = node {
+                if kept.contains(&i) {
                     break;
                 }
-                path.push(r);
-                node = r["parentKind"]
-                    .as_str()
-                    .and_then(AgentKind::parse)
-                    .zip(r["parentSessionId"].as_str())
-                    .and_then(|k| by_id.get(&k).copied());
+                path.push(i);
+                node = parents[i];
             }
             if tree_rows.len() + path.len() <= limit {
-                for r in path.into_iter().rev() {
-                    if kept.insert(key(r)) {
-                        tree_rows.push(r);
-                    }
-                }
+                kept.extend(path.iter().copied());
+                tree_rows.extend(path.into_iter().rev());
             }
             if tree_rows.len() == limit {
                 break;
@@ -400,7 +393,8 @@ fn list(
     let sessions: Vec<_> = rows
         .into_iter()
         .take(limit)
-        .map(|r| {
+        .map(|i| {
+            let r = &source[i];
             let mut item = status(state, r);
             item.as_object_mut().unwrap().remove("lastTurnResult");
             item["shortId"] = json!(key(r).1.chars().take(8).collect::<String>());
@@ -8901,6 +8895,20 @@ mod supervision_tests {
             assert_eq!(sessions[1]["sessionId"], "middle");
             assert_eq!(sessions[2]["sessionId"], "leaf");
             assert_eq!(sessions[2]["spawnedByCollab"], true);
+
+            let adopted = vec![
+                json!({"kind":"claude","sessionId":SID,"lastActivity":1,"state":"working"}),
+                json!({"kind":"pi","sessionId":"lead","state":"idle","lastActivity":2}),
+                json!({"kind":"pi","sessionId":"adopted","state":"working","lastActivity":3,
+                    "parentKind":"claude","parentSessionId":SID,"supervisorKind":"pi","supervisorSessionId":"lead"}),
+                json!({"kind":"pi","sessionId":"leaf","state":"working","lastActivity":4,
+                    "silent":true,"parentKind":"pi","parentSessionId":"adopted"}),
+            ];
+            let tree = list(&state, &caller(), &adopted, true, true, None, 3);
+            let sessions = tree["sessions"].as_array().unwrap();
+            assert_eq!(sessions[0]["sessionId"], "lead");
+            assert_eq!(sessions[1]["sessionId"], "adopted");
+            assert_eq!(sessions[2]["sessionId"], "leaf");
             state.agents.upsert_working(CHILD, "hook", Some(101), None);
             state
                 .pending_spawns

@@ -5,6 +5,13 @@
     "sequence": [["z-first", "question"], ["Åz", "Åa", "a-late"]],
     "legacy": [["old-mac", "Åz", "a-late", "question"], ["Åa", "z-first"]]
   },
+  "worktreeAgent": {
+    "key": "codex:child", "kind": "codex", "kindLabel": "Codex", "sessionId": "child", "title": "Review changes",
+    "project": {"key": "/work/SampleApp", "name": "SampleApp"}, "cwd": "/work/SampleApp/tests",
+    "state": "ended", "startedAt": 1792899000000, "lastActivityAt": 1792900000000,
+    "activeElapsedSecs": 30, "turnSteps": 1, "canInterject": {"ok": false}, "followed": false,
+    "parentSessionId": "parent", "spawnedByCollab": true
+  },
   "samples": [
     {"type": "pair.request", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo iPhone", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0 (1)", "proto": 1}},
     {"type": "pair.request", "name": "android", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo Android", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0", "proto": 1, "platform": "android"}},

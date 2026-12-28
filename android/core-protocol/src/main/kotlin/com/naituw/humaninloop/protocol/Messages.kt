@@ -786,6 +786,8 @@ data class AgentView(
     val waitingSupervisor: Boolean = false,
     val silent: Boolean = false,
     val placementLabel: String? = null,
+    val cwd: String? = null,
+    val spawnedByCollab: Boolean = false,
 )
 
 @Serializable

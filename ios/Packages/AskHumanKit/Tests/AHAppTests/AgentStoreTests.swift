@@ -32,6 +32,56 @@ final class AgentStoreTests: XCTestCase {
         XCTAssertEqual(store.waitingAgentCount, 1)
     }
 
+    private func session(
+        _ id: String, _ state: String, mac: String = "local", cwd: String? = nil, parent: String? = nil,
+        supervisor: String? = nil, silent: Bool = false, spawned: Bool = false
+    ) -> AgentItem {
+        AgentItem(macId: mac, macName: mac, view: AgentView(
+            key: "codex:" + id, kind: "codex", kindLabel: "Codex", sessionId: id, title: id,
+            project: ProjectRef(key: "/work/app", name: "app"), state: state, startedAt: 1, lastActivityAt: 2,
+            cwd: cwd, parentSessionId: parent, spawnedByCollab: spawned, supervisorSessionId: supervisor, silent: silent
+        ))
+    }
+
+    func testSectionsKeepTreesTogetherAndCountOnlyTheSectionState() {
+        let sections = AgentSection.grouped([
+            session("root", "idle"),
+            session("worker", "working", cwd: "/work/review", parent: "other", supervisor: "root"),
+            session("question", "waiting", cwd: "/work/review", parent: "worker", silent: true),
+            session("ended", "ended", cwd: "/work/app", parent: "worker", supervisor: "other", spawned: true),
+            session("detached", "working", parent: "root", spawned: true),
+            session("other", "idle"),
+            session("root", "ended", mac: "remote"),
+        ])
+        XCTAssertEqual(sections.map(\.id), ["waiting", "working", "idle", "ended"])
+        XCTAssertEqual(sections.map(\.count), [1, 1, 1, 1])
+        let tree = sections[0].rows
+        XCTAssertEqual(tree.map(\.item.view.sessionId), ["root", "worker", "question", "ended"])
+        XCTAssertEqual(tree.map(\.item.view.state), ["idle", "working", "waiting", "ended"])
+        XCTAssertEqual(tree.map(\.depth), [0, 1, 2, 2])
+        XCTAssertEqual(tree.map(\.isAdopted), [false, true, false, false])
+        XCTAssertEqual(tree.map(\.childDirectory), [nil, "/work/review", nil, "/work/app"])
+        XCTAssertEqual(sections[1].rows.map(\.item.view.sessionId), ["detached"])
+        XCTAssertEqual(sections[3].rows.first?.item.macId, "remote")
+    }
+
+    func testTreeKeepsMissingAncestorsLocalAndBoundsCyclesAndDepth() {
+        var chain = [session("0", "idle")]
+        for i in 1...17 {
+            chain.append(session(String(i), "idle", supervisor: String(i - 1)))
+        }
+        let rows = AgentSection.grouped(chain + [
+            session("a", "idle", supervisor: "b"), session("b", "idle", supervisor: "a"),
+            session("external", "idle", mac: "remote", supervisor: "0"),
+            session("leaf", "idle", mac: "remote", supervisor: "external"),
+        ]).flatMap(\.rows)
+        let depths = Dictionary(uniqueKeysWithValues: rows.map { ($0.item.view.sessionId, $0.depth) })
+        XCTAssertEqual(depths.count, chain.count + 4)
+        XCTAssertEqual(depths["16"], 16)
+        for id in ["17", "a", "b", "external"] { XCTAssertEqual(depths[id], 0) }
+        XCTAssertEqual(depths["leaf"], 1)
+    }
+
     func testFiltersNarrowTheAgents() async {
         await make()
         XCTAssertEqual(store.agentItems(filter: .all).count, 6)

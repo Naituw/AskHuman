@@ -167,7 +167,7 @@ private struct AgentsList: View {
                 .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
             ForEach(sections) { section in
-                let items = section.items
+                let items = section.rows
                 Section {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         let isPicked = selection?.wrappedValue == item.id
@@ -176,7 +176,7 @@ private struct AgentsList: View {
                         row(item, picked: isPicked, showsSeparator: showsSeparator)
                     }
                 } header: {
-                    AgentSectionTitle(id: section.id, count: section.items.count)
+                    AgentSectionTitle(id: section.id, count: section.count)
                 }
                 .listSectionSeparator(isSidebar ? .hidden : .automatic)
             }
@@ -198,14 +198,15 @@ private struct AgentsList: View {
     }
 
     @ViewBuilder
-    private func row(_ item: AgentItem, picked: Bool, showsSeparator: Bool) -> some View {
-        let content = AgentRow(item: item, showMac: store.macs.count > 1, compact: selection != nil)
+    private func row(_ row: AgentTreeRow, picked: Bool, showsSeparator: Bool) -> some View {
+        let item = row.item
+        let content = AgentRow(row: row, showMac: store.macs.count > 1, compact: selection != nil)
         if let selection {
             content.pickable(
                 picked: picked,
                 card: .sidebar,
                 showsSeparator: showsSeparator,
-                separatorLeadingOffset: SidebarRowMetrics.agentSeparatorLeadingOffset
+                separatorLeadingOffset: SidebarRowMetrics.agentSeparatorLeadingOffset + content.indent
             ) {
                 selection.wrappedValue = item.id
             }

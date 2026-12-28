@@ -1627,6 +1627,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var sessionId: String
     public var title: String
     public var project: ProjectRef
+    public var cwd: String?
     /// `working`, `idle`, `waiting` or `ended`.
     public var state: String
     /// Unix milliseconds.
@@ -1644,6 +1645,7 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var canInterject: CanInterject
     public var followed: Bool
     public var parentSessionId: String?
+    @OmitFalse public var spawnedByCollab: Bool
     public var spawnLabel: String?
     public var supervisorSessionId: String?
     @OmitFalse public var waitingSupervisor: Bool
@@ -1658,7 +1660,8 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         waitingRequestId: String? = nil, waitingPreview: String? = nil, pendingInterject: UInt64 = 0, editableInterject: UInt64? = nil,
         lastTurnFailed: Bool = false,
         lastTurnResult: AgentTurnResult? = nil, canInterject: CanInterject = CanInterject(ok: false), followed: Bool = false,
-        parentSessionId: String? = nil, spawnLabel: String? = nil, supervisorSessionId: String? = nil,
+        cwd: String? = nil, parentSessionId: String? = nil, spawnedByCollab: Bool = false,
+        spawnLabel: String? = nil, supervisorSessionId: String? = nil,
         waitingSupervisor: Bool = false, silent: Bool = false, placementLabel: String? = nil
     ) {
         self.key = key
@@ -1681,7 +1684,9 @@ public struct AgentView: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.lastTurnResult = lastTurnResult
         self.canInterject = canInterject
         self.followed = followed
+        self.cwd = cwd
         self.parentSessionId = parentSessionId
+        self.spawnedByCollab = spawnedByCollab
         self.spawnLabel = spawnLabel
         self.supervisorSessionId = supervisorSessionId
         self.waitingSupervisor = waitingSupervisor

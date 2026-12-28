@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentRecord } from "../../lib/types";
 import sidebarSource from "./Sidebar.vue?raw";
 import agentsSource from "../AgentsView.vue?raw";
-import { buildSessionTree, sessionCollaboration, withAncestors } from "./tree";
+import { buildSessionTree, sessionCollaboration, sessionProjects, withAncestors } from "./tree";
 
 function session(sessionId: string, parent?: string, patch: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -78,6 +78,28 @@ describe("console session tree", () => {
       { role: "parent", label: "Coordinator", target: parent },
     ]);
     expect(sessionCollaboration(child, [remote, child])?.links[0].target).toBeUndefined();
+  });
+
+  it("groups by the visible root on each host, preserving actual row directories and direct edges", () => {
+    const parent = session("p", "missing", { cwd: "/work/app", projectName: "App" });
+    const child = session("c", "p", { cwd: "/work/feature" });
+    const items = [
+      session("leaf", "c", { cwd: child.cwd, silent: true, supervisorSessionId: null, state: "working" }),
+      session("done", "c", { cwd: parent.cwd, state: "ended", spawnedByCollab: true, supervisorSessionId: "other" }),
+      child, parent, session("unknown", "p"), session("detached", "p", { cwd: child.cwd, supervisorSessionId: null }),
+      session("p", undefined, { hostId: "remote", cwd: child.cwd }),
+    ];
+    const groups = sessionProjects(items);
+    expect(groups.map(g => g.key)).toEqual(["/work/app", "/work/feature", "remote::/work/feature"]);
+    expect(groups[0]).toMatchObject({ path: parent.cwd, label: "App" });
+    expect(project(groups[0].items).map(r => [r.record.sessionId, r.depth, r.childDirectory])).toEqual([
+      ["p", 0, undefined], ["c", 1, child.cwd], ["leaf", 2, undefined], ["done", 2, parent.cwd], ["unknown", 1, undefined],
+    ]);
+    expect(project(groups[1].items)[0].isDetachedFromParent).toBe(true);
+    const filtered = sessionProjects(items, a => a.state === "working");
+    expect(filtered).toHaveLength(1);
+    expect(project(filtered[0].items).map(r => r.record)).toEqual([parent, child, items[0]]);
+    expect(child.cwd).toBe("/work/feature");
   });
 
   it("keeps cross-project supervision visible at the root", () => {

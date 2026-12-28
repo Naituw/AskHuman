@@ -407,19 +407,7 @@ fn session_line(row: &Value) -> String {
 }
 
 fn tree_lines(rows: &[Value]) -> String {
-    let parent = |row: &Value| {
-        if row["state"] == "ended" && row["spawnedByCollab"] == true {
-            let sid = row["parentSessionId"].as_str()?;
-            return rows.iter().position(|r| {
-                r["sessionId"] == sid
-                    && (row["parentKind"].is_null() || r["kind"] == row["parentKind"])
-            });
-        }
-        let sid = row["supervisorSessionId"].as_str()?;
-        rows.iter()
-            .position(|r| r["sessionId"] == sid && r["kind"] == row["supervisorKind"])
-    };
-    let parents: Vec<_> = rows.iter().map(parent).collect();
+    let parents = crate::agents::collab::tree_parents(rows);
     let mut lines = Vec::new();
     let mut stack: Vec<_> = parents
         .iter()
@@ -1168,6 +1156,21 @@ mod tests {
             {"kind":"codex","sessionId":"root","depth":0,"quiescence":"working"}
         ]);
         assert_eq!(tree_lines(rows.as_array().unwrap()),"codex:root  working\n`-- pi:child  working  [label=review]  [from=root]  [supervisor=root]");
+    }
+
+    #[test]
+    fn tree_keeps_silent_children_and_does_not_drop_cyclic_rows() {
+        let rows = serde_json::json!([
+            {"kind":"pi","sessionId":"leaf","silent":true,"parentSessionId":"root"},
+            {"kind":"codex","sessionId":"root"},
+            {"kind":"pi","sessionId":"loop","supervisorKind":"pi","supervisorSessionId":"loop"}
+        ]);
+        let tree = tree_lines(rows.as_array().unwrap());
+        let labels: Vec<_> = tree
+            .lines()
+            .map(|line| line.split("  ").next().unwrap())
+            .collect();
+        assert_eq!(labels, ["codex:root", "`-- pi:leaf", "pi:loop"]);
     }
 
     #[test]

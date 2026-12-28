@@ -91,7 +91,8 @@ final class MessageFixtureTests: XCTestCase {
     }
 
     func testAgentViewLineageRoundTrips() throws {
-        let samples = try XCTUnwrap(Fixtures.json("messages.json")["samples"] as? [[String: Any]])
+        let fixture = try Fixtures.json("messages.json")
+        let samples = try XCTUnwrap(fixture["samples"] as? [[String: Any]])
         let snapshot = samples.first { $0["type"] as? String == AgentsSnapshot.type }
         let body = try XCTUnwrap(snapshot?["body"] as? [String: Any])
         let agents = try XCTUnwrap(body["agents"] as? [[String: Any]])
@@ -105,12 +106,18 @@ final class MessageFixtureTests: XCTestCase {
         }
 
         let legacy = try roundTrip(json)
+        XCTAssertNil(legacy.cwd)
+        XCTAssertFalse(legacy.spawnedByCollab)
         XCTAssertNil(legacy.parentSessionId)
         XCTAssertNil(legacy.spawnLabel)
         XCTAssertNil(legacy.supervisorSessionId)
         XCTAssertFalse(legacy.waitingSupervisor)
         XCTAssertFalse(legacy.silent)
         XCTAssertNil(legacy.placementLabel)
+
+        let worktree = try roundTrip(XCTUnwrap(fixture["worktreeAgent"] as? [String: Any]))
+        XCTAssertEqual(worktree.cwd, "/work/SampleApp/tests")
+        XCTAssertTrue(worktree.spawnedByCollab)
 
         json["parentSessionId"] = "parent"
         json["spawnLabel"] = "Review"

@@ -8,11 +8,81 @@ public enum AgentFilter: Hashable, Sendable {
     case mac(String)
 }
 
-/// Agents of one state, in the order the tab shows them (questions first).
+public struct AgentTreeRow: Identifiable, Equatable, Sendable {
+    public let item: AgentItem
+    public var id: String { item.id }
+    public let depth: Int
+    public let ancestorGuides: [Bool]
+    public let isLastSibling: Bool
+    public let isAdopted: Bool
+    public let childDirectory: String?
+}
+
+/// Each tree belongs to the section of its most urgent session.
 public struct AgentSection: Identifiable, Equatable, Sendable {
-    /// `waiting`, `working`, `idle` or `ended`.
-    public var id: String
-    public var items: [AgentItem]
+    public let id: String
+    public var rows: [AgentTreeRow]
+    public var items: [AgentItem] { rows.map(\.item) }
+    public var count: Int { rows.filter { Self.bucket($0.item) == id }.count }
+
+    private static func bucket(_ item: AgentItem) -> String {
+        ["waiting", "working", "ended"].contains(item.view.state) ? item.view.state : "idle"
+    }
+
+    static func grouped(_ items: [AgentItem]) -> [AgentSection] {
+        let bySession = Dictionary(items.map { (AgentItem.key($0.macId, $0.view.sessionId), $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        func parent(of item: AgentItem) -> AgentItem? {
+            let view = item.view
+            let endedSpawn = item.isEnded && view.spawnedByCollab && view.parentSessionId != nil
+            let id = endedSpawn ? view.parentSessionId : view.supervisorSessionId ?? (view.silent ? view.parentSessionId : nil)
+            return id.flatMap { bySession[AgentItem.key(item.macId, $0)] }
+        }
+
+        // The first member encountered in status/activity order sets the whole tree's position.
+        var children: [String: [AgentItem]] = [:]
+        var roots: [String: [AgentItem]] = [:]
+        var seen = Set<String>()
+        for item in items.sorted(by: PhoneEngine.agentOrder) {
+            var root = item
+            var depth = 0
+            while let next = parent(of: root) {
+                guard next.id != item.id, depth < 16 else {
+                    root = item
+                    break
+                }
+                root = next
+                depth += 1
+            }
+            if root.id != item.id, let direct = parent(of: item) {
+                children[direct.id, default: []].append(item)
+            }
+            if seen.insert(root.id).inserted {
+                roots[bucket(item), default: []].append(root)
+            }
+        }
+
+        return ["waiting", "working", "idle", "ended"].compactMap { id in
+            guard let group = roots[id] else { return nil }
+            var rows: [AgentTreeRow] = []
+            func append(_ item: AgentItem, parent: AgentItem?, guides: [Bool], last: Bool) {
+                let cwd = item.view.cwd ?? item.view.project.key
+                let parentCwd = parent.map { $0.view.cwd ?? $0.view.project.key } ?? ""
+                rows.append(AgentTreeRow(
+                    item: item, depth: parent == nil ? 0 : guides.count + 1, ancestorGuides: guides, isLastSibling: last,
+                    isAdopted: parent != nil && parent?.view.sessionId != item.view.parentSessionId,
+                    childDirectory: !cwd.isEmpty && !parentCwd.isEmpty && cwd != parentCwd ? cwd : nil
+                ))
+                guard let nested = children[item.id] else { return }
+                let next = parent == nil ? [] : guides + [!last]
+                for (i, child) in nested.enumerated() {
+                    append(child, parent: item, guides: next, last: i == nested.count - 1)
+                }
+            }
+            for root in group { append(root, parent: nil, guides: [], last: true) }
+            return AgentSection(id: id, rows: rows)
+        }
+    }
 }
 
 extension AppStore {
@@ -29,14 +99,7 @@ extension AppStore {
     }
 
     public func agentSections(filter: AgentFilter? = nil) -> [AgentSection] {
-        let items = agentItems(filter: filter)
-        func bucket(_ item: AgentItem) -> String {
-            ["waiting", "working", "ended"].contains(item.view.state) ? item.view.state : "idle"
-        }
-        return ["waiting", "working", "idle", "ended"].compactMap { id in
-            let group = items.filter { bucket($0) == id }
-            return group.isEmpty ? nil : AgentSection(id: id, items: group)
-        }
+        AgentSection.grouped(agentItems(filter: filter))
     }
 
     public func agent(id: String) -> AgentItem? {

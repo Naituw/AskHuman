@@ -10,6 +10,7 @@ import BrandBadge from "../setup/BrandBadge.vue";
 import DeviceIcon from "../../components/DeviceIcon.vue";
 import MarkLabelPill from "../../components/MarkLabelPill.vue";
 import StatusInd from "./StatusInd.vue";
+import ChildDirectory from "./ChildDirectory.vue";
 import SessionMarkMenuItems from "../../components/SessionMarkMenuItems.vue";
 import InboxRowMenu from "../popup/InboxRowMenu.vue";
 import SessionToolMenuItems from "../popup/SessionToolMenuItems.vue";
@@ -478,6 +479,7 @@ function forkParentLabel(a: AgentRecord): string {
                   />
                 </span>
                 <span class="sess-title">{{ a.title || t("agents.untitled") }}</span>
+                <ChildDirectory v-if="row.childDirectory" :path="row.childDirectory" />
                 <span v-if="a.silent" class="tree-tag silent" :title="a.spawnLabel || t('console.tree.silent')">
                   <svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M9.5 4.5A6 6 0 0 1 18 10q0 3 1 5M6.5 6.5Q6 8 6 10q0 5-3 7h14M10 20a2.5 2.5 0 0 0 4 0" /></svg>
                   <span>{{ a.spawnLabel || t("console.tree.silent") }}</span>
@@ -907,6 +909,8 @@ function forkParentLabel(a: AgentRecord): string {
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
+.tree-tag.silent { min-width: 12px; }
+.tree-tag.silent .tree-icon { flex: none; }
 .tree-tag.silent span {
   max-width: 8em;
   overflow: hidden;

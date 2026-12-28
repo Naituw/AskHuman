@@ -3,7 +3,9 @@ import AHCore
 import AHProtocol
 
 struct AgentRow: View {
-    let item: AgentItem
+    let row: AgentTreeRow
+    private var item: AgentItem { row.item }
+    var indent: CGFloat { CGFloat(min(row.depth, 3)) * 14 }
     let showMac: Bool
     var compact = false
     @Environment(AppStore.self) private var store
@@ -68,10 +70,12 @@ struct AgentRow: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                Text(verbatim: subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if row.childDirectory != nil { Image(systemName: "folder") }
+                    Text(verbatim: subtitle).lineLimit(1)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
                 if item.view.state == "waiting", let preview = item.view.waitingPreview, !preview.isEmpty {
                     Text(verbatim: preview)
                         .font(.subheadline)
@@ -95,11 +99,12 @@ struct AgentRow: View {
                         }
                     case (nil, nil) where item.view.silent:
                         Chip(text: "Silent", systemImage: "bell.slash")
-                    case (nil, .some):
+                    case (nil, .some),
+                         (.some, .some) where row.isAdopted:
                         Chip(text: "Supervised", systemImage: "link", tint: .indigo)
-                    case (.some, nil):
+                    case (.some, nil) where !item.isEnded || !item.view.spawnedByCollab:
                         Chip(text: "From parent", systemImage: "arrow.triangle.branch")
-                    case (.some, .some):
+                    case (.some, _):
                         Chip(verbatim: item.view.spawnLabel ?? "Sub-agent", systemImage: "arrow.turn.down.right")
                     case (nil, nil):
                         EmptyView()
@@ -131,11 +136,38 @@ struct AgentRow: View {
             }
         }
         .padding(.vertical, compact ? 2 : 4)
+        .padding(.leading, indent)
+        .overlay(alignment: .leading) {
+            if row.depth > 0 {
+                Canvas { context, size in
+                    let rail = GraphicsContext.Shading.color(.secondary.opacity(0.45))
+                    for (index, show) in row.ancestorGuides.prefix(2).enumerated() where show {
+                        let x = CGFloat(index) * 14 + 7
+                        var path = Path()
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: size.height))
+                        context.stroke(path, with: rail, lineWidth: 1)
+                    }
+                    let x = indent - 7
+                    let y: CGFloat = compact ? 20 : 22
+                    var edge = Path()
+                    edge.move(to: CGPoint(x: x, y: 0))
+                    edge.addLine(to: CGPoint(x: x, y: row.isLastSibling ? y : size.height))
+                    edge.move(to: CGPoint(x: x, y: y))
+                    edge.addLine(to: CGPoint(x: indent, y: y))
+                    context.stroke(edge, with: rail, style: StrokeStyle(lineWidth: 1, dash: row.isAdopted ? [3, 2] : []))
+                }
+                .frame(width: indent)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 
     private var subtitle: String {
-        var parts = [item.view.project.name.isEmpty ? item.view.kindLabel : item.view.project.name]
+        let directory = row.childDirectory?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+        var parts = [directory ?? (item.view.project.name.isEmpty ? item.view.kindLabel : item.view.project.name)]
         if showMac { parts.append(item.macName) }
         return parts.joined(separator: " · ")
     }

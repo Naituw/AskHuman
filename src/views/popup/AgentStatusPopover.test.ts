@@ -80,6 +80,21 @@ describe("persistent Agent button", () => {
     expect(wrapper.emitted("agentPopoverToggle")).toEqual([[true], [false], [true], [false]]);
   });
 
+  it("shows idle context without a running indicator and annotates a managed worktree", async () => {
+    const button = sidebar(summarizePopupAgents([{ ...local, agents: [
+      { ...agent, state: "idle" },
+      { ...agent, sessionId: "review", cwd: "/work/review", supervisorSessionId: "root" },
+    ] }]));
+    expect(button.get(".ws-agent-badge").text()).toBe("1");
+    await button.trigger("keydown", { key: "ArrowDown" });
+    const rows = panel()!.querySelectorAll<HTMLButtonElement>(".asp-row");
+    expect(rows[0].title).toBe("Build\nIdle");
+    expect(rows[0].querySelector(".sweep, time")).toBeNull();
+    expect(rows[1].querySelector(".child-directory")?.getAttribute("title")).toBe("review\n/work/review");
+    expect(rows[1].querySelector(".joint.adopted")).toBeTruthy();
+    expect(rows[1].textContent).toContain("Managed");
+  });
+
   it("renders supervision separately from human waits and targets the exact host", async () => {
     const button = sidebar();
     await button.trigger("keydown", { key: "ArrowUp" });

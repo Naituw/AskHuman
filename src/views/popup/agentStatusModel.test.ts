@@ -54,6 +54,22 @@ describe("popup agent status", () => {
     expect(summarizePopupAgents([]).devices).toEqual([]);
   });
 
+  it("keeps just the necessary idle ancestors without counting them, including remote directories", () => {
+    const remote = { project: { key: "/work", name: "Work" }, lastActivityAt: 120 };
+    const result = summarizePopupAgents([host("peer", [
+      { ...agent("p", { state: "idle" }), ...remote },
+      { ...agent("mid", { state: "idle", cwd: "/work/tests", supervisorSessionId: "p" }), ...remote },
+      { ...agent("leaf", { cwd: "/work/tests", parentSessionId: "mid", silent: true, waitingRequestId: "q" }), ...remote },
+      { ...agent("other", { state: "idle", supervisorSessionId: "p" }), ...remote },
+    ])]);
+    expect(result).toMatchObject({ runningCount: 0, waitingCount: 1, totalActive: 1 });
+    expect(result.devices).toMatchObject([{ count: 1, projects: [{ path: "/work", rows: [
+      { key: "peer::p", active: false, quiescence: "idle", tree: { depth: 0 } },
+      { key: "peer::mid", active: false, tree: { depth: 1, childDirectory: "/work/tests" } },
+      { key: "peer::leaf", active: true, tree: { depth: 2, childDirectory: undefined } },
+    ] }] }]);
+  });
+
   it("preserves mixed waits, silent children and supervision changes in one project tree", () => {
     const parent = { parentSessionId: "p", supervisorSessionId: "p" };
     const { devices } = summarizePopupAgents([host("local", [
@@ -66,14 +82,15 @@ describe("popup agent status", () => {
       agent("f", { cwd: "/Users/me/sample-app", supervisorSessionId: "p" }),
     ].map(row => ({ cwd: "/Users/me/app", ...row })))]);
     expect(devices[0].projects[0].rows).toMatchObject([
-      { key: "p", inboxCount: 4, tree: { depth: 0, descendantCount: 4 } },
+      { key: "p", inboxCount: 4, tree: { depth: 0, descendantCount: 5 } },
       { key: "a", quiescence: "waitingHuman", tree: { depth: 1, isAdoptedEdge: false } },
       { key: "b", quiescence: "waitingSupervisor", tree: { depth: 1 } },
       { key: "c", tree: { depth: 1, isDetachedFromParent: false } },
-      { key: "d", tree: { depth: 1, isAdoptedEdge: true, isLastSibling: true } },
+      { key: "d", tree: { depth: 1, isAdoptedEdge: true, isLastSibling: false } },
+      { key: "f", tree: { depth: 1, isAdoptedEdge: true, isLastSibling: true, childDirectory: "/Users/me/sample-app" } },
       { key: "e", tree: { depth: 0, isDetachedFromParent: true } },
     ]);
-    expect(devices[0].projects[1].rows[0].tree).toMatchObject({ depth: 0, isCrossProjectSupervised: true });
+    expect(devices[0].projects).toHaveLength(1);
   });
 
   it("keeps startedAt order across activity spikes and state transitions and caps indentation", () => {

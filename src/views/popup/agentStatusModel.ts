@@ -1,8 +1,7 @@
 import { extractLocalAgents, extractRemoteAgents, recordSelectionKey, type ConsoleHost } from "../../lib/desktopV7";
 import type { AgentQuiescence, AgentRecord } from "../../lib/types";
-import { displayProjectPath } from "../../lib/projectPath";
-import { buildSessionTree, type TreeRow } from "../console/tree";
-import { basename, compareProjectGroups, compareSessions, UNKNOWN_PROJECT_KEY, type ProjectGroup } from "../console/model";
+import { buildSessionTree, sessionProjects, type TreeRow } from "../console/tree";
+import { basename, compareProjectGroups } from "../console/model";
 
 export function effectiveQuiescence(a: AgentRecord): AgentQuiescence {
   if (a.quiescence) return a.quiescence;
@@ -33,6 +32,7 @@ export interface AgentPopoverRow {
   key: string;
   record: AgentRecord;
   quiescence: AgentQuiescence;
+  active: boolean;
   tree: TreeRow;
   inboxCount: number;
 }
@@ -70,44 +70,29 @@ export function summarizePopupAgents(hosts: readonly ConsoleHost[]): PopupAgentS
   const waiting = agents.filter(isWaitingHuman);
   const allActive = [...running, ...waiting];
   const hostById = new Map(hosts.map(host => [host.hostId, host]));
-  const groups = new Map<string, ProjectGroup & { hostId: string; hostName: string }>();
-  for (const a of allActive) {
-    const hostId = a.hostId ?? "local";
-    const rawKey = a.cwd || UNKNOWN_PROJECT_KEY;
-    const key = hostId === "local" ? displayProjectPath(rawKey) : `${hostId}::${rawKey}`;
-    let group = groups.get(key);
-    if (!group) {
-      const host = hostById.get(hostId);
-      group = {
-        key, hostId, items: [],
-        label: rawKey === UNKNOWN_PROJECT_KEY ? "" : a.projectName?.trim() || basename(rawKey),
-        path: rawKey === UNKNOWN_PROJECT_KEY ? "" : rawKey,
-        hostName: host?.hostName || a.hostName || hostId,
-        hostIcon: host?.hostIcon ?? a.hostIcon,
-      };
-      groups.set(key, group);
-    }
-    group.items.push(a);
-  }
-
-  for (const group of groups.values()) group.items.sort(compareSessions);
+  const active = new Set(allActive);
+  const groups = sessionProjects(agents.filter(a => a.state !== "ended"), a => active.has(a));
   const devices: AgentDeviceSection[] = [];
-  for (const { key, label, path, hostId, hostName, hostIcon, items } of [...groups.values()].sort(compareProjectGroups)) {
+  for (const { key, label, path, hostId, items } of groups.sort(compareProjectGroups)) {
     let device = devices[devices.length - 1];
     if (device?.hostId !== hostId) {
-      device = { hostId, hostName, hostIcon, isLocal: hostId === "local", count: 0, projects: [] };
+      const host = hostById.get(hostId)!;
+      device = {
+        hostId, hostName: host.hostName || items[0].hostName || hostId, hostIcon: host.hostIcon ?? items[0].hostIcon,
+        isLocal: hostId === "local", count: 0, projects: [],
+      };
       devices.push(device);
     }
     const rows = buildSessionTree(items, EMPTY_FOLDED).map(tree => {
       const { record } = tree;
       const count = record.pendingInboxCount;
       return {
-        key: recordSelectionKey(record), record, tree, quiescence: effectiveQuiescence(record),
+        key: recordSelectionKey(record), record, tree, active: active.has(record), quiescence: effectiveQuiescence(record),
         inboxCount: count && count > 0 ? count : supervisorInboxCount(record, allActive),
       };
     });
     device.projects.push({ key, label, path, hostId, rows });
-    device.count += rows.length;
+    device.count += rows.filter(row => row.active).length;
   }
   return {
     runningCount: running.length, waitingCount: waiting.length, totalActive: allActive.length,

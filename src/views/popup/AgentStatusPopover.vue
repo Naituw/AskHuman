@@ -15,6 +15,7 @@ import InboxRowMenu from "./InboxRowMenu.vue";
 import SessionToolMenuItems from "./SessionToolMenuItems.vue";
 import { agentPopoverSessionTools, type SessionTool } from "./sessionTools";
 import StatusInd from "../console/StatusInd.vue";
+import ChildDirectory from "../console/ChildDirectory.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "../setup/brandBadges";
 import {
@@ -58,6 +59,7 @@ function place() {
   };
 }
 function duration(node: AgentPopoverRow) {
+  if (!node.active) return "";
   const minutes = agentDurationMinutes(
     node.record,
     props.nowMs,
@@ -79,7 +81,8 @@ const devices = computed(() => props.summary.devices.map(device => ({
 function timeTitle({ quiescence, time }: TimedRow) {
   return t(prefix + (quiescence === "waitingHuman" ? "waitingTitle" : "elapsedTitle"), { time });
 }
-function rowTooltip({ record, quiescence, time }: TimedRow) {
+function rowTooltip({ record, quiescence, time, active }: TimedRow) {
+  if (!active) return [record.title || t("agents.untitled"), t("agents.state.idle")].join("\n");
   const stateLabel = t(prefix + (quiescence.startsWith("waiting") ? quiescence : "running"));
   return [record.title || t("agents.untitled"), `${stateLabel} · ${time}`, formatAgentAction(record)].filter(Boolean).join("\n");
 }
@@ -277,10 +280,11 @@ onBeforeUnmount(() => {
                     </span>
                     <span class="asp-brand">
                       <BrandBadge size="compact" :id="resolveAgentBadgeId(item.record.kind)" :mark="markFor(item.record)" />
-                      <i class="asp-dot" />
+                      <i class="asp-dot" :class="{ idle: !item.active }" />
                     </span>
                     <span class="asp-main">
                       <span class="asp-title">{{ item.record.title || t("agents.untitled") }}</span>
+                      <ChildDirectory v-if="item.tree.childDirectory" :path="item.tree.childDirectory" />
                       <MarkLabelPill :mark="markFor(item.record)" />
                       <span v-if="item.inboxCount" class="asp-tag inbox" :title="t(prefix + 'inboxBadge', { n: item.inboxCount })">
                         <svg class="asp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l4-9h10l4 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg>
@@ -296,7 +300,8 @@ onBeforeUnmount(() => {
                       </span>
                       <span v-if="item.tree.isAdoptedEdge || item.tree.isCrossProjectSupervised" class="asp-tag managed">{{ t(prefix + "adoptedTag") }}</span>
                     </span>
-                    <span class="asp-right">
+                    <span v-if="!item.active" class="asp-right asp-time">{{ t("agents.state.idle") }}</span>
+                    <span v-else class="asp-right">
                       <time class="asp-time" :title="timeTitle(item)">{{ item.time }}</time>
                       <span class="asp-ind-slot">
                         <svg v-if="item.quiescence === 'waitingSupervisor'" class="asp-icon bubble" viewBox="0 0 24 24" aria-hidden="true">
@@ -384,6 +389,7 @@ header span, .asp-proj-head, .asp-time, .asp-dev-tally { font-size:11px; color:v
 [data-state="waitingChildren"] .asp-dot { background:var(--accent); }
 [data-state="waitingSupervisor"] .asp-dot { background:var(--accent-indigo); }
 [data-state="waitingHuman"] .asp-dot { background:var(--accent-orange); }
+.asp-dot.idle { background:var(--text-tertiary); }
 .asp-main { min-width:0; flex:1; gap:4px; overflow:hidden; }
 .asp-title, .asp-proj-name, .asp-dev-head span, .asp-tag span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .asp-title { font-weight:600; }

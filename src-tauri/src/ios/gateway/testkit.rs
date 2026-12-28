@@ -881,6 +881,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
             name: "proj".into(),
             repo: None,
         },
+        cwd: None,
         state: state.to_string(),
         started_at: BASE_MS - 60_000,
         last_activity_at: BASE_MS,
