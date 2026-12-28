@@ -274,7 +274,7 @@ private struct NotificationRow: View {
         )) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Urgent notifications")
-                Text("Questions and permission requests from all paired devices can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds.")
+                Text("Break through Focus for questions and approvals.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

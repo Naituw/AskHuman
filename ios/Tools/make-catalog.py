@@ -515,7 +515,7 @@ ZH = {
     "Every question is sent to this device.": "每个提问都会发到本设备。",
     "Push notifications": "推送通知",
     "Urgent notifications": "紧急通知（即时通知）",
-    "Questions and permission requests from all paired devices can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds.": "适用于所有已配对设备上待你处理的提问和权限确认。在“睡眠”或“勿扰”中允许即时通知后，这些提醒可穿透专注模式。设备静音时不会响铃。",
+    "Break through Focus for questions and approvals.": "提问与权限确认可穿透专注模式。",
     "In Settings → Focus → Sleep or Do Not Disturb → Apps, allow Time Sensitive Notifications. This also lets them through from other apps.": "请在“设置 → 专注模式 → 睡眠或勿扰 → App”中允许即时通知。这也会放行其他 App 的即时通知。",
     "Not supported": "不支持",
     "Notification sounds are off": "通知声音已关闭",
