@@ -1069,6 +1069,7 @@ pub fn dispatch() {
                     output_format: parsed.output_format,
                     record_history: true,
                     stop_confirmation: false,
+                    stop_interject: false,
                     agent_kind: context.agent_kind,
                     agent_session_id: context.agent_session_id,
                     agent_session_candidate: context.agent_session_candidate,

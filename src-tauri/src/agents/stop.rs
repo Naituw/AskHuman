@@ -19,6 +19,7 @@ const HOOK_WAIT_SECS: u64 = 24 * 60 * 60;
 enum StopDecision {
     End,
     Continue(Option<String>),
+    ContinueInterjections(Vec<crate::models::Interjection>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +275,18 @@ fn run_inner(args: &[String]) -> Option<Value> {
                 &crate::prompts::stop_continue_prompt(kind, instruction.as_deref()),
             ))
         }
+        StopDecision::ContinueInterjections(entries) => {
+            if kind == AgentKind::Cursor {
+                crate::cursor_bg::clear_session_ended(&session_id);
+            }
+            Some(continuation_output(
+                kind,
+                &crate::prompts::hook_context_limit(
+                    kind,
+                    crate::prompts::stop_interjection_prompt(&entries),
+                ),
+            ))
+        }
         StopDecision::End => {
             if kind == AgentKind::Cursor {
                 let _ = crate::cursor_bg::clean_session(&session_id);
@@ -321,8 +334,10 @@ pub(super) fn drain_stop(
     input: &Value,
     poll: impl FnOnce(crate::ipc::ClientMsg) -> crate::client::InterjectPollOutcome,
 ) -> Option<Value> {
-    if !matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Grok)
-        || !is_natural_stop(kind, input)
+    if !matches!(
+        kind,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+    ) || !is_natural_stop(kind, input)
     {
         return None;
     }
@@ -336,6 +351,16 @@ pub(super) fn drain_stop(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(str::to_string);
+    if kind == AgentKind::Antigravity
+        && (!super::antigravity_hook::stop_is_final(input)
+            || super::antigravity_hook::surface(transcript_path.as_deref())
+                == super::antigravity_hook::Surface::Ide)
+    {
+        return None;
+    }
+    let hint_pid = (kind == AgentKind::Antigravity)
+        .then(|| super::detect::parent_pid(std::process::id()))
+        .flatten();
     let outcome = poll(crate::ipc::ClientMsg::AgentEvent {
         agent: kind.as_str().into(),
         event: "activity".into(),
@@ -345,7 +370,7 @@ pub(super) fn drain_stop(
         stop_drain: true,
         stop_gate: false,
         pid: None,
-        hint_pid: None,
+        hint_pid,
         cwd: None,
         transcript_path,
         launch_id: None,
@@ -722,6 +747,7 @@ pub(crate) fn build_task(
         output_format: OutputFormat::Json,
         record_history: true,
         stop_confirmation: true,
+        stop_interject: true,
         agent_kind: Some(kind.as_str().to_string()),
         agent_session_id: Some(session_id.to_string()),
         agent_session_candidate: None,
@@ -748,6 +774,18 @@ fn parse_ask_decision(lang: Lang, stdout: &str, todos: &[crate::todos::TodoEntry
     let Ok(value) = serde_json::from_str::<Value>(stdout) else {
         return StopDecision::End;
     };
+    if value.get("action").and_then(Value::as_str) == Some("interject") {
+        let entries: Vec<crate::models::Interjection> = value
+            .get("interjections")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        return if entries.is_empty() {
+            StopDecision::End
+        } else {
+            StopDecision::ContinueInterjections(entries)
+        };
+    }
     if value.get("action").and_then(Value::as_str) != Some("answer") {
         return StopDecision::End;
     }
@@ -858,12 +896,18 @@ mod tests {
     #[test]
     fn natural_stop_continues_once_with_the_pending_message() {
         use crate::client::InterjectPollOutcome;
-        for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Grok] {
+        for kind in [
+            AgentKind::Codex,
+            AgentKind::Claude,
+            AgentKind::Grok,
+            AgentKind::Antigravity,
+        ] {
             let queue = crate::agents::interject::InterjectStore::new();
             queue.append("s", "please continue", vec![], None);
             let poll = |msg| {
                 assert!(
-                    matches!(msg, crate::ipc::ClientMsg::AgentEvent { event, interject_poll:true, stop_drain:true, tool:None,.. } if event=="activity")
+                    matches!(msg, crate::ipc::ClientMsg::AgentEvent { event, interject_poll:true, stop_drain:true, tool:None, hint_pid, .. }
+                        if event=="activity" && (kind != AgentKind::Antigravity || hint_pid.is_some()))
                 );
                 match queue.poll_for_stop("s") {
                     crate::agents::interject::PollOutcome::Message { delivery, .. } => {
@@ -875,9 +919,19 @@ mod tests {
             assert!(
                 drain_stop(kind, "s", &json!({"hook_event_name":"StopFailure"}), poll).is_none()
             );
-            let input = json!({"hook_event_name":"Stop","last_assistant_message":crate::prompts::USER_CONFIRMED_END_TURN_MARKER});
+            let (input, decision) = if kind == AgentKind::Antigravity {
+                (
+                    json!({"terminationReason":"NO_TOOL_CALL","fullyIdle":true}),
+                    "continue",
+                )
+            } else {
+                (
+                    json!({"hook_event_name":"Stop","last_assistant_message":crate::prompts::USER_CONFIRMED_END_TURN_MARKER}),
+                    "block",
+                )
+            };
             let result = drain_stop(kind, "s", &input, poll).unwrap();
-            assert_eq!(result["decision"], "block");
+            assert_eq!(result["decision"], decision);
             assert!(result["reason"]
                 .as_str()
                 .unwrap()
@@ -887,6 +941,62 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn interject_stop_decision_preserves_full_unwrapped_batch() {
+        let long_a = "a".repeat(700);
+        let long_b = "b".repeat(700);
+        let batch = vec![
+            crate::models::Interjection {
+                non_human: false,
+                note_id: None,
+                in_reply_to: None,
+                message: long_a.clone(),
+                annotations: Vec::new(),
+                attachments: Vec::new(),
+            },
+            crate::models::Interjection {
+                non_human: true,
+                note_id: None,
+                in_reply_to: None,
+                message: long_b.clone(),
+                annotations: Vec::new(),
+                attachments: Vec::new(),
+            },
+        ];
+        let stdout = json!({
+            "action": "interject",
+            "interjections": batch,
+        })
+        .to_string();
+        let StopDecision::ContinueInterjections(entries) =
+            parse_ask_decision(Lang::En, &stdout, &[])
+        else {
+            panic!("expected ContinueInterjections");
+        };
+        assert_eq!(entries.len(), 2);
+        let prompt = crate::prompts::stop_interjection_prompt(&entries);
+        assert!(prompt.contains(&long_a));
+        assert!(prompt.contains(&long_b));
+        assert!(!prompt.contains("[USER CONTINUATION]"));
+    }
+
+    #[test]
+    fn antigravity_paused_failed_and_ide_stops_never_poll() {
+        for input in [
+            json!({"terminationReason":"NO_TOOL_CALL","fullyIdle":false}),
+            json!({"terminationReason":"ERROR","fullyIdle":true}),
+            json!({
+                "terminationReason":"NO_TOOL_CALL","fullyIdle":true,
+                "transcriptPath":"/antigravity-ide/brain/s/transcript.jsonl"
+            }),
+        ] {
+            assert!(drain_stop(AgentKind::Antigravity, "s", &input, |_| {
+                panic!("unexpected Stop poll for {input}")
+            })
+            .is_none());
+        }
+    }
 
     #[test]
     fn codex_subagent_stop_neither_drains_nor_triggers_confirmation() {

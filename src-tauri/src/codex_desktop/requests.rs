@@ -148,6 +148,7 @@ fn prepare(sid: &str, s: &Session, r: &Value) -> Option<ClientMsg> {
                 output_format: OutputFormat::Json,
                 record_history: true,
                 stop_confirmation: false,
+                stop_interject: false,
                 agent_kind: Some("codex".into()),
                 agent_session_id: Some(sid.into()),
                 agent_session_candidate: None,

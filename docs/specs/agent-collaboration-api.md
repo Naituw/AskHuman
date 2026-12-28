@@ -90,7 +90,7 @@ pub struct AgentRecord {
    - Daemon 置 `B.supervisor = Some(S)`（同步检查防环：绝不允许 `A 监督 B` 且 `B 监督 A`）；若 B 此刻正有一条等待人类的请求，可选立即转交给 S 处理；之后 B 的一切 `AskHuman` 提问无缝切给 S！
 4. **子会话完工（`TurnEnd`）与父级等待门禁**：
    - 被监督会话的普通 `Stop` 确认卡默认静默（不弹人类）；每当其自然 `TurnEnd`（或失败 `Failed`）而未调 `AskHuman` 时，Daemon 通过 `AgentMessenger` 向 Supervisor `S` 推送一条简洁完成/失败通知（附最新摘要）；
-   - 当开启 `Stop` 确认的 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡默认静默抑制：若抵达 `Stop` 时收件箱已有未决项则零等待续轮；若收件箱为空且 `S` 具备可用空闲唤醒通道（Tier 1/2：`antigravityLs` / `antigravityApp` / `codexCli` / `codexDesktop` / `piControl` / `dshHost` / `cursorDesktop` / `rexTerminal`），则立即放行 `Stop` 回到干净 `idle`（`quiescence` 仍保持 `waitingChildren`，不阻塞人类 `steer`/续聊），待子会话上报或完工时由 `AgentMessenger` 异步唤醒；仅当宿主确实没有任何可用空闲唤醒通道时，才兜底挂起 `Stop` hook 等待。（Grok 不走 `stop_confirmation` 流程，其 `Stop` 生命周期直接结束回合，后续由 `grokRpc` / `rexTerminal` 异步唤醒。）
+   - 当开启 `Stop` 确认的 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡默认静默抑制：若抵达 `Stop` 时收件箱已有未决项则零等待续轮；若收件箱为空且 `S` 具备可用空闲唤醒通道（Tier 1/2：`antigravityLs` / `antigravityApp` / `codexCli` / `codexDesktop` / `piControl` / `dshHost` / `cursorDesktop` / `rexTerminal`），或属于 `Antigravity` 宿主（其同步 `Stop` hook 会阻塞 TUI 与 LS RPC），则立即放行 `Stop` 回到干净 `idle`（`quiescence` 仍保持 `waitingChildren`，不阻塞人类 `steer`/续聊），待子会话上报或完工时由 `AgentMessenger` 异步唤醒；仅当其他宿主确实没有任何可用空闲唤醒通道时，才兜底挂起 `Stop` hook 等待（且人类插话抵达时会立即打断续轮消费）。（Grok 不走 `stop_confirmation` 流程，其 `Stop` 生命周期直接结束回合，后续由 `grokRpc` / `rexTerminal` 异步唤醒。）
 5. **OS 权限红线**：
    - 被监督会话触发宿主原生 `PermissionRequest`（越界文件/危险 Shell 等操作系统权限）**始终归人类审批**，Supervisor Agent 不得替人类批 OS 权限。
 

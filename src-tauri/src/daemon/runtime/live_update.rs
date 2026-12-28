@@ -162,6 +162,20 @@ pub(super) fn legacy_waiter(
     }))
 }
 
+fn recovery_task_hash(task: &Task) -> Result<String> {
+    // Additive Stop-hook capability flags must not change the recovery fingerprint across
+    // mixed-version live-update handoffs.
+    let bytes = match task {
+        Task::Ask(ask) if ask.stop_interject => {
+            let mut normalized = ask.clone();
+            normalized.stop_interject = false;
+            serde_json::to_vec(&Task::Ask(normalized))?
+        }
+        _ => serde_json::to_vec(task)?,
+    };
+    Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
+}
+
 impl Runtime {
     pub fn release_workers(&self) {
         let workers = std::mem::take(&mut *self.workers.lock().unwrap());
@@ -411,7 +425,7 @@ impl Runtime {
         {
             anyhow::bail!("daemon update is in progress");
         }
-        let hash = format!("{:x}", sha2::Sha256::digest(serde_json::to_vec(&task)?));
+        let hash = recovery_task_hash(&task)?;
         if let Some(resumed) = self.store.resume(call, Some(&hash))? {
             return self.subscribe(
                 resumed.request_id,
@@ -819,6 +833,22 @@ pub(super) async fn save_ask(
         return outcome;
     };
     saved_ask_result(save_outcome(context, Outcome::Ask(outcome)).await)
+}
+
+/// Persists a deferred Stop outcome and reports whether it won over any concurrent cancellation.
+pub(super) async fn commit_stop_outcome(context: &RequestContext, stdout: &str) -> bool {
+    matches!(
+        save_outcome(
+            context,
+            Outcome::Ask(RenderOutcome {
+                stdout: stdout.to_owned(),
+                stderr: None,
+                exit_code: 0,
+            }),
+        )
+        .await,
+        Outcome::Ask(_)
+    )
 }
 
 fn saved_ask_result(saved: Outcome) -> RenderOutcome {
@@ -1916,5 +1946,25 @@ mod replay_entries_tests {
             ask("after", "s", NOW - 10_000, "send"),
         ];
         assert_eq!(replayed(&saved, "s").as_deref(), Some("after"));
+    }
+
+    #[test]
+    fn recovery_task_hash_ignores_stop_interject_capability_flag() {
+        let mut legacy = crate::agents::stop::build_task(
+            crate::agents::AgentKind::Antigravity,
+            "s-hash",
+            "proj",
+            &[],
+            0,
+            Some("done"),
+            crate::i18n::Lang::En,
+        );
+        let current = legacy.clone();
+        legacy.stop_interject = false;
+        assert!(current.stop_interject);
+        assert_eq!(
+            recovery_task_hash(&Task::Ask(Box::new(legacy))).unwrap(),
+            recovery_task_hash(&Task::Ask(Box::new(current))).unwrap()
+        );
     }
 }

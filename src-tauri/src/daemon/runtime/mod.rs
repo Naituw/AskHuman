@@ -2888,8 +2888,22 @@ async fn control_loop_from(
                     if stop_gate {
                         use crate::ipc::InterjectAction;
                         let answer = if kind == AgentKind::Antigravity {
-                            antigravity_tree::gate(state, &session_id, ev, observation.as_deref())
+                            let resolved_pid = pid
+                                .or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
+                            if !state
+                                .agents
+                                .allows_antigravity_event(&session_id, resolved_pid)
+                            {
+                                antigravity_tree::Gate::Skip
+                            } else {
+                                antigravity_tree::gate(
+                                    state,
+                                    &session_id,
+                                    ev,
+                                    observation.as_deref(),
+                                )
                                 .await
+                            }
                         } else {
                             antigravity_tree::Gate::Card
                         };
@@ -2912,6 +2926,53 @@ async fn control_loop_from(
                         match hold {
                             Some(rx) => return Control::StopGateHold(rx),
                             None => continue,
+                        }
+                    }
+                    // Antigravity Stop drain is a read-only queue probe: verify process
+                    // ownership and sub-agent membership without mutating the registry or tree
+                    // state (avoiding reopening an idle session or bypassing presence checks).
+                    if kind == AgentKind::Antigravity && stop_drain {
+                        if !interject_poll {
+                            continue;
+                        }
+                        let resolved_pid =
+                            pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
+                        let allowed = !observation.as_ref().is_some_and(|o| o.subagent)
+                            && !state.antigravity_trees.is_child(&session_id)
+                            && state
+                                .agents
+                                .allows_antigravity_event(&session_id, resolved_pid);
+                        if !allowed {
+                            answer_no_interjection(w).await;
+                            continue;
+                        }
+                        let meta = HookConsumeMeta::from_poll(
+                            kind,
+                            observation.as_deref(),
+                            &session_id,
+                            true,
+                            tool.as_ref(),
+                        );
+                        if let Some(control) =
+                            answer_interject_poll(state, w, kind, &session_id, true, &meta).await
+                        {
+                            return control;
+                        }
+                        continue;
+                    }
+                    // Reject conflicting Antigravity processes before mutating tree state or
+                    // releasing another process's held StopGate.
+                    if kind == AgentKind::Antigravity {
+                        let resolved_pid =
+                            pid.or_else(|| state.agents.resolve_pid(&session_id, kind, hint_pid));
+                        if !state
+                            .agents
+                            .allows_antigravity_event(&session_id, resolved_pid)
+                        {
+                            if interject_poll {
+                                answer_no_interjection(w).await;
+                            }
+                            continue;
                         }
                     }
                     // Capture whether Antigravity was paused on a background task before
@@ -4836,9 +4897,20 @@ async fn handle_submit_recoverable(
     let from_mcp = task.from_mcp;
     let register_working = marks_session_working(auto, from_mcp, task.native_request_id.as_deref());
     let caller_pid = task.caller_pid;
+    let agy_stop_rejected = task.stop_confirmation
+        && kind_env == Some(AgentKind::Antigravity)
+        && sid_env.as_deref().is_some_and(|sid| {
+            let stop_pid = task.agent_pid.or_else(|| {
+                state
+                    .agents
+                    .resolve_pid(sid, AgentKind::Antigravity, Some(caller_pid))
+            });
+            !state.agents.allows_antigravity_event(sid, stop_pid)
+        });
     let cwd = Some(task.project.clone()).filter(|s| !s.trim().is_empty());
     let changed = match (kind_env, sid_env.clone(), task.agent_pid) {
-        _ if crate::agents::failure::is_card_id(task.native_request_id.as_deref())
+        _ if agy_stop_rejected
+            || crate::agents::failure::is_card_id(task.native_request_id.as_deref())
             || notes::is_note(task.native_request_id.as_deref())
             || todo_questions::is_card(task.native_request_id.as_deref()) =>
         {
@@ -4912,6 +4984,26 @@ async fn handle_submit_recoverable(
             Err(error) => log(&format!("cannot restore Cursor away receipt: {error}")),
         }
     }
+    if agy_stop_rejected && original.is_none() {
+        let request_id = recovery
+            .as_ref()
+            .map(|ctx| ctx.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if ipc::write_msg(&mut w, &ServerMsg::Accepted { request_id })
+            .await
+            .is_ok()
+        {
+            let _ = ipc::write_msg(
+                &mut w,
+                &ServerMsg::Final {
+                    stdout: serde_json::json!({"action":"cancel"}).to_string(),
+                    exit_code: 0,
+                },
+            )
+            .await;
+        }
+        return;
+    }
     if task.stop_confirmation && original.is_none() && collab::defer_stop(state, &task) {
         let request_id = recovery
             .as_ref()
@@ -4926,8 +5018,49 @@ async fn handle_submit_recoverable(
         drop(admission);
         tokio::select! {
             _ = wait_cli_eof(&mut reader) => {}
-            stdout = collab::stop_decision(state, &task) => {
-                let _ = ipc::write_msg(&mut w, &ServerMsg::Final { stdout, exit_code: 0 }).await;
+            outcome = collab::stop_decision(state, &task) => {
+                let committed = match recovery.as_deref() {
+                    Some(ctx) => live_update::commit_stop_outcome(ctx, outcome.stdout()).await,
+                    None => true,
+                };
+                let delivered = committed
+                    && ipc::write_msg(
+                        &mut w,
+                        &ServerMsg::Final {
+                            stdout: outcome.stdout().to_owned(),
+                            exit_code: 0,
+                        },
+                    )
+                    .await
+                    .is_ok();
+                if let collab::StopOutcome::Interject {
+                    kind,
+                    session_id,
+                    delivery,
+                    receipt_channels,
+                    ..
+                } = outcome
+                {
+                    if delivered {
+                        interjections_consumed(state, &session_id, receipt_channels);
+                        HookConsumeMeta::from_poll(kind, None, &session_id, true, None).record(
+                            state,
+                            kind,
+                            &session_id,
+                            &delivery.operation_ids(),
+                        );
+                    } else {
+                        collab::restore_failed_delivery(
+                            state,
+                            kind,
+                            &session_id,
+                            delivery,
+                            receipt_channels,
+                        );
+                        state.interject.persist();
+                        broadcast_agents_state(state);
+                    }
+                }
             }
         }
         return;
@@ -7934,6 +8067,47 @@ mod tests {
             None => None,
             _ => panic!("expected interject decision"),
         }
+    }
+
+    #[tokio::test]
+    async fn antigravity_stop_drain_only_consumes_root_messages_and_preserves_tree_state() {
+        use crate::agents::collab::supervision::INBOX_TAG;
+        use crate::ipc::InterjectAction;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, "root", None, None);
+        assert!(state.agents.force_idle("root"));
+        state.antigravity_trees.link("root", "child");
+        state.antigravity_trees.park_for_test("root");
+        state
+            .antigravity_trees
+            .record("child", super::antigravity_tree::Seen::Final);
+        state
+            .interject
+            .upsert_tagged_notice("root", INBOX_TAG, "inbox");
+        for (sid, expected) in [
+            ("root", InterjectAction::Message),
+            ("child", InterjectAction::None),
+        ] {
+            state.interject.append(sid, "review this", vec![], None);
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"antigravity","event":"activity","session_id":sid,
+                    "interject_poll":true,"stop_drain":true
+                }),
+            )
+            .await;
+            assert_eq!(action, Some(expected));
+        }
+        assert!(state.interject.has_tagged_notice("root", INBOX_TAG));
+        assert_eq!(state.interject.pending_count("root"), 0);
+        assert_eq!(state.interject.pending_count("child"), 1);
+        assert!(!state.agents.session_working(AgentKind::Antigravity, "root"));
+        assert!(state.antigravity_trees.is_paused("root"));
+        assert!(!state.antigravity_trees.has_running_descendants("root"));
     }
 
     #[tokio::test]

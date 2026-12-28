@@ -472,6 +472,7 @@ async fn forward(
         output_format: OutputFormat::Json,
         record_history: false,
         stop_confirmation: false,
+        stop_interject: false,
         agent_kind: None,
         agent_session_id: None,
         agent_session_candidate: None,

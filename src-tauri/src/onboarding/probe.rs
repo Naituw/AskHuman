@@ -279,6 +279,7 @@ fn probe_task(
         // request an ordinary question for the popup (a request without history is a Stop card).
         record_history: true,
         stop_confirmation: false,
+        stop_interject: false,
         agent_kind: None,
         agent_session_id: None,
         agent_session_candidate: None,

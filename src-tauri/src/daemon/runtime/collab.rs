@@ -3007,7 +3007,12 @@ pub(super) fn finish_answer(
     entry: &RequestEntry,
     mut outcome: RenderOutcome,
 ) -> RenderOutcome {
-    if outcome.exit_code != 0 || !entry.coordinator.answered() {
+    // Only a waiting agent can receive the inbox reminder through stdout.
+    if outcome.exit_code != 0
+        || !entry.coordinator.answered()
+        || entry.request().r#async
+        || entry.held
+    {
         return outcome;
     }
     if let (Some(kind), Some(sid)) = (entry.agent_family(), &entry.agent_session_id) {
@@ -3052,7 +3057,26 @@ pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
             || !pointer_items(state, &session).is_empty())
 }
 
-pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) -> String {
+pub(super) enum StopOutcome {
+    Reply(String),
+    Interject {
+        kind: AgentKind,
+        session_id: String,
+        stdout: String,
+        delivery: crate::agents::interject::InterjectDelivery,
+        receipt_channels: Vec<String>,
+    },
+}
+
+impl StopOutcome {
+    pub(super) fn stdout(&self) -> &str {
+        match self {
+            Self::Reply(stdout) | Self::Interject { stdout, .. } => stdout,
+        }
+    }
+}
+
+pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) -> StopOutcome {
     stop_decision_with(state, task, &agent_control::LiveChats).await
 }
 
@@ -3096,9 +3120,9 @@ async fn stop_decision_with(
     state: &Arc<ServerState>,
     task: &TaskRequest,
     chats: &impl agent_control::NativeChat,
-) -> String {
+) -> StopOutcome {
     let session = task_session(task).unwrap();
-    let cancel = || json!({"action":"cancel"}).to_string();
+    let cancel = || StopOutcome::Reply(json!({"action":"cancel"}).to_string());
     let immediate = |routing: &mut Routing| {
         if !state.config.lock().unwrap().agent_collaboration.enabled {
             return Some(("disabled", cancel()));
@@ -3110,9 +3134,36 @@ async fn stop_decision_with(
         remove_pointer(state, routing, &session);
         Some((
             "answer",
-            json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]})
-                .to_string(),
+            StopOutcome::Reply(
+                json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]})
+                    .to_string(),
+            ),
         ))
+    };
+    let poll_interject = || {
+        if !task.stop_interject {
+            return None;
+        }
+        match state.interject.poll_for_stop(&session.1) {
+            crate::agents::interject::PollOutcome::Message {
+                delivery,
+                receipt_channels,
+            } => {
+                let stdout = json!({
+                    "action": "interject",
+                    "interjections": delivery.interjections(),
+                })
+                .to_string();
+                Some(StopOutcome::Interject {
+                    kind: session.0,
+                    session_id: session.1.clone(),
+                    stdout,
+                    delivery,
+                    receipt_channels,
+                })
+            }
+            crate::agents::interject::PollOutcome::None => None,
+        }
     };
     let active = || state.agents.has_active_session(session.0, &session.1);
     let working_children = {
@@ -3125,27 +3176,41 @@ async fn stop_decision_with(
             .working_supervised_children_of(&session.1)
             .len();
         if count == 0 || !active() {
+            if active() {
+                if let Some(interject) = poll_interject() {
+                    return interject;
+                }
+            }
             return cancel();
         }
         count
     };
 
-    // Native discovery must run outside routing. Recheck the inbox after the probe.
-    let wake = agent_control::can_wake_when_idle(state, session.0, &session.1, chats);
-    let reason = match wake {
-        Ok(transport) => {
-            let mut routing = state.collab_supervision.routing.lock().unwrap();
-            if let Some((_, response)) = immediate(&mut routing) {
-                return response;
+    // Native discovery must run outside routing. Recheck inbox and queued interjections
+    // before releasing Stop so nothing queued after the initial drain is stranded at idle.
+    let release = |mode: String| {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        if let Some((_, response)) = immediate(&mut routing) {
+            return response;
+        }
+        if active() {
+            if let Some(interject) = poll_interject() {
+                return interject;
             }
-            drop(routing);
-            super::log(&format!(
-                "collab stop: released sup={}:{} children={working_children} mode=idleWake wake={}",
-                session.0.as_str(),
-                short_id(&session.1),
-                transport.name()
-            ));
-            return cancel();
+        }
+        drop(routing);
+        super::log(&format!(
+            "collab stop: released sup={}:{} children={working_children} mode={mode}",
+            session.0.as_str(),
+            short_id(&session.1),
+        ));
+        cancel()
+    };
+    let reason = match agent_control::can_wake_when_idle(state, session.0, &session.1, chats) {
+        Ok(transport) => return release(format!("idleWake wake={}", transport.name())),
+        // A synchronous Stop blocks both Antigravity's TUI and its LS transport.
+        Err(reason) if session.0 == AgentKind::Antigravity => {
+            return release(format!("nonBlocking reason={reason}"));
         }
         Err(reason) => reason,
     };
@@ -3157,15 +3222,25 @@ async fn stop_decision_with(
         changed.as_mut().enable();
         {
             let mut routing = state.collab_supervision.routing.lock().unwrap();
-            let decision = immediate(&mut routing).or_else(|| {
-                (!has_working_children(state, &session.1) || !active())
-                    .then(|| ("cancel", cancel()))
-            });
-            if let Some((outcome, response)) = decision {
+            if let Some((outcome, response)) = immediate(&mut routing) {
                 if let Some(guard) = &mut hold {
                     guard.release(&mut routing, outcome);
                 }
                 return response;
+            }
+            if active() {
+                if let Some(interject) = poll_interject() {
+                    if let Some(guard) = &mut hold {
+                        guard.release(&mut routing, "interject");
+                    }
+                    return interject;
+                }
+            }
+            if !has_working_children(state, &session.1) || !active() {
+                if let Some(guard) = &mut hold {
+                    guard.release(&mut routing, "cancel");
+                }
+                return cancel();
             }
             hold.get_or_insert_with(|| {
                 routing.begin_stop_hold(&session);
@@ -6501,6 +6576,7 @@ mod supervision_tests {
         let mut stop = task(SID, false);
         stop.agent_kind = Some(kind.as_str().into());
         stop.stop_confirmation = true;
+        stop.stop_interject = true;
         stop
     }
 
@@ -6518,6 +6594,8 @@ mod supervision_tests {
                 stop_decision_with(&state, &stop, &chats)
                     .now_or_never()
                     .unwrap()
+                    .stdout()
+                    .to_owned()
             };
             assert_eq!(decide(), json!({"action":"cancel"}).to_string());
             assert!(!state
@@ -6541,6 +6619,60 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn antigravity_stop_never_enters_fallback_hold_even_without_wake_transport() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let kind = AgentKind::Antigravity;
+        let state = supervised_fixture(dir.path(), kind);
+        let sup = (kind, SID.to_owned());
+        let stop = supervisor_stop(kind);
+        let chats = agent_control::tests::unavailable_chats();
+        assert_eq!(
+            agent_control::can_wake_when_idle(&state, kind, SID, &chats),
+            Err("idleUnsupported")
+        );
+        let decide = || {
+            let response = stop_decision_with(&state, &stop, &chats)
+                .now_or_never()
+                .unwrap();
+            serde_json::from_str::<Value>(response.stdout()).unwrap()
+        };
+        assert_eq!(decide(), json!({"action":"cancel"}));
+        let routing = &state.collab_supervision.routing;
+        assert!(!routing.lock().unwrap().is_stop_held(&sup));
+
+        // Older Stop hooks (without stop_interject) must leave queued interjections untouched.
+        let mut legacy_stop = stop.clone();
+        legacy_stop.stop_interject = false;
+        state.interject.submit(SID, "queued before release", vec![]);
+        assert_eq!(
+            stop_decision_with(&state, &legacy_stop, &chats)
+                .now_or_never()
+                .unwrap()
+                .stdout(),
+            json!({"action":"cancel"}).to_string()
+        );
+        assert_eq!(state.interject.pending_count(SID), 1);
+
+        // A current Stop hook drains the queued interjection instead of stranding it at idle.
+        let interject = decide();
+        assert_eq!(interject["action"], "interject");
+        assert_eq!(
+            interject["interjections"][0]["message"],
+            "queued before release"
+        );
+        assert_eq!(state.interject.pending_count(SID), 0);
+
+        assert!(child_note(&state, &task("first", false), "note"));
+        let pointer = format_inbox_pointer(&pointer_items(&state, &sup));
+        assert_eq!(
+            decide(),
+            json!({"action":"answer","answers":[{"user_input":pointer}]})
+        );
+        assert!(!routing.lock().unwrap().is_stop_held(&sup));
+    }
+
+    #[tokio::test]
     async fn turn_end_wakes_a_pointer_queued_after_stop_while_children_work() {
         use futures_util::FutureExt;
         let dir = tempfile::tempdir().unwrap();
@@ -6552,7 +6684,8 @@ mod supervision_tests {
         assert_eq!(
             stop_decision_with(&state, &stop, &chats)
                 .now_or_never()
-                .unwrap(),
+                .unwrap()
+                .stdout(),
             json!({"action":"cancel"}).to_string()
         );
         let _gate = state.agent_controls.send_gate.lock().await;
@@ -6579,6 +6712,47 @@ mod supervision_tests {
         let row = json!({"kind":kind,"sessionId":SID,"state":"idle"});
         assert_eq!(quiescence(&state, &row), Quiescence::WaitingChildren);
         assert!(in_flight());
+    }
+
+    #[tokio::test]
+    async fn fallback_stop_hold_delivers_human_interjection_instead_of_blocking() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let stop = supervisor_stop(PARENT);
+        let chats = agent_control::tests::unavailable_chats();
+        let routing = &state.collab_supervision.routing;
+        let mut waiting = Box::pin(stop_decision_with(&state, &stop, &chats));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(routing.lock().unwrap().is_stop_held(&sup));
+
+        state
+            .interject
+            .submit(SID, "Please check the results", vec![]);
+        state.collab_notify.notify_waiters();
+        let outcome = waiting.now_or_never().unwrap();
+        let answer: Value = serde_json::from_str(outcome.stdout()).unwrap();
+        assert_eq!(answer["action"], "interject");
+        assert_eq!(
+            answer["interjections"][0]["message"],
+            "Please check the results"
+        );
+        assert!(!routing.lock().unwrap().is_stop_held(&sup));
+        assert_eq!(state.interject.pending_count(SID), 0);
+        // Simulate a failed socket write and verify the batch is restored cleanly.
+        let StopOutcome::Interject {
+            kind,
+            session_id,
+            delivery,
+            receipt_channels,
+            ..
+        } = outcome
+        else {
+            panic!("expected StopOutcome::Interject");
+        };
+        restore_failed_delivery(&state, kind, &session_id, delivery, receipt_channels);
+        assert_eq!(state.interject.pending_count(SID), 1);
     }
 
     #[tokio::test]
@@ -6627,7 +6801,7 @@ mod supervision_tests {
             .unwrap()
             .in_flight
             .contains(&sup));
-        let answer: Value = serde_json::from_str(&waiting.now_or_never().unwrap()).unwrap();
+        let answer: Value = serde_json::from_str(waiting.now_or_never().unwrap().stdout()).unwrap();
         assert_eq!(answer["action"], "answer");
         assert!(answer["answers"][0]["user_input"]
             .as_str()
@@ -6659,7 +6833,7 @@ mod supervision_tests {
         let mut writer: super::super::Writer = Box::new(tokio::io::sink());
         super::super::control_loop(&mut reader, &mut writer, &state).await;
         assert_eq!(
-            drained.now_or_never().unwrap(),
+            drained.now_or_never().unwrap().stdout(),
             json!({"action":"cancel"}).to_string()
         );
         assert!(!held());
@@ -6702,7 +6876,8 @@ mod supervision_tests {
                     None,
                 );
             }
-            let answer: Value = serde_json::from_str(&waiting.now_or_never().unwrap()).unwrap();
+            let answer: Value =
+                serde_json::from_str(waiting.now_or_never().unwrap().stdout()).unwrap();
             assert_eq!(
                 answer["action"], "answer",
                 "via_control_loop={via_control_loop}"
@@ -6848,6 +7023,31 @@ mod supervision_tests {
         let outcome = rx.recv().await.unwrap();
         assert!(outcome.stdout.contains("human answer"));
         assert!(!outcome.stdout.contains("answered_by"));
+    }
+
+    #[tokio::test]
+    async fn acknowledging_owned_note_preserves_supervisor_inbox_pointer_and_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (child, _, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+        let routing = &state.collab_supervision.routing;
+        routing.lock().unwrap().retry(&sup, true);
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+
+        let mut note = task(SID, false);
+        note.agent_kind = Some(PARENT.as_str().into());
+        note.r#async = true;
+        note.native_request_id = Some("note/test-note-1".into());
+        let (entry, mut rx, _) = submit(&state, note);
+        assert!(entry.coordinator.try_submit(human_answer()));
+        let outcome = finish_answer(&state, &entry, rx.recv().await.unwrap());
+        assert_eq!(outcome.exit_code, 0);
+        assert!(!outcome.stdout.contains("[AskHuman Inbox:"));
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert!(routing.lock().unwrap().retries.contains_key(&sup));
+        assert!(!child.coordinator.is_finalizing());
     }
 
     #[tokio::test]
@@ -7270,7 +7470,7 @@ mod supervision_tests {
         else {
             panic!()
         };
-        assert!(hold.await.contains(&request_id));
+        assert!(hold.await.stdout().contains(&request_id));
         let result = answer(
             &state,
             &request_id,

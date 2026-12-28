@@ -118,14 +118,12 @@ fn discover_endpoints_in(
         }
     }
     let Some(owner) = owner else { return endpoints };
+    let allowed = |endpoint: &Endpoint| {
+        cli_endpoint_allowed(owner, endpoint, session_id, &inspect_presence, &holds_db)
+    };
+    endpoints.retain(allowed);
     if endpoints.is_empty() {
-        endpoints.extend(shared);
-    }
-    // All embedded candidates belong to the same PID.
-    if let Some(endpoint) = endpoints.first() {
-        if !cli_endpoint_allowed(owner, endpoint, session_id, &inspect_presence, &holds_db) {
-            return Vec::new();
-        }
+        endpoints.extend(shared.filter(allowed));
     }
     endpoints
 }
@@ -533,10 +531,12 @@ mod tests {
             "cli_owner.json",
             json!({"pid":200,"port":1002,"csrfToken":"owner"}),
         );
-        assert!(discover(OwnedBySharedServer(300), Unknown, false).is_empty());
+        assert_eq!(discover(OwnedBySharedServer(300), Unknown, false), [300]);
+        assert!(discover(OwnedBySharedServer(300), Unknown, true).is_empty());
         assert_eq!(discover(OwnedByPid, Unknown, true), [200]);
         assert!(discover(other, OwnedByPid, false).is_empty());
-        assert!(discover(LockedByOther, OwnedByPid, false).is_empty());
+        assert!(discover(LockedByOther, Unknown, false).is_empty());
+        assert_eq!(discover(LockedByOther, OwnedByPid, false), [300]);
     }
 
     struct Call {

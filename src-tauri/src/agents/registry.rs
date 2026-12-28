@@ -984,6 +984,29 @@ impl AgentRegistry {
         )
     }
 
+    /// Checks whether an Antigravity process event passes ownership / split-brain validation
+    /// without mutating registry state.
+    pub fn allows_antigravity_event(&self, session_id: &str, pid: Option<u32>) -> bool {
+        self.allows_antigravity_event_with(session_id, pid, inspect_presence, presence_pid_alive)
+    }
+
+    fn allows_antigravity_event_with(
+        &self,
+        session_id: &str,
+        pid: Option<u32>,
+        inspect_presence: impl Fn(u32, &str) -> Ownership,
+        pid_alive: impl Fn(u32) -> bool,
+    ) -> bool {
+        self.lock_for_event(
+            AgentKind::Antigravity,
+            session_id,
+            pid,
+            inspect_presence,
+            pid_alive,
+        )
+        .is_some()
+    }
+
     // Keep the guard on the common path so the binding cannot change before the update.
     // Only ambiguous Antigravity bindings need OS inspection, always outside the lock.
     fn lock_for_event(
@@ -7959,5 +7982,32 @@ mod tests {
             .turn_id
             .unwrap();
         assert_ne!(first_turn, second_turn);
+    }
+
+    #[test]
+    fn allows_antigravity_event_checks_presence_without_mutating_state() {
+        let r = AgentRegistry::new();
+        r.upsert_working(AgentKind::Antigravity, "s1", Some(100), None);
+        assert!(r.force_idle("s1"));
+        assert!(r.allows_antigravity_event_with(
+            "s1",
+            Some(100),
+            |_, _| Ownership::Unknown,
+            |_| true
+        ));
+        assert!(!r.allows_antigravity_event_with(
+            "s1",
+            Some(200),
+            |_, _| Ownership::LockedByOther,
+            |_| true,
+        ));
+        assert!(r.allows_antigravity_event_with(
+            "s1",
+            Some(200),
+            |_, _| Ownership::OwnedByPid,
+            |_| true,
+        ));
+        assert!(!r.session_working(AgentKind::Antigravity, "s1"));
+        assert_eq!(r.pid_of(AgentKind::Antigravity, "s1"), Some(100));
     }
 }

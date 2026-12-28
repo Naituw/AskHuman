@@ -284,6 +284,7 @@ mod tests {
             output_format: OutputFormat::Text,
             record_history: true,
             stop_confirmation: false,
+            stop_interject: false,
             agent_kind: Some("cursor".into()),
             agent_session_id: Some("session-1".into()),
             agent_session_candidate: None,

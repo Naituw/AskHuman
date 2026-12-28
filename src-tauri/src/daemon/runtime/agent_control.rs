@@ -1155,20 +1155,32 @@ async fn deliver_planned(
             return Ok(());
         }
         // A native or terminal attempt may have outlived the turn it was steering.
-        let eligible = request.allow_wake
-            || session_record(&state.agents.snapshot(), kind, sid).is_some_and(|live| {
-                !effective_state(state, live).wakes()
-                    && initial_turn.matches(ExpectedTurn::from_record(live))
-            });
+        // Idle and ended sessions cannot rely on a future hook even when wake is allowed.
+        let live_state = session_record(&state.agents.snapshot(), kind, sid).map(|live| {
+            (
+                effective_state(state, live).wakes(),
+                initial_turn.matches(ExpectedTurn::from_record(live)),
+            )
+        });
+        let refusal = match live_state {
+            Some((false, true)) => None,
+            Some((false, false)) if request.allow_wake => None,
+            Some((false, false)) => Some("notWorking"),
+            Some((true, _)) | None => Some(if request.allow_wake {
+                "stateChanged"
+            } else {
+                "notWorking"
+            }),
+        };
         let has_receipt = reserved.load(Ordering::Relaxed);
-        if !eligible {
+        if let Some(reason) = refusal {
             if has_receipt {
-                store.reject(id, "notWorking").map_err(|error| {
+                store.reject(id, reason).map_err(|error| {
                     log(&format!("cannot reject stale hook fallback: {error:#}"));
                     "controlUnknown"
                 })?;
             }
-            return Err("notWorking");
+            return Err(reason);
         }
         if has_receipt || journal_hook {
             let reservation = if has_receipt {
@@ -1323,6 +1335,7 @@ async fn deliver_planned(
         super::collab::control_operation_finished(state, kind, sid);
     }
     if hook_queued {
+        state.collab_notify.notify_waiters();
         broadcast_agents_state(state);
     }
     outcome
@@ -2512,6 +2525,10 @@ pub(super) mod tests {
 
     pub(in super::super) fn wake_chats() -> impl NativeChat {
         Chat::native(NativeDelivery::Delivered)
+    }
+
+    pub(in super::super) fn unavailable_chats() -> impl NativeChat {
+        Chat::new(false, None)
     }
 
     #[tokio::test]

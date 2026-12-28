@@ -169,6 +169,7 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
         output_format: OutputFormat::Json,
         record_history: true,
         stop_confirmation: false,
+        stop_interject: false,
         agent_kind: Some(host.kind().as_str().to_string()),
         agent_session_id: session_id,
         agent_session_candidate: None,

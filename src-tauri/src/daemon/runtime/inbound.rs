@@ -518,6 +518,7 @@ pub(super) fn deliver_msg(
     match first.send_hook(&request, &state.interject) {
         Some(sent @ DeliveryOutcome::HookQueued { .. }) => {
             broadcast_agents_state(state);
+            state.collab_notify.notify_waiters();
             return Ok(msg_receipt(sent, lang));
         }
         Some(DeliveryOutcome::Rejected { reason }) => {

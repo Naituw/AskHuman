@@ -211,6 +211,9 @@ pub struct TaskRequest {
     /// Stop confirmation identity is independent of reply-history recording.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_confirmation: bool,
+    /// Whether this Stop hook understands structured `{"action":"interject"}` continuations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_interject: bool,
     /// 调用方 Agent 家族（"claude"/"codex"/"cursor"）——CLI 经 env 探测后顺带上送（生命周期追踪，spec D21）。
     /// 旧 CLI 不带 → None；daemon 据此刷新对应 session 的「最近活动 + TTL」，仅刷新已追踪 session。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1433,12 +1436,14 @@ mod tests {
         let legacy: TaskRequest = serde_json::from_str(legacy).unwrap();
         assert!(legacy.record_history);
         assert!(!legacy.stop_confirmation);
+        assert!(!legacy.stop_interject);
         assert_eq!(legacy.popup_kind(), PopupRequestKind::Ask);
         assert!(legacy.agent_session_id.is_none());
         assert!(legacy.mcp_instance_id.is_none());
         let serialized = serde_json::to_string(&legacy).unwrap();
         assert!(!serialized.contains("recordHistory"));
         assert!(!serialized.contains("stopConfirmation"));
+        assert!(!serialized.contains("stopInterject"));
         assert!(!serialized.contains("agentSessionId"));
         assert!(!serialized.contains("mcpInstanceId"));
 

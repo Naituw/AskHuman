@@ -156,6 +156,8 @@ struct Inner {
     parent: HashMap<String, String>,
     /// Every conversation of a tree.
     nodes: HashMap<String, Node>,
+    /// A fast child can finish before its parent's transcript reveals the link.
+    early_finals: HashMap<String, Instant>,
     /// How far each transcript has been read.
     offsets: HashMap<String, u64>,
     /// (sender, recipient) → messages sent.
@@ -201,6 +203,8 @@ impl Inner {
         let keep = |id: &String| !omitted.contains(id);
         self.parent.retain(|id, _| keep(id));
         self.nodes.retain(|id, _| keep(id));
+        self.early_finals
+            .retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
         self.offsets.retain(|id, _| keep(id));
         self.sent.retain(|(from, to), _| keep(from) && keep(to));
         self.read
@@ -353,6 +357,8 @@ impl Inner {
 pub(super) struct AntigravityTreeCheckpoint {
     parent: HashMap<String, String>,
     nodes: HashMap<String, NodeCheckpoint>,
+    #[serde(default)]
+    early_finals: HashMap<String, u64>,
     offsets: HashMap<String, u64>,
     sent: Vec<SentCheckpoint>,
     read: Vec<(String, String, u32)>,
@@ -405,6 +411,7 @@ impl Trees {
         };
         AntigravityTreeCheckpoint {
             parent: inner.parent.clone(),
+            early_finals: timestamps(&inner.early_finals),
             nodes: inner
                 .nodes
                 .iter()
@@ -473,6 +480,7 @@ impl Trees {
         };
         let mut saved = Inner {
             parent: checkpoint.parent,
+            early_finals: instants(checkpoint.early_finals),
             nodes: checkpoint
                 .nodes
                 .into_iter()
@@ -569,13 +577,19 @@ impl Trees {
             .nodes
             .entry(parent.to_string())
             .or_insert_with(|| Node::new(false));
-        let now = Instant::now();
-        let age = step_age(created_at, SystemTime::now());
-        let child_node = match age {
-            Some(age) if age >= STALE => Node::with_seen(false, now),
-            Some(age) => Node::with_seen(true, now.checked_sub(age).unwrap_or(now)),
-            // Without a step timestamp, assume a newly linked sub-agent is about to run.
-            None => Node::with_seen(true, now),
+        let child_node = if let Some(ended_at) = inner.early_finals.remove(child) {
+            Node {
+                ended_at: Some(ended_at),
+                ..Node::with_seen(false, ended_at)
+            }
+        } else {
+            let now = Instant::now();
+            match step_age(created_at, SystemTime::now()) {
+                Some(age) if age >= STALE => Node::with_seen(false, now),
+                Some(age) => Node::with_seen(true, now.checked_sub(age).unwrap_or(now)),
+                // Without a step timestamp, assume a newly linked sub-agent is about to run.
+                None => Node::with_seen(true, now),
+            }
         };
         inner.nodes.insert(child.to_string(), child_node);
         true
@@ -661,8 +675,7 @@ impl Trees {
             .collect()
     }
 
-    #[cfg(test)]
-    pub fn is_child(&self, id: &str) -> bool {
+    pub(super) fn is_child(&self, id: &str) -> bool {
         self.lock().parent.contains_key(id)
     }
 
@@ -671,8 +684,7 @@ impl Trees {
         self.lock().nodes.contains_key(id)
     }
 
-    /// Takes in one event. A conversation outside every tree is left alone entirely (except that a
-    /// final `Stop` clears any tracked background tasks for it).
+    /// Records an event without creating a tree for an unlinked conversation.
     pub fn record(&self, id: &str, seen: Seen) -> Recorded {
         let mut inner = self.lock();
         if seen == Seen::Final {
@@ -687,6 +699,17 @@ impl Trees {
             }
         }
         let child = inner.parent.contains_key(id);
+        if !child {
+            match seen {
+                Seen::Final => {
+                    inner.early_finals.insert(id.to_string(), Instant::now());
+                }
+                Seen::Running => {
+                    inner.early_finals.remove(id);
+                }
+                Seen::Waiting(_) => {}
+            }
+        }
         if !child && !inner.nodes.contains_key(id) {
             return Recorded::default();
         }
@@ -1391,6 +1414,46 @@ mod tests {
         assert!(trees.settle(ROOT).is_none());
     }
 
+    #[test]
+    fn a_child_that_finished_before_linking_does_not_hold_the_parent() {
+        let trees = Trees::default();
+        assert_eq!(trees.record(CHILD, Seen::Final), Recorded::default());
+        assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
+        assert!(!trees.has_running_descendants(ROOT));
+        assert!(matches!(
+            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
+            Gate::Card
+        ));
+    }
+
+    #[test]
+    fn a_child_that_resumed_before_linking_holds_the_parent() {
+        let trees = Trees::default();
+        trees.record(CHILD, Seen::Final);
+        trees.record(CHILD, Seen::Running);
+        assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
+        assert!(trees.has_running_descendants(ROOT));
+        assert!(matches!(
+            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
+            Gate::Hold(_)
+        ));
+    }
+
+    #[test]
+    fn nested_fast_child_that_owned_subtree_does_not_hold_grandparent() {
+        const GRANDCHILD: &str = "grandchild";
+        let trees = Trees::default();
+        assert!(trees.link_at(CHILD, GRANDCHILD, Some(SystemTime::now())));
+        trees.record(GRANDCHILD, Seen::Final);
+        trees.record(CHILD, Seen::Final);
+        assert!(trees.link_at(ROOT, CHILD, Some(SystemTime::now())));
+        assert!(!trees.has_running_descendants(ROOT));
+        assert!(matches!(
+            trees.gate(ROOT, false, Some(end(TurnOutcome::Completed))),
+            Gate::Card
+        ));
+    }
+
     /// A root that stopped with work left, and its sub-agent.
     fn waiting_tree() -> Trees {
         let trees = Trees::default();
@@ -1910,6 +1973,23 @@ mod tests {
         assert!(!restored.has_running_descendants(ROOT));
         assert!(!restored.lock().running_tasks(ROOT));
         assert!(!restored.parked_on_tasks(ROOT));
+    }
+
+    #[test]
+    fn checkpoint_preserves_early_finals_and_accepts_older_snapshots() {
+        let original = Trees::default();
+        original.record(CHILD, Seen::Final);
+        let mut snapshot = serde_json::to_value(original.checkpoint()).unwrap();
+        let restored = Trees::default();
+        restored.restore(serde_json::from_value(snapshot.clone()).unwrap());
+        assert!(restored.link(ROOT, CHILD));
+        assert!(!restored.has_running_descendants(ROOT));
+
+        snapshot.as_object_mut().unwrap().remove("early_finals");
+        let legacy = Trees::default();
+        legacy.restore(serde_json::from_value(snapshot).unwrap());
+        assert!(legacy.link(ROOT, CHILD));
+        assert!(legacy.has_running_descendants(ROOT));
     }
 
     #[test]
