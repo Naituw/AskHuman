@@ -70,6 +70,8 @@ pub struct RequestEntry {
     followers: Mutex<Vec<UnboundedSender<RenderOutcome>>>,
     /// GUI 发送端槽位（adapter 与连接处理器共享）。
     pub gui: GuiSlot,
+    /// Last reply mode shown on the connected note card.
+    pub gui_note_mode: Mutex<Option<crate::models::ReplyMode>>,
     /// 调用方 agent 异步解析结果（方案5/b）：daemon walk 完成后填入，helper 连接握手时若已就绪则补发。
     pub resolved_agent: Arc<Mutex<Option<ResolvedAgent>>>,
     /// GUI Helper 是否已连上（用于看门狗判定弹窗是否成功拉起）。
@@ -979,6 +981,7 @@ impl RequestRegistry {
             waiters_gone: Arc::new(Notify::new()),
             followers: Mutex::new(Vec::new()),
             gui,
+            gui_note_mode: Mutex::default(),
             resolved_agent: Arc::new(Mutex::new(None)),
             gui_connected: AtomicBool::new(false),
             gui_ready: AtomicBool::new(false),

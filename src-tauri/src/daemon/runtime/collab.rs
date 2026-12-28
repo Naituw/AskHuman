@@ -3078,6 +3078,21 @@ fn has_working_children(state: &ServerState, sid: &str) -> bool {
     !state.agents.working_supervised_children_of(sid).is_empty()
 }
 
+/// An idle supervisor can still be coordinating work. Keep its real idle transport.
+pub(super) fn coordinating(state: &ServerState, kind: AgentKind, sid: &str) -> bool {
+    state
+        .agents
+        .active_children_supervised_by(sid)
+        .iter()
+        .any(|child| {
+            child.supervisor_kind == Some(kind)
+                && (child.state == AgentState::Working
+                    || coordinating(state, child.kind, &child.session_id))
+        })
+        || (kind == AgentKind::Antigravity && state.antigravity_trees.has_running_descendants(sid))
+        || !state.registry.supervised_requests_for(kind, sid).is_empty()
+}
+
 pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
     let Some(session) = task_session(task) else {
         return false;
@@ -4725,6 +4740,7 @@ fn inbox(
     } else {
         reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
+    drop(routing);
     super::broadcast_agents_state(state);
     json!({"ok":true,"items":items,"notices":notices})
 }

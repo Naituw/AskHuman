@@ -141,6 +141,7 @@ fn console_state_with_local(
 /// 向所有状态窗口推送一次 agent 全量快照（顺带剔除已断开的发送端）。
 /// agent 忙闲变化也影响菜单栏状态，故顺带刷新 TrayState。
 pub(super) fn broadcast_agents_state(state: &Arc<ServerState>) {
+    inbox::refresh_note_modes(state);
     if !has_agent_subs(state) {
         return ios_multiplex::RemoteBridge::publish_hosts(state);
     }

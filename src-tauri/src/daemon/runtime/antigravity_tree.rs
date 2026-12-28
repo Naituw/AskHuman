@@ -1153,8 +1153,12 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
     }
     if let Some(end) = state.antigravity_trees.settle(&root) {
         end_turn(state, &root, end);
-    } else if !was_parked {
-        super::collab::wake_if_parked(state, &root, "followUp");
+    } else {
+        // Folded descendants can start or finish without a registry transition.
+        super::inbox::refresh_note_modes(state);
+        if !was_parked {
+            super::collab::wake_if_parked(state, &root, "followUp");
+        }
     }
 }
 
@@ -1168,6 +1172,7 @@ pub(super) async fn gate(
     // What the conversation created so far, then what the whole tree sent and read.
     refresh(state, vec![id.to_string()]).await;
     refresh(state, state.antigravity_trees.tree_of(id)).await;
+    super::inbox::refresh_note_modes(state);
     state.antigravity_trees.gate(
         id,
         event == LifecycleEvent::TurnEnd,

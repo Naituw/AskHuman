@@ -89,6 +89,7 @@ pub(crate) enum QueueMode {
     ReplacePlainOrdinary,
 }
 
+#[derive(Clone)]
 pub(crate) struct MessageRequest {
     pub operation_id: String,
     pub kind: AgentKind,
@@ -101,7 +102,7 @@ pub(crate) struct MessageRequest {
     pub continuation_instruction: Option<String>,
     pub expected_queue_revision: Option<u64>,
     pub queue_mode: QueueMode,
-    /// Explicit queue edits and unconfirmed note replies cannot start a new turn.
+    /// Explicit queue edits and unconfirmed replies to inactive sessions cannot start a turn.
     pub allow_wake: bool,
     /// Immediate wakes must not downgrade a coalescible inbox notice into a plain hook entry.
     pub allow_hook: bool,

@@ -233,6 +233,33 @@ pub struct AgentRecord {
 }
 
 impl AgentRecord {
+    fn resolve_terminal(&mut self) {
+        if self.terminal.is_none() {
+            if let Some(pid) = self.pid {
+                self.terminal = Some(
+                    super::detect::terminal_kind(pid)
+                        .unwrap_or("other")
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    fn message_record(&self) -> Value {
+        let mut rec = serde_json::json!({
+            "kind": self.kind, "sessionId": self.session_id, "state": self.state,
+            "silent": self.silent,
+            "pid": self.pid, "terminal": self.terminal, "transcriptPath": self.transcript_path,
+        });
+        if self.terminal.as_deref() == Some("codex-app") {
+            let connected = crate::codex_desktop::shared()
+                .session(&self.session_id)
+                .is_some_and(|s| s.connected);
+            rec["desktop"] = serde_json::json!({"connected": connected});
+        }
+        rec
+    }
+
     fn new(
         kind: AgentKind,
         session_id: &str,
@@ -3326,6 +3353,22 @@ impl AgentRegistry {
             .collect()
     }
 
+    /// Look up one message target without refreshing titles or probing fork support.
+    pub(crate) fn message_record(&self, kind: Option<AgentKind>, sid: &str) -> Option<Value> {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let record = active
+            .iter_mut()
+            .chain(ended)
+            .find(|r| r.session_id == sid && kind.is_none_or(|kind| r.kind == kind))?;
+        if record.state != AgentState::Ended {
+            record.resolve_terminal();
+        }
+        let record = record.clone();
+        drop(inner);
+        Some(record.message_record())
+    }
+
     /// Pair each active summary with the inputs needed by AgentMessenger.
     pub fn tray_agent_entries(&self) -> Vec<(crate::ipc::TrayAgentInfo, serde_json::Value)> {
         // Refresh titles once for both views.
@@ -3333,15 +3376,7 @@ impl AgentRegistry {
         let mut inner = self.inner.lock().unwrap();
         // 终端类型惰性补齐（与 snapshot 同口径）：终端决定「聚焦终端」显隐。
         for r in inner.active.iter_mut() {
-            if r.terminal.is_none() {
-                if let Some(pid) = r.pid {
-                    r.terminal = Some(
-                        super::detect::terminal_kind(pid)
-                            .unwrap_or("other")
-                            .to_string(),
-                    );
-                }
-            }
+            r.resolve_terminal();
         }
         let mut list: Vec<AgentRecord> = inner.active.clone();
         let session_seqs: std::collections::HashMap<String, u64> = inner
@@ -3401,18 +3436,7 @@ impl AgentRegistry {
                     // Filled in by the daemon from the away engine.
                     mode: None,
                 };
-                let mut rec = serde_json::json!({
-                    "kind": info.kind, "sessionId": info.session_id, "state": info.state,
-                    "silent": r.silent,
-                    "pid": r.pid, "terminal": r.terminal, "transcriptPath": r.transcript_path,
-                });
-                if r.terminal.as_deref() == Some("codex-app") {
-                    let connected = crate::codex_desktop::shared()
-                        .session(&r.session_id)
-                        .is_some_and(|s| s.connected);
-                    rec["desktop"] = serde_json::json!({"connected": connected});
-                }
-                (info, rec)
+                (info, r.message_record())
             })
             .collect()
     }
@@ -3548,15 +3572,7 @@ impl AgentRegistry {
         let mut inner = self.inner.lock().unwrap();
         for r in inner.active.iter_mut() {
             // 惰性识别终端类型（活动记录、有 pid 时）；找不到记 "other"，避免每次快照重算。
-            if r.terminal.is_none() {
-                if let Some(pid) = r.pid {
-                    r.terminal = Some(
-                        super::detect::terminal_kind(pid)
-                            .unwrap_or("other")
-                            .to_string(),
-                    );
-                }
-            }
+            r.resolve_terminal();
         }
         let mut list: Vec<AgentRecord> = inner.active.clone();
         for r in inner.ended.iter() {

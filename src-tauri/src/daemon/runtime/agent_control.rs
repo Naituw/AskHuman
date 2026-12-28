@@ -1148,6 +1148,16 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("resultChanged");
         }
     }
+    // Recheck supervision after the send gate. Only an idle note target may bypass confirmation.
+    if !request.allow_wake
+        && request.reply_context.is_some()
+        && target.state == EffectiveState::Idle
+        && collab::coordinating(state, kind, sid)
+    {
+        let mut request = request.clone();
+        request.allow_wake = true;
+        return deliver_planned(state, &request, chats, &target, rec, gate).await;
+    }
     deliver_planned(state, request, chats, &target, rec, gate).await
 }
 
@@ -2147,6 +2157,7 @@ pub(super) fn apply(
     };
     if applied.changed {
         state.agents.persist();
+        inbox::refresh_note_modes(state);
         if applied.accepted {
             state
                 .activity_timeline
@@ -2615,6 +2626,13 @@ pub(super) mod tests {
 
     pub(in super::super) fn unavailable_chats() -> impl NativeChat {
         Chat::new(false, None)
+    }
+
+    pub(in super::super) fn cache_cursor_chat(sid: &str) {
+        CHAT_ANSWERS
+            .lock()
+            .unwrap()
+            .insert(format!("cursor:{sid}"), (std::time::Instant::now(), true));
     }
 
     #[cfg(unix)]

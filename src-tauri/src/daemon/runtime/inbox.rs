@@ -342,6 +342,13 @@ pub(super) fn show_entry(
     if terminal(entry) {
         return;
     }
+    // A popup ignores AgentResolved before Show. Serialize both with publication of the sender.
+    let mut note_mode = match entry {
+        InteractionEntry::Ask(note) if note.request().r#async => {
+            Some(note.gui_note_mode.lock().unwrap())
+        }
+        _ => None,
+    };
     connect_entry(entry, tx);
     let mut show = entry.show();
     if let InteractionEntry::Remote(remote) = entry {
@@ -355,10 +362,11 @@ pub(super) fn show_entry(
     }
     show.sequence = entry.seq();
     if let InteractionEntry::Ask(entry) = entry {
-        if let crate::models::InteractionRequest::Ask(ask) = &mut show.interaction {
-            if ask.r#async {
-                ask.reply_mode = Some(notes::reply_mode(state, entry));
-            }
+        if let (Some(last), crate::models::InteractionRequest::Ask(ask)) =
+            (note_mode.as_deref_mut(), &mut show.interaction)
+        {
+            ask.reply_mode = Some(notes::reply_mode(state, entry));
+            *last = ask.reply_mode;
         }
         if let Some(resolved) = entry.resolved_agent.lock().unwrap().as_ref() {
             show.agent_kind = resolved.kind.clone().or(show.agent_kind);
@@ -380,10 +388,28 @@ pub(super) fn show_entry(
             spawn_confirm_popup_watchdog(entry.clone());
         }
     }
+    drop(note_mode);
     refresh_session_title(entry, tx, state);
 }
 
-/// Refresh a note only when its popup becomes active.
+/// Both popup transports attach a sender to each visible request. Push only mode changes.
+pub(super) fn refresh_note_modes(state: &Arc<ServerState>) {
+    for entry in state.registry.in_flight_entries() {
+        if !entry.request().r#async || entry.coordinator.is_finalizing() {
+            continue;
+        }
+        let Some(tx) = entry.gui.lock().unwrap().clone() else {
+            continue;
+        };
+        let mut last = entry.gui_note_mode.lock().unwrap();
+        let mode = notes::reply_mode(state, &entry);
+        if last.replace(mode) != Some(mode) {
+            send_note_mode(state, &entry, &tx, mode);
+        }
+    }
+}
+
+/// Focus also refreshes the resolved Agent identity.
 pub(super) fn refresh_note_mode(
     state: &Arc<ServerState>,
     entry: &RequestEntry,
@@ -392,13 +418,25 @@ pub(super) fn refresh_note_mode(
     if !entry.request().r#async || entry.coordinator.is_finalizing() {
         return;
     }
+    let mut last = entry.gui_note_mode.lock().unwrap();
+    let mode = notes::reply_mode(state, entry);
+    *last = Some(mode);
+    send_note_mode(state, entry, tx, mode);
+}
+
+fn send_note_mode(
+    state: &Arc<ServerState>,
+    entry: &RequestEntry,
+    tx: &tokio::sync::mpsc::UnboundedSender<ServerMsg>,
+    mode: crate::models::ReplyMode,
+) {
     let resolved = super::popup_resolved_agent(state, entry);
     if let Err(error) = tx.send(ServerMsg::AgentResolved {
         request_id: Some(entry.request_id.clone()),
         kind: resolved.kind,
         pid: resolved.pid,
         launch_id: resolved.launch_id,
-        reply_mode: Some(notes::reply_mode(state, entry)),
+        reply_mode: Some(mode),
     }) {
         log(&format!("cannot refresh note reply mode: {error}"));
     }

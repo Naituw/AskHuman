@@ -3,7 +3,9 @@
 use super::agent_control::{LiveChats, NativeChat};
 use super::*;
 use crate::agents::interject::InterjectReply;
-use crate::agents::messenger::{DeliveryOutcome, MessageRequest, Sender};
+use crate::agents::messenger::{
+    AgentMessenger, DeliveryOutcome, EffectiveState, MessageRequest, Sender,
+};
 use crate::daemon::recovery::{RequestContext, Task};
 use crate::history::{NoteDelivery, NoteReply};
 use crate::models::ReplyMode;
@@ -178,9 +180,12 @@ pub(super) async fn maintain(state: &Arc<ServerState>) -> Result<()> {
     super::live_update::maintain_owned_asks(state, PREFIX).await
 }
 
-/// The reply mode uses the live session's capabilities, including work blocked on another card.
+/// Only the native chat lookup is cached for display. Sending probes the bridge again.
 pub(super) fn reply_mode(state: &Arc<ServerState>, entry: &RequestEntry) -> ReplyMode {
-    target(state, entry, &LiveChats).map_or(ReplyMode::Off, |target| target.mode)
+    resolve_target(state, entry, |record| {
+        agent_control::messenger(state, record, &agent_control::cached_chat)
+    })
+    .map_or(ReplyMode::Off, |target| target.mode)
 }
 
 struct Target<'a> {
@@ -194,16 +199,28 @@ fn target<'a>(
     entry: &'a RequestEntry,
     chats: &impl NativeChat,
 ) -> Option<Target<'a>> {
+    resolve_target(state, entry, |record| {
+        agent_control::messenger_for(state, record, chats)
+    })
+}
+
+fn resolve_target<'a>(
+    state: &ServerState,
+    entry: &'a RequestEntry,
+    resolve: impl FnOnce(&serde_json::Value) -> Option<AgentMessenger>,
+) -> Option<Target<'a>> {
     let session = entry.agent_session_id.as_deref()?;
-    let snapshot = state.agents.snapshot();
-    let family = entry.agent_family();
-    let record = snapshot.as_array()?.iter().find(|record| {
-        record["sessionId"] == session && family.is_none_or(|kind| record["kind"] == kind.as_str())
-    })?;
-    let messenger = agent_control::messenger_for(state, record, chats)?;
+    let record = state.agents.message_record(entry.agent_family(), session)?;
+    let messenger = resolve(&record)?;
     let kind = messenger.kind;
     let mode = match messenger.can_send(&Sender::human(NOTE_REPLY_SENDER)) {
         Err(_) => ReplyMode::Off,
+        Ok(_)
+            if messenger.state == EffectiveState::Idle
+                && collab::coordinating(state, kind, session) =>
+        {
+            ReplyMode::Interject
+        }
         Ok(_) if messenger.state.wakes() => ReplyMode::Wake,
         Ok(_) => ReplyMode::Interject,
     };
@@ -572,7 +589,7 @@ mod tests {
 
     impl NativeChat for Chats {
         fn available(&self, kind: AgentKind, _: &str) -> bool {
-            kind == AgentKind::Cursor && self.available
+            matches!(kind, AgentKind::Cursor | AgentKind::Dsh) && self.available
         }
 
         fn pi_host_available(&self, _: &str) -> bool {
@@ -702,6 +719,214 @@ mod tests {
         let note = card(&state, AgentKind::Grok, "grok");
         event(&state, AgentKind::Grok, LifecycleEvent::TurnStart, "grok");
         assert_eq!(reply_mode(&state, &note), ReplyMode::Interject);
+    }
+
+    #[tokio::test]
+    async fn show_publishes_the_cached_mode_before_refresh_and_sending_checks_the_live_chat() {
+        use std::task::{Context, Wake, Waker};
+
+        // Observe the sender exactly when Show enters the channel, before a refresh can overtake it.
+        struct OnShow(Arc<RequestEntry>);
+        impl Wake for OnShow {
+            fn wake(self: Arc<Self>) {
+                assert!(self.0.gui_note_mode.try_lock().is_err());
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let sid = "cached-note-chat";
+        let note = card(&state, AgentKind::Cursor, sid);
+        event(&state, AgentKind::Cursor, LifecycleEvent::SessionStart, sid);
+        agent_control::tests::cache_cursor_chat(sid);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let waker = Waker::from(Arc::new(OnShow(note.clone())));
+        assert!(rx.poll_recv(&mut Context::from_waker(&waker)).is_pending());
+        inbox::show_entry(&InteractionEntry::Ask(note.clone()), &tx, &state);
+        let ServerMsg::Show(show) = rx.try_recv().unwrap() else {
+            panic!("missing note")
+        };
+        assert_eq!(
+            show.interaction.ask().unwrap().reply_mode,
+            Some(ReplyMode::Wake)
+        );
+        assert_eq!(
+            route_reply(&state, &note, &answer(Some("continue")), false).await,
+            Err(Reject::Unavailable)
+        );
+    }
+
+    fn idle_parent(state: &Arc<ServerState>, kind: AgentKind) -> Arc<RequestEntry> {
+        state.agents.apply_event(
+            kind,
+            LifecycleEvent::SessionStart,
+            "parent",
+            Some(4242),
+            None,
+            0,
+        );
+        state.agents.set_terminal_for_test("parent", "rex");
+        card(state, kind, "parent")
+    }
+
+    #[test]
+    fn idle_note_targets_coordinate_across_agent_families_only_while_work_is_pending() {
+        let _rex = crate::integrations::rex_terminal::fake::install(None);
+        let chats = Chats::new(true, None);
+        for kind in AgentKind::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            let note = idle_parent(&state, kind);
+            let mode = || target(&state, &note, &chats).unwrap().mode;
+            assert_eq!(mode(), ReplyMode::Wake, "{kind:?}");
+            event(&state, AgentKind::Pi, LifecycleEvent::TurnStart, "child");
+            assert_eq!(mode(), ReplyMode::Wake);
+            state
+                .agents
+                .set_supervisor(AgentKind::Pi, "child", kind, "parent")
+                .unwrap();
+            assert_eq!(mode(), ReplyMode::Interject, "{kind:?}");
+            event(&state, AgentKind::Pi, LifecycleEvent::TurnEnd, "child");
+            assert_eq!(mode(), ReplyMode::Wake);
+            event(&state, AgentKind::Grok, LifecycleEvent::TurnStart, "worker");
+            state
+                .agents
+                .set_supervisor(AgentKind::Grok, "worker", AgentKind::Pi, "child")
+                .unwrap();
+            assert_eq!(mode(), ReplyMode::Interject);
+            event(&state, AgentKind::Grok, LifecycleEvent::TurnEnd, "worker");
+            assert_eq!(mode(), ReplyMode::Wake);
+            let (pending, _) = state.registry.create(question(), None);
+            *pending.supervised_by.lock().unwrap() = Some((kind, "parent".into()));
+            assert_eq!(mode(), ReplyMode::Interject);
+            state.registry.remove(&pending.request_id);
+            assert_eq!(mode(), ReplyMode::Wake);
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinating_note_uses_idle_transport_and_rechecks_children_at_the_send_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.closing.store(true, Ordering::SeqCst);
+        let kind = AgentKind::Cursor;
+        let note = card(&state, kind, "parent");
+        event(&state, kind, LifecycleEvent::SessionStart, "parent");
+        event(
+            &state,
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "child",
+        );
+        state
+            .agents
+            .set_supervisor(AgentKind::Claude, "child", kind, "parent")
+            .unwrap();
+        let chats = Chats::new(
+            true,
+            Some(crate::cursor_desktop::MessageResult::Started("turn".into())),
+        );
+        let reply = answer(Some("continue"));
+        let send = || route_reply_with(&state, &note, &reply, false, &chats);
+        let gate = state.agent_controls.send_gate.lock().await;
+        let mut sending = Box::pin(send());
+        assert!(futures_util::poll!(&mut sending).is_pending());
+        event(&state, AgentKind::Claude, LifecycleEvent::TurnEnd, "child");
+        drop(gate);
+        assert_eq!(sending.await, Err(Reject::NeedsWake));
+        assert!(chats.sent.lock().unwrap().is_empty());
+
+        event(
+            &state,
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "child",
+        );
+        assert!(matches!(send().await, Ok(Route::Woken(_))));
+        assert_eq!(chats.sent.lock().unwrap().len(), 1);
+        assert_eq!(state.interject.pending_count("parent"), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_notes_follow_turns_supervision_and_folded_descendants_without_refocus() {
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "open_notes_follow_turns_supervision_and_folded_descendants_without_refocus",
+            );
+        }
+        use crate::models::ReplyMode::{Interject, Wake};
+        let _rex = crate::integrations::rex_terminal::fake::install(None);
+        for kind in [AgentKind::Claude, AgentKind::Antigravity] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            state.config.lock().unwrap().agent_collaboration.enabled = true;
+            collab::freeze_wakes(&state);
+            let note = idle_parent(&state, kind);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            inbox::show_entry(&InteractionEntry::Ask(note.clone()), &tx, &state);
+            let ServerMsg::Show(show) = rx.try_recv().unwrap() else {
+                panic!("missing note")
+            };
+            assert_eq!(show.interaction.ask().unwrap().reply_mode, Some(Wake));
+            let mut expect = |mode| {
+                let ServerMsg::AgentResolved {
+                    request_id,
+                    reply_mode,
+                    ..
+                } = rx.try_recv().unwrap()
+                else {
+                    panic!("missing mode")
+                };
+                assert_eq!(request_id.as_ref(), Some(&note.request_id));
+                assert_eq!(reply_mode, Some(mode));
+            };
+            let apply = |kind, sid: &str, event| {
+                agent_control::apply(&state, kind, sid, event, Default::default(), None)
+            };
+            apply(kind, "parent", LifecycleEvent::TurnStart);
+            expect(Interject);
+            broadcast_agents_state(&state);
+            apply(kind, "parent", LifecycleEvent::TurnEnd);
+            expect(Wake);
+            event(&state, AgentKind::Pi, LifecycleEvent::TurnStart, "child");
+            state
+                .agents
+                .set_supervisor(AgentKind::Pi, "child", kind, "parent")
+                .unwrap();
+            broadcast_agents_state(&state);
+            expect(Interject);
+            // An unread TurnEnd notice reports completed work, not a pending question.
+            apply(AgentKind::Pi, "child", LifecycleEvent::TurnEnd);
+            let notices = state.collab_supervision.notices(&(kind, "parent".into()));
+            assert_eq!(
+                notices[0].kind,
+                crate::agents::collab::supervision::NoticeKind::TurnEnd
+            );
+            expect(Wake);
+            assert_eq!(reply_mode(&state, &note), Wake);
+            assert_eq!(
+                route_reply(&state, &note, &answer(Some("continue")), false).await,
+                Err(Reject::NeedsWake)
+            );
+            apply(AgentKind::Pi, "child", LifecycleEvent::TurnStart);
+            expect(Interject);
+            collab::gui_detach_session(&state, AgentKind::Pi, "child");
+            expect(Wake);
+            if kind == AgentKind::Antigravity {
+                state.antigravity_trees.link("parent", "folded");
+                for (event, expected) in [
+                    (LifecycleEvent::TurnStart, Interject),
+                    (LifecycleEvent::TurnEnd, Wake),
+                ] {
+                    let folded = antigravity_tree::record(&state, "folded", event, None).unwrap();
+                    antigravity_tree::follow_up(&state, "folded", folded).await;
+                    expect(expected);
+                }
+            }
+        }
     }
 
     #[tokio::test]
