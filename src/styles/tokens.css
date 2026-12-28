@@ -33,6 +33,7 @@
 /* 浅色 */
 :root,
 .theme-light {
+  color-scheme: light;
   /* 窗口底带一点灰度：让偏白的可点击表面（控件/选项）能从底上浮出来。 */
   --bg: #f0f0f2;
   /* Floating surfaces (menus / popovers / modal panels) must stay fully opaque.
@@ -88,6 +89,7 @@
 
 /* 深色 */
 .theme-dark {
+  color-scheme: dark;
   --bg: #1e1e1e;
   --bg-elevated: rgba(255, 255, 255, 0.08);
   --card-bg: rgba(255, 255, 255, 0.085);
@@ -133,6 +135,7 @@
 /* 跟随系统：在未显式指定 light/dark 类时用媒体查询兜底 */
 @media (prefers-color-scheme: dark) {
   :root:not(.theme-light) {
+    color-scheme: dark;
     --bg: #1e1e1e;
     --bg-elevated: rgba(255, 255, 255, 0.08);
     --card-bg: rgba(255, 255, 255, 0.085);

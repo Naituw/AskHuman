@@ -924,4 +924,17 @@ describe("AttachmentPreviewPanel remote download & drag actions", () => {
       globalThis.ResizeObserver = prevRO;
     }
   });
+
+  it("styles attachment preview scrollbars as slim translucent pills with dark/light color-scheme", async () => {
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync(path: string, encoding: "utf8"): string;
+    };
+    const popupCss = readFileSync("src/views/popup/popup.css", "utf8");
+    const tokensCss = readFileSync("src/styles/tokens.css", "utf8");
+    expect(popupCss).toMatch(/\.attachment-preview-body::-webkit-scrollbar,\s*\.attachment-image-viewport::-webkit-scrollbar\s*\{[^}]*width:\s*11px;[^}]*height:\s*11px;/);
+    expect(popupCss).toMatch(/\.attachment-preview-body::-webkit-scrollbar-thumb,\s*\.attachment-image-viewport::-webkit-scrollbar-thumb\s*\{[^}]*border:\s*3px solid transparent;[^}]*var\(--text-primary\)/);
+    expect(tokensCss).toMatch(/\.theme-dark\s*\{[^}]*color-scheme:\s*dark;/);
+    expect(tokensCss).toMatch(/:root:not\(\.theme-light\)\s*\{[^}]*color-scheme:\s*dark;/);
+  });
 });
