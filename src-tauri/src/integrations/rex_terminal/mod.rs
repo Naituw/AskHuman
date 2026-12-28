@@ -24,6 +24,47 @@ use crate::agents::AgentKind;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustScreenStatus {
+    /// The pane shows this Agent's workspace trust dialog.
+    WaitingTrust { reason: &'static str },
+    /// The screen was readable and did not match a trust dialog.
+    NotWaitingTrust,
+    /// Rex or the pane screen could not be read.
+    Unavailable,
+}
+
+pub(crate) async fn inspect_for_trust_known(
+    kind: AgentKind,
+    rex: &crate::agents::registry::OwnedRexBlock,
+) -> TrustScreenStatus {
+    #[cfg(test)]
+    if let Some(status) = fake::take_trust_inspection(kind, &rex.block_id) {
+        return status;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(block) = RexBlock::from_known(
+            rex.server.clone(),
+            rex.session_id.clone(),
+            rex.block_id.clone(),
+        ) else {
+            return TrustScreenStatus::Unavailable;
+        };
+        inspect_for_trust(kind, &block).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (kind, rex);
+        TrustScreenStatus::Unavailable
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn inspect_for_trust(kind: AgentKind, block: &RexBlock) -> TrustScreenStatus {
+    engine::inspect_for_trust_with(kind, block).await
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CloseScreenStatus {
     /// The foreground Agent has a complete, idle, empty prompt and no stashed draft.
@@ -146,7 +187,7 @@ pub(crate) async fn deliver(
 /// the thread that installs it, which is where an async test runs everything it awaits.
 #[cfg(test)]
 pub(crate) mod fake {
-    use super::{DeliveryMode, Outcome};
+    use super::{AgentKind, DeliveryMode, Outcome, TrustScreenStatus};
     use std::cell::RefCell;
 
     /// What a message typed to the stand-in is told, and what the Agent does when Enter is pressed.
@@ -190,9 +231,30 @@ pub(crate) mod fake {
     }
 
     thread_local! {
+        static TRUST: RefCell<Option<(AgentKind, String, TrustScreenStatus)>> = const { RefCell::new(None) };
         static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) };
         static INSTALLED: RefCell<bool> = const { RefCell::new(false) };
         static TYPED: RefCell<Vec<Typed>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Override the next inspection of this Agent's block on this thread.
+    pub(crate) fn set_trust_inspection(kind: AgentKind, block_id: &str, status: TrustScreenStatus) {
+        TRUST.with(|slot| *slot.borrow_mut() = Some((kind, block_id.into(), status)));
+    }
+
+    pub(super) fn take_trust_inspection(
+        kind: AgentKind,
+        block_id: &str,
+    ) -> Option<TrustScreenStatus> {
+        TRUST.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let (expected, id, _) = slot.as_ref()?;
+            if *expected == kind && id == block_id {
+                slot.take().map(|(_, _, status)| status)
+            } else {
+                None
+            }
+        })
     }
 
     /// Removes the stand-in when it goes out of scope.

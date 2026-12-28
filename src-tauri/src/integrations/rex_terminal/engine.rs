@@ -17,11 +17,11 @@
 //! 7. A draft that was put aside is brought back.
 
 use super::adapters::{
-    adapter_for, is_folded_paste, Adapter, Busy, Drafts, NotReady, Prompt, Reading,
+    self, adapter_for, is_folded_paste, Adapter, Busy, Drafts, NotReady, Prompt, Reading,
 };
 use super::block::{Block, IoError, ProcessInfo, Status};
 use super::screen::Screen;
-use super::CloseScreenStatus;
+use super::{CloseScreenStatus, TrustScreenStatus};
 use crate::agents::AgentKind;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -205,6 +205,28 @@ enum Seen {
     NotReady(NotReady),
 }
 
+async fn read_screen<B: Block>(block: &B) -> Result<Screen, IoError> {
+    let rows = block.rows().await?;
+    let vt = block.dump().await?;
+    Screen::parse(&vt, rows).map_err(|e| IoError::new(e.to_string()))
+}
+
+/// Inspect one snapshot without waiting for the prompt to settle.
+pub(super) async fn inspect_for_trust_with<B: Block>(
+    kind: AgentKind,
+    block: &B,
+) -> TrustScreenStatus {
+    let Ok(screen) = read_screen(block).await else {
+        return TrustScreenStatus::Unavailable;
+    };
+    match adapters::detect_trust_dialog(kind, &screen) {
+        Some(matched) => TrustScreenStatus::WaitingTrust {
+            reason: matched.reason,
+        },
+        None => TrustScreenStatus::NotWaitingTrust,
+    }
+}
+
 /// Looks at the terminal until what matters of the screen (the input box, the footer and the
 /// cursor) is the same in two looks in a row. Anything else on the screen may keep moving.
 async fn observe<B: Block>(
@@ -215,9 +237,7 @@ async fn observe<B: Block>(
     let deadline = Instant::now() + timing.settle;
     let mut previous = None;
     loop {
-        let rows = block.rows().await?;
-        let vt = block.dump().await?;
-        let screen = Screen::parse(&vt, rows).map_err(|e| IoError::new(e.to_string()))?;
+        let screen = read_screen(block).await?;
         let read = adapter.read(&screen);
         let key = (read.clone(), screen.cursor);
         if previous.as_ref() == Some(&key) {
@@ -698,6 +718,48 @@ mod tests {
         result
     }
 
+    #[tokio::test]
+    async fn trust_inspection_reads_dialogs_without_typing() {
+        use super::super::adapters::fixtures::*;
+        use TrustScreenStatus::*;
+        for (look, vt, reason) in [
+            (Look::Claude, CLAUDE_TRUST, Some("claude_trust_dialog")),
+            (Look::Grok, GROK_TRUST, Some("grok_trust_dialog")),
+            (Look::Grok, GROK_UNIFIED_TRUST, Some("grok_trust_dialog")),
+            (Look::Agy, AGY_TRUST, Some("agy_trust_dialog")),
+            (Look::Codex, CODEX_TRUST, Some("codex_trust_dialog")),
+            (Look::Claude, CLAUDE_IDLE_EMPTY, None),
+            (Look::Grok, GROK_UNIFIED_QUIT_CONFIRM, None),
+            (Look::Agy, AGY_IDLE_EMPTY, None),
+            (Look::Codex, CODEX_IDLE_EMPTY, None),
+        ] {
+            let block = block(look);
+            block.sim(|sim| sim.capture = Some(vt));
+            assert_eq!(
+                inspect_for_trust_with(kind(look), &block).await,
+                reason.map_or(NotWaitingTrust, |reason| WaitingTrust { reason }),
+                "{look:?}"
+            );
+            assert!(log(&block).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn trust_inspection_reports_failed_or_short_dumps_as_unavailable() {
+        let block = block(Look::Codex);
+        for fail in [Some("dump"), None] {
+            block.sim(|sim| {
+                sim.fail = fail;
+                sim.capture = Some("only one row");
+            });
+            assert_eq!(
+                inspect_for_trust_with(AgentKind::Codex, &block).await,
+                TrustScreenStatus::Unavailable
+            );
+            assert!(log(&block).is_empty());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn close_inspection_accepts_idle_and_parked_empty_captures() {
         use super::super::adapters::fixtures::*;
@@ -724,6 +786,7 @@ mod tests {
     async fn close_inspection_leaves_drafts_stashes_busy_boxes_and_modals_untouched() {
         use super::super::adapters::fixtures::*;
         for (look, label, vt) in [
+            (Look::Agy, "trust", AGY_TRUST),
             (Look::Agy, "draft", AGY_DRAFT_SINGLE),
             (Look::Agy, "menu", AGY_POPUP_SLASH),
             (Look::Agy, "working", AGY_16_WORKING_EMPTY),
@@ -740,6 +803,7 @@ mod tests {
             (Look::Grok, "working draft", GROK_WORKING_DRAFT),
             (Look::Grok, "quit", GROK_UNIFIED_QUIT_CONFIRM),
             (Look::Grok, "menu", GROK_UNIFIED_POPUP_SLASH),
+            (Look::Codex, "trust", CODEX_TRUST),
             (Look::Codex, "draft", CODEX_DRAFT_SINGLE),
             (Look::Codex, "working", CODEX_WORKING_EMPTY),
             (Look::Codex, "working draft", CODEX_WORKING_DRAFT),
@@ -1103,6 +1167,8 @@ mod tests {
             (Look::Grok, GROK_UNIFIED_QUIT_CONFIRM),
             (Look::Grok, GROK_UNIFIED_TRUST),
             (Look::Claude, CLAUDE_TRUST),
+            (Look::Agy, AGY_TRUST),
+            (Look::Codex, CODEX_TRUST),
             (Look::Agy, AGY_POPUP_SLASH),
             (Look::Agy, AGY_POPUP_AT),
             (Look::Agy, AGY_SURVEY),

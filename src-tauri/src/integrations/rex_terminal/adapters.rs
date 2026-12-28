@@ -100,6 +100,81 @@ pub(crate) fn adapter_for(kind: AgentKind) -> Option<&'static dyn Adapter> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrustDialogMatch {
+    /// Stable identifier for diagnostics and structured receipts.
+    pub reason: &'static str,
+}
+
+pub(crate) fn detect_trust_dialog(kind: AgentKind, screen: &Screen) -> Option<TrustDialogMatch> {
+    if adapter_for(kind).is_some_and(|adapter| adapter.read(screen).is_ok()) {
+        return None;
+    }
+
+    let (headings, choices, reason): (&[&str], &[&str], _) = match kind {
+        AgentKind::Claude => (
+            &["accessing workspace", "quick safety check"],
+            &["yes, i trust this folder", "no, exit"],
+            "claude_trust_dialog",
+        ),
+        AgentKind::Grok => (
+            &["do you trust the contents of this directory?"],
+            &["yes, proceed", "no, quit"],
+            "grok_trust_dialog",
+        ),
+        AgentKind::Antigravity => (
+            &[
+                "do you trust the contents of this project?",
+                "trust this folder?",
+            ],
+            &[
+                "yes, i trust this folder",
+                "trust this workspace",
+                "no, exit",
+                "don't trust",
+            ],
+            "agy_trust_dialog",
+        ),
+        AgentKind::Codex => (
+            &[
+                "trust this folder?",
+                "do you trust the contents of this directory?",
+            ],
+            &[
+                "trust and continue",
+                "open restricted",
+                "continue without trusting",
+                "yes, continue",
+                "trust all and continue",
+            ],
+            "codex_trust_dialog",
+        ),
+        AgentKind::Pi => (
+            &["trust project folder?"],
+            &[
+                "do not trust",
+                "trust (this session only)",
+                "trust parent folder (",
+            ],
+            "pi_trust_dialog",
+        ),
+        AgentKind::Dsh | AgentKind::Cursor => return None,
+    };
+
+    let lines: Vec<_> = screen
+        .rows
+        .iter()
+        .filter(|row| !row.is_blank())
+        .map(|row| row.text().trim().to_ascii_lowercase())
+        .collect();
+    let heading = |line: &str| headings.iter().any(|&text| line.contains(text));
+    let has_heading = lines.iter().any(|line| heading(line));
+    let has_choice = lines
+        .iter()
+        .any(|line| !heading(line) && choices.iter().any(|&text| line.contains(text)));
+    (has_heading && has_choice).then_some(TrustDialogMatch { reason })
+}
+
 /// Whether `shown` is what an Agent shows for a long paste it folded: one bracketed token. The
 /// text itself is held by the Agent and sent with the message.
 pub(crate) fn is_folded_paste(shown: &str) -> bool {
@@ -574,7 +649,7 @@ impl Adapter for Codex {
 
 #[cfg(test)]
 pub(crate) mod fixtures {
-    //! Screens captured from the real programs, 80 columns by 24 rows, with the cursor.
+    //! 80×24 screens with cursor positions. Agy and Codex trust dialogs are synthetic.
     use super::super::screen::Screen;
 
     pub const ROWS: usize = 24;
@@ -616,6 +691,7 @@ pub(crate) mod fixtures {
     pub const GROK_UNIFIED_POPUP_SLASH: &str = fixture!("grok-2.0.15", "popup-slash");
     pub const GROK_UNIFIED_QUIT_CONFIRM: &str = fixture!("grok-2.0.15", "quit-confirm");
 
+    pub const AGY_TRUST: &str = fixture!("agy-1.6.1", "trust-dialog");
     pub const AGY_16_IDLE_EMPTY: &str = fixture!("agy-1.6.1", "idle-empty");
     pub const AGY_16_WORKING_EMPTY: &str = fixture!("agy-1.6.1", "working-empty");
     pub const AGY_16_WORKING_DRAFT: &str = fixture!("agy-1.6.1", "working-draft");
@@ -629,6 +705,7 @@ pub(crate) mod fixtures {
     pub const GROK_WORKING_DRAFT: &str = fixture!("grok-2.0.25", "working-draft");
     pub const GROK_WORKING_STASHED: &str = fixture!("grok-2.0.25", "working-stashed");
     pub const GROK_WORKING_QUEUED: &str = fixture!("grok-2.0.25", "working-queued");
+    pub const CODEX_TRUST: &str = fixture!("codex-0.177.3", "trust-dialog");
     pub const CODEX_IDLE_EMPTY: &str = fixture!("codex-0.177.3", "idle-empty");
     pub const CODEX_DRAFT_SINGLE: &str = fixture!("codex-0.177.3", "draft-single");
     pub const CODEX_WORKING_EMPTY: &str = fixture!("codex-0.177.3", "working-empty");
@@ -643,6 +720,121 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
+
+    const TRUST_KINDS: [AgentKind; 7] = [
+        AgentKind::Claude,
+        AgentKind::Grok,
+        AgentKind::Antigravity,
+        AgentKind::Codex,
+        AgentKind::Pi,
+        AgentKind::Dsh,
+        AgentKind::Cursor,
+    ];
+
+    #[test]
+    fn trust_dialogs_have_no_readable_prompt_and_match_only_their_agent() {
+        assert!(AGY.read(&screen(AGY_TRUST)).is_err());
+        assert!(CODEX.read(&screen(CODEX_TRUST)).is_err());
+        for (owner, vt, reason) in [
+            (AgentKind::Claude, CLAUDE_TRUST, "claude_trust_dialog"),
+            (AgentKind::Grok, GROK_TRUST, "grok_trust_dialog"),
+            (AgentKind::Grok, GROK_UNIFIED_TRUST, "grok_trust_dialog"),
+            (AgentKind::Antigravity, AGY_TRUST, "agy_trust_dialog"),
+            (AgentKind::Codex, CODEX_TRUST, "codex_trust_dialog"),
+        ] {
+            let visible = screen(vt);
+            for kind in TRUST_KINDS {
+                assert_eq!(
+                    detect_trust_dialog(kind, &visible),
+                    (kind == owner).then_some(TrustDialogMatch { reason }),
+                    "{owner:?} screen for {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pi_trust_conversation_is_not_a_dialog() {
+        let conversation = Screen::parse("We should trust this project\nYes, trust it", 2).unwrap();
+        assert_eq!(detect_trust_dialog(AgentKind::Pi, &conversation), None);
+    }
+
+    #[test]
+    fn trust_requires_a_choice_and_no_readable_prompt() {
+        let pi = Screen::parse("Trust project folder?", 1).unwrap();
+        assert_eq!(detect_trust_dialog(AgentKind::Pi, &pi), None);
+        let pi = Screen::parse("Trust project folder?\n❯ Do not trust", 2).unwrap();
+        assert_eq!(
+            detect_trust_dialog(AgentKind::Pi, &pi),
+            Some(TrustDialogMatch {
+                reason: "pi_trust_dialog"
+            })
+        );
+
+        let mut idle = screen(CODEX_IDLE_EMPTY);
+        idle.rows[..13].clone_from_slice(&screen(CODEX_TRUST).rows[..13]);
+        assert!(CODEX.read(&idle).is_ok());
+        assert_eq!(detect_trust_dialog(AgentKind::Codex, &idle), None);
+    }
+
+    #[test]
+    fn other_captures_never_match_a_trust_dialog() {
+        for vt in [
+            AGY_IDLE_EMPTY,
+            AGY_DRAFT_SINGLE,
+            AGY_DRAFT_MULTILINE,
+            AGY_DRAFT_FOLDED,
+            AGY_DRAFT_WRAPPED,
+            AGY_POPUP_SLASH,
+            AGY_POPUP_AT,
+            AGY_WORKING,
+            AGY_AFTER_ERROR,
+            AGY_SURVEY,
+            CLAUDE_IDLE_EMPTY,
+            CLAUDE_DRAFT_SINGLE,
+            CLAUDE_STASHED_EMPTY,
+            CLAUDE_POPUP_SLASH,
+            GROK_IDLE_EMPTY,
+            GROK_DRAFT_SINGLE,
+            GROK_DRAFT_MULTILINE,
+            GROK_STASHED_EMPTY,
+            GROK_DRAFT_LONG,
+            GROK_UNIFIED_IDLE_EMPTY,
+            GROK_UNIFIED_IDLE_IN_SESSION,
+            GROK_UNIFIED_DRAFT_SINGLE,
+            GROK_UNIFIED_DRAFT_MULTILINE,
+            GROK_UNIFIED_STASHED_EMPTY,
+            GROK_UNIFIED_DRAFT_LONG,
+            GROK_UNIFIED_POPUP_SLASH,
+            GROK_UNIFIED_QUIT_CONFIRM,
+            AGY_16_IDLE_EMPTY,
+            AGY_16_WORKING_EMPTY,
+            AGY_16_WORKING_DRAFT,
+            AGY_16_PARKED_EMPTY,
+            AGY_16_KEYBOARD_PREVIEW,
+            CLAUDE_WORKING_EMPTY,
+            CLAUDE_WORKING_DRAFT,
+            CLAUDE_WORKING_STASHED,
+            CLAUDE_WORKING_QUEUED,
+            GROK_WORKING_EMPTY,
+            GROK_WORKING_DRAFT,
+            GROK_WORKING_STASHED,
+            GROK_WORKING_QUEUED,
+            CODEX_IDLE_EMPTY,
+            CODEX_DRAFT_SINGLE,
+            CODEX_WORKING_EMPTY,
+            CODEX_WORKING_DRAFT,
+        ] {
+            let visible = screen(vt);
+            for kind in TRUST_KINDS {
+                assert_eq!(
+                    detect_trust_dialog(kind, &visible),
+                    None,
+                    "{kind:?}: {vt:?}"
+                );
+            }
+        }
+    }
 
     /// The input box, when the Agent is waiting for a message.
     fn prompt(adapter: &dyn Adapter, vt: &str) -> Result<Prompt, NotReady> {
