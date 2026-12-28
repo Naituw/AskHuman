@@ -295,6 +295,7 @@ ZH = {
     "From parent": "来自父树",
     "Silent": "静默",
     "Supervised": "托管",
+    "Sub-agent": "子 Agent",
     "Waiting for parent": "等待主 Agent 回复",
     "Keep editing": "继续编辑",
     "Live": "实时",

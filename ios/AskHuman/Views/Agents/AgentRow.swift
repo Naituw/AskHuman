@@ -105,7 +105,11 @@ struct AgentRow: View {
                     case (.some, nil) where !item.isEnded || !item.view.spawnedByCollab:
                         Chip(text: "From parent", systemImage: "arrow.triangle.branch")
                     case (.some, _):
-                        Chip(verbatim: item.view.spawnLabel ?? "Sub-agent", systemImage: "arrow.turn.down.right")
+                        if let label = item.view.spawnLabel, !label.isEmpty {
+                            Chip(verbatim: label, systemImage: "arrow.turn.down.right")
+                        } else {
+                            Chip(text: "Sub-agent", systemImage: "arrow.turn.down.right")
+                        }
                     case (nil, nil):
                         EmptyView()
                     }
