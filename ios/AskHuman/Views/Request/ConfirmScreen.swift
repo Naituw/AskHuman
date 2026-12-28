@@ -56,6 +56,7 @@ struct ConfirmScreen: View {
                     .background(RequestScrollPosition(id: item.id, store: store, ready: detailReady || confirm.detail.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, intent: history?.thread.intent ?? 0))
                     .requestRoom(history)
                 }
+                .background(InboxDropTarget(.page))
                 .background { if let history { ThreadScrollHook(history: history) } }
             }
             .background(Color(.systemGroupedBackground))

@@ -55,6 +55,7 @@ struct InboxScreen: View {
 private struct InboxColumns: View {
     @Environment(AppStore.self) private var store
     @Binding var showPairing: Bool
+    @Environment(InboxAttachmentDrop.self) private var drop
     @State private var manualRevealRequest = 0
 
     var body: some View {
@@ -65,7 +66,8 @@ private struct InboxColumns: View {
         ListDetailColumns(
             hasList: hasList,
             opened: open,
-            revealRequest: store.inboxSidebarRevealTick + manualRevealRequest
+            revealRequest: store.inboxSidebarRevealTick + manualRevealRequest,
+            dragReveal: drop.revealSidebar
         ) {
             InboxList(selection: selection)
                 .awayStrip()
@@ -217,6 +219,8 @@ private struct InboxList: View {
                         let nextIsPicked = index + 1 < rows.count && picked == rows[index + 1].id
                         let showsSeparator = isSidebar && index + 1 < rows.count && !isPicked && !nextIsPicked
                         row(group, picked: isPicked, showsSeparator: showsSeparator)
+                            .background(InboxDropTarget(.row(group)))
+                            .overlay { InboxDropFeedback(id: group.id) }
                             .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if store.canRemoveForNow(group.anchor) {

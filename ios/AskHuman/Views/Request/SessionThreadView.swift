@@ -237,9 +237,9 @@ private struct SessionExchangeCard: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { toggle() }
         if expanded {
-            if !pictures.message.isEmpty { HistoryPictureGrid(pictures: pictures.message) { tapped = $0 } }
+            if !pictures.message.isEmpty { HistoryPictureGrid(macId: macId, pictures: pictures.message) { tapped = $0 } }
         } else if !pictures.isEmpty {
-            HistoryPictureStrip(pictures: pictures.all) { tapped = $0 }
+            HistoryPictureStrip(macId: macId, pictures: pictures.all) { tapped = $0 }
         }
         if exchange.isNote { noteResponse } else { questions(pictures) }
         if expanded { extras(pictures) }
@@ -328,7 +328,7 @@ private struct SessionExchangeCard: View {
                 }
                 .modifier(SpokenStop(label: questionSpoken(question), enabled: segmented))
                 if expanded, !question.pictures.isEmpty {
-                    HistoryPictureGrid(pictures: question.pictures) { tapped = $0 }.padding(.vertical, 4)
+                    HistoryPictureGrid(macId: macId, pictures: question.pictures) { tapped = $0 }.padding(.vertical, 4)
                 }
                 if expanded { counts(of: question) }
             }

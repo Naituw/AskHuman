@@ -98,14 +98,7 @@ private struct QuestionCard: View {
     @State private var dropHighlight = DropHighlightState()
 
     private var attachmentIntake: AttachmentIntake {
-        AttachmentIntake(
-            state: composer.attachmentPreparation(for: index),
-            remaining: { Wire.maxReplyAttachments - composer.attachmentCount },
-            isEnabled: { isEnabled && !composer.selectOnly && !composer.isSending },
-            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) }
-        ) { name, mime, data, isImage in
-            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: index)
-        }
+        .reply(composer, question: index, enabled: { isEnabled })
     }
 
     private var attachmentBridge: CaretAttachmentBridge {

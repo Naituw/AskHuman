@@ -138,6 +138,7 @@ struct ImageGalleryViewer: View {
                                     .id(asset.assetId)
                                 }
                             }
+                            .background(InboxDropTarget(.page))
                             .scrollTargetLayout()
                         }
                         .scrollDisabled(annotatable && tool != .browse)

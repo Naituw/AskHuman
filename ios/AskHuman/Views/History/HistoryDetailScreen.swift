@@ -61,6 +61,7 @@ struct HistoryDetailScreen: View {
                     confirmContent(confirm)
                 }
             }
+            .background(InboxDropTarget(.page))
             .readableWidth()
             .pageMargins()
             .padding(.vertical)
@@ -192,7 +193,7 @@ struct HistoryDetailScreen: View {
                     }
                 }
                 if !layout.messagePictures.isEmpty {
-                    HistoryPictureGrid(pictures: layout.messagePictures, idPrefix: "history-picture-m", isInteractive: canOpen) {
+                    HistoryPictureGrid(macId: entry.macId, pictures: layout.messagePictures, idPrefix: "history-picture-m", isInteractive: canOpen) {
                         tapped = $0
                     }
                 }
@@ -396,7 +397,7 @@ struct HistoryDetailScreen: View {
         // The pictures of what this phone answered (the Mac's record of another channel's answer is not shown here).
         let replyPictures = answer == nil ? [] : pictures.replies(of: index)
         if !replyPictures.isEmpty {
-            HistoryPictureGrid(pictures: replyPictures, idPrefix: "history-picture-q\(index)") { tapped = $0 }
+            HistoryPictureGrid(macId: entry.macId, pictures: replyPictures, idPrefix: "history-picture-q\(index)") { tapped = $0 }
         }
         let unshownImages = max(0, (answer?.images.count ?? 0) - replyPictures.count)
         if let answer, unshownImages > 0 || !answer.files.isEmpty {

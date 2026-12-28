@@ -1031,6 +1031,27 @@ public final class AppStore {
         return drafts.hasDraft(key: item.id)
     }
 
+    /// A row can stand for several cards. The placement anchor is for navigation only.
+    /// A row drop goes to the question or, on a notes page, the open reply or newest writable note.
+    public func attachmentDestination(in row: RequestPageRow, from source: String?) -> InboxItem? {
+        guard !row.members.contains(where: { $0.id == source }), !row.isSending,
+              !row.members.contains(where: { composers[$0.id]?.isSending == true }),
+              row.notes.isEmpty || !notePageBusy else { return nil }
+
+        func writable(_ item: InboxItem) -> Bool {
+            guard let live = self.item(id: item.id), let ask = live.view?.ask, !ask.questions.isEmpty else { return false }
+            if ask.isNote {
+                guard (live.noteReplyRejection?.mode ?? ask.noteReplyMode) != .off else { return false }
+            }
+            guard let composer = composer(for: live) else { return false }
+            return composer.canAttachMore && !composer.attachmentPreparation(for: 0).working
+        }
+
+        if let question = row.question { return writable(question) ? question : nil }
+        if let open = row.notes.first(where: { $0.id == noteVisit?.expandedID }), writable(open) { return open }
+        return row.notes.last(where: writable)
+    }
+
     /// Only live composers can have transient attachment work. A closed card can still have a saved draft.
     public func canReceiveAll(_ row: RequestPageRow) -> Bool {
         row.isGroup && row.question == nil && !notePageBusy && !row.hasDraft && !row.isSending && !row.hasFailure

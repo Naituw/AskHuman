@@ -137,6 +137,7 @@ struct ListDetailColumns<List: View, Detail: View>: View {
     /// Caller-driven reveal counter (used by Inbox when new requests arrive while no detail is open,
     /// or when the reader taps "Show list" on the empty detail page).
     let revealRequest: Int
+    let dragReveal: Bool
     @Environment(\.sidebarRevealRequest) private var showListRequest
     let list: List
     let detail: Detail
@@ -154,11 +155,12 @@ struct ListDetailColumns<List: View, Detail: View>: View {
     private var fit: Fit { Self.fit(of: width) }
     private var isOpen: Bool { opened != nil }
 
-    init(hasList: Bool = true, opened: AnyHashable?, revealRequest: Int = 0,
+    init(hasList: Bool = true, opened: AnyHashable?, revealRequest: Int = 0, dragReveal: Bool = false,
          @ViewBuilder list: () -> List, @ViewBuilder detail: () -> Detail) {
         self.hasList = hasList
         self.opened = opened
         self.revealRequest = revealRequest
+        self.dragReveal = dragReveal
         self.list = list()
         self.detail = detail()
         // These columns come up again whenever the window turns wide (a foldable opened, an iPad window
@@ -233,6 +235,10 @@ struct ListDetailColumns<List: View, Detail: View>: View {
         .onChange(of: fit, initial: true) { settle() }
         .onChange(of: opened) { settle() }
         .onChange(of: hasList) { settle() }
+        .onChange(of: dragReveal) {
+            if hasList, dragReveal { visibility = .all }
+            else { settle() }
+        }
         .onChange(of: showListRequest) {
             if hasList, fit == .narrow { visibility = .all }
         }

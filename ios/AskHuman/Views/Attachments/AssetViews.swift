@@ -475,6 +475,8 @@ private struct AssetContent: View {
     var onUpdateImageNote: (Int, String) -> Void = { _, _ in }
     var onDeleteImageMark: (Int) -> Void = { _ in }
     @Environment(AppStore.self) private var store
+    @Environment(\.attachmentRequestID) private var requestID
+    @Environment(\.dismiss) private var dismiss
 
     @ViewBuilder
     var body: some View {
@@ -487,7 +489,9 @@ private struct AssetContent: View {
                 readonlyAnnotations: readonlyAnnotations, canAddAnnotation: canAddAnnotation,
                 onAddImageMark: onAddImageMark, onUpdateImageNote: onUpdateImageNote,
                 onDeleteImageMark: onDeleteImageMark
-            ) { AttachmentDrag.provider(store: store, macId: macId, asset: asset) }
+            ) {
+                AttachmentDrag.provider(store: store, macId: macId, asset: asset, requestID: requestID) { dismiss() }
+            }
                 .accessibilityIdentifier("viewer-zoom-\(asset.assetId)")
         } else {
             // Do not wrap full-sheet file content in `attachmentDrag`: a drag recognizer on the

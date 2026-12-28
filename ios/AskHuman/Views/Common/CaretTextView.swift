@@ -197,7 +197,7 @@ struct CaretTextView: UIViewRepresentable {
             let providers = drop.dropSession.items.map(\.itemProvider)
             switch bridge.classifyDrop(providers) {
             case .attachments:
-                if bridge.canAcceptDrop {
+                if bridge.canAcceptDrop(providers) {
                     bridge.setEditorTargeted(true)
                     let proposal = UITextDropProposal(operation: .copy)
                     proposal.dropPerformer = .delegate
@@ -239,7 +239,7 @@ struct CaretTextView: UIViewRepresentable {
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: any UIDropSession) {
-            guard let bridge = parent.attachmentBridge, bridge.canAcceptDrop else { return }
+            guard let bridge = parent.attachmentBridge, bridge.canAcceptDrop(session.items.map(\.itemProvider)) else { return }
             bridge.setEditorTargeted(true)
         }
 
@@ -248,7 +248,7 @@ struct CaretTextView: UIViewRepresentable {
                 parent.attachmentBridge?.setEditorTargeted(false)
                 return UIDropProposal(operation: .cancel)
             }
-            guard bridge.canAcceptDrop else {
+            guard bridge.canAcceptDrop(session.items.map(\.itemProvider)) else {
                 bridge.setEditorTargeted(false)
                 return UIDropProposal(operation: .forbidden)
             }
@@ -265,9 +265,7 @@ struct CaretTextView: UIViewRepresentable {
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
-            guard let bridge = parent.attachmentBridge, bridge.canAcceptDrop else { return }
-            let providers = session.items.map(\.itemProvider)
-            bridge.performDrop(providers)
+            parent.attachmentBridge?.performDrop(session.items.map(\.itemProvider))
         }
     }
 }

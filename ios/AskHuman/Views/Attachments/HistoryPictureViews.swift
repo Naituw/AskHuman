@@ -158,6 +158,7 @@ private func pictureLabel(_ picture: AssetRef, more: Int = 0) -> Text {
 /// The row of pictures a folded card shows (HP3): the first four, or the first three and a fourth covered with how many
 /// there are from it on. A person who makes the text large gets squares that grow with it and wrap into more rows.
 struct HistoryPictureStrip: View {
+    let macId: String
     let pictures: [AssetRef]
     let open: (AssetRef) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 56
@@ -172,6 +173,7 @@ struct HistoryPictureStrip: View {
                     HistoryPictureCell(picture: picture, more: more, cornerRadius: 8, compact: true)
                 }
                 .buttonStyle(.plain)
+                .attachmentDrag(macId: macId, asset: picture)
                 .accessibilityLabel(pictureLabel(picture, more: more))
                 .accessibilityIdentifier(picture.gone ? "session-picture-gone-\(index)" : "session-picture-\(index)")
             }
@@ -181,6 +183,7 @@ struct HistoryPictureStrip: View {
 
 /// The pictures of an open card or of the detail page: squares in columns that fit the width (HP4), as on a request's page.
 struct HistoryPictureGrid: View {
+    let macId: String
     let pictures: [AssetRef]
     var idPrefix = "session-picture"
     var isInteractive: (AssetRef) -> Bool = { _ in true }
@@ -193,6 +196,7 @@ struct HistoryPictureGrid: View {
                     if isInteractive(picture) {
                         Button { open(picture) } label: { HistoryPictureCell(picture: picture) }
                             .buttonStyle(.plain)
+                            .attachmentDrag(macId: macId, asset: picture)
                     } else {
                         HistoryPictureCell(picture: picture)
                             .accessibilityElement(children: .ignore)

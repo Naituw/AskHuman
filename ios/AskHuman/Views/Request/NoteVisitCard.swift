@@ -42,18 +42,8 @@ struct NoteVisitCard: View {
     private var canAcceptAttachments: Bool { item.noteMode != .off && !busy && !ended }
 
     private var attachmentIntake: AttachmentIntake {
-        AttachmentIntake(
-            state: composer.attachmentPreparation(for: 0),
-            remaining: { Wire.maxReplyAttachments - composer.attachmentCount },
-            isEnabled: { canAcceptAttachments },
-            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) },
-            onBeforeImport: {
-                if grouped && !expanded {
-                    store.openNoteSlot(item.id)
-                }
-            }
-        ) { name, mime, data, isImage in
-            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: 0)
+        .reply(composer, question: 0, enabled: { canAcceptAttachments }) {
+            if grouped && !expanded { store.openNoteSlot(item.id) }
         }
     }
 

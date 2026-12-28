@@ -4,14 +4,40 @@ import AHCore
 import AHProtocol
 import OSLog
 
+extension EnvironmentValues {
+    @Entry var attachmentRequestID: String?
+}
+
+@MainActor
 enum AttachmentDrag {
-    @MainActor
-    static func provider(store: AppStore, macId: String, asset: AssetRef) -> NSItemProvider {
+    /// UIKit copies the provider. Its opaque token follows those copies, while the promise
+    /// owns the origin for the life of the transfer. No request ID leaves the app.
+    @MainActor final class Origin {
+        let asset: AssetRef
+        let requestID: String?
+        var dismissGallery: (() -> Void)?
+
+        init(asset: AssetRef, requestID: String?, dismissGallery: (() -> Void)?) {
+            self.asset = asset
+            self.requestID = requestID
+            self.dismissGallery = dismissGallery
+        }
+    }
+
+    private static let origins = NSMapTable<NSData, Origin>.strongToWeakObjects()
+
+    static func origin(of provider: NSItemProvider) -> Origin? {
+        provider.teamData.flatMap { origins.object(forKey: $0 as NSData) }
+    }
+
+    static func provider(store: AppStore, macId: String, asset: AssetRef, requestID: String?,
+                         dismissGallery: (() -> Void)? = nil) -> NSItemProvider {
+        let origin = Origin(asset: asset, requestID: requestID, dismissGallery: dismissGallery)
         let promise = AttachmentFilePromise(asset: asset, activity: { cancel in
             let lease = ExportExecution(cancel: cancel)
             return { lease.finish() }
         }) { progress in
-            try await store.downloadForExport(macId: macId, asset: asset, progress: progress)
+            try await store.downloadForExport(macId: macId, asset: origin.asset, progress: progress)
         }
         Logger(subsystem: "com.naituw.humaninloop.ios", category: "attachment-drag")
             .info("Offering file drag type \(promise.typeIdentifier, privacy: .public)")
@@ -22,7 +48,11 @@ enum AttachmentDrag {
             try? promise.typeIdentifier.write(to: signal, atomically: true, encoding: .utf8)
         }
         #endif
-        return promise.provider()
+        let provider = promise.provider()
+        let token = Data(UUID().uuidString.utf8)
+        provider.teamData = token
+        origins.setObject(origin, forKey: token as NSData)
+        return provider
     }
 }
 
@@ -51,12 +81,13 @@ private struct AttachmentDragModifier: ViewModifier {
     let macId: String
     let asset: AssetRef
     @Environment(AppStore.self) private var store
+    @Environment(\.attachmentRequestID) private var requestID
 
     @ViewBuilder func body(content: Content) -> some View {
-        if asset.tooLarge {
+        if asset.tooLarge || asset.gone {
             content
         } else {
-            content.onDrag { AttachmentDrag.provider(store: store, macId: macId, asset: asset) }
+            content.onDrag { AttachmentDrag.provider(store: store, macId: macId, asset: asset, requestID: requestID) }
         }
     }
 }

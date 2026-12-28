@@ -63,7 +63,9 @@ struct CaretAttachmentBridge {
     }
 
     var isEnabled: Bool { intake.isEnabled() }
-    var canAcceptDrop: Bool { intake.isEnabled() && intake.remaining() > 0 && !intake.state.working }
+    func canAcceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        intake.canAcceptDrop && intake.acceptsSource(providers)
+    }
     var canAcceptPaste: Bool { intake.isEnabled() }
 
     func setEditorTargeted(_ active: Bool) {
@@ -86,12 +88,34 @@ struct CaretAttachmentBridge {
 /// `AttachmentPreparationState`, downscaling, video compression, and size/count limits.
 @MainActor
 struct AttachmentIntake {
+    var requestID: String? = nil
     let state: AttachmentPreparationState
     let remaining: () -> Int
     let isEnabled: () -> Bool
     let preparationChanged: (UUID, Bool) -> Void
     var onBeforeImport: (() -> Void)? = nil
     let add: (_ name: String, _ mime: String, _ data: Data, _ isImage: Bool) throws -> Void
+
+    static func reply(_ composer: AnswerComposer, question: Int, enabled: @escaping () -> Bool,
+                      beforeImport: (() -> Void)? = nil) -> Self {
+        Self(
+            requestID: composer.key,
+            state: composer.attachmentPreparation(for: question),
+            remaining: { Wire.maxReplyAttachments - composer.attachmentCount },
+            isEnabled: { enabled() && !composer.selectOnly && !composer.isSending },
+            preparationChanged: { id, active in composer.setAttachmentPreparation(id, active: active) },
+            onBeforeImport: beforeImport
+        ) { name, mime, data, isImage in
+            try composer.addAttachment(name: name, mime: mime, data: data, isImage: isImage, question: question)
+        }
+    }
+
+    var canAcceptDrop: Bool { isEnabled() && remaining() > 0 && !state.working }
+
+    func acceptsSource(_ providers: [NSItemProvider]) -> Bool {
+        guard let requestID else { return true }
+        return !providers.contains { AttachmentDrag.origin(of: $0)?.requestID == requestID }
+    }
 
     /// Starts importing any attachment items from `providers`. Returns `true` when the batch was
     /// handled as attachments (including showing a limit error on explicit paste), or `false` if
@@ -102,7 +126,7 @@ struct AttachmentIntake {
         source: AttachmentTransferSource,
         limitReachedMessage: String
     ) -> Bool {
-        guard isEnabled() else { return false }
+        guard isEnabled(), source != .drop || acceptsSource(providers) else { return false }
         let descriptors = providers.map(\.attachmentTransferDescriptor)
         let batch = AttachmentTransferClassifier.classifyBatch(descriptors, source: source)
         guard case .attachments(let items) = batch,
@@ -388,7 +412,7 @@ struct AttachmentSurfaceDropDelegate: DropDelegate {
     func validateDrop(info: DropInfo) -> Bool {
         guard intake.isEnabled() else { return false }
         let providers = info.itemProviders(for: [.item])
-        guard case .attachments = AttachmentTransferClassifier.classifyBatch(
+        guard intake.acceptsSource(providers), case .attachments = AttachmentTransferClassifier.classifyBatch(
             providers.map(\.attachmentTransferDescriptor),
             source: .drop
         ) else {
@@ -398,7 +422,7 @@ struct AttachmentSurfaceDropDelegate: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
-        guard intake.isEnabled(), intake.remaining() > 0, !intake.state.working else {
+        guard intake.canAcceptDrop else {
             highlight.setTargeted(false, zone: zone)
             return
         }
@@ -424,7 +448,7 @@ struct AttachmentSurfaceDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         highlight.setTargeted(false, zone: zone)
-        guard intake.isEnabled(), intake.remaining() > 0, !intake.state.working else { return false }
+        guard intake.canAcceptDrop else { return false }
         let providers = info.itemProviders(for: [.item])
         return intake.importItemProviders(providers, source: .drop, limitReachedMessage: limitReachedMessage)
     }
@@ -464,6 +488,9 @@ extension View {
                 limitReachedMessage: limitReachedMessage
             )
         )
+        .background {
+            if intake.requestID != nil { InboxDropTarget(.card(intake, highlight)) }
+        }
     }
 
     /// Presents the shared "Could not attach" alert backed by an `AttachmentPreparationState`.

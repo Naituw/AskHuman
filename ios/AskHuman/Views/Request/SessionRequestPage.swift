@@ -89,6 +89,7 @@ struct SessionRequestPage: View {
                     .requestRoom(history)
             }
             .modifier(ProjectAddEditor(picker: picker, site: site, disabled: ended || busy, ended: ended, reveal: addInput, add: { addTodo(revealProblem: false) }))
+            .background(InboxDropTarget(.page))
             .background { if let history { ThreadScrollHook(history: history) } }
         }
         .background(Color(.systemGroupedBackground))
@@ -227,6 +228,7 @@ struct SessionRequestPage: View {
                 VStack(alignment: .leading, spacing: 22) {
                     ForEach(cards) { item in
                         card(item)
+                            .environment(\.attachmentRequestID, item.id)
                             .background(RequestReadingAnchor(owner: item.id, name: item.id))
                             .onChange(of: item.state) { old, _ in
                                 if case .failed = old, stopped?.id == item.id { stopped = nil }

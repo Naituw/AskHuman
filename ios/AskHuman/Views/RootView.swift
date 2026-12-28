@@ -139,6 +139,7 @@ struct RootView: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        InboxDropTarget(.window).environment(presentation.inboxDrop)
         DeveloperOverlayAnchor()
     }
 
@@ -182,6 +183,7 @@ struct RootView: View {
 /// Presentation state is shared across the independently hosted tab graphs.
 @MainActor @Observable
 private final class TabPresentation {
+    let inboxDrop = InboxAttachmentDrop()
     var showPairing = false
     var listRevealRequests: [AppTab: Int] = [:]
 }
@@ -201,6 +203,7 @@ private struct TabPage: View {
             case .macs: MacsScreen(showPairing: $presentation.showPairing)
             }
         }
+        .environment(presentation.inboxDrop)
         .environment(\.sidebarRevealRequest, presentation.listRevealRequests[tab, default: 0])
     }
 }

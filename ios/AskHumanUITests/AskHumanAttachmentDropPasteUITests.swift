@@ -85,36 +85,65 @@ final class AskHumanAttachmentDropPasteUITests: XCTestCase {
                        "Expected \(expected) attachment(s), got \(query.count)", file: file, line: line)
     }
 
-    func testDragPictureAndFileIntoQuestionReply() {
+    func testSourceRejectsItsPictureAndFileOnEditorAndCard() {
         launch(scenario: "demo", open: "req-migration")
-
-        let picture = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'asset-picture-'"))
-            .firstMatch
-        let file = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'asset-file-'"))
-            .firstMatch
+        let picture = app.buttons["asset-picture-asset-chart"]
+        let file = app.buttons["asset-file-asset-plan"]
         let field = app.textViews["answer-text-0"]
-
-        // Bring both the message's attachments and question 0's reply field into the same viewport.
+        let attach = app.buttons["add-attachment-0"]
         XCTAssertTrue(picture.waitForExistence(timeout: 15))
-        for _ in 0..<6 where !(picture.isHittable && field.isHittable) {
-            app.swipeUp(velocity: .slow)
+
+        // Keep the drop away from the native scrolling bands and its source on screen.
+        func position(_ target: XCUIElement) {
+            let page = app.scrollViews.firstMatch
+            let start = page.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.72))
+            let offset = target.frame.midY - (page.frame.maxY - 180)
+            if abs(offset) > 10 {
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -offset)),
+                            withVelocity: .slow, thenHoldForDuration: 0.25)
+            }
         }
-        XCTAssertTrue(picture.isHittable, "Expected message picture to be visible for drag")
-        XCTAssertTrue(field.isHittable, "Expected reply text field to be visible for drop")
+        position(field)
+        XCTAssertTrue(picture.isHittable && field.isHittable)
+        picture.press(forDuration: 1.1, thenDragTo: field, withVelocity: .fast, thenHoldForDuration: 0.3)
+        position(attach)
+        XCTAssertTrue(file.isHittable && attach.isHittable)
+        file.press(forDuration: 1.1, thenDragTo: attach, withVelocity: .fast, thenHoldForDuration: 0.3)
+        XCTAssertFalse(app.buttons["Remove attachment"].exists)
+        XCTAssertEqual(field.value as? String ?? "", "")
+    }
 
-        // Drag the message's picture straight onto the reply text input (`UIDropInteraction`).
-        picture.press(forDuration: 1.5, thenDragTo: field, withVelocity: .slow, thenHoldForDuration: 0.3)
-        waitForRemoveButtons(1)
-        XCTAssertEqual(field.value as? String ?? "", "", "Dropping a picture must not insert text into the editor")
-
-        // Drag the message's markdown file onto the reply area (`AttachmentSurfaceDropDelegate`).
-        XCTAssertTrue(file.exists && file.isHittable)
-        let attachButton = app.buttons["add-attachment-0"]
-        XCTAssertTrue(attachButton.waitForExistence(timeout: 10))
-        file.press(forDuration: 1.5, thenDragTo: attachButton, withVelocity: .slow, thenHoldForDuration: 0.3)
-        waitForRemoveButtons(2)
+    func testPictureDragFromRequestReachesInbox() {
+        launch(scenario: "longs", open: "req-migration")
+        let picture = app.buttons["asset-picture-asset-chart"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 15))
+        let window = app.windows.firstMatch
+        let destination = app.buttons["inbox-row-req-migration-2"]
+        if !picture.isHittable {
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.7))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -230)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        XCTAssertTrue(picture.isHittable)
+        if destination.exists && destination.isHittable {
+            // A sidebar row remains a drop target after it has opened the other request.
+            picture.press(forDuration: 1.1, thenDragTo: destination, withVelocity: .fast, thenHoldForDuration: 0.7)
+            waitForRemoveButtons(1)
+            XCTAssertEqual(app.staticTexts["request-title"].label, "Plan the orders table migration")
+        } else {
+            let overlay = app.buttons["Show Sidebar"].exists
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 12, dy: 0))
+            picture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 1.1, thenDragTo: edge, withVelocity: .fast, thenHoldForDuration: 1)
+            if overlay {
+                // Cancelling a drag closes a temporary sidebar without changing the request.
+                XCTAssertTrue(app.buttons["Show Sidebar"].waitForExistence(timeout: 5))
+                XCTAssertTrue(picture.isHittable)
+            } else {
+                XCTAssertTrue(destination.waitForExistence(timeout: 5))
+                XCTAssertFalse(picture.exists)
+            }
+        }
     }
 
     func testPasteImageAndTextInQuestionReply() {
