@@ -862,10 +862,10 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                 ),
                 SpawnPermission::Yolo => {
                     let (short, detail) = match (zh, *inherited_yolo) {
-                        (true, true) => ("⚠️ YOLO（继承自父会话）", "⚠️ **YOLO（继承自父会话，跳过权限确认，自动执行）**"),
-                        (true, false) => ("⚠️ YOLO（显式请求）", "⚠️ **YOLO（显式请求，跳过权限确认，自动执行）**"),
-                        (false, true) => ("⚠️ YOLO (inherited from parent)", "⚠️ **YOLO (inherited from parent, skips permission prompts and runs automatically)**"),
-                        (false, false) => ("⚠️ YOLO (explicit request)", "⚠️ **YOLO (explicit request, skips permission prompts and runs automatically)**"),
+                        (true, true) => ("YOLO（继承自父会话）", "**YOLO（继承自父会话，跳过权限确认，自动执行）**"),
+                        (true, false) => ("YOLO（显式请求）", "**YOLO（显式请求，跳过权限确认，自动执行）**"),
+                        (false, true) => ("YOLO (inherited from parent)", "**YOLO (inherited from parent, skips permission prompts and runs automatically)**"),
+                        (false, false) => ("YOLO (explicit request)", "**YOLO (explicit request, skips permission prompts and runs automatically)**"),
                     };
                     (short, detail, "yolo")
                 }
@@ -1100,11 +1100,11 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
             ];
             let warning = if zh {
                 format!(
-                    "> ⚠️ 托管后，目标会话后续的 AskHuman 提问将先交给 **{from_name}** 回答，不再直接弹窗问你。你可随时在 Agents 面板手动解除托管，或由父会话在拿不准时升级转交给你。"
+                    "> 托管后，目标会话后续的 AskHuman 提问将先交给 **{from_name}** 回答，不再直接弹窗问你。你可随时在 Agents 面板手动解除托管，或由父会话在拿不准时升级转交给你。"
                 )
             } else {
                 format!(
-                    "> ⚠️ Once supervised, future AskHuman prompts from the target session will be routed to **{from_name}** first instead of popping up to you directly. You can detach supervision anytime in the Agents panel, or the parent session can escalate back to you."
+                    "> Once supervised, future AskHuman prompts from the target session will be routed to **{from_name}** first instead of popping up to you directly. You can detach supervision anytime in the Agents panel, or the parent session can escalate back to you."
                 )
             };
             let body = format!("{}\n\n{warning}", lines.join("\n"));
@@ -7749,6 +7749,7 @@ mod supervision_tests {
             };
             let spec = build_approval_spec(lang, &ctx);
             assert!(spec.validate().is_ok());
+            assert!(!serde_json::to_string(&spec).unwrap().contains('\u{26a0}'));
             assert!(spec.detail.summary.contains(source));
             assert!(spec.detail.body_md.contains(source));
             assert!(spec
@@ -7833,6 +7834,7 @@ mod supervision_tests {
         };
         let adopt_spec = build_approval_spec(Lang::En, &adopt_ctx);
         assert!(adopt_spec.validate().is_ok());
+        assert!(!adopt_spec.detail.body_md.contains('\u{26a0}'));
         assert_eq!(adopt_spec.choices.len(), 4);
         assert!(adopt_spec.detail.body_md.contains("01a29bb3"));
         assert!(adopt_spec
