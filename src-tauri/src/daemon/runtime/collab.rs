@@ -28,7 +28,7 @@ use crate::agents::{
     messenger::{DeliveryAdapter, MessageRequest, Sender},
     transcript_full::{self, TranscriptEvent},
 };
-use crate::config::{AgentCollaborationConfig, CollabPolicy};
+use crate::config::{AgentCollaborationConfig, CollabPolicy, DefaultSpawnPermission};
 use crate::integrations::{
     launch_ctrl,
     terminal_close::{self, CloseOutcome, ClosePlan, CloseStage, ProbeVerdict},
@@ -641,6 +641,7 @@ struct AuthDecision {
 enum ApprovalAction<'a> {
     Spawn {
         permission: SpawnPermission,
+        inherited_yolo: bool,
         label: Option<&'a str>,
         title: Option<&'a str>,
         model: Option<&'a str>,
@@ -832,6 +833,7 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
     let (title, summary, tool_header, permission_mode, body_md) = match &ctx.action {
         ApprovalAction::Spawn {
             permission,
+            inherited_yolo,
             label,
             title: child_title,
             model,
@@ -858,19 +860,15 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                     },
                     "default",
                 ),
-                SpawnPermission::Yolo => (
-                    if zh {
-                        "⚠️ YOLO 全自动"
-                    } else {
-                        "⚠️ YOLO"
-                    },
-                    if zh {
-                        "⚠️ **YOLO（跳过权限确认，自动执行）**"
-                    } else {
-                        "⚠️ **YOLO (skips permission prompts and runs automatically)**"
-                    },
-                    "yolo",
-                ),
+                SpawnPermission::Yolo => {
+                    let (short, detail) = match (zh, *inherited_yolo) {
+                        (true, true) => ("⚠️ YOLO（继承自父会话）", "⚠️ **YOLO（继承自父会话，跳过权限确认，自动执行）**"),
+                        (true, false) => ("⚠️ YOLO（显式请求）", "⚠️ **YOLO（显式请求，跳过权限确认，自动执行）**"),
+                        (false, true) => ("⚠️ YOLO (inherited from parent)", "⚠️ **YOLO (inherited from parent, skips permission prompts and runs automatically)**"),
+                        (false, false) => ("⚠️ YOLO (explicit request)", "⚠️ **YOLO (explicit request, skips permission prompts and runs automatically)**"),
+                    };
+                    (short, detail, "yolo")
+                }
             };
             let (sup_short, sup_desc) = if *detached {
                 (
@@ -902,6 +900,11 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                 format!(
                     "{caller_summary_ref} wants to start a {to_name} child session for the task below"
                 )
+            };
+            let summary = if *permission == SpawnPermission::Yolo {
+                format!("{summary} · {perm_short}")
+            } else {
+                summary
             };
             let tool_header = if zh {
                 format!("创建子会话 · {to_name}（{perm_short} · {sup_short}）")
@@ -1519,6 +1522,7 @@ pub(super) struct PendingSpawns(
 #[derive(Clone)]
 struct PendingSpawn {
     agent: AgentKind,
+    permission: SpawnPermission,
     cwd: String,
     parent_kind: Option<AgentKind>,
     parent_session_id: Option<String>,
@@ -1605,6 +1609,7 @@ impl PendingSpawn {
             self.supervisor.clone(),
             self.placement_label.clone(),
             self.keep_open,
+            self.permission,
             ownership,
             self.rex.clone(),
         ) {
@@ -1651,6 +1656,26 @@ pub(super) fn observe_spawn(state: &ServerState, id: &str, kind: AgentKind, sid:
     }
     p.resolved_session = Some((kind, sid.into(), generation));
     ready
+}
+
+fn resolve_spawn_permission(
+    rules: &AgentCollaborationConfig,
+    target: AgentKind,
+    requested: SpawnPermission,
+    omitted: bool,
+    parent_yolo: impl FnOnce() -> bool,
+) -> SpawnPermission {
+    if omitted
+        && requested == SpawnPermission::AgentDefault
+        && rules.default_spawn_permission == DefaultSpawnPermission::Inherit
+        && rules.allow_yolo_spawn
+        && crate::integrations::agent_launch::permission_choice(target)
+        && parent_yolo()
+    {
+        SpawnPermission::Yolo
+    } else {
+        requested
+    }
 }
 
 fn guardrails(
@@ -1736,7 +1761,6 @@ fn reserve_slot(
     state: &Arc<ServerState>,
     key: &str,
     entry: &PendingSpawn,
-    permission: SpawnPermission,
 ) -> Result<SpawnReservation, &'static str> {
     let _routing = state.collab_supervision.routing.lock().unwrap();
     let mut pending = state.pending_spawns.lock().unwrap();
@@ -1769,7 +1793,7 @@ fn reserve_slot(
             rules,
             state.agents.spawn_depth_of(id),
             state.agents.active_children_count(id) + pending.count(id),
-            permission,
+            entry.permission,
         )?;
         state.close_coord.invalidate_probe(kind, id);
     }
@@ -1785,10 +1809,9 @@ async fn reserve_with_pressure<F: std::future::Future<Output = bool>>(
     state: &Arc<ServerState>,
     key: &str,
     entry: &PendingSpawn,
-    permission: SpawnPermission,
     reclaim: impl Fn(AgentRecord) -> F,
 ) -> Result<SpawnReservation, &'static str> {
-    let reserve = || reserve_slot(state, key, entry, permission);
+    let reserve = || reserve_slot(state, key, entry);
     let Some(parent) = entry.parent_kind.zip(entry.parent_session_id.clone()) else {
         return reserve();
     };
@@ -1969,7 +1992,8 @@ async fn spawn(
         label,
         model,
         effort,
-        permission,
+        permission: requested,
+        permission_omitted,
         placement,
         keep_open,
         detached,
@@ -1997,6 +2021,10 @@ async fn spawn(
     let title = title.as_deref().and_then(clean_title).map(|t| t.text);
     let label = label.as_deref().and_then(clean_title).map(|t| t.text);
     let rules = &cfg.agent_collaboration;
+    let permission = resolve_spawn_permission(rules, agent, requested, permission_omitted, || {
+        parent.is_some_and(|(kind, id)| state.agents.session_yolo(kind, id))
+    });
+    let inherited_yolo = permission != requested;
     let depth = if let Some((_, id)) = parent {
         match guardrails(rules, state.agents.spawn_depth_of(id), 0, permission) {
             Ok(depth) => depth,
@@ -2019,7 +2047,8 @@ async fn spawn(
             "permission={}  label={}\n{}",
             match permission {
                 SpawnPermission::AgentDefault => "default",
-                SpawnPermission::Yolo => "yolo",
+                SpawnPermission::Yolo if inherited_yolo => "yolo (inherited from parent)",
+                SpawnPermission::Yolo => "yolo (explicit request)",
                 SpawnPermission::ReadOnly => "read-only",
             },
             label.as_deref().unwrap_or("-"),
@@ -2052,6 +2081,7 @@ async fn spawn(
                 cwd: &cwd,
                 action: ApprovalAction::Spawn {
                     permission,
+                    inherited_yolo,
                     label: label.as_deref(),
                     title: title.as_deref(),
                     model: choice.model.as_deref(),
@@ -2088,6 +2118,7 @@ async fn spawn(
     };
     let entry = PendingSpawn {
         agent,
+        permission,
         cwd: cwd.clone(),
         parent_kind: from_kind,
         parent_session_id: parent_id.clone(),
@@ -2118,15 +2149,14 @@ async fn spawn(
     let started = match prepared {
         Err(reason) => Err(reason),
         Ok(prepared) => {
-            let reservation =
-                match reserve_with_pressure(state, &audit.id, &entry, permission, |candidate| {
-                    run_auto_close_for_session(state, candidate, CloseTrigger::PressureQuota)
-                })
-                .await
-                {
-                    Ok(slot) => slot,
-                    Err(code) => return Ok(error(code)),
-                };
+            let reservation = match reserve_with_pressure(state, &audit.id, &entry, |candidate| {
+                run_auto_close_for_session(state, candidate, CloseTrigger::PressureQuota)
+            })
+            .await
+            {
+                Ok(slot) => slot,
+                Err(code) => return Ok(error(code)),
+            };
             #[cfg(target_os = "macos")]
             let window = prepare_window(state, caller.session(), &prepared).await;
             #[cfg(not(target_os = "macos"))]
@@ -4962,6 +4992,41 @@ mod tests {
     use crate::agents::LifecycleEvent;
 
     #[test]
+    fn only_omitted_permissions_inherit_when_allowed_and_supported() {
+        use SpawnPermission::*;
+        let mut rules = AgentCollaborationConfig {
+            allow_yolo_spawn: true,
+            ..Default::default()
+        };
+        for target in AgentKind::ALL {
+            let resolve = |rules, requested, omitted, parent| {
+                resolve_spawn_permission(rules, target, requested, omitted, || parent)
+            };
+            assert_eq!(
+                resolve(&rules, AgentDefault, true, true),
+                if target == AgentKind::Pi {
+                    AgentDefault
+                } else {
+                    Yolo
+                }
+            );
+            assert_eq!(resolve(&rules, AgentDefault, true, false), AgentDefault);
+            for preset in [AgentDefault, ReadOnly, Yolo] {
+                assert_eq!(resolve(&rules, preset, false, true), preset);
+                assert_eq!(resolve(&rules, preset, false, false), preset);
+            }
+        }
+        let omitted = |rules: &AgentCollaborationConfig| {
+            resolve_spawn_permission(rules, AgentKind::Codex, AgentDefault, true, || true)
+        };
+        rules.default_spawn_permission = DefaultSpawnPermission::AgentDefault;
+        assert_eq!(omitted(&rules), AgentDefault);
+        rules.default_spawn_permission = DefaultSpawnPermission::Inherit;
+        rules.allow_yolo_spawn = false;
+        assert_eq!(omitted(&rules), AgentDefault);
+    }
+
+    #[test]
     fn spawn_limits_include_hard_depth_and_explicit_yolo_opt_in() {
         use SpawnPermission::*;
         let mut cfg = AgentCollaborationConfig::default();
@@ -4984,6 +5049,7 @@ mod tests {
     fn pending_child() -> PendingSpawn {
         PendingSpawn {
             agent: AgentKind::Pi,
+            permission: SpawnPermission::AgentDefault,
             cwd: "/tmp".into(),
             parent_kind: Some(AgentKind::Codex),
             parent_session_id: Some("parent".into()),
@@ -5014,6 +5080,63 @@ mod tests {
         pending.reserve("extra".into(), pending_child()).unwrap();
         assert!(!pending.0.contains_key("0"));
         assert_eq!(pending.count("parent"), 128);
+    }
+
+    #[tokio::test]
+    async fn spawn_mode_follows_the_live_process_and_main_hooks_in_either_order() {
+        use crate::agents::result::Observation;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let agents = &state.agents;
+        agents.upsert_working(AgentKind::Codex, "parent", None, None);
+        let kind = AgentKind::Claude;
+        let child = PendingSpawn {
+            agent: kind,
+            permission: SpawnPermission::Yolo,
+            ..pending_child()
+        };
+        let report = |id, pid, yolo, subagent| {
+            agents.apply_observed(
+                kind,
+                LifecycleEvent::Activity,
+                id,
+                Some(pid),
+                None,
+                1,
+                Some(&Observation {
+                    session_yolo: yolo,
+                    subagent,
+                    ..Default::default()
+                }),
+            );
+        };
+        report("first", 100, None, false);
+        assert!(child.bind(&state, "first", 0));
+        assert!(agents.session_yolo(kind, "first"));
+        report("first", 100, Some(false), true);
+        assert!(agents.session_yolo(kind, "first"));
+        report("first", 100, Some(false), false);
+        assert!(!agents.session_yolo(kind, "first"));
+        report("second", 101, Some(false), false);
+        assert!(child.bind(&state, "second", 0));
+        assert!(!agents.session_yolo(kind, "second"));
+        report("second", 101, Some(true), false);
+        assert!(agents.session_yolo(kind, "second"));
+        report("second", 102, None, false);
+        assert!(!agents.session_yolo(kind, "second"));
+        assert!(!child.bind(&state, "second", 0));
+        report("second", 102, Some(true), false);
+        agents.apply_event(
+            kind,
+            LifecycleEvent::SessionEnd,
+            "second",
+            Some(102),
+            None,
+            2,
+        );
+        assert!(!agents.session_yolo(kind, "second"));
+        agents.apply_event(kind, LifecycleEvent::SessionStart, "second", None, None, 3);
+        assert!(!agents.session_yolo(kind, "second"));
     }
 
     #[tokio::test]
@@ -5290,6 +5413,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_gate_and_audit_use_effective_permissions_for_agents_and_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Deny;
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Antigravity,
+            session_id: "lead".into(),
+            title: None,
+        };
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, "parent", None, None);
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, "lead", None, None);
+        let parent = PendingSpawn {
+            agent: AgentKind::Antigravity,
+            permission: SpawnPermission::Yolo,
+            ..pending_child()
+        };
+        assert!(parent.bind(&state, "lead", 0));
+        let request = |permission, omitted| {
+            serde_json::from_value(json!({
+                "action":"spawn", "agent":"codex", "task":"review", "cwd":dir.path(),
+                "permission":permission, "permissionOmitted":omitted
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            spawn(&state, &cfg, &caller, request("yolo", false))
+                .await
+                .unwrap()["code"],
+            "yoloNotAllowed"
+        );
+        for (allow, source, requested, omitted, summary) in [
+            (false, &caller, "agent-default", true, "default"),
+            (
+                false,
+                &VerifiedCaller::HumanScript,
+                "yolo",
+                false,
+                "yolo (explicit request)",
+            ),
+            (
+                true,
+                &VerifiedCaller::HumanScript,
+                "agent-default",
+                true,
+                "default",
+            ),
+            (
+                true,
+                &caller,
+                "agent-default",
+                true,
+                "yolo (inherited from parent)",
+            ),
+            (true, &caller, "agent-default", false, "default"),
+            (true, &caller, "read-only", false, "read-only"),
+            (true, &caller, "yolo", false, "yolo (explicit request)"),
+        ] {
+            cfg.agent_collaboration.allow_yolo_spawn = allow;
+            let result = spawn(&state, &cfg, source, request(requested, omitted))
+                .await
+                .unwrap();
+            assert_eq!(result["code"], "policyDenied");
+            let entries = state.collab_audit.query(None, 1).unwrap();
+            assert!(
+                entries[0]
+                    .summary
+                    .starts_with(&format!("permission={summary}  ")),
+                "{entries:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn spawn_denial_is_audited_for_every_target() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
@@ -5310,6 +5511,7 @@ mod tests {
                 model: None,
                 effort: None,
                 permission: SpawnPermission::AgentDefault,
+                permission_omitted: false,
                 placement: None,
                 keep_open: false,
                 detached: false,
@@ -7521,6 +7723,46 @@ mod supervision_tests {
     }
 
     #[test]
+    fn approval_identifies_inherited_and_explicit_yolo_without_changing_mode() {
+        for (lang, inherited_yolo, source) in [
+            (Lang::En, true, "inherited from parent"),
+            (Lang::En, false, "explicit request"),
+            (Lang::Zh, true, "继承自父会话"),
+            (Lang::Zh, false, "显式请求"),
+        ] {
+            let ctx = ApprovalContext {
+                from_kind: AgentKind::Antigravity,
+                from_session_id: "lead",
+                from_title: None,
+                to_kind: AgentKind::Codex,
+                cwd: "/tmp",
+                action: ApprovalAction::Spawn {
+                    permission: SpawnPermission::Yolo,
+                    inherited_yolo,
+                    label: None,
+                    title: None,
+                    model: None,
+                    effort: None,
+                    detached: false,
+                    task: "review",
+                },
+            };
+            let spec = build_approval_spec(lang, &ctx);
+            assert!(spec.validate().is_ok());
+            assert!(spec.detail.summary.contains(source));
+            assert!(spec.detail.body_md.contains(source));
+            assert!(spec
+                .context
+                .iter()
+                .any(|f| f.id == "tool" && f.value.contains(source)));
+            assert!(spec
+                .context
+                .iter()
+                .any(|f| f.id == "permission_mode" && f.value == "yolo"));
+        }
+    }
+
+    #[test]
     fn approval_spec_renders_structured_confirm_with_dual_deny_reason_input() {
         let long_task = "Step 1: inspect the diff carefully.\n".repeat(15);
         let from_uuid = "1907f0b2-6d6a-4b02-8ffc-49f2efd2c727";
@@ -7532,6 +7774,7 @@ mod supervision_tests {
             cwd: "/Users/me/SampleApp",
             action: ApprovalAction::Spawn {
                 permission: SpawnPermission::ReadOnly,
+                inherited_yolo: false,
                 label: Some("review-1"),
                 title: Some("Review worker"),
                 model: Some("gpt-5.4"),
@@ -7740,6 +7983,7 @@ mod supervision_tests {
                 Some(sup),
                 Some("split".into()),
                 false,
+                SpawnPermission::AgentDefault,
                 Some(LaunchProcessOwnership {
                     launch_id: id.into(),
                     has_wrapper: true,
@@ -8325,6 +8569,7 @@ mod supervision_tests {
                     Some(sup.clone()),
                     None,
                     false,
+                    SpawnPermission::AgentDefault,
                     Some(LaunchProcessOwnership {
                         launch_id: "launch".into(),
                         has_wrapper: true,
@@ -8500,6 +8745,7 @@ mod supervision_tests {
                 Some(sup),
                 None,
                 false,
+                SpawnPermission::AgentDefault,
                 Some(owner),
                 child.owned_rex_block
             ));
@@ -8517,6 +8763,7 @@ mod supervision_tests {
         fn pending() -> PendingSpawn {
             PendingSpawn {
                 agent: CHILD,
+                permission: SpawnPermission::AgentDefault,
                 cwd: "/tmp".into(),
                 parent_kind: Some(PARENT),
                 parent_session_id: Some(SID.into()),
@@ -8559,23 +8806,17 @@ mod supervision_tests {
                 let gate = barrier.clone();
                 tokio::spawn(async move {
                     gate.wait().await;
-                    reserve_with_pressure(
-                        &shared,
-                        key,
-                        &pending(),
-                        SpawnPermission::AgentDefault,
-                        |child| {
-                            std::future::ready(converge_ended_session(
-                                &shared,
-                                child.kind,
-                                &child.session_id,
-                                child.process_gen,
-                                CloseTrigger::PressureQuota,
-                                false,
-                                &success(),
-                            ))
-                        },
-                    )
+                    reserve_with_pressure(&shared, key, &pending(), |child| {
+                        std::future::ready(converge_ended_session(
+                            &shared,
+                            child.kind,
+                            &child.session_id,
+                            child.process_gen,
+                            CloseTrigger::PressureQuota,
+                            false,
+                            &success(),
+                        ))
+                    })
                     .await
                     .unwrap()
                 })
@@ -8593,23 +8834,17 @@ mod supervision_tests {
                 .unwrap()
                 .agent_collaboration
                 .max_children_per_parent = 20;
-            let slot = reserve_with_pressure(
-                &state,
-                "third",
-                &pending(),
-                SpawnPermission::AgentDefault,
-                |child| {
-                    std::future::ready(converge_ended_session(
-                        &state,
-                        child.kind,
-                        &child.session_id,
-                        child.process_gen,
-                        CloseTrigger::PressureQuota,
-                        false,
-                        &success(),
-                    ))
-                },
-            )
+            let slot = reserve_with_pressure(&state, "third", &pending(), |child| {
+                std::future::ready(converge_ended_session(
+                    &state,
+                    child.kind,
+                    &child.session_id,
+                    child.process_gen,
+                    CloseTrigger::PressureQuota,
+                    false,
+                    &success(),
+                ))
+            })
             .await
             .unwrap();
             assert_eq!(state.agents.active_children_count(SID), 19);

@@ -56,6 +56,9 @@ pub struct TurnResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
+    /// A host-reported mode for the current session. Absence leaves launch evidence intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_yolo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_event_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +335,15 @@ pub(super) fn observation_with_subagent(
             )
         });
     let mut observation = Observation {
+        session_yolo: match kind {
+            AgentKind::Claude | AgentKind::Grok => {
+                text("permission_mode").map(|mode| mode == "bypassPermissions")
+            }
+            AgentKind::Dsh => {
+                text("permission_mode").map(|mode| mode == crate::dsh_host::YOLO_PRESET)
+            }
+            _ => None,
+        },
         hook_event_name: bounded(
             text("hook_event_name").or_else(|| text("hookEventName")),
             64,
@@ -732,6 +744,33 @@ mod tests {
                 "{meta}"
             );
         }
+    }
+
+    #[test]
+    fn only_host_permission_modes_supply_session_yolo() {
+        use AgentKind::*;
+        for (kind, mode, expected) in [
+            (Claude, "bypassPermissions", Some(true)),
+            (Claude, "plan", Some(false)),
+            (Grok, "bypassPermissions", Some(true)),
+            (Grok, "auto", Some(false)),
+            (Dsh, "danger-full-access", Some(true)),
+            (Dsh, "default", Some(false)),
+            (Codex, "danger-full-access", None),
+            (Pi, "bypassPermissions", None),
+        ] {
+            let input = json!({"permission_mode":mode});
+            let obs = observation(kind, super::super::LifecycleEvent::Activity, Some(&input));
+            assert_eq!(obs.session_yolo, expected, "{kind:?} {mode}");
+        }
+        let wire = serde_json::to_value(Observation::default()).unwrap();
+        assert!(wire.get("sessionYolo").is_none());
+        assert_eq!(
+            serde_json::from_value::<Observation>(wire)
+                .unwrap()
+                .session_yolo,
+            None
+        );
     }
 
     #[test]

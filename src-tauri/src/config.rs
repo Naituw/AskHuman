@@ -1037,6 +1037,15 @@ fn default_collab_auto_close_grace_secs() -> u64 {
     600
 }
 
+/// Policy for an omitted spawn permission. Explicit requests bypass this choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefaultSpawnPermission {
+    #[default]
+    Inherit,
+    AgentDefault,
+}
+
 /// Agent Collaboration API configuration (docs/specs/agent-collaboration-api.md D6/D7/D9/D11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1065,9 +1074,11 @@ pub struct AgentCollaborationConfig {
     /// Grace period before automatic close, in seconds (default 600, clamped 0..=86_400).
     #[serde(default = "default_collab_auto_close_grace_secs")]
     pub auto_close_grace_secs: u64,
-    /// Whether non-YOLO parents may spawn YOLO children without privilege match (default false).
+    /// Allow Agents to request or inherit YOLO for a child.
     #[serde(default)]
     pub allow_yolo_spawn: bool,
+    #[serde(default)]
+    pub default_spawn_permission: DefaultSpawnPermission,
     /// Default Rex same-tab placement strategy for spawned children (default `auto`).
     #[serde(default)]
     pub rex_placement: RexPlacementMode,
@@ -1085,6 +1096,7 @@ impl Default for AgentCollaborationConfig {
             max_children_per_parent: default_collab_max_children(),
             auto_close_grace_secs: default_collab_auto_close_grace_secs(),
             allow_yolo_spawn: false,
+            default_spawn_permission: DefaultSpawnPermission::Inherit,
             rex_placement: RexPlacementMode::Auto,
         }
     }
@@ -1107,6 +1119,7 @@ impl AgentCollaborationConfig {
         preserve_unchanged!(max_children_per_parent);
         preserve_unchanged!(auto_close_grace_secs);
         preserve_unchanged!(allow_yolo_spawn);
+        preserve_unchanged!(default_spawn_permission);
         preserve_unchanged!(rex_placement);
 
         for (disk, before, edited) in [
@@ -2107,6 +2120,26 @@ mod tests {
     }
 
     #[test]
+    fn omitted_spawn_policy_inherits_without_enabling_yolo() {
+        let old: AgentCollaborationConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            old.default_spawn_permission,
+            DefaultSpawnPermission::Inherit
+        );
+        assert!(!old.allow_yolo_spawn);
+        let mut edited = old.clone();
+        edited.default_spawn_permission = DefaultSpawnPermission::AgentDefault;
+        let mut disk = old.clone();
+        disk.apply_settings(&old, edited.clone());
+        let value = serde_json::to_value(&disk).unwrap();
+        assert_eq!(value["defaultSpawnPermission"], "agent-default");
+        assert_eq!(
+            serde_json::from_value::<AgentCollaborationConfig>(value).unwrap(),
+            edited
+        );
+    }
+
+    #[test]
     fn collaboration_limits_default_only_when_missing() {
         let defaults = AgentCollaborationConfig::default();
         assert_eq!(defaults.max_children_per_parent, 24);
@@ -2155,6 +2188,7 @@ mod tests {
             max_children_per_parent: 16,
             auto_close_grace_secs: 120,
             allow_yolo_spawn: true,
+            default_spawn_permission: DefaultSpawnPermission::AgentDefault,
             rex_placement: RexPlacementMode::Tab,
             ..Default::default()
         };

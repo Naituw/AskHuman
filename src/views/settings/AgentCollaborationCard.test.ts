@@ -23,6 +23,7 @@ function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCol
     maxDepth: 4,
     maxChildrenPerParent: 16,
     allowYoloSpawn: false,
+    defaultSpawnPermission: "inherit",
     autoCloseGraceSecs: 0,
     rexPlacement: "auto",
     ...overrides,
@@ -114,6 +115,29 @@ it("saves default policy, folded advanced toggles, and Rex layout switch (macOS 
   const nonMac = mountCard({}, false).wrapper;
   await nonMac.get('[data-testid="advanced-toggle"]').trigger("click");
   expect(nonMac.find('[data-testid="rex-optimize"]').exists()).toBe(false);
+});
+
+it.each(["en", "zh"] as const)("keeps the default child permission independent of the YOLO switch in %s", async locale => {
+  i18n.global.locale.value = locale;
+  const { wrapper, config } = mountCard();
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  const toggle = wrapper.get<HTMLInputElement>('[data-testid="allowYoloSpawn"]');
+  const row = "#agent-collaboration-spawn-permission";
+  expect(wrapper.find(row).exists()).toBe(false);
+  await toggle.setValue(true);
+  const buttons = wrapper.get(row).findAll(".seg");
+  expect(buttons.map(button => button.text())).toEqual(locale === "en"
+    ? ["Inherit parent YOLO", "Use Agent defaults"]
+    : ["继承父会话权限（YOLO）", "遵循 Agent 默认权限"]);
+  expect(buttons[0].attributes("aria-pressed")).toBe("true");
+  await buttons[1].trigger("click");
+  expect(config.value.agentCollaboration.defaultSpawnPermission).toBe("agent-default");
+  await toggle.setValue(false);
+  expect(wrapper.find(row).exists()).toBe(false);
+  await toggle.setValue(true);
+  expect(wrapper.get(row).get('[aria-pressed="true"]').text()).toBe(i18n.global.t("settings.agentCollaboration.agentDefault"));
+  await wrapper.get(row).get(".seg").trigger("click");
+  expect(config.value.agentCollaboration.defaultSpawnPermission).toBe("inherit");
 });
 
 it("saves each auto-close preset in seconds, including off", async () => {

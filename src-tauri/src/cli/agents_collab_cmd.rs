@@ -24,7 +24,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         "read" => ("<target> [--limit N] [--max-chars M] [--full] [--json]", "Read status, activity and recent messages.", "查看状态、活动和最近消息。"),
         "wait" => ("(<target> | --any) [--timeout SEC] [--json]", "Wait for a session to settle (default 60s, maximum 300s).", "等待会话静默（默认 60 秒，最长 300 秒）。"),
         "send" => ("<target> [--no-wake | --idle-only] [--dry-run] [-f <path>]... [--json] (--stdin | [--] <message>)\n       AskHuman agents send --history [--session <id>] [--limit N] [--json]", "Send a message. Idle sessions may wake unless you specify --no-wake.", "发送消息。默认可唤醒空闲会话，--no-wake 禁止唤醒。"),
-        "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child session in the parent directory. --detached skips supervision. Read-only is a prompt instruction.", "默认在父会话工作目录创建子会话。--detached 跳过托管。只读要求通过提示词传达。"),
+        "spawn" => ("<agent> [--cwd <dir>] [--title <t>] [--label <l>] [--model <m>] [--effort <e>] [--permission <default|yolo|read-only>] [--placement <auto|split|float|tab>] [--keep-open] [--detached] [--json] (--stdin | [--] <task>)", "Start a child session in the parent directory. Omit --permission to inherit parent YOLO when allowed by policy. Otherwise the Agent uses its defaults. --permission default skips inheritance. Agents need allowYoloSpawn for YOLO. Read-only is a prompt instruction. --detached skips supervision.", "默认在父会话工作目录创建子会话。省略 --permission 时，策略允许则继承父会话的 YOLO，否则遵循 Agent 默认权限。显式 default 跳过继承。Agent 请求或继承 YOLO 均需开启 allowYoloSpawn。只读要求通过提示词传达。--detached 跳过托管。"),
         "inbox" => ("[--req <req_id>] [--full] [--json]", "Read pending requests and mark notices read. Use --full for clipped messages.", "查看待答请求并将通知标为已读。用 --full 查看完整正文。"),
         "reply" => ("<req_id> [-o <option>]... [-a <q:opt1,opt2|text>]... [--answers-json <json>] [-f <path>]... [--approve-end] [--escalate <reason>] [--json] [--stdin | [--] <message>]",
             "Choose by number (from 1) or label. For multiple questions use -a '1:1,2|notes' -a '2:1' or --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"notes\"}]'. For whats_next approve with --approve-end or send new instructions. Use --escalate alone to ask a human.",
@@ -139,7 +139,7 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
     let (mut request_id, mut escalate) = (None, None);
     let mut options = Vec::new();
     let mut answers = Vec::new();
-    let mut permission = SpawnPermission::AgentDefault;
+    let mut permission = None;
     while let Some(arg) = args.next() {
         if !arg.starts_with('-') {
             positional.push(arg);
@@ -171,7 +171,7 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             ("spawn", "--model") => model = Some(value()?.to_owned()),
             ("spawn", "--effort") => effort = Some(value()?.to_owned()),
             ("spawn", "--permission") => {
-                permission = SpawnPermission::parse(value()?).ok_or(arg)?
+                permission = Some(SpawnPermission::parse(value()?).ok_or(arg)?)
             }
             ("spawn", "--placement") => {
                 placement = Some(crate::config::RexPlacementMode::parse(value()?).ok_or(arg)?)
@@ -286,7 +286,8 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             label,
             model,
             effort,
-            permission,
+            permission: permission.unwrap_or_default(),
+            permission_omitted: permission.is_none(),
             placement,
             keep_open: has("--keep-open"),
             detached: has("--detached"),
@@ -820,6 +821,20 @@ mod tests {
 
     fn command(sub: &str, args: &[&str]) -> Command {
         parse(sub, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn spawn_distinguishes_omission_from_explicit_default() {
+        for (args, omitted) in [
+            (&["codex", "task"][..], true),
+            (&["codex", "--permission", "default", "task"], false),
+        ] {
+            assert!(
+                matches!(command("spawn", args).action, CollabAction::Spawn {
+                permission: SpawnPermission::AgentDefault, permission_omitted, ..
+            } if permission_omitted == omitted)
+            );
+        }
     }
 
     #[test]

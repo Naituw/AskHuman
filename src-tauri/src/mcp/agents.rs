@@ -131,7 +131,7 @@ const HELP: &[(&str, &str)] = &[
     ("read", "Requires target. Returns status, activity and recent messages. Set limit (default 6), maxChars per message (default 1200) or full (up to 20000). Check clipped before relying on a message."),
     ("wait", "Specify target or any:true, never both. Wait until a session settles. timeoutSecs defaults to 60, maximum 300. Example: {\"action\":\"wait\",\"any\":true}"),
     ("send", "Requires target and message. Optional files are paths relative to the server cwd or absolute. Set noWake to avoid waking idle sessions or idleOnly to send only to idle sessions. Use dryRun to preview. Do not send to yourself, ended sessions or sessions waiting for a human. On rateLimited, ask the human to decide."),
-    ("spawn", "Requires agent and task. Optional cwd (defaults to parent workspace), title, label, model, effort, permission (default, yolo, read-only by prompt), placement (auto, split, float, tab), keepOpen and detached (skip supervision). Launched means registration is pending. Do not repeat."),
+    ("spawn", "Requires agent and task. Optional cwd (defaults to parent workspace), title, label, model, effort, permission, placement (auto, split, float, tab), keepOpen and detached (skip supervision). Omit permission to inherit parent YOLO when allowed by policy, otherwise use Agent defaults. Explicit default skips inheritance, yolo requires allowYoloSpawn, read-only is a prompt instruction. Launched means registration is pending. Do not repeat."),
     ("inbox", "Read supervised requests and consume unread notices. Filter by requestId. Use full:true for clipped messages. Requests remain pending until resolved."),
     ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index or label with options:["1"]. For multiple questions use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox."#),
     ("adopt", "Supervise target. The human may be asked to confirm."),
@@ -235,8 +235,13 @@ impl AgentsParams {
                 label: self.label,
                 model: self.model,
                 effort: self.effort,
-                permission: SpawnPermission::parse(self.permission.as_deref().unwrap_or("default"))
-                    .ok_or("invalid permission")?,
+                permission_omitted: self.permission.is_none(),
+                permission: self
+                    .permission
+                    .as_deref()
+                    .map(|value| SpawnPermission::parse(value).ok_or("invalid permission"))
+                    .transpose()?
+                    .unwrap_or_default(),
                 placement: self
                     .placement
                     .map(|v| crate::config::RexPlacementMode::parse(&v).ok_or("invalid placement"))
@@ -390,6 +395,25 @@ mod tests {
             params.into_action(),
             Ok(CollabAction::Send { dry_run: true, .. })
         ));
+    }
+
+    #[test]
+    fn spawn_preserves_omission_and_explicit_default() {
+        for (input, omitted) in [
+            (
+                json!({"action":"spawn","agent":"codex","task":"review"}),
+                true,
+            ),
+            (
+                json!({"action":"spawn","agent":"codex","task":"review","permission":"default"}),
+                false,
+            ),
+        ] {
+            let params: AgentsParams = serde_json::from_value(input).unwrap();
+            assert!(matches!(params.into_action(), Ok(CollabAction::Spawn {
+                permission: SpawnPermission::AgentDefault, permission_omitted, ..
+            }) if permission_omitted == omitted));
+        }
     }
 
     #[test]

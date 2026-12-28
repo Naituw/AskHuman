@@ -599,6 +599,92 @@ fn codex_subcommand_from_argv(argv: &[String]) -> Option<String> {
     codex_subcommand(&rest).map(str::to_string)
 }
 
+/// Inspect only the CLI process identified by the daemon's caller check. Shared hosts
+/// cannot tell us the permission of one of their sessions.
+pub(crate) fn cli_yolo(kind: AgentKind, pid: u32) -> bool {
+    #[cfg(windows)]
+    let argv = inspect_process(pid)
+        .and_then(|process| process.command_line)
+        .map(|command| split_windows_command_line(&command));
+    #[cfg(not(windows))]
+    let argv = process_argv(pid);
+    argv.is_some_and(|argv| yolo_from_argv(kind, &argv))
+}
+
+fn yolo_from_argv(kind: AgentKind, argv: &[String]) -> bool {
+    use AgentKind::*;
+    let flag = crate::integrations::agent_launch::yolo_flag(kind);
+    if flag.is_empty() {
+        return false;
+    }
+    let mut args = argv.iter().skip(1).map(String::as_str).peekable();
+    if kind == Cursor && args.peek() == Some(&"--use-system-ca") {
+        args.next();
+    }
+    if kind == Cursor && args.peek().is_some_and(|path| basename(path) == "index.js") {
+        args.next();
+    }
+    let mut yolo = false;
+    let mut subcommand = false;
+    // Only cross known options. In particular, a prompt or option value can be
+    // exactly the same string as the full-access switch.
+    while let Some(arg) = args.next() {
+        if arg == flag
+            || matches!(
+                (kind, arg),
+                (Codex, "--yolo") | (Cursor, "--always-approve")
+            )
+        {
+            yolo = true;
+            continue;
+        }
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match (kind, name) {
+            (_, "--") => break,
+            (Codex, "exec" | "e" | "review" | "fork" | "resume") if !subcommand => {
+                subcommand = true;
+            }
+            (Codex, "app-server") | (Antigravity, "acp" | "server" | "--hub") => return false,
+            (Claude | Grok, "--permission-mode") => {
+                if inline.or_else(|| args.next()) != Some("bypassPermissions") {
+                    return false;
+                }
+                yolo = true;
+            }
+            (Codex, "--sandbox" | "-s" | "--ask-for-approval" | "-a" | "--approve-for-me")
+            | (Antigravity, "--sandbox" | "--mode") => return false,
+            (Codex, "--no-alt-screen" | "--oss" | "--search" | "--last" | "--json")
+            | (Antigravity, "--no-server" | "--continue" | "-c")
+            | (Claude, "--print" | "-p" | "--allow-dangerously-skip-permissions")
+            | (Claude | Grok, "--continue" | "-c" | "--fork-session") => {}
+            (Codex, opt) if CODEX_VALUE_OPTS.contains(&opt) => {
+                if inline.is_none() {
+                    args.next();
+                }
+            }
+            (_, "--model" | "--effort")
+            | (Grok, "--reasoning-effort")
+            | (Grok | Cursor, "-m")
+            | (
+                Claude | Grok,
+                "--resume" | "-r" | "--session-id" | "--system-prompt" | "--append-system-prompt",
+            )
+            | (
+                Antigravity,
+                "--conversation" | "-r" | "--resume" | "--agent" | "--project" | "--add-dir",
+            ) => {
+                if inline.is_none() {
+                    args.next();
+                }
+            }
+            _ => break,
+        }
+    }
+    yolo
+}
+
 #[cfg(windows)]
 fn exact_argv(entry: &ProcEntry) -> Option<Vec<String>> {
     // The Windows command line keeps the original quoting, so it can be split faithfully.
@@ -1830,6 +1916,102 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Option<Vec<String>> {
         Some(parts.iter().map(|part| part.to_string()).collect())
+    }
+
+    #[test]
+    fn spawn_yolo_matches_only_agent_options_in_exact_argv() {
+        use AgentKind::*;
+        let yolo = |kind, args: &[&str]| yolo_from_argv(kind, &argv(args).unwrap());
+        for (kind, args) in [
+            (
+                Antigravity,
+                &[
+                    "agy",
+                    "--dangerously-skip-permissions",
+                    "--model",
+                    "m",
+                    "-i",
+                    "task",
+                ][..],
+            ),
+            (Claude, &["claude", "--dangerously-skip-permissions"]),
+            (
+                Claude,
+                &["claude", "-p", "--permission-mode=bypassPermissions"],
+            ),
+            (
+                Codex,
+                &[
+                    "codex",
+                    "-c",
+                    "x=true",
+                    "fork",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "--",
+                    "id",
+                ],
+            ),
+            (Codex, &["codex", "--yolo"]),
+            (
+                Cursor,
+                &["agent", "--use-system-ca", "/pkg/index.js", "--yolo"],
+            ),
+            (Cursor, &["agent", "--always-approve"]),
+            (Grok, &["grok", "--always-approve"]),
+            (Grok, &["grok", "--permission-mode", "bypassPermissions"]),
+        ] {
+            assert!(yolo(kind, args), "{args:?}");
+        }
+        for (kind, args) in [
+            (
+                Antigravity,
+                &["agy", "-i", "--dangerously-skip-permissions"][..],
+            ),
+            (
+                Antigravity,
+                &["agy", "--dangerously-skip-permissions=false"],
+            ),
+            (
+                Antigravity,
+                &["agy", "--dangerously-skip-permissions", "acp"],
+            ),
+            (Codex, &["codex", "--", "--yolo"]),
+            (Codex, &["codex", "--model", "--yolo"]),
+            (
+                Codex,
+                &[
+                    "codex",
+                    "explain --dangerously-bypass-approvals-and-sandbox",
+                ],
+            ),
+            (Codex, &["codex", "app-server", "--yolo"]),
+            (Codex, &["codex", "-a", "never"]),
+            (Codex, &["codex", "--sandbox=danger-full-access"]),
+            (Claude, &["claude", "--allow-dangerously-skip-permissions"]),
+            (
+                Claude,
+                &[
+                    "claude",
+                    "--system-prompt",
+                    "--dangerously-skip-permissions",
+                ],
+            ),
+            (
+                Claude,
+                &[
+                    "claude",
+                    "--dangerously-skip-permissions",
+                    "--permission-mode",
+                    "plan",
+                ],
+            ),
+            (Cursor, &["agent", "task", "--yolo"]),
+            (Grok, &["grok", "--permission-mode", "auto"]),
+            (Pi, &["pi", "--yolo"]),
+            (Dsh, &["dsh", "web", "--yolo"]),
+        ] {
+            assert!(!yolo(kind, args), "{args:?}");
+        }
     }
 
     #[test]

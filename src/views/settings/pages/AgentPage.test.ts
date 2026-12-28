@@ -1104,6 +1104,7 @@ describe("AgentPage", () => {
             maxDepth: 4,
             maxChildrenPerParent: 16,
             allowYoloSpawn: false,
+            defaultSpawnPermission: "inherit",
             autoCloseGraceSecs: 0,
             rexPlacement: "auto",
           };
@@ -1122,6 +1123,7 @@ describe("AgentPage", () => {
             maxDepth: 4,
             maxChildrenPerParent: 16,
             allowYoloSpawn: false,
+            defaultSpawnPermission: "inherit",
             autoCloseGraceSecs: 180,
             rexPlacement: "auto",
           };

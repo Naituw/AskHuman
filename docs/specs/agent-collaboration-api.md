@@ -17,7 +17,7 @@
 | **D4** | 直连消息（`send`）运行规则 | ✅ 已定 | 目标支持 `working / parked / idle`（禁 `self`、`ended`、`WaitingHuman`）；默认允许唤醒 `idle`（提供 `--no-wake` / `--idle-only` / `--dry-run`）；支持附件 `-f`；Daemon 防乒乓熔断（单对会话 5 分钟上限 6 条、单发送方每分钟上限 10 条，超限返 `rateLimited` 要求找人类裁决） |
 | **D5** | 人类审计可见性 | ✅ 已定 | 轻量透明：目标会话自带显式身份头（`[Message from Agent ...]` / Pi `custom_message` / DSH 非人类 `source`）+ Daemon 持久化审计日志（`agents history` / `agents send --history`）+ 桌面控制台轻量事件指示，不弹打断式系统通知 |
 | **D6** | 统一 7 家策略，零特判 | ✅ 已定 | **全部 7 家 Agent（含 Cursor）走 100% 统一授权规则与统一默认值 `ask`，代码与默认配置均零特判**；`ask` 首次弹唯一 1 张 AskHuman 语义授权卡（绝无意外计费），用户可一键记忆为 `allow` 或 `deny`（含 `A→B` 配对规则或按目标规则）；对已 `working` 回合内发消息不触发创建/唤醒门禁 |
-| **D7** | 嵌套深度、并发与权限防越权 | ✅ 已定 | 参照 Orca（默认深度 4）/ T3 Code / Claude Code（5 层）：**最大嵌套深度默认 `4` 层**（可配，防环硬上限 `16`）、**单父同时活跃子会话上限默认 `24` 个**（可配）；默认子会话权限 `agent-default`（仅父级本身处于 YOLO/全权限或设置显式允许才可派 `yolo`，防提权越狱），支持 `read-only`；默认继承父 `cwd`（允许 `--cwd`，本期暂不自动建 git worktree） |
+| **D7** | 嵌套深度、并发与权限防越权 | ✅ 已定 | 参照 Orca（默认深度 4）/ T3 Code / Claude Code（5 层）：**最大嵌套深度默认 `4` 层**（可配，防环硬上限 `16`）、**单父同时活跃子会话上限默认 `24` 个**（可配）；省略权限时按 `defaultSpawnPermission` 解析，Agent 请求或继承 YOLO 都须开启 `allowYoloSpawn`，支持显式降权（§2.5）；默认继承父 `cwd`（允许 `--cwd`，本期暂不自动建 git worktree） |
 | **D8** | Orca / T3 Code 风格进度观测（`list` / `read` / `wait`） | ✅ 已定 | 参考 Orca（`worker-show` / `worker-read`、`--full --json`、`clipped`）与 T3 Code（`t3_thread_list` / `t3_thread_read`、`limit`、`maxCharsPerItem`、`quiescence` 静默判定），实现三段式高信噪比进度抽象（真实静默态 + Daemon 内存实时活动轨 + 有界 Tail 消息），并同步反哺 Agents 控制台面板（详见 §2.3） |
 | **D9** | 零二次审批的语义授权门禁 | ✅ 已定 | 宿主侧对 `AskHuman agents ...` 统一免批（`SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`），**Daemon 作为唯一语义授权门禁**（绝不出现二次弹窗），按 `pairs["from->to"]` → `targets[to]` → `defaultPolicy`（统一默认 `ask`）三层匹配；命中 `ask` 时弹唯一 1 张 AskHuman 语义确认卡（`仅本次` / `总是允许 A→B` / `总是允许所有→B` / `拒绝` / `总是拒绝 A→B`）；`adopt` 默认 `ask` 防静默劫持（详见 §2.4） |
 | **D10** | 托管提示词与实验室总开关克制原则 | ✅ 已定 | 暂不写入所有会话的常驻 `<mandatory_interaction_protocol>` 系统提示词；整个 Agent 协作功能默认在 **「设置 → 实验室」** 以单一总开关 `agentCollaboration.enabled`（**默认 `false`**）收口。关闭时对 AI 与人类隐藏全部 11 个协作子命令（`--agent-help`、`--help`、`agents help` 均不提及）、从 MCP `tools/list` 完全移除 `agents`（0 token）、拒绝全部 `Op::Collab` 与控制台 `adoptSession` RPC，并隐藏控制台「托管给主 Agent」入口；被动数据驱动 UI（侧栏嵌套树、标签、iOS 芯片、`ActivityRail`）不做多余开关判断 |
@@ -155,10 +155,12 @@ AskHuman agents close <target> [--force] [--json]
      "maxDepth": 4,
      "maxChildrenPerParent": 24,
      "autoCloseGraceSecs": 600,
-     "allowYoloSpawn": false
+     "allowYoloSpawn": false,
+     "defaultSpawnPermission": "inherit"
    }
    ```
    > 全部 7 家开箱默认都是 `"ask"`：既没有任何意外计费风险，也无需对 Cursor 做任何特殊判断；用户首次遇到时点一次「总是允许」或「总是拒绝」即可按自己习惯持久化。
+   - `allowYoloSpawn` 默认关闭。开启后可在**设置 → 实验室 → Agent 协作 → 高级**选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
    - `maxChildrenPerParent`：缺省 `24`，限幅 `1..=64`；磁盘已显式保存的 `16` 仍为 `16`。
    - `autoCloseGraceSecs`：在**设置 → 实验室 → Agent 协作 → 高级**中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
 2. **零二次审批保障**：
@@ -177,7 +179,10 @@ AskHuman agents close <target> [--force] [--json]
 复用现有 `task_launch::start_task` 与 `agent_start::route`：
 - **Desktop / Host 同步返回 `sessionId`**（Codex App、Antigravity App、DSH Host、开启后的 Cursor Desktop）：创建成功立即落盘 `parentSessionId` + `supervisorSessionId` 并返回 `childSessionId`。
 - **终端启动路径**（Claude Code、Codex CLI、Antigravity CLI `agy`、Grok CLI、Pi、终端 DSH）：沿用 `ASKHUMAN_LAUNCH_ID` 并额外注入 `ASKHUMAN_PARENT_SESSION_ID` + `ASKHUMAN_SUB_LABEL`；Daemon 登记 30 分钟 `PendingSpawn`，子会话首个 Hook 到达即原子绑定落盘；`spawn` 事件驱动短窗等待（~8s）拿到 `childSessionId` 后返回，超时则诚实返回 `{ status: "launched", launchId, sessionId: null }`。
-- **权限不越级**：`spawn` 默认 `agent-default`；仅当父会话本身运行在 YOLO/全权限模式或配置开启 `allowYoloSpawn` 时才允许传 `--permission yolo`；支持 `--permission read-only`。
+- **权限不越级**。CLI 省略 `--permission` 或 MCP 省略 `permission` 时，仅当 `defaultSpawnPermission = "inherit"`、`allowYoloSpawn = true`、父会话可确认为 YOLO 且目标支持权限预设时，子会话才继承 YOLO。其他情况均遵循子 Agent 默认权限，包括人工脚本、状态未知的父会话及无权限预设的 Pi。与 `agentTasks.permissionPrompt` 和 AskHuman 的会话免批规则相互独立。
+  - 显式 `default` 跳过继承，`read-only` 保留只读提示及可用的宿主限制。Agent 显式 `yolo` 在开关关闭时返回 `yoloNotAllowed`。非 Agent 人工脚本显式 `yolo` 保留原有例外。配对授权规则不变，审批卡与历史使用实际权限并区分继承和显式请求。
+  - 守护进程验证调用者后，优先使用当前进程主会话 Hook 报告的模式（Claude / Grok 的 `bypassPermissions` 或 DSH 的 `danger-full-access`），其次使用本次协作启动绑定的预设。两者仅保存在内存，进程换代即失效。没有记录时，只识别唯一绑定的活 CLI 进程精确参数，例如 `agy` / Claude 的 `--dangerously-skip-permissions`、Codex 的 `--dangerously-bypass-approvals-and-sandbox`、Cursor 的 `--yolo`、Grok 的 `--always-approve`。共享宿主参数、提示词和选项值均不作依据。宿主未报告运行中切换时，只能确认启动模式。
+  - IPC v7 保留 `permission` 的原有值。新客户端仅在省略时附加 `permissionOmitted: true` 和 `permission: "agent-default"`。旧守护进程忽略新字段，新守护进程将旧请求视为显式值。
 - **防失控护栏**：防环检测（`MAX_GRAPH_DEPTH = 16`）；嵌套深度上限 `maxDepth`（默认 `4`）；单父活跃子会话上限 `maxChildrenPerParent`（默认 `24`，达到上限时的回收规则见 §2.8）。
 
 ### 2.6 上下文感知的子终端就地放置（D11 · 已定）

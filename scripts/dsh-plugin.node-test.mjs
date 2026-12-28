@@ -278,8 +278,10 @@ test('a session reaches AskHuman in order, carrying its identity', async (t) => 
   const host = await startHost(t);
   const agent = host.agent();
   await host.emit('agent/created', { agent, source: 'startup' });
+  await host.emit('session/event', agent.session, { type: 'permission/preset', data: { preset: 'danger-full-access' } });
   await host.emit('session/event', agent.session, { type: 'turn/start', data: { turn: 1 } });
   await host.emit('session/event', agent.session, { type: 'step/start', data: { turn: 1 } });
+  await host.emit('session/event', agent.session, { type: 'permission/preset', data: { preset: 'default' } });
   await host.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
   await host.emit('agent/disposed', { agent });
   const hooks = await waitFor(() => {
@@ -290,7 +292,10 @@ test('a session reaches AskHuman in order, carrying its identity', async (t) => 
     hooks.map((call) => call.args[2]),
     ['session-start', 'turn-start', 'turn-end', 'session-end'],
   );
-  const [start, , end] = hooks;
+  const [start, turn, end] = hooks;
+  assert.equal(start.payload.permission_mode, undefined);
+  assert.equal(turn.payload.permission_mode, 'danger-full-access');
+  assert.equal(end.payload.permission_mode, 'default');
   assert.equal(start.args[1], 'dsh');
   assert.equal(start.payload.session_id, agent.id);
   assert.equal(start.payload.source, 'startup');

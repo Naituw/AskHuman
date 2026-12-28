@@ -2040,6 +2040,7 @@ export interface AgentCollaborationConfig {
   maxDepth: number;
   maxChildrenPerParent: number;
   allowYoloSpawn: boolean;
+  defaultSpawnPermission: "inherit" | "agent-default";
   autoCloseGraceSecs: number;
   rexPlacement: RexPlacementMode;
 }

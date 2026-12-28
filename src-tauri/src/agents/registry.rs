@@ -178,6 +178,9 @@ pub struct AgentRecord {
     pub launch_id: Option<String>,
     #[serde(default)]
     pub process_gen: u64,
+    /// Current process only. A main-session hook overrides the initial spawn preset.
+    #[serde(skip)]
+    session_yolo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_ownership: Option<LaunchProcessOwnership>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,6 +273,7 @@ impl AgentRecord {
             placement_label: None,
             launch_id: None,
             process_gen: 0,
+            session_yolo: None,
             process_ownership: None,
             owned_rex_block: None,
             started_at: now,
@@ -324,6 +328,7 @@ impl AgentRecord {
 
     fn revoke_process(&mut self) {
         self.process_gen += 1;
+        self.session_yolo = None;
         self.process_ownership = None;
         self.owned_rex_block = None;
         self.approved_end = None;
@@ -1500,6 +1505,9 @@ impl AgentRegistry {
             }
             _ => {}
         }
+        if let Some(yolo) = observation.and_then(|obs| obs.session_yolo) {
+            record.session_yolo = Some(yolo);
+        }
         match event {
             LifecycleEvent::SessionStart => { /* 已确保登记，保持 Idle */ }
             LifecycleEvent::TurnStart => {
@@ -2508,6 +2516,7 @@ impl AgentRegistry {
         supervisor: Option<(AgentKind, String)>,
         placement_label: Option<String>,
         keep_open: bool,
+        permission: super::collab::SpawnPermission,
         process_ownership: Option<LaunchProcessOwnership>,
         owned_rex_block: Option<OwnedRexBlock>,
     ) -> bool {
@@ -2536,6 +2545,9 @@ impl AgentRegistry {
         }
         rec.spawned_by_collab = true;
         rec.keep_open = keep_open;
+        // The first hook can report a newer mode before terminal placement completes.
+        rec.session_yolo
+            .get_or_insert(permission == super::collab::SpawnPermission::Yolo);
         rec.process_ownership = process_ownership;
         rec.owned_rex_block = owned_rex_block;
         rec.set_spawn_supervisor(supervisor);
@@ -3081,6 +3093,21 @@ impl AgentRegistry {
             .find(|record| record.kind == kind && record.session_id == session_id)
             .and_then(|record| record.cwd.clone())
             .filter(|cwd| !cwd.trim().is_empty())
+    }
+
+    /// Called after collaboration authentication has bound the caller to this active session.
+    pub(crate) fn session_yolo(&self, kind: AgentKind, session_id: &str) -> bool {
+        let pid = {
+            let inner = self.inner.lock().unwrap();
+            let Some(record) = inner.active_record(kind, session_id) else {
+                return false;
+            };
+            if let Some(yolo) = record.session_yolo {
+                return yolo;
+            }
+            record.pid
+        };
+        pid.is_some_and(|pid| super::detect::cli_yolo(kind, pid))
     }
 
     /// The process that reported a tracked session; for DeepSeek Harness, the host it runs in.
@@ -3721,6 +3748,7 @@ mod tests {
             Some(parent),
             Some("split".into()),
             false,
+            crate::agents::collab::SpawnPermission::AgentDefault,
             Some(LaunchProcessOwnership {
                 launch_id: "launch".into(),
                 has_wrapper: true,
@@ -5900,6 +5928,7 @@ mod tests {
             placement_label: None,
             launch_id: None,
             process_gen: 0,
+            session_yolo: None,
             process_ownership: None,
             owned_rex_block: None,
             started_at: started,

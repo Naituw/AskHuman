@@ -26,6 +26,10 @@ const defaultOptions = computed(() =>
 const adoptOptions = computed(() =>
   policyChoices.map((value) => ({ value, label: label(value), testid: `adoptPolicy-${value}` })),
 );
+const spawnPermissionOptions = computed(() => [
+  { value: "inherit" as const, label: label("inheritYolo") },
+  { value: "agent-default" as const, label: label("agentDefault") },
+]);
 const autoCloseOptions = computed(() => {
   const options = [
     { value: 0, label: label("autoCloseOff") },
@@ -128,6 +132,21 @@ function toggleRexOptimize(optimize: boolean) {
             :disabled="busy"
             testid="allowYoloSpawn"
             @change="(allowYoloSpawn: boolean) => save({ allowYoloSpawn })"
+          />
+        </SRow>
+
+        <SRow
+          v-if="settings.allowYoloSpawn"
+          id="agent-collaboration-spawn-permission"
+          :title="label('defaultSpawnPermission')"
+          :tip="label('spawnPermissionDesc')"
+        >
+          <SSeg
+            :model-value="settings.defaultSpawnPermission"
+            :options="spawnPermissionOptions"
+            :label="label('defaultSpawnPermission')"
+            :disabled="busy"
+            @change="(defaultSpawnPermission) => save({ defaultSpawnPermission })"
           />
         </SRow>
 

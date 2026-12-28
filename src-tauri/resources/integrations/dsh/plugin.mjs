@@ -336,7 +336,7 @@ function createState(agent) {
     window: undefined,
     tokens: undefined,
     nativeKey: "",
-    permissionMode: "default",
+    permissionMode: undefined,
   };
 }
 
@@ -347,6 +347,7 @@ function hookEnv(st) {
 function payloadFor(st, extra = {}) {
   const payload = {
     session_id: st.rootId,
+    permission_mode: st.permissionMode,
     transcript_path: st.subagent ? transcriptFile(st.rootId) ?? null : st.transcript ?? null,
     cwd: st.cwd,
     ...extra,
@@ -1455,7 +1456,7 @@ export function apply(ctx) {
           ["__permission-hook", "dsh"],
           payloadFor(st, {
             hook_event_name: "PermissionRequest",
-            permission_mode: st.permissionMode,
+            permission_mode: st.permissionMode ?? "default",
             tool_name: request.toolName,
             tool_input: call?.args ?? {},
             reason: request.reason,

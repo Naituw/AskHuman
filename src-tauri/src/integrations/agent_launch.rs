@@ -3528,7 +3528,7 @@ fn command_name(kind: AgentKind) -> &'static str {
     }
 }
 
-fn yolo_flag(kind: AgentKind) -> &'static str {
+pub(crate) fn yolo_flag(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "--dangerously-skip-permissions",
         AgentKind::Codex => "--dangerously-bypass-approvals-and-sandbox",

@@ -137,6 +137,10 @@ pub enum CollabAction {
         effort: Option<String>,
         #[serde(default)]
         permission: SpawnPermission,
+        /// Older v7 clients always sent a concrete preset. Only new clients opt into
+        /// resolution by the daemon, with agent-default as the old-daemon fallback.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        permission_omitted: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<crate::config::RexPlacementMode>,
         #[serde(default)]
@@ -353,6 +357,38 @@ pub mod timeline;
 mod tests {
     use super::*;
     use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn spawn_omission_is_additive_in_both_v7_directions() {
+        #[derive(Deserialize)]
+        struct LegacySpawn {
+            permission: SpawnPermission,
+        }
+        let mut body = json!({"action":"spawn", "agent":"codex", "task":"review", "permission":"agent-default"});
+        for legacy in [
+            body.clone(),
+            json!({"action":"spawn", "agent":"codex", "task":"review"}),
+        ] {
+            let action: CollabAction = from_value(legacy).unwrap();
+            assert!(matches!(
+                action,
+                CollabAction::Spawn {
+                    permission: SpawnPermission::AgentDefault,
+                    permission_omitted: false,
+                    ..
+                }
+            ));
+            assert!(to_value(action).unwrap().get("permissionOmitted").is_none());
+        }
+        body["permissionOmitted"] = json!(true);
+        let action: CollabAction = from_value(body).unwrap();
+        let wire = to_value(action).unwrap();
+        assert_eq!(wire["permissionOmitted"], true);
+        assert_eq!(
+            from_value::<LegacySpawn>(wire).unwrap().permission,
+            SpawnPermission::AgentDefault
+        );
+    }
 
     #[test]
     fn close_defaults_to_unforced() {
