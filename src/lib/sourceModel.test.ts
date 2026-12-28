@@ -184,6 +184,8 @@ describe("ChunkVirtualizer", () => {
     expect(v.totalHeight()).toBe(5020);
     expect(v.updateChunkHeight(0, 900)).toBe(80);
     expect(v.updateChunkHeight(0, 900)).toBe(0);
+    expect(v.updateChunkHeight(0, 900.4)).toBe(0);
+    expect(v.updateChunkHeight(0, 899.6)).toBe(0);
     expect(v.updateChunkHeight(1, 760)).toBe(-40);
     expect(v.scrollTopForLine(160)).toBe(1660);
     expect(v.visibleChunks(1660, 70, 0).topSpacer).toBe(1660);

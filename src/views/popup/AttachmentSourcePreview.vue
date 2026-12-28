@@ -40,7 +40,8 @@ const gutter = computed(() => Math.max(3, String(index.value.lines.length).lengt
 const lengths = computed(() => index.value.lines.map(line => line.length));
 const layout = new ChunkVirtualizer();
 const lineHeight = 21;
-const height = () => props.viewport?.clientHeight || 620;
+// Border-box size stays invariant when an 11px horizontal scrollbar appears on wide chunks.
+const height = () => props.viewport?.offsetHeight || props.viewport?.clientHeight || 620;
 // The list starts below both the source padding and any degraded-preview notice.
 const listTop = () => list.value?.offsetTop ?? 0;
 const scrollTop = () => (props.viewport?.scrollTop ?? 0) - listTop();
@@ -48,7 +49,7 @@ const rowFor = (line: number) => list.value?.querySelector<HTMLElement>(`.ah-src
 
 let columns = 0;
 function wrapColumns() {
-  const width = props.viewport?.clientWidth || 720;
+  const width = props.viewport?.offsetWidth || props.viewport?.clientWidth || 720;
   return Math.max(1, Math.floor((width - 40) / (12 * 0.6)) - gutter.value);
 }
 function estimate() {
@@ -83,18 +84,35 @@ function updateRange() {
       old.topSpacer !== next.topSpacer || old.bottomSpacer !== next.bottomSpacer) range.value = next;
 }
 
+let rangeFrame = 0;
+function scheduleRangeUpdate() {
+  if (rangeFrame) return;
+  rangeFrame = requestAnimationFrame(() => {
+    rangeFrame = 0;
+    updateRange();
+  });
+}
+onBeforeUnmount(() => {
+  if (rangeFrame) cancelAnimationFrame(rangeFrame);
+  rangeFrame = 0;
+});
+
 function measureChunks(top: number) {
-  if (!props.wrap || !list.value) return 0;
+  if (!props.wrap || !list.value) return { adjustment: 0, changed: false };
   const before = top;
+  let changed = false;
   for (const chunk of list.value.querySelectorAll<HTMLElement>(".ah-src-chunk")) {
     const measured = chunk.getBoundingClientRect().height;
     if (!measured) continue;
     const i = Number(chunk.dataset.chunk);
     const above = layout.scrollTopForLine((i + 1) * SOURCE_CHUNK_LINES) <= top;
     const delta = layout.updateChunkHeight(i, measured);
-    if (above) top += delta;
+    if (delta) {
+      changed = true;
+      if (above) top += delta;
+    }
   }
-  return top - before;
+  return { adjustment: top - before, changed };
 }
 
 // During reflow use the actual first visible row, falling back to estimates for an unmounted location.
@@ -124,6 +142,8 @@ function reflow() {
   range.value = visibleRange(layout.scrollTopForLine(readingAnchor.line));
 }
 
+// Never mutate `range` synchronously inside `onUpdated`: doing so can recurse inside Vue's
+// flushJobs() if scrollbar visibility or wrapped measurements shift around a chunk boundary.
 function afterLayout() {
   const viewport = props.viewport;
   if (!viewport) return;
@@ -137,11 +157,13 @@ function afterLayout() {
       ? viewport.scrollTop + rect.top - viewport.getBoundingClientRect().top + Math.min(offset, rect.height - 1)
       : listTop() + layout.scrollTopForLine(line) + Math.min(offset, lineHeight - 1);
     viewport.scrollTop = Math.max(0, y);
-  } else if (props.wrap) {
-    const adjustment = measureChunks(scrollTop());
-    if (adjustment) viewport.scrollTop += adjustment;
+    scheduleRangeUpdate();
+    return;
   }
-  updateRange();
+  if (!props.wrap) return;
+  const { adjustment, changed } = measureChunks(scrollTop());
+  if (adjustment) viewport.scrollTop += adjustment;
+  if (changed || adjustment) scheduleRangeUpdate();
 }
 onMounted(afterLayout);
 onUpdated(afterLayout);
@@ -154,26 +176,36 @@ watch(index, () => {
 watch(() => props.wrap, reflow);
 watch(() => props.viewport, (viewport, _, onCleanup) => {
   if (!viewport) return;
-  let frame = 0;
+  const host = viewport;
+  let lastWidth = host.offsetWidth || host.clientWidth;
+  let lastHeight = host.offsetHeight || host.clientHeight;
   function onScroll() {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      updateRange();
-    });
+    scheduleRangeUpdate();
   }
   function resize() {
+    const nextWidth = host.offsetWidth || host.clientWidth;
+    const nextHeight = host.offsetHeight || host.clientHeight;
+    if (nextWidth === lastWidth && nextHeight === lastHeight) return;
+    lastWidth = nextWidth;
+    lastHeight = nextHeight;
     if (props.wrap && wrapColumns() !== columns) reflow();
     else updateRange();
   }
-  viewport.addEventListener("scroll", onScroll, { passive: true });
+  host.addEventListener("scroll", onScroll, { passive: true });
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
-  observer?.observe(viewport);
-  resize();
+  if (observer) {
+    try { observer.observe(host, { box: "border-box" }); }
+    catch { observer.observe(host); }
+  }
+  if (props.wrap && wrapColumns() !== columns) reflow();
+  else updateRange();
   onCleanup(() => {
-    viewport.removeEventListener("scroll", onScroll);
+    host.removeEventListener("scroll", onScroll);
     observer?.disconnect();
-    if (frame) cancelAnimationFrame(frame);
+    if (rangeFrame) {
+      cancelAnimationFrame(rangeFrame);
+      rangeFrame = 0;
+    }
   });
 }, { immediate: true, flush: "post" });
 

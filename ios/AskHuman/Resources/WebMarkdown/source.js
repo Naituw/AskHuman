@@ -28,7 +28,7 @@
   }
 
   function height() {
-    const base = viewport.clientHeight || window.innerHeight;
+    const base = viewport.offsetHeight || viewport.clientHeight || window.innerHeight;
     const visual = window.visualViewport?.height;
     return visual && visual > 0 ? Math.min(base, visual) : base;
   }
@@ -40,7 +40,7 @@
     root.style.fontSize = fontSize + 'px';
     root.style.setProperty('--gutter-ch', (digits + 1) + 'ch');
     file.lineHeight = fontSize * 1.45;
-    const width = viewport.clientWidth || window.innerWidth;
+    const width = viewport.offsetWidth || viewport.clientWidth || window.innerWidth;
     const cols = Math.floor(width / (fontSize * 0.6)) - Math.max(3, digits + 1) - 3;
     layout.estimate(lengths.length, lengths, file.lineHeight, wrap, cols);
   }

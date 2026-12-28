@@ -255,4 +255,46 @@ describe("source attachment rows", () => {
     await nextTick();
     expect(row(1).get(".ah-hl").text()).toBe("let");
   });
+
+  it("does not enter a recursive render loop when a wide chunk toggles an 11px horizontal scrollbar", async () => {
+    vi.useFakeTimers();
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const viewport = document.createElement("div");
+    viewport.className = "attachment-preview-body";
+    const lines = Array.from({ length: 1_200 }, (_, i) => (i === 480 ? "w".repeat(160) : `line ${i + 1}`));
+    // Border-box stays constant at 700px while classic 11px horizontal scrollbar shrinks clientHeight to 689px
+    // whenever chunk 6 (line 481) is mounted.
+    Object.defineProperties(viewport, {
+      offsetHeight: { value: 700 },
+      offsetWidth: { value: 720 },
+      clientWidth: { value: 720 },
+      clientHeight: {
+        get() {
+          return viewport.querySelector('.ah-src-chunk[data-chunk="6"]') ? 689 : 700;
+        },
+      },
+    });
+    document.body.append(viewport);
+    const wrapper = mount(AttachmentSourcePreview, {
+      attachTo: viewport,
+      props: { text: lines.join("\n"), viewport, wrap: false, notes: [] },
+    });
+    // Scroll right onto the critical 22px boundary where chunk 6 enters with 700px height (bottom=10085 > 10080)
+    // but would fall out with 689px height (bottom=10063 < 10080).
+    viewport.scrollTop = 6 * 80 * 21 - 2 * 700 + 5;
+    viewport.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersToNextFrame();
+    await nextTick();
+    expect(wrapper.find('.ah-src-chunk[data-chunk="6"]').exists()).toBe(true);
+    // A spurious ResizeObserver delivery from content-box scrollbar toggle must not oscillate chunk 6 out.
+    resize();
+    await nextTick();
+    expect(wrapper.find('.ah-src-chunk[data-chunk="6"]').exists()).toBe(true);
+    expect(wrapper.findAll(".ah-src-row").length).toBeLessThan(400);
+  });
 });

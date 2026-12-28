@@ -404,9 +404,8 @@ export class ChunkVirtualizer {
 
   updateChunkHeight(chunkIndex: number, measuredHeight: number): number {
     const delta = measuredHeight - (this.tops[chunkIndex + 1] - this.tops[chunkIndex]);
-    if (delta) {
-      for (let i = chunkIndex + 1; i < this.tops.length; i++) this.tops[i] += delta;
-    }
+    if (Math.abs(delta) < 0.5) return 0;
+    for (let i = chunkIndex + 1; i < this.tops.length; i++) this.tops[i] += delta;
     return delta;
   }
 

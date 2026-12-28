@@ -72,6 +72,18 @@ test('10,000 lines mount immediately, upgrade in place and navigate an off-scree
   assert.ok(root.querySelectorAll('.ah-src-row').length < 400);
   assert.equal(await core.ensureCodeHighlightLoaded(), true);
   assert.equal(row(1), first);
+  // LiveTokenizer budgets 1ms synchronously on construction; under CPU load line 1 can arrive via onDeferTokenize.
+  if (!first.querySelector('.ah-hl')) {
+    await new Promise(resolve => {
+      const observer = new window.MutationObserver(() => {
+        if (first.querySelector('.ah-hl')) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(first, { childList: true, subtree: true });
+    });
+  }
   assert.match(first.querySelector('.ah-hl').getAttribute('style'), /--hl-l:.*--hl-d:/);
   find.start('faraway', false, 123);
   assert.deepEqual(messages.at(-1), { name: 'find', type: 'result', seq: 123, total: 1, current: -1 });
