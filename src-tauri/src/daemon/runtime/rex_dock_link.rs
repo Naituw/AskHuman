@@ -103,6 +103,7 @@ impl Window {
                 *existing = item;
             } else if existing.session_id.is_none() {
                 existing.session_id = item.session_id;
+                existing.status = item.status;
             }
         } else {
             self.child_blocks.push(item);

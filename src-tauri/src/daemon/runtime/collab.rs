@@ -1633,6 +1633,7 @@ struct PendingSpawn {
     keep_open: bool,
     process_ownership: Option<LaunchProcessOwnership>,
     rex: Option<OwnedRexBlock>,
+    waiting_trust: bool,
     resolved_session: Option<(AgentKind, String, u64)>,
 }
 
@@ -1729,7 +1730,11 @@ impl PendingSpawn {
                 .unwrap_or_else(|| self.agent.as_str().into()),
             detached_supervision: self.supervisor.is_none(),
             depth: self.spawn_depth.saturating_sub(1),
-            status: crate::integrations::rex_dock::DockStatus::Idle,
+            status: if self.waiting_trust && self.resolved_session.is_none() {
+                crate::integrations::rex_dock::DockStatus::WaitingHuman
+            } else {
+                crate::integrations::rex_dock::DockStatus::Idle
+            },
         })
     }
 
@@ -2228,8 +2233,9 @@ fn spawn_uses_desktop_route(agent: AgentKind, parent_terminal: Option<&str>) -> 
 }
 
 async fn finalize_spawn_status(
+    state: &ServerState,
     agent: AgentKind,
-    started: &super::task_launch::SpawnStarted,
+    started: &mut super::task_launch::SpawnStarted,
     lang: Lang,
     cwd: &str,
 ) -> (&'static str, Option<(&'static str, String)>) {
@@ -2238,9 +2244,20 @@ async fn finalize_spawn_status(
         return ("started", None);
     }
     if let Some(rex) = &started.rex {
-        if let TrustScreenStatus::WaitingTrust { reason } =
-            inspect_for_trust_known(agent, rex).await
+        let screen = inspect_for_trust_known(agent, rex).await;
+        // The first hook may have arrived during either Rex call.
         {
+            let mut pending = state.pending_spawns.lock().unwrap();
+            if let Some(p) = pending.0.get_mut(&rex.launch_id) {
+                if let Some((_, sid, _)) = &p.resolved_session {
+                    started.session_id = Some(sid.clone());
+                    return ("started", None);
+                }
+                p.waiting_trust = matches!(screen, TrustScreenStatus::WaitingTrust { .. });
+            }
+        }
+        if let TrustScreenStatus::WaitingTrust { reason } = screen {
+            rex_dock_link::push_all_docks(state);
             let notice = match lang {
                 Lang::Zh => format!("{} 已在终端打开，但停在首次工作区信任提示界面（{}）。请在对应终端窗口手动确认信任后，会话将自动继续；请勿重复创建子会话。", agent.label(), cwd),
                 Lang::En => format!("{} opened in the terminal and is waiting at its workspace trust prompt ({}). Confirm trust in that terminal pane to continue; do not spawn a duplicate child.", agent.label(), cwd),
@@ -2477,6 +2494,7 @@ async fn spawn(
         process_ownership: None,
         rex: None,
         created_at: Instant::now(),
+        waiting_trust: false,
         resolved_session: None,
     };
     let launch = super::task_launch::CollabSpawn {
@@ -2553,7 +2571,8 @@ async fn spawn(
     if let Some(id) = &started.launch_id {
         started.session_id = wait_for_spawn(state, id).await;
     }
-    let (status, waiting_trust) = finalize_spawn_status(agent, &started, lang, &entry.cwd).await;
+    let (status, waiting_trust) =
+        finalize_spawn_status(state, agent, &mut started, lang, &entry.cwd).await;
     audit.at = now_ms();
     audit.outcome = status.into();
     audit.transport = Some(started.route.into());
@@ -5468,6 +5487,7 @@ mod tests {
             process_ownership: None,
             rex: None,
             created_at: Instant::now(),
+            waiting_trust: false,
             resolved_session: None,
         }
     }
@@ -6006,7 +6026,7 @@ mod tests {
     async fn finalize_spawn_status_surfaces_waiting_trust_when_rex_detects_trust_dialog() {
         use crate::integrations::rex_terminal::{fake, TrustScreenStatus};
         let dir = tempfile::tempdir().unwrap();
-        let _state = super::super::test_state(dir.path());
+        let state = super::super::test_state(dir.path());
         let cwd = dir.path().to_str().unwrap();
         let agent = AgentKind::Claude;
         let mut started = super::super::task_launch::SpawnStarted {
@@ -6029,19 +6049,43 @@ mod tests {
                 launch_id: "launch".into(),
             }),
         };
+        let pending = PendingSpawn {
+            agent,
+            rex: started.rex.clone(),
+            ..pending_child()
+        };
+        state
+            .pending_spawns
+            .lock()
+            .unwrap()
+            .reserve("launch".into(), pending)
+            .unwrap();
+        let dock_status = || {
+            state.pending_spawns.lock().unwrap().rex_children(&(
+                None,
+                "rex".into(),
+                "window".into(),
+            ))[0]
+                .status
+        };
         let waiting = TrustScreenStatus::WaitingTrust {
             reason: "claude_trust_dialog",
         };
         fake::set_trust_inspection(agent, "block-1", waiting);
         started.session_id = Some("registered".into());
         assert_eq!(
-            finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+            finalize_spawn_status(&state, agent, &mut started, Lang::En, cwd).await,
             ("started", None)
         );
         // The one-shot inspection must still be available after registration.
         started.session_id = None;
-        let (status, detail) = finalize_spawn_status(agent, &started, Lang::En, cwd).await;
+        let (status, detail) =
+            finalize_spawn_status(&state, agent, &mut started, Lang::En, cwd).await;
         assert_eq!(status, "waitingTrust");
+        assert_eq!(
+            dock_status(),
+            crate::integrations::rex_dock::DockStatus::WaitingHuman
+        );
         let (reason, notice) = detail.unwrap();
         assert_eq!(reason, "claude_trust_dialog");
         assert!(notice.contains(cwd));
@@ -6053,13 +6097,33 @@ mod tests {
         ] {
             fake::set_trust_inspection(agent, "block-1", screen);
             assert_eq!(
-                finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+                finalize_spawn_status(&state, agent, &mut started, Lang::En, cwd).await,
                 ("launched", None)
             );
         }
+        // The registration wins even when the snapshot still contains the prompt.
+        state
+            .pending_spawns
+            .lock()
+            .unwrap()
+            .0
+            .get_mut("launch")
+            .unwrap()
+            .resolved_session = Some((agent, "late".into(), 1));
+        fake::set_trust_inspection(agent, "block-1", waiting);
+        assert_eq!(
+            finalize_spawn_status(&state, agent, &mut started, Lang::En, cwd).await,
+            ("started", None)
+        );
+        assert_eq!(started.session_id.as_deref(), Some("late"));
+        assert_eq!(
+            dock_status(),
+            crate::integrations::rex_dock::DockStatus::Idle
+        );
+        started.session_id = None;
         started.rex = None;
         assert_eq!(
-            finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+            finalize_spawn_status(&state, agent, &mut started, Lang::En, cwd).await,
             ("launched", None)
         );
     }
@@ -9416,6 +9480,7 @@ mod supervision_tests {
                 process_ownership: None,
                 rex: None,
                 created_at: Instant::now(),
+                waiting_trust: false,
                 resolved_session: None,
             }
         }

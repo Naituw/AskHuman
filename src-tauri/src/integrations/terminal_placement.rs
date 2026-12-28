@@ -1034,6 +1034,10 @@ end run"#
         fn second_child_starts_detached_without_moving_the_first() {
             let (result, calls) = auto(&["p", "a"], &[], &[], &RexAutoContext::default());
             assert_eq!(result.placement_label, "Rex · dock");
+            let owned = result.rex.as_ref().unwrap();
+            assert_eq!(owned.block_id, "new");
+            assert_eq!(owned.session_id, window().session_id);
+            assert!(!owned.dedicated_window);
             assert_eq!(
                 result.dock_update.unwrap(),
                 RexDockSpawnUpdate {
