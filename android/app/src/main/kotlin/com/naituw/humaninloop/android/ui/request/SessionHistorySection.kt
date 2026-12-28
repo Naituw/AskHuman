@@ -5,7 +5,9 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -21,6 +23,8 @@ import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.RelativeTimeText
 import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalCard
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.theme.LocalMessageSurfaceColor
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.*
@@ -125,43 +129,109 @@ internal fun SessionHistorySection(
 @Composable
 private fun ExchangeCard(item: SessionExchange, browser: AttachmentBrowser, mac: MacRuntimeState) {
     var expanded by remember { mutableStateOf(false) }
-    TonalCard(onClick = { expanded = !expanded }) {
-        Column(Modifier.fillMaxWidth().animateContentSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when {
-                    item.awayReport -> stringResource(R.string.inbox_kind_away_report)
-                    item.isNote -> stringResource(R.string.note_title)
-                    else -> item.channel
-                }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                RelativeTimeText(item.at)
-                Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, stringResource(if (expanded) R.string.action_collapse else R.string.action_expand))
+    val notePalette = if (item.isNote) AskHumanColors.notePalette(item.awayReport) else null
+    val base = MaterialTheme.colorScheme.surfaceContainerLowest
+    val cardBg = notePalette?.cardBackground(base) ?: base
+    TonalCard(
+        containerColor = cardBg,
+        border = notePalette?.let { BorderStroke(1.dp, it.cardBorder()) },
+        onClick = { expanded = !expanded },
+    ) {
+        CompositionLocalProvider(LocalMessageSurfaceColor provides cardBg) {
+            Column(Modifier.fillMaxWidth().animateContentSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (item.isNote) {
+                        NoteBadge(item.awayReport, compact = true)
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        Text(item.channel, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    }
+                    RelativeTimeText(item.at)
+                    Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, stringResource(if (expanded) R.string.action_collapse else R.string.action_expand))
+                }
+                if (!expanded) {
+                    Text(PreviewLine.make(item.message), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (item.isNote) SessionNoteOutcome(item.noteReply, expanded = false)
+                } else {
+                    SoftDivider()
+                    if (item.markdown) RequestMarkdown(item.message, browser, mac, item.inlineAssets, item.refs, readOnly = true)
+                    else FindText(item.message)
+                    AssetList(item.pictures, browser, true, item.attachmentAnnotations)
+                    if (!item.isNote) {
+                        item.qs.forEach { q ->
+                            FindText(q.text, style = MaterialTheme.typography.titleSmall)
+                            q.selected.forEach { FindText(it, color = MaterialTheme.colorScheme.primary) }
+                            q.input?.let { FindText(it) }
+                            AssetList(q.pictures, browser, true, item.attachmentAnnotations)
+                            if (q.files > 0uL) Text(stringResource(R.string.content_file_count, q.files.toLong()))
+                        }
+                    } else {
+                        SessionNoteOutcome(item.noteReply, expanded = true)
+                    }
+                    if (item.notes > 0uL) Text(stringResource(R.string.request_annotations_count, item.notes.toLong()))
+                    item.attachmentAnnotations.forEach { group ->
+                        FindText(group.name, style = MaterialTheme.typography.titleSmall)
+                        group.entries.forEach { e -> FindText("${e.quote}\n${e.note}") }
+                        group.marks.forEach { mark -> FindText("#${mark.number} ${mark.note.orEmpty()}") }
+                        group.htmlEntries.forEach { e -> FindText("#${e.number} ${e.summary()} ${e.note.orEmpty()}") }
+                    }
+                }
             }
-            if (!expanded) Text(PreviewLine.make(item.message), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else {
-                SoftDivider()
-                if (item.markdown) RequestMarkdown(item.message, browser, mac, item.inlineAssets, item.refs, readOnly = true)
-                else FindText(item.message)
-                AssetList(item.pictures, browser, true, item.attachmentAnnotations)
-                item.qs.forEach { q ->
-                    FindText(q.text, style = MaterialTheme.typography.titleSmall)
-                    q.selected.forEach { FindText(it, color = MaterialTheme.colorScheme.primary) }
-                    q.input?.let { FindText(it) }
-                    AssetList(q.pictures, browser, true, item.attachmentAnnotations)
-                    if (q.files > 0uL) Text(stringResource(R.string.content_file_count, q.files.toLong()))
-                }
-                item.noteReply?.let {
-                    val delivery = stringResource(if (it.delivery == "wake") R.string.note_wake_reply else R.string.agent_detail_interject)
-                    FindText("$delivery · ${it.text}")
-                }
-                if (item.notes > 0uL) Text(stringResource(R.string.request_annotations_count, item.notes.toLong()))
-                item.attachmentAnnotations.forEach { group ->
-                    FindText(group.name, style = MaterialTheme.typography.titleSmall)
-                    group.entries.forEach { e -> FindText("${e.quote}\n${e.note}") }
-                    group.marks.forEach { mark -> FindText("#${mark.number} ${mark.note.orEmpty()}") }
-                    group.htmlEntries.forEach { e -> FindText("#${e.number} ${e.summary()} ${e.note.orEmpty()}") }
+        }
+    }
+}
+
+@Composable
+private fun SessionNoteOutcome(reply: SessionNoteReply?, expanded: Boolean) {
+    if (reply == null) {
+        NoteReceivedChip()
+        return
+    }
+    val receivePalette = AskHumanColors.notePalette(awayReport = false)
+    val base = LocalMessageSurfaceColor.current ?: MaterialTheme.colorScheme.surfaceContainerLowest
+    val delivery = when (reply.delivery) {
+        "wake" -> stringResource(R.string.note_wake_reply)
+        "interject" -> stringResource(R.string.agent_detail_interject)
+        else -> reply.delivery.takeIf { it.isNotBlank() }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                stringResource(R.string.note_reply),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (delivery != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = receivePalette.badgeSurface(base),
+                    contentColor = receivePalette.ink,
+                    border = BorderStroke(0.75.dp, receivePalette.badgeBorder()),
+                ) {
+                    Text(
+                        delivery,
+                        Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
             }
+        }
+        val text = reply.text.trim()
+        if (text.isNotEmpty()) {
+            if (expanded) FindText(text)
+            else Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        }
+        val counts = buildList {
+            if (reply.attachments > 0uL) add(stringResource(R.string.content_file_count, reply.attachments.toLong()))
+            if (reply.notes > 0uL) add(stringResource(R.string.request_annotations_count, reply.notes.toLong()))
+        }
+        if (counts.isNotEmpty()) {
+            Text(
+                counts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

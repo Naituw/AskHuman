@@ -250,8 +250,11 @@ object MockScenarios {
                 ConfirmChoiceView(1, "Deny", "Keep the current results", "deny", false)),
             "Confirm", nowMs + 900_000, defaultIndex = 0, dismissIndex = 1,
         )
-        fun note(text: String) = AskView(true, MessageView(text, emptyList()),
-            listOf(QuestionView("Read", listOf(OptionView("Read", true)))), false, true, isNote = true)
+        fun note(text: String, awayReport: Boolean = false) = AskView(
+            true, MessageView(text, emptyList()),
+            listOf(QuestionView("Read", listOf(OptionView("Read", true)))), false, true,
+            isNote = true, awayReport = awayReport,
+        )
         fun item(mac: String, id: String, agent: AgentView, age: Long, ask: AskView? = null, confirm: ConfirmView? = null): InboxItem {
             val kind = if (confirm != null) "confirm" else "ask"
             val ref = AgentRef(agent.kind, agent.kindLabel)
@@ -269,8 +272,14 @@ object MockScenarios {
         val inbox = listOf(
             item(STUDIO, "review", review, 30_000, ask),
             item(LAPTOP, "permission", preview, 95_000, confirm = permission),
-            item(STUDIO, "note-a", build, 135_000, note("**Cache migration** finished. All 24 test fixtures opened.")),
-            item(STUDIO, "note-b", build, 190_000, note("The offline smoke test passed. Logs are ready.")),
+            item(STUDIO, "note-a", build, 135_000, note(
+                "**Cache migration** finished. All 24 test fixtures opened.\n\n" +
+                    "| Suite | Result |\n| --- | --- |\n| Cache fixtures | 24/24 passed |\n| Migration | 18 ms |",
+            )),
+            item(STUDIO, "note-b", build, 190_000, note(
+                "Finished the overnight offline smoke test while you were away. Logs are ready with no regressions.",
+                awayReport = true,
+            )),
             item(LAPTOP, "layout", preview, 240_000, AskView(true, MessageView("Check the **compact layout** before merging.", emptyList()),
                 listOf(QuestionView("Keep the sidebar?", listOf(OptionView("Hide on phones", true), OptionView("Keep", false)))), true, true)),
         )

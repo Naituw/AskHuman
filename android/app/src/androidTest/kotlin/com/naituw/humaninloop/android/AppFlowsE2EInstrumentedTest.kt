@@ -525,6 +525,96 @@ class AppFlowsE2EInstrumentedTest {
     }
 
     @Test
+    fun noteAndAwayReportFlowAndSessionHistoryReceiptDedup() {
+        val uiDevice = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+        // 1. Enter Demo Mode and verify Inbox displays both Note and Away report tags on the grouped session.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Preview with sample data").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Preview with sample data").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Verify offline cache").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Away report").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Note").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 2. Open the regular note, verify badge + sibling away report, then switch to the away report.
+        composeRule.onNodeWithText("Verify offline cache").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Note").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Received").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("All received").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Finished the overnight offline smoke test", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Finished the overnight offline smoke test", substring = true)
+            .performScrollTo()
+            .performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Away report").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Acknowledge the away report; verify auto-advance / return and inspect History detail.
+        composeRule.onNodeWithText("Received").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Away report").fetchSemanticsNodes().isEmpty()
+        }
+        // Navigate back to Inbox if auto-advanced into another request.
+        repeat(2) {
+            if (composeRule.onAllNodesWithText("History").fetchSemanticsNodes().isEmpty()) {
+                uiDevice.pressBack()
+                composeRule.waitForIdle()
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("History").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 4. Open remaining note and pull Session history to verify note receipt is never duplicated.
+        composeRule.onNodeWithText("Verify offline cache").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithContentDescription("More actions").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Session history").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Session history").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Away report", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Away report", useUnmergedTree = true).performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithContentDescription("Collapse", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        // One "Received" in the bottom action bar + one in NoteReceivedChip (no duplicate synthetic question receipt).
+        assertEquals(
+            "Expanded note exchange must not duplicate synthetic Received question alongside NoteReceivedChip",
+            2,
+            composeRule.onAllNodesWithText("Received", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
+        uiDevice.pressBack()
+
+        // 5. Verify History row and detail show Away report badge and Received chip.
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("History").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("History").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Verify offline cache").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Away report", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Verify offline cache").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Away report", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Received", useUnmergedTree = true).fetchSemanticsNodes().size >= 2
+        }
+        uiDevice.pressBack()
+    }
+
+    @Test
     fun simplifiedChineseResourcesResolveOnDevice() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val zhConfig = Configuration(base.resources.configuration).apply {

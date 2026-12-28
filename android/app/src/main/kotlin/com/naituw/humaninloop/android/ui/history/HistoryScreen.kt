@@ -46,6 +46,8 @@ import com.naituw.humaninloop.android.ui.request.AttachmentDialogs
 import com.naituw.humaninloop.android.ui.request.Document
 import com.naituw.humaninloop.android.ui.request.FindText
 import com.naituw.humaninloop.android.ui.request.LocalPageSearch
+import com.naituw.humaninloop.android.ui.request.NoteBadge
+import com.naituw.humaninloop.android.ui.request.NoteReceivedChip
 import com.naituw.humaninloop.android.ui.request.PageFindBar
 import com.naituw.humaninloop.android.ui.request.PageSearch
 import com.naituw.humaninloop.android.ui.request.RequestAttachmentTile
@@ -99,15 +101,22 @@ private data class HistoryRow(
     val heading get() = title ?: entry.request.confirm?.title ?: entry.request.agent.label
 }
 
-private val HistoryEntry.hasNoteReply get() = answers.any {
+internal val HistoryEntry.hasNoteReply get() = answers.any {
     !it.text.isNullOrBlank() || it.images.isNotEmpty() || it.files.isNotEmpty()
 } || annotations.isNotEmpty() || attachmentAnnotations.isNotEmpty()
 
+internal val HistoryEntry.isNoteReceivedOnly get() =
+    outcome == HistoryOutcome.ANSWERED &&
+        by == null &&
+        request.ask?.isNote == true &&
+        !hasNoteReply &&
+        answers.singleOrNull()?.let { it.q == 0 && it.sel == listOf(0) } == true
+
 private val HistoryEntry.outcomeLabel get() = when (outcome) {
     HistoryOutcome.ANSWERED -> when {
-        request.ask?.isNote != true -> R.string.history_outcome_answered
-        hasNoteReply -> R.string.note_reply
-        else -> R.string.action_received
+        isNoteReceivedOnly -> R.string.action_received
+        request.ask?.isNote == true && hasNoteReply -> R.string.note_reply
+        else -> R.string.history_outcome_answered
     }
     HistoryOutcome.ANSWERED_ELSEWHERE -> R.string.history_outcome_elsewhere
     HistoryOutcome.CANCELLED -> R.string.history_outcome_cancelled
@@ -383,6 +392,7 @@ private fun HistoryListRow(item: HistoryRow, state: EngineState, picked: Boolean
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutcomeLabel(item.entry)
+                    item.entry.request.ask?.takeIf { it.isNote }?.let { NoteBadge(it.awayReport, compact = true) }
                     Text(metadata(item.entry), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -396,9 +406,10 @@ private fun metadata(entry: HistoryEntry) = listOfNotNull(entry.request.project.
 
 @Composable
 private fun OutcomeLabel(entry: HistoryEntry) {
-    val tint = when (entry.outcome) {
-        HistoryOutcome.ANSWERED -> AskHumanColors.successForeground(isSystemInDarkTheme())
-        HistoryOutcome.ANSWERED_ELSEWHERE -> MaterialTheme.colorScheme.primary
+    val tint = when {
+        entry.isNoteReceivedOnly -> AskHumanColors.notePalette(awayReport = false).ink
+        entry.outcome == HistoryOutcome.ANSWERED -> AskHumanColors.successForeground(isSystemInDarkTheme())
+        entry.outcome == HistoryOutcome.ANSWERED_ELSEWHERE -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Text(stringResource(entry.outcomeLabel), style = MaterialTheme.typography.labelMedium, color = tint)
@@ -529,6 +540,9 @@ private fun Responses(
         }
     }
     val note = ask?.isNote == true
+    if (entry.isNoteReceivedOnly) {
+        NoteReceivedChip()
+    }
     entry.answers.filter { it.q !in questions.indices }.forEach { answer ->
         // A receipt alone contains a synthetic selection.
         if (note && answer.text.isNullOrBlank() && answer.images.isEmpty() && answer.files.isEmpty()) return@forEach
@@ -728,11 +742,9 @@ private fun HistoryDetail(
             }
             CompositionLocalProvider(LocalPageSearch provides search) {
                 if (message.isNotBlank() || ask?.isNote == true || pictures.isNotEmpty() || remainingFiles.isNotEmpty()) {
-                    RequestMessageSurface {
-                        if (ask?.isNote == true) Text(
-                            stringResource(if (ask.awayReport) R.string.inbox_kind_away_report else R.string.note_title),
-                            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-                        )
+                    val notePalette = if (ask?.isNote == true) AskHumanColors.notePalette(ask.awayReport) else null
+                    RequestMessageSurface(notePalette = notePalette) {
+                        if (ask?.isNote == true) NoteBadge(ask.awayReport)
                         if (message.isNotBlank()) {
                             if (ask?.isMarkdown == false) {
                                 SelectionContainer { FindText(message, style = MaterialTheme.typography.bodyLarge) }

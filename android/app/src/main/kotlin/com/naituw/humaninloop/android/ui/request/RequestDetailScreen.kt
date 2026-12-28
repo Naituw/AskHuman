@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -35,8 +36,11 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
+import com.naituw.humaninloop.android.ui.history.isNoteReceivedOnly
 import com.naituw.humaninloop.android.ui.inbox.*
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.theme.LocalMessageSurfaceColor
+import com.naituw.humaninloop.android.ui.theme.NotePalette
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.protocol.AskView
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
@@ -75,23 +79,29 @@ fun RequestDetailScreen(
     BackHandler(enabled = active, onBack = onBack)
     key(backend, requestKey) {
         if (item == null || mac == null) {
-            val outcome = state.history.find { it.macId == macId && it.request.id == requestId }?.outcome
+            val historyEntry = state.history.find { it.macId == macId && it.request.id == requestId }
+            val outcome = historyEntry?.outcome
             if (outcome != null) {
                 val answered = outcome == HistoryOutcome.ANSWERED
+                val receivedNote = historyEntry.isNoteReceivedOnly
                 val next by rememberUpdatedState(if (answered && preferences.autoAdvance) {
                     pending.firstOrNull { state.submissionFor(it.key) == null }
                 } else null)
                 val title = when (outcome) {
-                    HistoryOutcome.ANSWERED -> R.string.request_sent_receipt
+                    HistoryOutcome.ANSWERED -> if (receivedNote) R.string.action_received else R.string.request_sent_receipt
                     HistoryOutcome.CANCELLED -> R.string.request_cancelled_receipt
                     HistoryOutcome.DISMISSED -> R.string.request_dismissed_receipt
                     HistoryOutcome.ANSWERED_ELSEWHERE -> R.string.request_answered_elsewhere
                     else -> R.string.request_no_longer_pending
                 }
+                val iconTint = when {
+                    receivedNote -> AskHumanColors.notePalette(awayReport = false).ink
+                    answered -> AskHumanColors.successForeground(isSystemInDarkTheme())
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 SentReceiptOverlay(
                     icon = if (answered) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
-                    iconTint = if (answered) AskHumanColors.successForeground(isSystemInDarkTheme())
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    iconTint = iconTint,
                     title = stringResource(title),
                     subtitle = if (next != null) stringResource(R.string.request_remaining_count, pending.size) else null,
                     modifier = fallback,
@@ -369,7 +379,8 @@ private fun RequestMessage(
     val request = browser.request
     val messageText = ask.messageAreaText
     if (!ask.isNote && messageText.isEmpty() && ask.message.files.isEmpty()) return
-    RequestMessageSurface {
+    val notePalette = if (ask.isNote) AskHumanColors.notePalette(ask.awayReport) else null
+    RequestMessageSurface(notePalette = notePalette) {
         if (ask.isNote) NoteBadge(ask.awayReport)
         if (messageText.isNotEmpty()) {
             if (ask.isMarkdown) RequestMarkdown(messageText, browser, mac, request.inlineAssets,
@@ -388,13 +399,41 @@ private fun RequestMessage(
 }
 
 @Composable
-internal fun RequestMessageSurface(content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-        Column {
-            SoftDivider()
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
-            SoftDivider()
+internal fun RequestMessageSurface(
+    notePalette: NotePalette? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val base = MaterialTheme.colorScheme.surfaceContainerLowest
+    if (notePalette != null) {
+        val cardBg = notePalette.cardBackground(base)
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = cardBg,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, notePalette.cardBorder()),
+        ) {
+            CompositionLocalProvider(LocalMessageSurfaceColor provides cardBg) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = content,
+                )
+            }
+        }
+    } else {
+        Surface(modifier = Modifier.fillMaxWidth(), color = base) {
+            CompositionLocalProvider(LocalMessageSurfaceColor provides base) {
+                Column {
+                    SoftDivider()
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content,
+                    )
+                    SoftDivider()
+                }
+            }
         }
     }
 }

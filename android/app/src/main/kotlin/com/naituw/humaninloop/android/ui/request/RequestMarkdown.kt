@@ -38,6 +38,8 @@ import com.naituw.humaninloop.android.platform.sniffImageMime
 import com.naituw.humaninloop.android.ui.common.TonalAttachmentTile
 import com.naituw.humaninloop.android.ui.common.launchUi
 import com.naituw.humaninloop.android.ui.theme.AskHumanColors
+import com.naituw.humaninloop.android.ui.theme.LocalMessageSurfaceColor
+import com.naituw.humaninloop.android.ui.theme.toCssRgb
 import com.naituw.humaninloop.android.webview.*
 import com.naituw.humaninloop.engine.LocalPreviewTarget
 import com.naituw.humaninloop.engine.MacRuntimeState
@@ -456,10 +458,12 @@ internal fun RequestMarkdown(
     val resolvedDocImages = remember(parent?.asset?.assetId, source) { mutableMapOf<String, AssetRef>() }
     val assets = if (links && projectFileLinks) docLinks.refs else inlineAssets
     val images = remember(assets) { InlineImages(assets) }
-    val options = remember(assets, refs, links, parent) {
+    val tableSurface = LocalMessageSurfaceColor.current?.toCssRgb().orEmpty()
+    val options = remember(assets, refs, links, parent, tableSurface) {
         WebMarkdownOptions(inlineRefs = assets, assetProvider = images, inlineAutoUpgrade = true,
             attachmentLinks = links, projectFileLinks = projectFileLinks,
-            todoRefs = refs.filter { it.kind == "todo" }.associate { it.id to it.state })
+            todoRefs = refs.filter { it.kind == "todo" }.associate { it.id to it.state },
+            tableSurface = tableSurface)
     }
     val textGroup = target?.let { editor.group(it) } as? AttachmentAnnotationGroup.Text
     val notes = when {

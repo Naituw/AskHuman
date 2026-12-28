@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.android.ui.common
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +41,7 @@ fun TonalCard(
     else MaterialTheme.colorScheme.surfaceContainerLowest,
     contentColor: Color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
     else MaterialTheme.colorScheme.onSurface,
+    border: BorderStroke? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -50,6 +52,7 @@ fun TonalCard(
             shape = shape,
             color = containerColor,
             contentColor = contentColor,
+            border = border,
         ) { content() }
     } else {
         Surface(
@@ -57,6 +60,7 @@ fun TonalCard(
             shape = shape,
             color = containerColor,
             contentColor = contentColor,
+            border = border,
         ) { content() }
     }
 }

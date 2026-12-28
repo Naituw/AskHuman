@@ -2,6 +2,7 @@
 
 package com.naituw.humaninloop.android.ui.inbox
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -37,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.*
+import com.naituw.humaninloop.android.ui.theme.AskHumanColors
 import com.naituw.humaninloop.engine.*
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.*
@@ -346,11 +349,14 @@ private fun InboxRow(
             enableDismissFromEndToStart = canReceive || !mac.online,
             backgroundContent = {
                 if (swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-                    Box(Modifier.fillMaxSize().background(if (canReceive) colors.primaryContainer else colors.errorContainer)
+                    val receivePalette = AskHumanColors.notePalette(awayReport = false)
+                    val bg = if (canReceive) receivePalette.swipeBackground(colors.surfaceContainerLowest) else colors.errorContainer
+                    val fg = if (canReceive) receivePalette.ink else colors.onErrorContainer
+                    Box(Modifier.fillMaxSize().background(bg)
                         .padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
                         Icon(if (canReceive) Icons.Rounded.Done else Icons.Rounded.RemoveCircleOutline,
                             if (canReceive) receiveLabel else stringResource(R.string.inbox_temp_remove),
-                            tint = if (canReceive) colors.onPrimaryContainer else colors.onErrorContainer)
+                            tint = fg)
                     }
                 } else {
                     Box(Modifier.fillMaxSize())
@@ -437,10 +443,27 @@ private fun InboxTags(rows: List<InboxItem>, state: EngineState) {
     val failed = remember(state.outbox, rows) { rows.any { state.submissionFor(it.key)?.failure != null } }
     val confirmation = first.summary.kind == "confirm"
     if (!confirmation && !first.isNote && !first.summary.escalated && questions <= 1 && !draft && !failed) return
+    val awayPalette = AskHumanColors.notePalette(awayReport = true)
+    val notePalette = AskHumanColors.notePalette(awayReport = false)
+    val badgeBase = MaterialTheme.colorScheme.surfaceContainerLowest
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (confirmation) InboxTag(stringResource(R.string.inbox_kind_confirmation), MaterialTheme.colorScheme.tertiary)
-        if (reports > 0) InboxTag(stringResource(R.string.inbox_kind_away_report), MaterialTheme.colorScheme.tertiary, reports)
-        if (notes > 0) InboxTag(stringResource(if (notes == 1) R.string.note_title else R.string.inbox_kind_notes), count = notes)
+        if (reports > 0) InboxTag(
+            label = stringResource(R.string.inbox_kind_away_report),
+            color = awayPalette.ink,
+            count = reports,
+            containerColor = awayPalette.badgeSurface(badgeBase),
+            borderColor = awayPalette.badgeBorder(),
+            icon = Icons.Rounded.Bedtime,
+        )
+        if (notes > 0) InboxTag(
+            label = stringResource(if (notes == 1) R.string.note_title else R.string.inbox_kind_notes),
+            color = notePalette.ink,
+            count = notes,
+            containerColor = notePalette.badgeSurface(badgeBase),
+            borderColor = notePalette.badgeBorder(),
+            icon = Icons.Rounded.MailOutline,
+        )
         if (!first.isNote && questions > 1) InboxTag(stringResource(R.string.inbox_filter_questions), count = questions)
         if (first.summary.escalated) InboxTag(stringResource(R.string.inbox_kind_escalated), MaterialTheme.colorScheme.tertiary)
         if (draft) InboxTag(stringResource(R.string.inbox_draft), MaterialTheme.colorScheme.primary)
@@ -449,10 +472,29 @@ private fun InboxTags(rows: List<InboxItem>, state: EngineState) {
 }
 
 @Composable
-private fun InboxTag(label: String, color: Color = MaterialTheme.colorScheme.secondary, count: Int = 1) {
-    Text(if (count > 1) "$label ×$count" else label,
-        Modifier.background(color.copy(alpha = 0.10f), CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
-        color = color, style = MaterialTheme.typography.labelSmall)
+private fun InboxTag(
+    label: String,
+    color: Color = MaterialTheme.colorScheme.secondary,
+    count: Int = 1,
+    containerColor: Color = color.copy(alpha = 0.13f),
+    borderColor: Color? = null,
+    icon: ImageVector? = null,
+) {
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = color,
+        border = borderColor?.let { BorderStroke(0.75.dp, it) },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (icon != null) Icon(icon, null, Modifier.size(12.dp))
+            Text(if (count > 1) "$label ×$count" else label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 @Composable

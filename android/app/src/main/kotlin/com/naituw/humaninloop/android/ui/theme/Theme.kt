@@ -11,13 +11,20 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 // Semantic status and brand colors harmonized for Material 3 Expressive light and dark surfaces (>= 4.5:1 text contrast).
 object AskHumanColors {
@@ -30,8 +37,78 @@ object AskHumanColors {
     val AwayIndigo = Color(0xFF5B5FC7)
     val MutedSlate = Color(0xFF525E70)
 
+    // Cross-platform note (teal) and away-report (amber) theme colors aligned with Desktop & iOS.
+    val NoteTintLight = Color(0xFF2FA8BF)
+    val NoteTintDark = Color(0xFF4CC3D9)
+    val NoteInkLight = Color(0xFF146375)
+    val NoteInkDark = Color(0xFF6FD2E4)
+
+    val AwayTintLight = Color(0xFFE8912D)
+    val AwayTintDark = Color(0xFFF2A74A)
+    val AwayInkLight = Color(0xFF9E5306)
+    val AwayInkDark = Color(0xFFF7C27A)
+
     fun attentionForeground(dark: Boolean): Color = if (dark) AttentionOrangeDark else AttentionOrange
     fun successForeground(dark: Boolean): Color = if (dark) SuccessGreenDark else SuccessGreen
+
+    fun notePalette(awayReport: Boolean, dark: Boolean): NotePalette = when {
+        awayReport && dark -> NotePalette(AwayTintDark, AwayInkDark, dark = true, awayReport = true)
+        awayReport -> NotePalette(AwayTintLight, AwayInkLight, dark = false, awayReport = true)
+        dark -> NotePalette(NoteTintDark, NoteInkDark, dark = true, awayReport = false)
+        else -> NotePalette(NoteTintLight, NoteInkLight, dark = false, awayReport = false)
+    }
+
+    @Composable
+    fun notePalette(awayReport: Boolean): NotePalette = notePalette(awayReport, LocalAskHumanDarkTheme.current)
+}
+
+@Immutable
+data class NotePalette(
+    val tint: Color,
+    val ink: Color,
+    val dark: Boolean,
+    val awayReport: Boolean,
+) {
+    // Away reports carry a slightly stronger wash than progress notes so they stand out in a group.
+    val cardFillAlpha: Float get() = when {
+        awayReport && dark -> 0.12f
+        awayReport -> 0.10f
+        dark -> 0.10f
+        else -> 0.09f
+    }
+    val cardBorderAlpha: Float get() = when {
+        awayReport && dark -> 0.38f
+        awayReport -> 0.36f
+        dark -> 0.32f
+        else -> 0.28f
+    }
+    val badgeFillAlpha: Float get() = if (dark) 0.16f else 0.13f
+    val badgeBorderAlpha: Float get() = 0.38f
+    val buttonFillAlpha: Float get() = if (dark) 0.18f else 0.15f
+    val buttonBorderAlpha: Float get() = 0.40f
+    val swipeFillAlpha: Float get() = if (dark) 0.24f else 0.18f
+
+    fun cardBackground(base: Color): Color = tint.copy(alpha = cardFillAlpha).compositeOver(base)
+    fun cardBorder(): Color = tint.copy(alpha = cardBorderAlpha)
+    fun badgeBackground(): Color = tint.copy(alpha = badgeFillAlpha)
+    fun badgeSurface(base: Color): Color = tint.copy(alpha = badgeFillAlpha).compositeOver(base)
+    fun badgeBorder(): Color = tint.copy(alpha = badgeBorderAlpha)
+    fun buttonBackground(base: Color): Color = tint.copy(alpha = buttonFillAlpha).compositeOver(base)
+    fun buttonBorder(): Color = tint.copy(alpha = buttonBorderAlpha)
+    fun swipeBackground(base: Color): Color = tint.copy(alpha = swipeFillAlpha).compositeOver(base)
+}
+
+internal val LocalAskHumanDarkTheme = staticCompositionLocalOf { false }
+
+/** Backing card color under transparent WebMarkdownView so sticky tables and HTML sandboxes blend cleanly. */
+internal val LocalMessageSurfaceColor = compositionLocalOf<Color?> { null }
+
+internal fun Color.toCssRgb(): String {
+    val srgb = convert(ColorSpaces.Srgb)
+    val r = (srgb.red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (srgb.green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (srgb.blue * 255f).roundToInt().coerceIn(0, 255)
+    return "rgb($r, $g, $b)"
 }
 
 // Calm grouped surface hierarchy aligned with iOS light/dark contrast and OLED readability.
@@ -178,10 +255,12 @@ fun AskHumanTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AskHumanTypography,
-        shapes = AskHumanShapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalAskHumanDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AskHumanTypography,
+            shapes = AskHumanShapes,
+            content = content,
+        )
+    }
 }

@@ -149,7 +149,8 @@ class MockBackend(
         val entry = HistoryEntry(
             id, data.macs.getValue(id).displayName, view,
             if (cancelled) HistoryOutcome.CANCELLED else HistoryOutcome.ANSWERED, nowMs(),
-            answers = answer?.answers.orEmpty(), annotations = answer?.annotations.orEmpty(),
+            answers = if (message is NoteAckBatch) listOf(AnswerItem(0, listOf(0))) else answer?.answers.orEmpty(),
+            annotations = answer?.annotations.orEmpty(),
             attachmentAnnotations = answer?.attachmentAnnotations.orEmpty(), confirmInput = confirm?.input,
             confirmChoice = view.confirm?.choices?.find { it.wireIndex == confirm?.wireIndex }?.label,
         )
@@ -357,11 +358,47 @@ class MockBackend(
 
     override suspend fun fetchSessionHistory(macId: String, agentKey: String, beforeId: String?) {
         val key = AgentKey(macId, agentKey)
-        val all = data.history.filter { it.macId == macId && it.request.agentKey == agentKey }
+        val all = data.history.filter {
+            it.macId == macId && it.request.agentKey == agentKey && it.outcome == HistoryOutcome.ANSWERED
+        }
         val offset = all.indexOfFirst { it.request.id == beforeId } + 1
         val rows = all.drop(offset).take(SESSION_HISTORY_PAGE).map { entry ->
-            SessionExchange(entry.request.id, entry.finishedAtMs, "phone", entry.request.ask?.message?.text.orEmpty(),
-                entry.answers.map { SessionQuestion("Answer", input = it.text) }, markdown = true)
+            val ask = entry.request.ask
+            val isNote = ask?.isNote == true
+            val firstAnswer = entry.answers.firstOrNull()
+            val replyAttachments = entry.answers.sumOf { it.images.size + it.files.size }.toULong()
+            val replyNotes = (entry.annotations.size + entry.attachmentAnnotations.sumOf { group ->
+                when (group) {
+                    is AttachmentAnnotationGroup.Text -> group.entries.size
+                    is AttachmentAnnotationGroup.Image -> group.marks.size
+                    is AttachmentAnnotationGroup.Html -> group.entries.size
+                }
+            }).toULong()
+            val hasNoteReply = isNote && (!firstAnswer?.text.isNullOrBlank() || replyAttachments > 0uL || replyNotes > 0uL)
+            SessionExchange(
+                id = entry.request.id,
+                at = entry.finishedAtMs,
+                channel = "phone",
+                message = ask?.message?.text.orEmpty(),
+                qs = if (isNote) {
+                    listOf(SessionQuestion("Read", selected = listOf("Received")))
+                } else {
+                    entry.answers.map { SessionQuestion("Answer", input = it.text) }
+                },
+                markdown = true,
+                isNote = isNote,
+                awayReport = ask?.awayReport == true,
+                noteReply = if (hasNoteReply) {
+                    SessionNoteReply(
+                        text = firstAnswer?.text.orEmpty(),
+                        delivery = if (ask?.replyMode == "wake") "wake" else "interject",
+                        attachments = replyAttachments,
+                        notes = replyNotes,
+                    )
+                } else {
+                    null
+                },
+            )
         }
         val titles = data.titleTimelines.find { it.macId == macId && it.agentKey == agentKey }?.changes.orEmpty()
         val page = SessionHistory(randomMsgId(), agentKey, rows, offset + rows.size < all.size, titles)
