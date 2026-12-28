@@ -918,26 +918,31 @@ mod unix {
                 (true, false, _) => " 展开›",
                 _ => " ›",
             };
-            let mut meta = String::new();
-            if self.width >= 42 {
-                meta = format!("  {}", agent_label(&item.agent));
-                if self.width >= 50 && item.detached_supervision {
-                    meta.push_str(" · 独立");
-                }
-            }
+            let agent = agent_label(&item.agent);
+            let prefix = if self.width >= 36 && !agent.is_empty() {
+                format!("{agent} · ")
+            } else {
+                String::new()
+            };
+            let suffix = if self.width >= 50 && item.detached_supervision {
+                " · 独立"
+            } else {
+                ""
+            };
             let tail = width(&badge) + width(cue) + 1;
-            let reserve = tail + 1 + width(&meta);
-            let guide_cells = line.left.saturating_sub(reserve + 2) / 3 * 3;
+            let reserve = tail + 1 + width(suffix);
+            let guide_cells = line.left.saturating_sub(reserve + width(&prefix) + 2) / 3 * 3;
             let skip = row.guide.chars().count().saturating_sub(guide_cells);
             let guide: String = row.guide.chars().skip(skip).collect();
             line.add(&theme.guide, &guide, reserve);
+            line.add(&theme.muted, &prefix, reserve);
             line.add(
                 if active { "\x1b[39;1m" } else { "\x1b[39m" },
                 &item.label,
                 reserve,
             );
             line.text.push_str("\x1b[22m");
-            line.add(&theme.muted, &meta, tail);
+            line.add(&theme.muted, suffix, tail);
             line.pad_to(tail);
             line.add(color, &badge, 0);
             line.add(&theme.muted, cue, 0);
@@ -1167,8 +1172,8 @@ mod unix {
             assert_eq!(plain(&lines[5]), "  已完成");
             assert!(!lines[3].contains("\x1b[2J"));
             let selected = plain(&lines[3]);
-            assert!(selected.starts_with("▎ Result"));
-            assert!(selected.contains("Codex · 独立"));
+            assert!(selected.starts_with("▎ Codex · Result"));
+            assert!(selected.contains(" · 独立"));
             assert!(selected.ends_with("✓ 已完成 收起 "));
             assert!(lines[2].starts_with("\x1b[49m"));
         }
