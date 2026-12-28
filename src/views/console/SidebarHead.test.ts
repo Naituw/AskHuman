@@ -25,7 +25,6 @@ function mountHead(props: Record<string, unknown> = {}) {
       macs: [],
       newTaskSupported: true,
       newTaskActive: false,
-      awayScope: false,
       ...props,
     },
     global: { plugins: [i18n] },
@@ -110,14 +109,8 @@ describe("Agent sidebar head", () => {
     expect(w.emitted("update:hostFilter")).toEqual([["mac-a"]]);
   });
 
-  it("offers the scope of away and mute only when asked to", async () => {
-    const without = mountHead({ macs: MACS });
-    await openMenu(without);
-    expect(menuItem('[data-testid="cross-away-trigger"]')).toBeNull();
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await flushPromises();
-
-    const w = mountHead({ macs: MACS, awayScope: true });
+  it("offers away and pause even on a single computer", async () => {
+    const w = mountHead();
     await openMenu(w);
     menuItem('[data-testid="cross-away-trigger"]')!.click();
     await flushPromises();

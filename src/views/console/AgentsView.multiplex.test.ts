@@ -1513,6 +1513,45 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(call.operation).toEqual({ op: "setGlobal", mode: "off", note: null });
     });
 
+    it("pauses this computer without a scope picker or an active session", async () => {
+      const w = mount(AgentsView, { global: { plugins: [createTestI18n()] } });
+      wrappers.push(w);
+      await flushPromises();
+      mocks.emitTauri("agents-updated", []);
+      mocks.emitV7({ event: "consoleState", hosts: sampleHosts().slice(0, 1) });
+      await openAwayScope(w);
+      expect(w.find('[data-testid="cross-away-scope"]').exists()).toBe(false);
+      await w.get('[data-away-action="mute"]').trigger("click");
+      expect(mocks.v7Sent).toContainEqual(expect.objectContaining({
+        op: "targetAway", scope: { kind: "local" }, operation: { op: "setGlobal", mode: "mute", note: null },
+      }));
+    });
+
+    it.each(["mac-a", "allOnline"])("drops a stale %s confirmation when the last peer disappears", async (scope) => {
+      const { w, hosts } = await openWithAwayMacs();
+      await openAwayScope(w);
+      await w.get('[data-testid="cross-away-scope"]').setValue(scope);
+      await w.get('[data-away-action="mute"]').trigger("click");
+      expect(w.find('[data-testid="mode-confirm"]').exists()).toBe(true);
+      mocks.emitV7({ event: "consoleState", hosts: hosts.slice(0, 1) });
+      mocks.emitTauri("away-updated", { global: { sinceMs: Date.now(), replies: 0 }, sessions: [], escalatedWaiting: 0 });
+      await flushPromises();
+      expect(w.find('[data-testid="mode-confirm"]').exists()).toBe(false);
+      expect(w.find('[data-testid="cross-away-scope"]').exists()).toBe(false);
+      await w.get('[data-away-action="mute"]').trigger("click");
+      await w.get('[data-testid="mode-confirm"]').trigger("click");
+      expect(mocks.v7Sent.find(op => op.op === "targetAway")?.scope).toEqual({ kind: "local" });
+    });
+
+    it("resets a selected peer that goes offline", async () => {
+      const { w, hosts } = await openWithAwayMacs();
+      await openAwayScope(w);
+      await w.get('[data-testid="cross-away-scope"]').setValue("mac-a");
+      mocks.emitV7({ event: "consoleState", hosts: hosts.map(h => ({ ...h, online: h.hostId === "local" })) });
+      await flushPromises();
+      expect(w.get<HTMLSelectElement>('[data-testid="cross-away-scope"]').element.value).toBe("local");
+    });
+
     it("asks before replacing a pause with automatic replies", async () => {
       const { w } = await openWithAwayMacs();
       mocks.emitTauri("away-updated", {

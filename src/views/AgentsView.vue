@@ -245,6 +245,13 @@ let awayMutationGen = 0;
 // The other paired Macs that are in away mode, offline ones included (they keep their switch).
 const awayMacList = computed(() => awayMacs(remoteHosts.value));
 
+watch(remoteHosts, (hosts) => {
+  const scope = crossAwayScope.value;
+  if (scope === "local" || (scope === "allOnline" ? hosts.length : hosts.some(h => h.hostId === scope && h.online))) return;
+  crossAwayScope.value = "local";
+  confirmMode.value = null;
+});
+
 function toggleModeMenu(): void {
   confirmMode.value = null;
   crossAwayMenuOpen.value = !crossAwayMenuOpen.value;
@@ -1828,15 +1835,13 @@ onBeforeUnmount(() => {
         :macs="macOptions"
         :new-task-supported="!!sidebarTaskHost"
         :new-task-active="paneMode === 'newtask'"
-        :away-scope="hasRemoteHosts"
         @new-task="onNewTask"
         @toggle="sidebarOpen = false"
         @away-scope="toggleModeMenu"
       />
-      <!-- Where away mode or muting applies, when more than one Mac is paired. -->
       <div v-if="crossAwayMenuOpen" class="ws-pop" data-testid="cross-away-menu">
-        <label class="ws-pop-label" for="cross-away-scope">{{ t("console.away.scopeLabel") }}</label>
-        <select id="cross-away-scope" v-model="crossAwayScope" @change="confirmMode = null" class="ws-pop-select" data-testid="cross-away-scope">
+        <label class="ws-pop-label" :for="hasRemoteHosts ? 'cross-away-scope' : undefined">{{ t("console.away.scopeLabel") }}</label>
+        <select v-if="hasRemoteHosts" id="cross-away-scope" v-model="crossAwayScope" @change="confirmMode = null" class="ws-pop-select" data-testid="cross-away-scope">
           <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
           <option value="local">{{ t("console.away.scopeLocal") }}</option>
           <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId" :disabled="!host.online">

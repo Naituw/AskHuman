@@ -21,8 +21,6 @@ const props = defineProps<{
   newTaskSupported: boolean;
   /** The new task page is open. */
   newTaskActive: boolean;
-  /** The scope of away and mute across Macs is reachable from the filter menu. */
-  awayScope: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -162,13 +160,11 @@ function statusNote(mac: MacOption): string {
           <small v-else>{{ mac.count }}</small>
         </button>
       </template>
-      <template v-if="awayScope">
-        <div class="irm-separator" role="separator" />
-        <button class="irm-item" type="button" role="menuitem" data-testid="cross-away-trigger" @click="chooseAwayScope">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
-          <span>{{ t("console.away.scopeLabel") }}</span>
-        </button>
-      </template>
+      <div class="irm-separator" role="separator" />
+      <button class="irm-item" type="button" role="menuitem" data-testid="cross-away-trigger" @click="chooseAwayScope">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>
+        <span>{{ t("console.away.scopeLabel") }}</span>
+      </button>
     </InboxRowMenu>
   </header>
 </template>
