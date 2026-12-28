@@ -220,6 +220,9 @@ pub(super) trait NativeChat {
     async fn send_antigravity_ls(&self, _request: LsSendRequest<'_>) -> NativeDelivery {
         NativeDelivery::NotSent("nativeUnavailable")
     }
+    fn codex_homes(&self, _sid: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
     fn codex_cli_available(&self, _sid: &str) -> bool {
         false
     }
@@ -321,6 +324,25 @@ fn codex_home(sid: &str) -> Option<std::path::PathBuf> {
     )
 }
 
+pub(super) async fn watch_expiring_codex(
+    agents: &AgentRegistry,
+    now: u64,
+    chats: &impl NativeChat,
+) -> Vec<(crate::agents::registry::AgentRecord, codex_cli::Hosted)> {
+    let probes = agents.expiring_codex(now).into_iter().map(|rec| {
+        let homes = chats.codex_homes(&rec.session_id);
+        async move {
+            let host = codex_cli::Hosted::watch(homes, rec.session_id.clone()).await?;
+            Some((rec, host))
+        }
+    });
+    futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 fn antigravity_surface(rec: &Value, owner: Option<u32>) -> Option<SurfaceHint> {
     use crate::agents::antigravity_hook::{surface, Surface};
     match surface(rec["transcriptPath"].as_str()) {
@@ -397,6 +419,20 @@ impl NativeChat for LiveChats {
 
     async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
         crate::antigravity_desktop::send_ls(request).await
+    }
+
+    fn codex_homes(&self, sid: &str) -> Vec<std::path::PathBuf> {
+        let Some(home) = codex_home(sid) else {
+            return Vec::new();
+        };
+        let mut homes = vec![home];
+        if system_chats_allowed() {
+            homes.push(crate::paths::codex_dir());
+            homes.extend(crate::integrations::agent_profiles::enabled_roots(
+                AgentKind::Codex,
+            ));
+        }
+        homes
     }
 
     fn codex_cli_available(&self, sid: &str) -> bool {
@@ -655,6 +691,10 @@ pub(super) async fn plan_send_dry_run_with(
         if adapter != Transport::CodexCli {
             return Ok(adapter);
         }
+        if let Some(host) = &messenger.codex_host {
+            host.prepare(chats.codex_homes(sid), sid).await?;
+            return Ok(adapter);
+        }
         let steer = messenger.state == EffectiveState::Working;
         match chats
             .probe_codex_cli(sid, steer, steer.then_some(expected_turn_id).flatten())
@@ -760,7 +800,11 @@ fn messenger_for_state(
     let silent = rec["silent"] == true;
     let live = matches!(effective, EffectiveState::Idle | EffectiveState::Working);
     let legacy_desktop = rec["desktop"]["connected"] == true;
+    let codex_host = (kind == AgentKind::Codex && effective == EffectiveState::Idle)
+        .then(|| state.agents.codex_host(sid))
+        .flatten();
     let native = wake
+        && codex_host.is_none()
         && match kind {
             AgentKind::Cursor | AgentKind::Antigravity => has_chat(kind, sid),
             AgentKind::Codex => {
@@ -796,7 +840,10 @@ fn messenger_for_state(
         codex_cli: kind == AgentKind::Codex
             && live
             && !legacy_desktop
-            && chats.codex_cli_available(sid),
+            && codex_host
+                .as_ref()
+                .map_or_else(|| chats.codex_cli_available(sid), codex_cli::Hosted::live),
+        codex_host,
         grok_rpc: kind == AgentKind::Grok && live && chats.grok_rpc_available(sid),
         rex,
         pending: pending(kind, sid),
@@ -1455,6 +1502,30 @@ async fn deliver_immediate(
     }
     let owner = rec["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
     let legacy_pi = adapter == Transport::PiControl && !target.pi_host;
+    let hosted = if let (Transport::CodexCli, Some(host)) = (adapter, &target.codex_host) {
+        let prepared = host.prepare(chats.codex_homes(sid), sid).await;
+        let expected = ExpectedTurn::from_record(rec);
+        let current = state.agents.snapshot();
+        let eligible = session_record(&current, kind, sid).is_some_and(|live| {
+            effective_state(state, live) == EffectiveState::Idle
+                && expected.matches(ExpectedTurn::from_record(live))
+                && state
+                    .agents
+                    .codex_host(sid)
+                    .is_some_and(|current| host.same_connection(&current))
+        });
+        match prepared {
+            Ok(sender) if eligible => Some(sender),
+            other => {
+                store.reject_if_queued(id, other.err().unwrap_or("stateChanged"))?;
+                return store
+                    .existing(id)?
+                    .ok_or_else(|| anyhow::anyhow!("control receipt disappeared"));
+            }
+        }
+    } else {
+        None
+    };
     if !legacy_pi && adapter != Transport::Rex && !mid_turn {
         let turn_id =
             (adapter == Transport::AntigravityApp).then(|| uuid::Uuid::new_v4().to_string());
@@ -1526,19 +1597,25 @@ async fn deliver_immediate(
         }
         Transport::CodexCli => {
             use codex_cli::CodexCliSend;
-            let expected_turn_id = (mid_turn && !request.allow_wake)
-                .then(|| native_active_turn_id(rec))
-                .flatten();
-            let result = match chats
-                .send_codex_cli(request, &text, effective, expected_turn_id)
-                .await
-            {
-                CodexCliSend::Delivered { .. } => NativeDelivery::Delivered,
-                CodexCliSend::NativeQueued { .. } => NativeDelivery::Accepted,
-                CodexCliSend::NotSent(reason) => NativeDelivery::NotSent(reason),
-                CodexCliSend::Unknown => NativeDelivery::Unknown,
+            let result = if let Some(sender) = hosted {
+                sender.start(sid, id, &text, &request.attachments).await
+            } else {
+                let expected_turn_id = (mid_turn && !request.allow_wake)
+                    .then(|| native_active_turn_id(rec))
+                    .flatten();
+                chats
+                    .send_codex_cli(request, &text, effective, expected_turn_id)
+                    .await
             };
-            record_native(state, id, result)?;
+            match result {
+                CodexCliSend::Delivered { turn_id } if target.codex_host.is_some() => {
+                    store.finish(id, "started", Some(turn_id))?
+                }
+                CodexCliSend::Delivered { .. } => store.confirm_mid_turn(id)?,
+                CodexCliSend::NativeQueued { .. } => store.finish(id, "accepted", None)?,
+                CodexCliSend::NotSent(reason) => store.reject(id, reason)?,
+                CodexCliSend::Unknown => store.finish(id, "unknown", None)?,
+            }
         }
         Transport::GrokRpc => {
             use grok_rpc::GrokSend;
@@ -2265,6 +2342,9 @@ pub(super) mod tests {
         turn_on_ls_lookup: Option<Arc<ServerState>>,
         turn_on_ls_send: Option<Arc<ServerState>>,
         pause_codex: Option<tokio::sync::Notify>,
+        homes: Vec<std::path::PathBuf>,
+        #[cfg(unix)]
+        host_calls: Arc<StdMutex<Vec<Value>>>,
         rotate_on_grok_send: Option<Arc<ServerState>>,
         antigravity_reply: StdMutex<Option<AntigravitySend>>,
         antigravity_sent: StdMutex<Vec<(String, String, Option<String>)>>,
@@ -2301,6 +2381,9 @@ pub(super) mod tests {
                 turn_on_ls_lookup: None,
                 turn_on_ls_send: None,
                 pause_codex: None,
+                homes: Vec::new(),
+                #[cfg(unix)]
+                host_calls: Default::default(),
                 rotate_on_grok_send: None,
                 antigravity_reply: StdMutex::new(None),
                 antigravity_sent: Default::default(),
@@ -2390,6 +2473,9 @@ pub(super) mod tests {
             )
         }
 
+        fn codex_homes(&self, _: &str) -> Vec<std::path::PathBuf> {
+            self.homes.clone()
+        }
         fn codex_cli_available(&self, _: &str) -> bool {
             self.native.is_some()
         }
@@ -2529,6 +2615,303 @@ pub(super) mod tests {
 
     pub(in super::super) fn unavailable_chats() -> impl NativeChat {
         Chat::new(false, None)
+    }
+
+    #[cfg(unix)]
+    mod hosted_cli {
+        use super::*;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::UnixListener;
+        use tokio_tungstenite::tungstenite::Message as Frame;
+
+        impl Chat {
+            fn listen(
+                &mut self,
+                home: &std::path::Path,
+                behavior: &'static str,
+                state: &Arc<ServerState>,
+            ) -> Arc<tokio::sync::Notify> {
+                let state = state.clone();
+                let closed = Arc::new(tokio::sync::Notify::new());
+                let signal = closed.clone();
+                self.homes.push(home.into());
+                let dir = home.join("app-server-control");
+                std::fs::create_dir_all(&dir).unwrap();
+                let listener = UnixListener::bind(dir.join("app-server-control.sock")).unwrap();
+                let calls = self.host_calls.clone();
+                tokio::spawn(async move {
+                    while let Ok((stream, _)) = listener.accept().await {
+                        let calls = calls.clone();
+                        let state = state.clone();
+                        let signal = signal.clone();
+                        tokio::spawn(async move {
+                            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                            let mut client = Value::Null;
+                            while let Some(Ok(Frame::Text(text))) = ws.next().await {
+                                let request: Value = serde_json::from_str(&text).unwrap();
+                                let method = request["method"].as_str().unwrap();
+                                let params = &request["params"];
+                                calls.lock().unwrap().push(request.clone());
+                                let result = match method {
+                                    "initialize" => json!({}),
+                                    "initialized" => continue,
+                                    "thread/loaded/list" if params["cursor"].is_null() => {
+                                        json!({"data":["other"],"nextCursor":"next"})
+                                    }
+                                    "thread/loaded/list" => json!({"data":["hosted"]}),
+                                    "thread/read" => {
+                                        if behavior == "new-turn"
+                                            && state
+                                                .close_coord
+                                                .active_delivery_count(AgentKind::Codex, "hosted")
+                                                == 1
+                                        {
+                                            assert!(!state
+                                                .agents
+                                                .is_approved_end(AgentKind::Codex, "hosted"));
+                                            turn_starts(
+                                                &state,
+                                                AgentKind::Codex,
+                                                "hosted",
+                                                Some("manual"),
+                                            );
+                                        }
+                                        json!({"thread":{"id":"hosted","originator":"codex-tui","source":"vscode","status":{"type":"idle"},"canAcceptDirectInput":true}})
+                                    }
+                                    "thread/turns/list" => {
+                                        json!({"data":[{"id":"old","status":"completed"}]})
+                                    }
+                                    "turn/start" => {
+                                        if behavior == "disconnect" {
+                                            return;
+                                        }
+                                        client = params["clientUserMessageId"].clone();
+                                        json!({"turn":{"id":"new"}})
+                                    }
+                                    "thread/items/list" => {
+                                        if behavior == "mismatch" {
+                                            client = json!("someone-else");
+                                        }
+                                        json!({"data":[{"turnId":"new","item":{"type":"userMessage","clientId":client}}]})
+                                    }
+                                    _ => panic!("unexpected method {method}"),
+                                };
+                                let response = json!({"id":request["id"],"result":result});
+                                ws.send(Frame::Text(response.to_string().into()))
+                                    .await
+                                    .unwrap();
+                                if method == "turn/start"
+                                    || (method == "thread/turns/list" && behavior == "unload")
+                                {
+                                    let status = if behavior == "unload" {
+                                        "notLoaded"
+                                    } else {
+                                        "idle"
+                                    };
+                                    let event = json!({"method":"thread/status/changed","params":{"threadId":"hosted","status":{"type":status}}});
+                                    ws.send(Frame::Text(event.to_string().into()))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
+                            signal.notify_one();
+                        });
+                    }
+                });
+                closed
+            }
+
+            fn count(&self, method: &str) -> usize {
+                self.host_calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["method"] == method)
+                    .count()
+            }
+        }
+
+        async fn sweep(
+            state: &ServerState,
+            chat: &Chat,
+            now: u64,
+        ) -> Vec<(AgentKind, String, bool)> {
+            let mut ended = Vec::new();
+            let hosts = watch_expiring_codex(&state.agents, now, chat).await;
+            state.agents.ttl_sweep_at(now, hosts, &mut ended);
+            ended
+        }
+
+        fn idle(state: &ServerState, sid: &str) {
+            state.agents.apply_event(
+                AgentKind::Codex,
+                LifecycleEvent::SessionStart,
+                sid,
+                None,
+                None,
+                1,
+            );
+        }
+
+        #[tokio::test]
+        async fn expired_cli_unload_ends_the_registration_without_reconnecting() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let state = state(dir.path());
+            let mut chat = Chat::new(false, None);
+            let closed = chat.listen(dir.path(), "unload", &state);
+            idle(&state, "hosted");
+            let hosts = watch_expiring_codex(&state.agents, 3602, &chat).await;
+            assert_eq!(hosts.len(), 1);
+            let mut ended = Vec::new();
+            state.agents.ttl_sweep_at(3602, hosts, &mut ended);
+            closed.notified().await;
+            ended.extend(sweep(&state, &chat, 3603).await);
+            assert_eq!(ended, vec![(AgentKind::Codex, "hosted".into(), false)]);
+            assert_eq!(chat.count("initialize"), 1);
+            assert_eq!(record(&state, "hosted")["state"], "ended");
+        }
+
+        #[tokio::test]
+        async fn expired_cli_probe_cannot_pin_a_new_turn_or_an_unloaded_thread() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let state = state(dir.path());
+            let mut chat = Chat::new(false, None);
+            chat.listen(dir.path(), "ok", &state);
+            idle(&state, "hosted");
+            idle(&state, "unloaded");
+            let hosts = watch_expiring_codex(&state.agents, 3602, &chat).await;
+            assert_eq!(hosts.len(), 1);
+            state.agents.apply_event(
+                AgentKind::Codex,
+                LifecycleEvent::TurnStart,
+                "hosted",
+                None,
+                None,
+                3602,
+            );
+            let mut ended = Vec::new();
+            state.agents.ttl_sweep_at(3602, hosts, &mut ended);
+            assert_eq!(ended, vec![(AgentKind::Codex, "unloaded".into(), false)]);
+            assert!(state.agents.codex_host("hosted").is_none());
+            assert_eq!(record(&state, "hosted")["state"], "working");
+        }
+
+        #[tokio::test]
+        async fn expired_cli_keeps_the_loaded_thread_number_and_native_route() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let state = state(dir.path());
+            let mut chat = Chat::new(false, None);
+            let _server = chat.listen(dir.path(), "ok", &state);
+            let sid = "hosted";
+            idle(&state, sid);
+            let before = record(&state, sid);
+            assert_eq!(before["state"], "idle");
+            assert!(sweep(&state, &chat, 3601).await.is_empty());
+            assert_eq!(chat.count("initialize"), 0);
+            let ended = sweep(&state, &chat, 3602).await;
+            let after = record(&state, sid);
+            let target = messenger_for(&state, &after, &chat).unwrap();
+            assert_eq!(
+                target.can_send(&Sender::human("mac-console")),
+                Ok(Transport::CodexCli)
+            );
+            assert_eq!(after["state"], "idle");
+            assert_eq!(after["seq"], before["seq"]);
+            assert_eq!(after["lastActivity"], before["lastActivity"]);
+            assert!(ended.is_empty());
+            for n in 0..12 {
+                let other = format!("ended-{n}");
+                idle(&state, &other);
+                state.agents.apply_event(
+                    AgentKind::Codex,
+                    LifecycleEvent::SessionEnd,
+                    &other,
+                    None,
+                    None,
+                    2,
+                );
+            }
+            assert!(sweep(&state, &chat, 8000).await.is_empty());
+            assert_eq!(chat.count("initialize"), 1);
+            assert_eq!(state.agents.ended_session_ids().len(), 10);
+            assert_eq!(record(&state, sid)["seq"], before["seq"]);
+            let request = MessageRequest::new(
+                AgentKind::Codex,
+                sid,
+                Sender::human("ios"),
+                "continue",
+                vec![],
+            );
+            for _ in 0..2 {
+                assert!(matches!(
+                    deliver(&state, &request, &chat).await,
+                    DeliveryOutcome::Delivered {
+                        woke: true,
+                        transport: "codexCli",
+                        ..
+                    }
+                ));
+            }
+            assert_eq!(chat.count("turn/start"), 1);
+            assert_eq!(chat.count("thread/items/list"), 1);
+            assert_eq!(chat.count("thread/queue/add"), 0);
+            assert_eq!(
+                state
+                    .agent_controls
+                    .existing(&request.operation_id)
+                    .unwrap()
+                    .unwrap()
+                    .turn_id
+                    .as_deref(),
+                Some("new")
+            );
+        }
+
+        #[tokio::test]
+        async fn expired_cli_ambiguity_or_uncertain_receipt_never_resends() {
+            for behavior in ["duplicate", "disconnect", "mismatch", "new-turn"] {
+                let dir = tempfile::tempdir_in("/tmp").unwrap();
+                let state = state(dir.path());
+                let mut chat = Chat::new(false, None);
+                let _server = chat.listen(dir.path(), behavior, &state);
+                idle(&state, "hosted");
+                assert!(sweep(&state, &chat, 3602).await.is_empty());
+                if behavior == "duplicate" {
+                    let _second = chat.listen(&dir.path().join("extra"), "ok", &state);
+                }
+                state
+                    .agents
+                    .approve_end(AgentKind::Codex, "hosted", 3603, None)
+                    .unwrap();
+                let request = MessageRequest::new(
+                    AgentKind::Codex,
+                    "hosted",
+                    Sender::human("im:feishu"),
+                    "continue",
+                    vec![],
+                );
+                for _ in 0..2 {
+                    let outcome = deliver(&state, &request, &chat).await;
+                    if matches!(behavior, "duplicate" | "new-turn") {
+                        assert!(matches!(outcome, DeliveryOutcome::Rejected { .. }));
+                    } else {
+                        assert!(matches!(outcome, DeliveryOutcome::Unknown { .. }));
+                    }
+                }
+                assert_eq!(
+                    chat.count("turn/start"),
+                    usize::from(matches!(behavior, "disconnect" | "mismatch"))
+                );
+                assert_eq!(state.interject.ordinary_count("hosted"), 0);
+                assert_eq!(
+                    state
+                        .close_coord
+                        .active_delivery_count(AgentKind::Codex, "hosted"),
+                    0
+                );
+                assert!(!state.agents.is_approved_end(AgentKind::Codex, "hosted"));
+            }
+        }
     }
 
     #[tokio::test]

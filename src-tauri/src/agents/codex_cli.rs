@@ -1,8 +1,6 @@
 //! Codex CLI shared app-server. Failure observation stays read-only and separate from messaging.
 
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -20,6 +18,9 @@ use tokio_tungstenite::WebSocketStream;
 
 use super::result::{Observation, TurnOutcome, TurnResult};
 use crate::models::FileAttachment;
+
+mod hosted;
+pub(crate) use hosted::Hosted;
 
 #[cfg(unix)]
 const MAX_FRAME: usize = 2 * 1024 * 1024;
@@ -381,22 +382,15 @@ impl Sender {
     ) -> Result<(Self, Option<String>), &'static str> {
         use tokio::time::{timeout_at, Instant};
         let deadline = Instant::now() + REQUEST_TIMEOUT;
-        let mut config = WebSocketConfig::default();
-        config.max_message_size = Some(MAX_FRAME);
-        config.max_frame_size = Some(MAX_FRAME);
-        let handshake = tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(config));
-        let Ok(Ok((stream, _))) = timeout_at(deadline, handshake).await else {
-            eprintln!("[askhuman-daemon] codex_cli WebSocket handshake failed");
-            return Err("nativeUnavailable");
-        };
-        let mut sender = Self {
-            stream,
-            peer_closed: false,
-        };
-        let reason = match timeout_at(
-            deadline,
-            sender.prepare_turn(thread, steer, expected_turn_id),
-        )
+        let mut sender = timeout_at(deadline, Self::open(io))
+            .await
+            .map_err(|_| "nativeUnavailable")??;
+        let reason = match timeout_at(deadline, async {
+            sender.initialize().await?;
+            sender
+                .prepare_turn(thread, steer, expected_turn_id, false)
+                .await
+        })
         .await
         {
             Ok(Ok(turn_id)) => return Ok((sender, turn_id)),
@@ -410,12 +404,22 @@ impl Sender {
         Err(reason)
     }
 
-    async fn prepare_turn(
-        &mut self,
-        thread: &str,
-        steer: bool,
-        expected_turn_id: Option<&str>,
-    ) -> Result<Option<String>, &'static str> {
+    async fn open(io: UnixStream) -> Result<Self, &'static str> {
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(MAX_FRAME);
+        config.max_frame_size = Some(MAX_FRAME);
+        let handshake = tokio_tungstenite::client_async_with_config(RPC_URL, io, Some(config));
+        let Ok((stream, _)) = handshake.await else {
+            eprintln!("[askhuman-daemon] codex_cli WebSocket handshake failed");
+            return Err("nativeUnavailable");
+        };
+        Ok(Self {
+            stream,
+            peer_closed: false,
+        })
+    }
+
+    async fn initialize(&mut self) -> Result<(), &'static str> {
         self.read_result(
             1,
             "initialize",
@@ -428,7 +432,16 @@ impl Sender {
         self.stream
             .send(Message::Text(r#"{"method":"initialized"}"#.into()))
             .await
-            .map_err(|_| "nativeUnavailable")?;
+            .map_err(|_| "nativeUnavailable")
+    }
+
+    async fn prepare_turn(
+        &mut self,
+        thread: &str,
+        steer: bool,
+        expected_turn_id: Option<&str>,
+        require_host: bool,
+    ) -> Result<Option<String>, &'static str> {
         let metadata = self
             .read_result(
                 2,
@@ -439,6 +452,9 @@ impl Sender {
         let info = &metadata["thread"];
         if info["id"].as_str() != Some(thread) {
             return Err("nativeUnavailable");
+        }
+        if require_host && !hosted::accepts_input(info) {
+            return Err("stateChanged");
         }
         // For an unhosted thread, turns/list can report a running CLI turn as interrupted.
         match (steer, info["status"]["type"].as_str()) {
@@ -495,6 +511,15 @@ impl Sender {
             .await
             .ok()?;
         loop {
+            let response = self.receive().await?;
+            if response["id"] == id {
+                return Some(response);
+            }
+        }
+    }
+
+    async fn receive(&mut self) -> Option<Value> {
+        loop {
             let frame = self.stream.next().await?.ok()?;
             match frame {
                 Message::Close(_) => {
@@ -502,10 +527,7 @@ impl Sender {
                     return None;
                 }
                 Message::Text(_) | Message::Binary(_) => {
-                    let response: Value = serde_json::from_slice(&frame.into_data()).ok()?;
-                    if response["id"] == id {
-                        return Some(response);
-                    }
+                    return serde_json::from_slice(&frame.into_data()).ok();
                 }
                 // Tungstenite flushes automatic pong replies on the next read.
                 _ => continue,

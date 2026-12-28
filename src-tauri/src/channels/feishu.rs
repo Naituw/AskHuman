@@ -765,7 +765,14 @@ async fn message_to_answer(
                 .and_then(|t| t.as_str())
                 .unwrap_or("")
                 .trim();
-            if text.is_empty() {
+            // The IM observer handles numbered sends even while a text question is open.
+            use crate::autochannel::{classify, Command, Parsed};
+            if text.is_empty()
+                || matches!(
+                    classify(text),
+                    Parsed::Command(Command::Msg(Some(_), Some(_)))
+                )
+            {
                 return None;
             }
             let (mut selected, user_input) = parse_reply(text, options);
@@ -978,6 +985,32 @@ pub(super) fn register_card(events: &RoutedFs, ctx: &QuestionCtx<'_>, card: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn numbered_msg_does_not_answer_the_pending_question() {
+        let client = FeishuClient::new(&FeishuChannelConfig {
+            enabled: true,
+            app_id: "test-app".into(),
+            app_secret: "test-secret".into(),
+            open_id: "test-user".into(),
+            base_url: "http://127.0.0.1".into(),
+        })
+        .unwrap();
+        let message = |text: &str| {
+            serde_json::json!({"message": {
+                "message_type": "text",
+                "content": serde_json::json!({"text": text}).to_string()
+            }})
+        };
+        let command = message("/msg 7 continue");
+        assert!(message_to_answer(&client, &command, &[], false, false)
+            .await
+            .is_none());
+        let answer = message_to_answer(&client, &message("go ahead"), &[], false, false)
+            .await
+            .unwrap();
+        assert_eq!(answer.user_input.as_deref(), Some("go ahead"));
+    }
 
     #[test]
     fn feishu_ask_baseline() {

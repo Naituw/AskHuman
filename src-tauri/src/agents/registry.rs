@@ -6,10 +6,8 @@
 //! 状态推导（spec D5/D8/D12）：turn-start→工作中、turn-end→空闲；进程存活轮询是权威「已结束」
 //! 判据；仅当 **拿不到 pid** 时用 1 小时 TTL 兜底（任意事件 / ask 调用都刷新活动时间）。
 //!
-//! **无 pid 路径（spec D25/D26）**：Codex 新版经共享 app-server 跑 agent，`detect` 把这类会话的
-//! pid 归一成 `None`（walk 只会命中长寿共享守护、拿不到 TUI pid）；此时本注册表**不做 D7 轮换、
-//! 不做存活轮询**，纯由 D12 TTL + `working_backstop_sweep` 治理——与 Claude 被 PID-scrub 时**同一
-//! 条路径**。打断 / 关窗（Codex 无对应 hook，同 Claude）靠 `working_backstop_sweep` 超时兜底降级。
+//! A shared Codex app-server is never a thread's PID. At TTL, a loaded
+//! idle CLI stays registered while its server connection witnesses its lifetime.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -187,6 +185,9 @@ pub struct AgentRecord {
     pub owned_rex_block: Option<OwnedRexBlock>,
     pub started_at: u64,
     pub last_activity: u64,
+    /// A live app-server connection only vouches for this idle registration.
+    #[serde(skip)]
+    pub(crate) codex_host: Option<super::codex_cli::Hosted>,
     /// Completed active intervals for this session, excluding time spent in the Idle state.
     #[serde(default)]
     pub active_elapsed_secs: u64,
@@ -278,6 +279,7 @@ impl AgentRecord {
             owned_rex_block: None,
             started_at: now,
             last_activity: now,
+            codex_host: None,
             active_elapsed_secs: 0,
             active_since: None,
             state: AgentState::Idle,
@@ -297,7 +299,12 @@ impl AgentRecord {
         }
     }
 
+    fn expired(&self, now: u64) -> bool {
+        self.pid.is_none() && now.saturating_sub(self.last_activity) > TTL_SECS
+    }
+
     fn open_turn(&mut self) {
+        self.codex_host = None;
         self.turn_gen += 1;
         self.approved_end = None;
         self.last_turn_result = None;
@@ -622,7 +629,10 @@ impl PidBinding {
     // transfer a session from one process to another.
     fn fill_or_strip(self, record: &mut AgentRecord) -> bool {
         match self {
-            Self::Keep(Some(pid)) if record.pid.is_none() => record.pid = Some(pid),
+            Self::Keep(Some(pid)) if record.pid.is_none() => {
+                record.codex_host = None;
+                record.pid = Some(pid);
+            }
             Self::Strip
                 if record.pid.is_some()
                     || record.process_ownership.is_some()
@@ -1539,6 +1549,7 @@ impl AgentRegistry {
             }
             LifecycleEvent::SessionEnd => {
                 let mut r = inner.active.remove(idx);
+                r.codex_host = None;
                 note(format_args!(
                     "{} ended: the agent said its session ended",
                     tag(&r)
@@ -1868,16 +1879,63 @@ impl AgentRegistry {
         changed
     }
 
-    /// TTL 兜底（spec D12）：仅对**无 pid**的活动记录，超 TTL 无活动 → 结束。返回是否有变化。
+    pub(crate) fn codex_host(&self, sid: &str) -> Option<super::codex_cli::Hosted> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active_record(AgentKind::Codex, sid)?
+            .codex_host
+            .clone()
+    }
+
+    pub(crate) fn expiring_codex(&self, now: u64) -> Vec<AgentRecord> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .filter(|r| {
+                r.kind == AgentKind::Codex
+                    && r.state == AgentState::Idle
+                    && r.terminal.as_deref() != Some("codex-app")
+                    && r.codex_host.is_none()
+                    && r.expired(now)
+            })
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn ttl_sweep(&self, ended: &mut Vec<(AgentKind, String, bool)>) -> bool {
-        let now = now_secs();
+        self.ttl_sweep_at(now_secs(), Vec::new(), ended)
+    }
+
+    pub(crate) fn ttl_sweep_at(
+        &self,
+        now: u64,
+        hosted: Vec<(AgentRecord, super::codex_cli::Hosted)>,
+        ended: &mut Vec<(AgentKind, String, bool)>,
+    ) -> bool {
         let mut inner = self.inner.lock().unwrap();
+        for (candidate, host) in hosted {
+            if let Some(r) = inner.active_record_mut(AgentKind::Codex, &candidate.session_id) {
+                if r.seq == candidate.seq
+                    && r.turn_gen == candidate.turn_gen
+                    && r.last_activity == candidate.last_activity
+                    && r.state == AgentState::Idle
+                    && r.expired(now)
+                {
+                    r.codex_host = Some(host);
+                }
+            }
+        }
         let before = inner.ended.len();
         let expired: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
-            r.pid.is_none() && now.saturating_sub(r.last_activity) > TTL_SECS
+            r.expired(now) && !r.codex_host.as_ref().is_some_and(|host| host.live())
         });
         let changed = !expired.is_empty();
         for mut r in expired {
+            r.codex_host = None;
             ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
                 "{} ended: nothing from it for {} s and it has no process to watch",
@@ -5933,6 +5991,7 @@ mod tests {
             owned_rex_block: None,
             started_at: started,
             last_activity: ended_at,
+            codex_host: None,
             active_elapsed_secs: elapsed,
             active_since: None,
             state: AgentState::Ended,

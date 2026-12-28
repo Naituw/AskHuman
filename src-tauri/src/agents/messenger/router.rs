@@ -170,6 +170,7 @@ pub(crate) struct AgentMessenger {
     pub pi_legacy_idle: bool,
     pub antigravity_ls: bool,
     pub codex_cli: bool,
+    pub codex_host: Option<crate::agents::codex_cli::Hosted>,
     pub grok_rpc: bool,
     pub rex: bool,
     pub pending: bool,
@@ -286,6 +287,7 @@ mod tests {
             pi_legacy_idle: true,
             antigravity_ls: true,
             codex_cli: true,
+            codex_host: None,
             grok_rpc: true,
             rex: matches!(
                 kind,

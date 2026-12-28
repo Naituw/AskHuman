@@ -1690,11 +1690,19 @@ async fn serve(
                     .await;
                 }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
+                // Native probes must finish outside both registry and routing locks.
+                let now = now_secs();
+                let hosted = agent_control::watch_expiring_codex(
+                    &state.agents,
+                    now,
+                    &agent_control::LiveChats,
+                )
+                .await;
                 let mut ended = Vec::new();
                 let mut changed = {
                     let _routing = state.collab_supervision.routing.lock().unwrap();
                     state.agents.poll_liveness(&mut ended)
-                        | state.agents.ttl_sweep(&mut ended)
+                        | state.agents.ttl_sweep_at(now, hosted, &mut ended)
                         | state.agents.working_backstop_sweep(working_backstop_secs())
                 };
                 for (kind, id, was_working) in ended {
