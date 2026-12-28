@@ -281,12 +281,14 @@ impl ControlStore {
             );
             (operation.kind, operation.session_id.clone())
         };
-        if inner.operations.values().any(|other| {
-            other.id != id
-                && other.kind == kind
-                && other.session_id == session_id
-                && other.pending()
-        }) {
+        if !matches!(status, "hookPending" | "hookQueued")
+            && inner.operations.values().any(|other| {
+                other.id != id
+                    && other.kind == kind
+                    && other.session_id == session_id
+                    && other.pending()
+            })
+        {
             bail!("another message is waiting to start");
         }
         let operation = inner

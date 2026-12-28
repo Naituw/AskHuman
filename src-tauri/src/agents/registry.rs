@@ -159,9 +159,10 @@ pub struct AgentRecord {
     pub closed_turn_ids: VecDeque<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalOwnerSnapshot {
     pub state: AgentState,
+    pub active_turn_id: Option<String>,
     pub pid: Option<u32>,
     pub shares_process: bool,
     pub valid_failure_result: bool,
@@ -1830,6 +1831,7 @@ impl AgentRegistry {
         });
         Some(TerminalOwnerSnapshot {
             state: rec.state,
+            active_turn_id: rec.active_turn_id.clone(),
             pid: rec.pid,
             shares_process,
             valid_failure_result,

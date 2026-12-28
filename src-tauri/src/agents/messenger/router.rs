@@ -39,8 +39,7 @@ pub(crate) trait DeliveryAdapter: Copy {
     fn supports(self, target: &AgentMessenger) -> bool;
     async fn deliver<F: Future<Output = AdapterResult>>(
         self,
-        request: &MessageRequest,
-        queue: &InterjectStore,
+        hook: impl FnOnce(Self) -> DeliveryOutcome,
         immediate: &mut impl FnMut(Self) -> F,
     ) -> AdapterResult;
 }
@@ -110,13 +109,12 @@ impl DeliveryAdapter for Transport {
 
     async fn deliver<F: Future<Output = AdapterResult>>(
         self,
-        request: &MessageRequest,
-        queue: &InterjectStore,
+        hook: impl FnOnce(Self) -> DeliveryOutcome,
         immediate: &mut impl FnMut(Self) -> F,
     ) -> AdapterResult {
-        match self.send_hook(request, queue) {
-            Some(outcome) => AdapterResult::Final(outcome),
-            None => immediate(self).await,
+        match self {
+            Lossless | Deny => AdapterResult::Final(hook(self)),
+            _ => immediate(self).await,
         }
     }
 }
@@ -197,11 +195,23 @@ impl AgentMessenger {
         })
     }
 
-    /// Only a definite non-submission permits the next adapter to run.
+    #[cfg(test)]
     pub async fn send<F: Future<Output = AdapterResult>>(
         &self,
         request: &MessageRequest,
         queue: &InterjectStore,
+        immediate: impl FnMut(Transport) -> F,
+    ) -> DeliveryOutcome {
+        self.send_with_hook_guard(request, queue, || Ok(()), immediate)
+            .await
+    }
+
+    /// Only a definite non-submission permits the next adapter to run.
+    pub async fn send_with_hook_guard<F: Future<Output = AdapterResult>>(
+        &self,
+        request: &MessageRequest,
+        queue: &InterjectStore,
+        hook_guard: impl Fn() -> Result<(), &'static str>,
         mut immediate: impl FnMut(Transport) -> F,
     ) -> DeliveryOutcome {
         // Replacing an existing draft edits the queue in place, even if a visible
@@ -228,6 +238,10 @@ impl AgentMessenger {
         if self.state.wakes() && !request.allow_wake {
             return DeliveryOutcome::rejected("notWorking");
         }
+        let hook = |adapter: Transport| match hook_guard() {
+            Ok(()) => adapter.enqueue(request, queue),
+            Err(reason) => DeliveryOutcome::rejected(reason),
+        };
         let mut reason = None;
         for adapter in self.plan(&request.sender) {
             if !request.allow_hook && matches!(adapter, Lossless | Deny) {
@@ -235,7 +249,7 @@ impl AgentMessenger {
             }
             let tier = adapter.tier();
             let transport = adapter.name();
-            return match adapter.deliver(request, queue, &mut immediate).await {
+            return match adapter.deliver(hook, &mut immediate).await {
                 AdapterResult::NotSent(error) => {
                     reason = Some(error);
                     continue;
