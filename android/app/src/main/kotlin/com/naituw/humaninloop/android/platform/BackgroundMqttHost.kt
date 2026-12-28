@@ -12,6 +12,7 @@ import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.PhoneEngine
 import com.naituw.humaninloop.engine.RemoteBackend
+import com.naituw.humaninloop.protocol.DirectOffer
 import com.naituw.humaninloop.transport.DirectDialResult
 import com.naituw.humaninloop.transport.DirectDialTarget
 import com.naituw.humaninloop.transport.DirectDialer
@@ -53,6 +54,9 @@ object BackgroundMqttHost {
         val directDialer = object : DirectDialer {
             override suspend fun dial(targets: List<DirectDialTarget>, allowLoopback: Boolean): DirectDialResult? =
                 baseDirectDialer.dial(targets, allowLoopback = allowLoopback || loopbackPlaintextForTest)
+
+            override suspend fun dialOffer(offer: DirectOffer, allowLoopback: Boolean): DirectDialResult? =
+                baseDirectDialer.dialOffer(offer, allowLoopback = allowLoopback || loopbackPlaintextForTest)
         }
         return PhoneEngine(
             stores.vault, stores.localStore,

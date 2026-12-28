@@ -436,4 +436,173 @@ class PhoneEngineDirectTest {
             directMac.close()
         }
     }
+
+    @Test
+    fun brokerModeAutoAcceleratesOverLanDirectAndRecoversToBrokerOnDrop() = runBlocking {
+        val brokerMacId = randomDeviceId()
+        val loopbackBroker = LoopbackMqttBroker()
+        val vault = InMemoryVault()
+        val store = InMemoryLocalStore()
+        val brokerCfg = BrokerConfig("127.0.0.1", 1883, 0, "accel", "secret", "https://relay.example.com/askhuman", insecureLocal = true)
+        vault.saveBroker(brokerCfg)
+        val keys = PairKeys(ByteArray(32) { 3 }, ByteArray(32) { 4 }, ByteArray(32) { 5 })
+        vault.savePairing(PairedMacSecret(brokerMacId, "Broker LAN Mac", m2p = keys.m2p, p2m = keys.p2m, pairedAtMs = 1_000L))
+        val caps = Caps(
+            newTask = true, interject = true, watch = true,
+            bgMqttPush = true, pushProbe = true, unifiedPush = true,
+            trafficUsage = true, binary = true, localTransfer = true,
+        )
+
+        val engine = PhoneEngine(
+            vault = vault,
+            store = store,
+            mqttFactory = { loopbackBroker.makeClient(it) },
+            directDialer = RealDirectDialer(connectTimeoutMs = 2_000L),
+            allowDirectLoopback = true,
+            autoDirectAcceleration = true,
+        )
+        val macMqtt = loopbackBroker.makeClient()
+        val accelServer = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val directInbox = Channel<WireMessage>(Channel.UNLIMITED)
+        val mqttInbox = Channel<WireMessage>(Channel.UNLIMITED)
+        var accelPeerSocket: Socket? = null
+        var accelOut: DataOutputStream? = null
+
+        try {
+            macMqtt.connect(
+                MqttConfig(
+                    brokerCfg.host, brokerCfg.port, brokerCfg.wsPort, brokerCfg.username, brokerCfg.password,
+                    "mac-$brokerMacId", insecureLocal = true,
+                ),
+            )
+            val upTopic = topicUp(brokerCfg.username, brokerMacId)
+            val downTopic = topicDown(brokerCfg.username, vault.phoneId)
+            macMqtt.subscribe(upTopic)
+
+            val brokerResponder = launch(Dispatchers.IO) {
+                macMqtt.events.collect { event ->
+                    val msgEvent = event as? MqttEvent.Message ?: return@collect
+                    if (msgEvent.topic != upTopic) return@collect
+                    val msg = WireCodec.decode(openMessage(keys.p2m, upTopic, parseFrame(msgEvent.payload)).head)
+                    mqttInbox.trySend(msg)
+                    when (msg) {
+                        is Hello -> {
+                            val ack = HelloAck(msg.nonce, "ep-accel", "Broker LAN Mac", caps, SlotInfo(true, false))
+                            macMqtt.publish(downTopic, sealMessage(keys.m2p, downTopic, brokerMacId, KID_PAIR, WireCodec.plain(ack, System.currentTimeMillis())))
+                            macMqtt.publish(downTopic, sealMessage(keys.m2p, downTopic, brokerMacId, KID_PAIR, WireCodec.plain(InboxSnapshot("ep-accel", 1u, emptyList()), System.currentTimeMillis())))
+                        }
+                        is DirectRequest -> if (!msg.close) {
+                            val secret = ByteArray(32) { (it + 21).toByte() }
+                            val offer = DirectOffer(msg.id, listOf("127.0.0.1"), accelServer.localPort, encodeBase64Url(secret))
+                            launch(Dispatchers.IO) {
+                                val peer = accelServer.accept()
+                                accelPeerSocket = peer
+                                val input = DataInputStream(peer.getInputStream())
+                                val output = DataOutputStream(peer.getOutputStream())
+                                accelOut = output
+                                val clientTag = ByteArray(TAG_BYTES)
+                                input.readFully(clientTag)
+                                val aad = msg.id.encodeToByteArray()
+                                aeadOpen(secret, ByteArray(NONCE_BYTES) { 0 }, aad, clientTag)
+                                output.write(aeadSeal(secret, ByteArray(NONCE_BYTES) { 1 }, aad, ByteArray(0)))
+                                output.flush()
+                                try {
+                                    while (true) {
+                                        val len = input.readInt()
+                                        if (len == 0) continue
+                                        val buf = ByteArray(len)
+                                        input.readFully(buf)
+                                        val frame = parseFrame(buf)
+                                        val directMsg = WireCodec.decode(openMessage(keys.p2m, upTopic, frame).head)
+                                        directInbox.trySend(directMsg)
+                                        if (directMsg is AnswerSubmit) {
+                                            val ackBytes = sealMessage(keys.m2p, downTopic, brokerMacId, KID_PAIR, WireCodec.plain(AnswerAck(directMsg.clientMsgId, directMsg.requestId, "accepted"), System.currentTimeMillis()))
+                                            output.writeInt(ackBytes.size)
+                                            output.write(ackBytes)
+                                            output.flush()
+                                        }
+                                    }
+                                } catch (_: IOException) {
+                                    // Closed intentionally during drop recovery test.
+                                }
+                            }
+                            macMqtt.publish(downTopic, sealMessage(keys.m2p, downTopic, brokerMacId, KID_PAIR, WireCodec.plain(offer, System.currentTimeMillis())))
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            engine.start()
+            engine.setForeground(true)
+            engine.awaitState { it.connection is ConnectionState.Connected }
+            macMqtt.publish(
+                topicPresence(brokerCfg.username, brokerMacId),
+                WireCodec.json.encodeToString(Presence(1, System.currentTimeMillis() / 1000, "mac", e = "ep-accel")).encodeToByteArray(),
+                retain = true,
+            )
+
+            // Wait for automatic Broker-mode LAN direct acceleration to come up!
+            val accelerated = engine.awaitState {
+                val m = it.macs[brokerMacId]
+                m != null && m.online && m.fullSynced && m.directAccelerated
+            }
+            assertFalse(accelerated.macs.getValue(brokerMacId).isDirect)
+            assertTrue(accelerated.macs.getValue(brokerMacId).directAccelerated)
+            assertEquals("127.0.0.1:${accelServer.localPort}", accelerated.macs.getValue(brokerMacId).directAddress)
+
+            // Deliver a request over the direct TCP link and verify AnswerSubmit goes via Direct TCP!
+            val reqView = RequestView(
+                id = "req-accel",
+                kind = "ask",
+                createdAt = System.currentTimeMillis(),
+                agent = AgentRef("codex", "Agent"),
+                project = ProjectRef("p1", "Proj"),
+                source = "cli",
+                contentHash = "hash-accel",
+                ask = AskView(false, MessageView("LAN fast?", emptyList()), emptyList(), selectOnly = false, single = true),
+            )
+            val reqBytes = sealMessage(keys.m2p, downTopic, brokerMacId, KID_PAIR, WireCodec.plain(RequestNew(2u, reqView, full = true), System.currentTimeMillis()))
+            accelOut!!.writeInt(reqBytes.size)
+            accelOut!!.write(reqBytes)
+            accelOut!!.flush()
+            engine.awaitState { it.inbox.any { item -> item.requestId == "req-accel" } }
+
+            engine.submitAnswer(brokerMacId, "req-accel", listOf(AnswerItem(q = 0, text = "Fast!")))
+            val gotDirectAnswer = withTimeout(3_000L) {
+                var found: AnswerSubmit? = null
+                while (found == null) {
+                    val m = directInbox.receive()
+                    if (m is AnswerSubmit) found = m
+                }
+                found
+            }
+            assertEquals("req-accel", gotDirectAnswer.requestId)
+            engine.awaitState { it.outbox.isEmpty() }
+
+            // Drop the direct TCP socket abruptly: Mac stays online via Broker, sends DirectRequest(close=true) + Resync!
+            accelPeerSocket!!.close()
+            engine.awaitState {
+                val m = it.macs[brokerMacId]
+                m != null && m.online && !m.directAccelerated && m.directAddress == null
+            }
+            var sawCloseBarrier = false
+            var sawInboxResync = false
+            withTimeout(3_000L) {
+                while (!sawCloseBarrier || !sawInboxResync) {
+                    val m = mqttInbox.receive()
+                    if (m is DirectRequest && m.close) sawCloseBarrier = true
+                    if (m is Resync && m.stream == "inbox") sawInboxResync = true
+                }
+            }
+            assertTrue(sawCloseBarrier && sawInboxResync)
+
+            brokerResponder.cancel()
+        } finally {
+            runCatching { accelPeerSocket?.close() }
+            runCatching { accelServer.close() }
+            macMqtt.disconnect()
+            engine.shutdown()
+        }
+    }
 }

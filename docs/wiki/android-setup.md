@@ -27,7 +27,7 @@ AskHuman channel test mobile
 AskHuman channel mobile status
 ```
 
-**Broker 模式（跨网 / 蜂窝网络）：**请通过标准输入提供 Broker 密码。
+**Broker 模式（跨网 / 蜂窝网络）：**请通过标准输入提供 Broker 密码。当手机与电脑处于同一局域网或 Tailnet 且 App 在前台时，Android 会自动协商端到端加密的**局域网直连加速**（零 Broker 流量计费），切到蜂窝网络或退入后台时无缝回退到 Broker。
 
 ```bash
 AskHuman channel set mobile --enable --host <主机> --username <用户名> --password-stdin
@@ -56,6 +56,7 @@ AskHuman channel test mobile
 1. 电脑端打开「设置 → 远程控制 → 多设备互联」点击 **配对新手机**。使用 SSH 时，在交互式终端里运行 `AskHuman channel mobile pair` 显示二维码。
 2. 手机端打开 AskHuman → **电脑** 标签 → **添加电脑** → 扫描二维码（无需 GMS，内置本地扫码）或粘贴 `ahpair1.` 配对码。
 3. 核对两端显示的 **6 位确认码**，一致后在电脑端点击 **允许** 或在终端输入 `y`。
+4. 配对完成后，弹窗会按当前安装包风味、系统机型与已安装的 UnifiedPush 分发器自动推荐锁屏后台送达方式，可直接一键开启通知权限与后台送达。
 
 ---
 

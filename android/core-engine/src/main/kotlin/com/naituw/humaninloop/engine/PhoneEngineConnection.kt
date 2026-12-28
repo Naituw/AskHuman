@@ -32,7 +32,13 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
     if (current.foreground == foreground) return
     current = current.copy(foreground = foreground)
     if (!started) return
-    if (foreground) loadLocal() else flushTraffic()
+    if (foreground) {
+        loadLocal()
+        directAccelUnreachable.clear()
+    } else {
+        flushTraffic()
+        dropAllBrokerDirectAccel(notifyMac = true)
+    }
     if (!foreground && !current.deliveryMode.persistent) {
         disconnect()
         stopAllDirectPeers(resetBackoff = false)
@@ -84,7 +90,10 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
         if (isDirectMac(id)) continue
         val peer = sessions[id]
         if (peer == null || peer.deferred) hello(id)
-        else if (mac.online) resumeViews(id)
+        else if (mac.online) {
+            resumeViews(id)
+            maybeAutoConnectDirectAccel(id)
+        }
     }
     // Verify a background-idle socket is not silently half-open after Doze or NAT expiry.
     scope.launch { client.probeAlive(timeoutMs = 6_000L, minIdleMs = 15_000L) }
@@ -207,6 +216,8 @@ internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     brokerConnection = ConnectionState.Disconnected
     val brokerMacIds = current.macs.keys.filter { !isDirectMac(it) }.toSet()
     for (id in brokerMacIds) {
+        dropBrokerDirectAccel(id, notifyMac = false)
+        directAccelUnreachable.remove(id)
         sessions.remove(id)
         failLinks(id)
     }
@@ -222,9 +233,12 @@ internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     refreshConnectionState()
 }
 
-private fun MacRuntimeState.offline() = copy(online = false, syncDeferred = false, fullSynced = false)
+private fun MacRuntimeState.offline() =
+    copy(online = false, syncDeferred = false, fullSynced = false, directAccelerated = false, directAddress = if (isDirect) directAddress else null)
 
 internal suspend fun PhoneEngine.peerOffline(id: String) {
+    dropBrokerDirectAccel(id, notifyMac = false)
+    directAccelUnreachable.remove(id)
     sessions.remove(id)
     failLinks(id)
     updateMac(id) { it.offline() }
@@ -255,6 +269,8 @@ internal suspend fun PhoneEngine.hello(id: String) {
         if (directPeers[id]?.connection == null) return
         if (deferred && (!capabilities.bgMqttPush || !current.deliveryMode.persistent)) return
     } else {
+        dropBrokerDirectAccel(id, notifyMac = false)
+        directAccelUnreachable.remove(id)
         if (deferred && (!capabilities.bgMqttPush || store.meta(id).cachedCaps?.bgMqttPush == false)) return
     }
     val displayed = if (deferred) store.displayedForHello(id) else null
@@ -333,26 +349,53 @@ private suspend fun PhoneEngine.acknowledgeHello(id: String, ack: HelloAck) {
     if (!direct && capabilities.trafficUsage && ack.caps.trafficUsage) sendTraffic(id, want = true)
 }
 
-internal suspend fun PhoneEngine.send(id: String, message: WireMessage, blob: ByteArray? = null): Int? {
+internal suspend fun PhoneEngine.sendOverMqtt(
+    id: String,
+    message: WireMessage,
+    blob: ByteArray? = null,
+    priority: Boolean = message is PushAck || message is PushProbeAck,
+): Int? {
     val mac = current.macs[id] ?: return null
     if (!mac.online && message !is Hello && message !is PairDone && message !is Unpair) return null
     val keys = vault.pairing(id) ?: return null
-    val user = topicUser(id) ?: return null
+    if (keys.isDirect) return null
+    val user = broker?.username ?: return null
     val topic = topicUp(user, id)
+    val payload = sealOutboundPayload(mac, keys, topic, message, blob)
+    return mqtt?.publish(topic, payload, priority = priority)
+}
+
+private fun PhoneEngine.sealOutboundPayload(
+    mac: MacRuntimeState,
+    keys: PairedMacSecret,
+    topic: String,
+    message: WireMessage,
+    blob: ByteArray?,
+): ByteArray {
     val binary = capabilities.binary && mac.online && mac.caps.binary
     val time = nowMs()
-    val payload = if (blob != null && binary) {
+    return if (blob != null && binary) {
         sealBlob(keys.p2m, topic, vault.phoneId, keys.kid, WireCodec.blobHeader(message, time), blob)
     } else {
         val body = if (blob != null && message is UploadChunk) message.copy(data = encodeBase64Url(blob)) else message
         val plain = WireCodec.plain(body, time, (body as? Hello)?.nonce ?: randomMsgId())
         sealMessage(keys.p2m, topic, vault.phoneId, keys.kid, plain, if (binary) WireFormat.BINARY else WireFormat.JSON)
     }
-    val priority = message !is AssetGet && message !is UploadChunk
-    return if (keys.isDirect) {
-        sendDirectFrameAsync(id, payload, priority = priority)
-    } else {
-        mqtt?.publish(topic, payload, priority = message is PushAck || message is PushProbeAck)
+}
+
+internal suspend fun PhoneEngine.send(id: String, message: WireMessage, blob: ByteArray? = null): Int? {
+    val mac = current.macs[id] ?: return null
+    if (!mac.online && message !is Hello && message !is PairDone && message !is Unpair) return null
+    val keys = vault.pairing(id) ?: return null
+    val user = topicUser(id) ?: return null
+    val topic = topicUp(user, id)
+    val payload = sealOutboundPayload(mac, keys, topic, message, blob)
+    val directPriority = message !is AssetGet && message !is UploadChunk
+    return when {
+        keys.isDirect -> sendDirectFrameAsync(id, payload, priority = directPriority)
+        directAccel[id]?.connection != null && shouldUseBrokerDirectAccel(message) ->
+            sendOverBrokerDirectAccel(id, payload, priority = directPriority)
+        else -> mqtt?.publish(topic, payload, priority = message is PushAck || message is PushProbeAck)
     }
 }
 
@@ -416,6 +459,7 @@ internal suspend fun PhoneEngine.handleOpenedMacMessage(id: String, opened: Open
         is PushState -> pushState(id, message)
         is Ping -> send(id, Pong(message.t))
         is Pong -> directPeers[id]?.pendingPings?.remove(message.t)?.complete(true)
+        is DirectOffer -> onDirectOffer(id, message)
         is MacInfo -> updateInfo(id, message)
         else -> {
             val peer = sessions[id] ?: return

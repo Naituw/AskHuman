@@ -1,6 +1,13 @@
 package com.naituw.humaninloop.transport
 
+import com.naituw.humaninloop.protocol.DirectOffer
+import com.naituw.humaninloop.protocol.KEY_BYTES
 import com.naituw.humaninloop.protocol.MAX_ENVELOPE_BYTES
+import com.naituw.humaninloop.protocol.NONCE_BYTES
+import com.naituw.humaninloop.protocol.TAG_BYTES
+import com.naituw.humaninloop.protocol.aeadOpen
+import com.naituw.humaninloop.protocol.aeadSeal
+import com.naituw.humaninloop.protocol.decodeBase64Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -250,6 +257,9 @@ data class DirectDialResult(
 
 interface DirectDialer {
     suspend fun dial(targets: List<DirectDialTarget>, allowLoopback: Boolean = false): DirectDialResult?
+
+    /** Connects to a broker-negotiated [DirectOffer] with mutual ChaCha20-Poly1305 proof handshake. */
+    suspend fun dialOffer(offer: DirectOffer, allowLoopback: Boolean = false): DirectDialResult? = null
 }
 
 class RealDirectConnection(
@@ -451,6 +461,40 @@ class RealDirectDialer(
 ) : DirectDialer {
     override suspend fun dial(targets: List<DirectDialTarget>, allowLoopback: Boolean): DirectDialResult? {
         val valid = targets.filter { isValidDirectTarget(it, allowLoopback) }.distinct()
+        return raceConnect(valid)
+    }
+
+    override suspend fun dialOffer(offer: DirectOffer, allowLoopback: Boolean): DirectDialResult? {
+        if (offer.port !in 1..65535 || offer.id.isBlank() || offer.secret.isBlank()) return null
+        val key = try {
+            decodeBase64Url(offer.secret)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (key.size != KEY_BYTES) return null
+        val aad = offer.id.encodeToByteArray()
+        val clientProof = aeadSeal(key, ByteArray(NONCE_BYTES) { 0 }, aad, ByteArray(0))
+        val serverNonce = ByteArray(NONCE_BYTES) { 1 }
+        val valid = offer.hosts
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && isAllowedDirectHost(it, allowLoopback) }
+            .distinct()
+            .map { DirectDialTarget.Host(it, offer.port) }
+        return raceConnect(valid) { socket ->
+            socket.soTimeout = connectTimeoutMs.toInt()
+            val out = socket.getOutputStream()
+            out.write(clientProof)
+            out.flush()
+            val serverTag = ByteArray(TAG_BYTES)
+            DataInputStream(socket.getInputStream()).readFully(serverTag)
+            aeadOpen(key, serverNonce, aad, serverTag)
+        }
+    }
+
+    private suspend fun raceConnect(
+        valid: List<DirectDialTarget>,
+        handshake: ((Socket) -> Unit)? = null,
+    ): DirectDialResult? {
         if (valid.isEmpty()) return null
         canDial()
         // Use a detached scope so returning the winning socket never blocks behind slow/unreachable
@@ -478,6 +522,7 @@ class RealDirectDialer(
                     socket.keepAlive = true
                     val host = target.host.removePrefix("[").removeSuffix("]")
                     socket.connect(InetSocketAddress(host, target.port), connectTimeoutMs.toInt())
+                    handshake?.invoke(socket)
                     if (claimed.compareAndSet(false, true)) {
                         val conn = RealDirectConnection(
                             socket = socket,

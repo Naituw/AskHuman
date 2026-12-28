@@ -151,7 +151,11 @@ private fun MacIdentity(
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(8.dp).background(if (mac.online) green else colors.onSurfaceVariant, CircleShape))
-                val viaSuffix = if (mac.isDirect) " · ${stringResource(R.string.status_via_direct)}" else ""
+                val viaSuffix = when {
+                    mac.isDirect -> " · ${stringResource(R.string.status_via_direct)}"
+                    mac.directAccelerated -> " · ${stringResource(R.string.status_via_direct_accel)}"
+                    else -> ""
+                }
                 Text(
                     "${mac.presence()}$viaSuffix · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}",
                     style = MaterialTheme.typography.bodySmall,
@@ -202,6 +206,7 @@ fun MacsSettingsScreen(
     val guide = if (controller.capabilities.supportsPersistentMqtt) controller.capabilities.romKeepaliveSteps(context) else null
     val persistent = controller.capabilities.supportsPersistentMqtt && !blocked && guide?.supported != false
     var delivery by rememberSaveable(backend) { mutableStateOf(initialProbeMacId != null) }
+    var pairingProbeMacId by rememberSaveable(backend) { mutableStateOf<String?>(null) }
     LaunchedEffect(initialProbeMacId) {
         if (initialProbeMacId != null) delivery = true
     }
@@ -217,6 +222,7 @@ fun MacsSettingsScreen(
     val reduceMotion = AskHumanMotion.reduceMotion()
     fun leaveDelivery() {
         delivery = false
+        pairingProbeMacId = null
         if (initialProbeMacId != null) onConsumedProbeMacId()
     }
     LaunchedEffect(popToRootTick) {
@@ -245,7 +251,12 @@ fun MacsSettingsScreen(
             }
             SettingsRoute.Delivery -> DeliverySetupSubScreen(
                 controller, state, prefs, unified,
-                guide, blocked, initialProbeMacId, onConsumedProbeMacId, demo, ::leaveDelivery,
+                guide, blocked, initialProbeMacId ?: pairingProbeMacId,
+                {
+                    pairingProbeMacId = null
+                    onConsumedProbeMacId()
+                },
+                demo, ::leaveDelivery,
             )
             SettingsRoute.Root -> TabRoot(compactBottomBar) {
                 Column(Modifier.fillMaxSize().imePadding()) {
@@ -304,7 +315,16 @@ fun MacsSettingsScreen(
             }
         }
     }
-    if (pairing) PairingSheet(controller, state) { pairing = false }
+    if (pairing) PairingSheet(
+        controller = controller,
+        state = state,
+        onOpenDelivery = { targetMacId ->
+            pairing = false
+            pairingProbeMacId = targetMacId
+            delivery = true
+        },
+        onDismiss = { pairing = false },
+    )
     if (forget) {
         RemovalConfirmation(null, { forget = false }) {
             forget = false
@@ -478,6 +498,8 @@ private fun MacDetailSubScreen(
                             mac.isDirect && !mac.directAddress.isNullOrBlank() ->
                                 stringResource(R.string.macs_connection_direct_host, mac.directAddress!!)
                             mac.isDirect -> stringResource(R.string.macs_connection_direct)
+                            mac.directAccelerated && !mac.directAddress.isNullOrBlank() ->
+                                stringResource(R.string.macs_connection_broker_direct, mac.directAddress!!)
                             else -> stringResource(R.string.macs_connection_broker)
                         }
                         Text(route, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

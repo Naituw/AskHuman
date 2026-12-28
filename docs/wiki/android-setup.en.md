@@ -27,7 +27,7 @@ AskHuman channel test mobile
 AskHuman channel mobile status
 ```
 
-**Broker mode (cross-network / cellular):** supply the broker password through standard input.
+**Broker mode (cross-network / cellular):** supply the broker password through standard input. When the phone and computer are on the same LAN or Tailnet in the foreground, Android automatically upgrades traffic onto an encrypted **Direct LAN** channel (zero broker traffic billing) and falls back seamlessly to the broker when switching networks or entering the background.
 
 ```bash
 AskHuman channel set mobile --enable --host <host> --username <username> --password-stdin
@@ -55,6 +55,7 @@ The `play` flavor (`com.naituw.humaninloop.android.play`) uses verified **Google
 1. On your computer, click **Pair a new phone**. Over SSH, run `AskHuman channel mobile pair` in an interactive terminal to display the QR code.
 2. In the Android app, go to **Computers** → **Add a computer** → scan the QR code (local CameraX + ZXing, no GMS required) or paste the `ahpair1.` pairing code.
 3. Only if the **6-digit confirmation code** matches on both devices, click **Allow** on your computer or enter `y` in the terminal.
+4. Once pairing finishes, the sheet automatically detects your APK flavor, OEM ROM, and installed UnifiedPush distributors so you can enable background lock-screen delivery in one step.
 
 ---
 

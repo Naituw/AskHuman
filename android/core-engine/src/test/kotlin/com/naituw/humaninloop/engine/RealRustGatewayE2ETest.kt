@@ -204,6 +204,98 @@ class RealRustGatewayE2ETest {
         }
     }
 
+    @Test
+    fun brokerModeAutoAcceleratesOverLanDirectAndFallsBackCleanly(): Unit = runBlocking {
+        Assumptions.assumeTrue(binaryPath.isNotBlank() && File(binaryPath).canExecute())
+        val broker = File(System.getProperty("askhuman.repo.root"), "ios/Tools/local-broker/broker.js")
+        root = Files.createTempDirectory("ah-accel-").toFile()
+        try {
+            child("node", broker.absolutePath, "--port", "0", "--host", HOST, "--user", "$USERNAME:$PASSWORD") {
+                val line = CompletableFuture.supplyAsync { it.inputReader().readLine() }.get(15, SECONDS)
+                check(line != null && line.startsWith("READY ")) { "Local MQTT broker did not start" }
+                val ready = Json.parseToJsonElement(line.removePrefix("READY ")).jsonObject
+                val port = ready.getValue("port").jsonPrimitive.int
+                configure(port)
+                try {
+                    awaitStatus("Rust broker connection") { it["connected"] == JsonPrimitive(true) }
+                    exerciseBrokerLanAcceleration()
+                } finally {
+                    cli("daemon", "stop", "--force")
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private suspend fun exerciseBrokerLanAcceleration(): Unit = coroutineScope {
+        val vault = InMemoryVault()
+        val store = InMemoryLocalStore().apply { preferences = UserPreferences(deliveryMode = DeliveryMode.BG_MQTT) }
+        val engine = PhoneEngine(
+            vault = vault,
+            store = store,
+            mqttFactory = { traffic ->
+                val client = RealMqttClient(traffic)
+                object : MqttClient by client {
+                    override suspend fun connect(config: MqttConfig) = client.connect(config.copy(insecureLocal = true))
+                }
+            },
+            directDialer = RealDirectDialer(connectTimeoutMs = 3_000L),
+            allowDirectLoopback = true,
+            autoDirectAcceleration = true,
+        )
+        try {
+            engine.start()
+            engine.setForeground(true)
+            val macId = pair(engine)
+            awaitPresence(vault.phoneId, foreground = true)
+
+            // Wait for automatic Broker-mode LAN direct acceleration on both Android and Rust sides.
+            val accelerated = await("LAN direct acceleration") {
+                engine.state.first { it.macs[macId]?.directAccelerated == true }
+            }
+            assertTrue(accelerated.macs.getValue(macId).caps.localTransfer)
+            awaitStatus("Rust to report phone.direct=true") { status ->
+                val phone = status["phones"]?.jsonArray?.singleOrNull()?.jsonObject ?: return@awaitStatus false
+                phone["phoneId"] == JsonPrimitive(vault.phoneId) && phone["direct"] == JsonPrimitive(true)
+            }
+
+            // Answer a real question while accelerated over LAN direct TCP — zero broker traffic for request/answer.
+            answerQuestion(engine, macId)
+            val afterDirectAnswer = Json.parseToJsonElement(cli("channel", "ios", "status", "--json")).jsonObject
+            val byType = afterDirectAnswer["traffic"]?.jsonObject?.get("byType")?.jsonObject
+            assertTrue(byType?.containsKey("out:request.deliver") != true, "request.deliver should bypass broker when direct-accelerated: $byType")
+            assertTrue(byType?.containsKey("in:answer.submit") != true, "answer.submit should bypass broker when direct-accelerated: $byType")
+
+            // Going to background cleanly tears down the LAN direct link while keeping BG MQTT alive.
+            engine.setDeliveryMode(DeliveryMode.BG_MQTT)
+            engine.setForeground(false)
+            await("direct acceleration cleared on background") {
+                engine.state.first { it.macs[macId]?.directAccelerated == false }
+            }
+            awaitStatus("Rust to report phone.direct=false in background") { status ->
+                val phone = status["phones"]?.jsonArray?.singleOrNull()?.jsonObject ?: return@awaitStatus false
+                phone["phoneId"] == JsonPrimitive(vault.phoneId) &&
+                    phone["foreground"] == JsonPrimitive(false) &&
+                    (phone["direct"] == null || phone["direct"] == JsonPrimitive(false))
+            }
+
+            // Returning to foreground automatically re-establishes LAN direct acceleration.
+            engine.setForeground(true)
+            await("LAN direct acceleration restored on foreground") {
+                engine.state.first { it.macs[macId]?.directAccelerated == true }
+            }
+            awaitStatus("Rust to report phone.direct=true again on foreground") { status ->
+                val phone = status["phones"]?.jsonArray?.singleOrNull()?.jsonObject ?: return@awaitStatus false
+                phone["phoneId"] == JsonPrimitive(vault.phoneId) &&
+                    phone["foreground"] == JsonPrimitive(true) &&
+                    phone["direct"] == JsonPrimitive(true)
+            }
+        } finally {
+            engine.shutdown()
+        }
+    }
+
     private suspend fun pair(engine: PhoneEngine): String {
         val pairCode = cli("channel", "ios", "pair", "--no-wait")
         assertTrue(pairCode.startsWith(PairCode.PREFIX))

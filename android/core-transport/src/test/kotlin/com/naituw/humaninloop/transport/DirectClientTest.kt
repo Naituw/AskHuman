@@ -1,5 +1,11 @@
 package com.naituw.humaninloop.transport
 
+import com.naituw.humaninloop.protocol.DirectOffer
+import com.naituw.humaninloop.protocol.NONCE_BYTES
+import com.naituw.humaninloop.protocol.TAG_BYTES
+import com.naituw.humaninloop.protocol.aeadOpen
+import com.naituw.humaninloop.protocol.aeadSeal
+import com.naituw.humaninloop.protocol.encodeBase64Url
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -165,6 +171,63 @@ class DirectClientTest {
             assertTrue(elapsedMs < 1_500L, "Expected fast winner without blocking on hanging sibling, took ${elapsedMs}ms")
             dialed.connection.close()
             acceptJob.await().close()
+        }
+    }
+
+    @Test
+    fun dialOfferVerifiesMutualAeadProofAndRejectsTamperedServer() = runBlocking {
+        val secret = ByteArray(32) { (it + 11).toByte() }
+        val offerId = "offer-test-1"
+        val aad = offerId.encodeToByteArray()
+        val serverProof = aeadSeal(secret, ByteArray(NONCE_BYTES) { 1 }, aad, ByteArray(0))
+
+        // Happy path: valid mutual AEAD proof succeeds and frames flow cleanly.
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val peerJob = async(Dispatchers.IO) {
+                val peer = server.accept()
+                val input = DataInputStream(peer.getInputStream())
+                val clientTag = ByteArray(TAG_BYTES)
+                input.readFully(clientTag)
+                aeadOpen(secret, ByteArray(NONCE_BYTES) { 0 }, aad, clientTag)
+                peer.getOutputStream().write(serverProof)
+                peer.getOutputStream().flush()
+                peer
+            }
+            val offer = DirectOffer(offerId, listOf("192.0.2.1", "127.0.0.1"), server.localPort, encodeBase64Url(secret))
+            val dialer = RealDirectDialer(connectTimeoutMs = 2_000L)
+            assertNull(dialer.dialOffer(offer, allowLoopback = false))
+            val dialed = dialer.dialOffer(offer, allowLoopback = true)
+            assertNotNull(dialed)
+            val peer = peerJob.await()
+            try {
+                val payload = "accel-frame".encodeToByteArray()
+                dialed!!.connection.sendFrame(payload, priority = true)
+                val peerIn = DataInputStream(peer.getInputStream())
+                val len = peerIn.readInt()
+                val got = ByteArray(len)
+                peerIn.readFully(got)
+                assertArrayEquals(payload, got)
+            } finally {
+                dialed!!.connection.close()
+                peer.close()
+            }
+        }
+
+        // Tampered server proof must be rejected cleanly.
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val peerJob = async(Dispatchers.IO) {
+                val peer = server.accept()
+                val clientTag = ByteArray(TAG_BYTES)
+                DataInputStream(peer.getInputStream()).readFully(clientTag)
+                val badProof = serverProof.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+                peer.getOutputStream().write(badProof)
+                peer.getOutputStream().flush()
+                peer
+            }
+            val offer = DirectOffer(offerId, listOf("127.0.0.1"), server.localPort, encodeBase64Url(secret))
+            val dialed = RealDirectDialer(connectTimeoutMs = 2_000L).dialOffer(offer, allowLoopback = true)
+            assertNull(dialed)
+            peerJob.await().close()
         }
     }
 }

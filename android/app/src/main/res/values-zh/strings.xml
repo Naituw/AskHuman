@@ -58,6 +58,7 @@
     <string name="status_connection_error">连接异常</string>
     <string name="status_connection_blocked">连接受限</string>
     <string name="status_via_direct">直连</string>
+    <string name="status_via_direct_accel">局域网直连</string>
     <string name="away_banner_active">离开模式开启中</string>
     <string name="mac_offline_banner">电脑已离线</string>
     <string name="traffic_reminder_approaching">本月流量即将达到 %1$d GB</string>
@@ -298,6 +299,7 @@
     <string name="macs_connection_direct">直连模式</string>
     <string name="macs_connection_direct_host">直连 · %1$s</string>
     <string name="macs_connection_broker">经 Broker</string>
+    <string name="macs_connection_broker_direct">Broker · 局域网直连（%1$s）</string>
     <string name="macs_take_channel">接管提问渠道</string>
     <string name="macs_demo_title">示例演示模式</string>
     <string name="macs_demo_active_body">当前正在展示示例数据，关闭后可配置真实推送与连接。</string>
@@ -358,13 +360,30 @@
     <string name="delivery_transport_unifiedpush_unverified">UnifiedPush 未验证</string>
     <string name="delivery_transport_foreground">仅前台</string>
     <string name="pairing_title">添加电脑</string>
-    <string name="pairing_instructions">在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。选择 Broker，然后点击「配对新手机」。直连模式仅限 iOS。</string>
+    <string name="pairing_instructions">在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。选择直连模式或 Broker，然后点击「配对新手机」。</string>
     <string name="pairing_waiting_mac">正在等待电脑接收配对请求…</string>
     <string name="pairing_waiting_approval">正在等待电脑批准配对…</string>
     <string name="pairing_verification_code">6 位校验码</string>
     <string name="pairing_compare_hint">请逐位核对 6 位校验码，仅在两端完全一致时在电脑上点击「允许」，否则请取消。</string>
     <string name="pairing_failed_title">配对失败</string>
     <string name="pairing_done_message">已与 %1$s 完成配对。</string>
+    <string name="pairing_delivery_title">配置锁屏与后台送达</string>
+    <string name="pairing_delivery_subtitle_direct">已通过直连模式配对。开启后台送达，锁屏时也能及时收到 Agent 提问。</string>
+    <string name="pairing_delivery_subtitle_broker">已通过 Broker 配对。开启后台送达，锁屏时也能及时收到 Agent 提问。</string>
+    <string name="pairing_delivery_recommended_badge">推荐</string>
+    <string name="pairing_delivery_up_detected">已检测到 %1$s</string>
+    <string name="pairing_delivery_bg_direct_title">后台直连保活</string>
+    <string name="pairing_delivery_bg_direct_desc">同 Wi-Fi / Tailnet 无需 Google 服务与公共中继</string>
+    <string name="pairing_delivery_bg_mqtt_desc">无需 Google 服务，推荐中国大陆网络环境使用</string>
+    <string name="pairing_delivery_fcm_desc">Google Play 系统推送（需完成简短锁屏验证）</string>
+    <string name="pairing_delivery_up_desc">通过 ntfy / Sunup 直连加密推送（无中继）</string>
+    <string name="pairing_delivery_enable_done">启用并完成</string>
+    <string name="pairing_delivery_enable_verify">启用并验证</string>
+    <string name="pairing_delivery_open_rom_guide">启用并打开保活向导</string>
+    <string name="pairing_delivery_skip">暂不开启（仅前台同步）</string>
+    <string name="pairing_delivery_already_ready">后台与锁屏送达已就绪。</string>
+    <string name="pairing_delivery_perm_ok">已允许通知权限</string>
+    <string name="pairing_delivery_battery_ok">已允许后台无限制耗电</string>
     <string name="pairing_simulate_approve">模拟电脑批准配对</string>
 
     <!-- Persistent MQTT foreground service notification -->
@@ -433,7 +452,7 @@
     <string name="filter_active_label">已筛选：%1$s</string>
     <string name="filter_clear">清除</string>
     <string name="onboarding_step_1">在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。</string>
-    <string name="onboarding_step_2">选择 Broker，然后点击「配对新手机」，显示二维码与配对码。</string>
+    <string name="onboarding_step_2">选择直连模式或 Broker，然后点击「配对新手机」，显示二维码与配对码。</string>
     <string name="onboarding_step_3">在此扫描二维码，或粘贴配对码。</string>
     <string name="request_current_divider">当前请求</string>
     <string name="request_return_to_current">返回当前请求</string>

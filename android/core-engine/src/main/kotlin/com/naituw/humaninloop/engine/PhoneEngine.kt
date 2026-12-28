@@ -30,6 +30,7 @@ class PhoneEngine(
     internal val directDialer: DirectDialer = RealDirectDialer(elapsedRealtimeMs = elapsedRealtimeMs),
     internal val directBrowser: DirectBrowser = NoOpDirectBrowser,
     internal val allowDirectLoopback: Boolean = false,
+    internal val autoDirectAcceleration: Boolean = true,
     internal val onProbeStarted: ((String, PushProbe) -> Unit)? = null,
     private val onPushDisabled: suspend () -> Unit = {},
     private val onUnifiedPushDisabled: suspend () -> Unit = {},
@@ -90,6 +91,8 @@ class PhoneEngine(
     internal val backoff = ReconnectPolicy()
     internal var reconnectJob: Job? = null
     internal val directPeers = mutableMapOf<String, DirectPeerRuntime>()
+    internal val directAccel = mutableMapOf<String, DirectAccelRuntime>()
+    internal val directAccelUnreachable = mutableSetOf<String>()
     internal val discoveredServices = mutableMapOf<String, DiscoveredDirectService>()
     internal var directBrowserJob: Job? = null
     internal var nextDirectPacketId = -1
@@ -153,6 +156,8 @@ class PhoneEngine(
     override suspend fun setForeground(foreground: Boolean) = command { changeForeground(foreground) }
 
     override suspend fun reconnect() = command {
+        directAccelUnreachable.clear()
+        dropAllBrokerDirectAccel(notifyMac = false)
         disconnect(clean = true)
         stopAllDirectPeers(resetBackoff = true)
         backoff.onConfigChanged()
@@ -161,6 +166,8 @@ class PhoneEngine(
     }
 
     override suspend fun reconnectUngracefully() = command {
+        directAccelUnreachable.clear()
+        dropAllBrokerDirectAccel(notifyMac = false)
         disconnect(clean = false)
         stopAllDirectPeers(resetBackoff = true)
         backoff.onConfigChanged()
@@ -219,6 +226,7 @@ class PhoneEngine(
     override suspend fun shutdown() {
         command {
             started = false
+            dropAllBrokerDirectAccel(notifyMac = false)
             disconnect()
             stopAllDirectPeers()
             failTransfers(null)
@@ -236,6 +244,8 @@ class PhoneEngine(
     override suspend fun forgetAll() = command {
         endPairing(null)
         for (id in current.macs.keys.toList()) removeMac(id, notifyPeer = true, forgettingAll = true)
+        dropAllBrokerDirectAccel(notifyMac = false)
+        directAccelUnreachable.clear()
         stopAllDirectPeers()
         vault.forgetAll()
         store.clearHistory()

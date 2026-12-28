@@ -76,9 +76,11 @@ data class MacRuntimeState(
     val syncDeferred: Boolean = false,
     val fullSynced: Boolean = false,
     val isDirect: Boolean = false,
+    val directAccelerated: Boolean = false,
     val directAddress: String? = null,
 ) {
     val displayName get() = aliasName ?: name
+    val viaDirect get() = isDirect || directAccelerated
     val bgMqttSupported get() = caps.bgMqttPush
     val notificationReady get() = online && bgMqttSupported
 }

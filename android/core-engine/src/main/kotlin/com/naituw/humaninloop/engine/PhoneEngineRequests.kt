@@ -136,6 +136,7 @@ private suspend fun PhoneEngine.snapshot(mac: String, peer: PeerSession, snapsho
         for (id in displayed - ids - outcomes.keys) store.setDisplayed(mac, id, false)
     }
     replay(mac)
+    maybeAutoConnectDirectAccel(mac)
 }
 
 internal suspend fun PhoneEngine.requestMessage(mac: String, peer: PeerSession, message: WireMessage) {
