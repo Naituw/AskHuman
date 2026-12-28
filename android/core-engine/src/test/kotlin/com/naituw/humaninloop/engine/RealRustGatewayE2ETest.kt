@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
@@ -50,6 +51,111 @@ class RealRustGatewayE2ETest {
         }
     }
 
+    @Test
+    fun directModePairAnswerBackgroundPushAndWithdrawalWithoutBroker(): Unit = runBlocking {
+        Assumptions.assumeTrue(binaryPath.isNotBlank() && File(binaryPath).canExecute())
+        root = Files.createTempDirectory("ah-direct-").toFile()
+        try {
+            configureDirect()
+            try {
+                awaitStatus("Rust direct listener") {
+                    it["connected"] == JsonPrimitive(true) && it["via"] == JsonPrimitive("direct")
+                }
+                exerciseDirectPhone()
+            } finally {
+                cli("daemon", "stop", "--force")
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun configureDirect() {
+        home.mkdir()
+        home.resolve("config.json").writeText(
+            """
+            {
+              "general": {"language": "en", "menuBarIcon": "off"},
+              "channels": {
+                "popup": {"enabled": false},
+                "ios": {
+                  "enabled": true,
+                  "mode": "direct",
+                  "directPort": 0,
+                  "directFixedHost": "$HOST",
+                  "macName": "Direct E2E Mac",
+                  "relayUrl": "http://$HOST:9",
+                  "alertAfterSecs": 0
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        cli("daemon", "start")
+    }
+
+    private suspend fun exerciseDirectPhone(): Unit = coroutineScope {
+        val vault = InMemoryVault()
+        val store = InMemoryLocalStore().apply { preferences = UserPreferences(deliveryMode = DeliveryMode.BG_MQTT) }
+        val engine = PhoneEngine(
+            vault = vault,
+            store = store,
+            mqttFactory = { error("MQTT broker must not be instantiated in Direct mode") },
+            directDialer = RealDirectDialer(connectTimeoutMs = 3_000L),
+            allowDirectLoopback = true,
+        )
+        try {
+            engine.start()
+            engine.setForeground(true)
+            val macId = pair(engine)
+            assertNull(vault.broker)
+            assertTrue(engine.state.value.macs.getValue(macId).isDirect)
+            assertEquals(ConnectionState.Connected(MqttTransportVia.DIRECT), engine.state.value.connection)
+            awaitDirectPresence(vault.phoneId, foreground = true)
+            answerQuestion(engine, macId)
+
+            engine.setDeliveryMode(DeliveryMode.BG_MQTT)
+            engine.setForeground(false)
+            awaitDirectPresence(vault.phoneId, foreground = false)
+            assertTrue(engine.probeConnection(timeoutMs = 5_000L, minIdleMs = 0L))
+
+            val received = async(start = CoroutineStart.UNDISPATCHED) {
+                engine.events.filterIsInstance<EngineEvent.NotificationReceived>().first()
+            }
+            askHuman("Direct background ping?") { ask ->
+                val notification = await("direct background notification") { received.await() }
+                assertEquals(macId, notification.macId)
+                assertEquals("ask", notification.payload.k)
+                assertEquals("Direct background ping?", notification.payload.text)
+                val requestId = checkNotNull(notification.payload.rid)
+
+                val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+                    engine.events.filterIsInstance<EngineEvent.NotificationCancelled>().first()
+                }
+                assertTrue(ask.isAlive)
+                ask.terminate()
+                assertEquals(EngineEvent.NotificationCancelled(macId, requestId), await("direct withdrawal") { cancelled.await() })
+            }
+
+            engine.setForeground(true)
+            awaitDirectPresence(vault.phoneId, foreground = true)
+            await("foreground resync after direct background") {
+                engine.state.first { it.macs[macId]?.fullSynced == true && it.macs[macId]?.syncDeferred == false }
+            }
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    private suspend fun awaitDirectPresence(phoneId: String, foreground: Boolean) {
+        awaitStatus("Rust direct phone state foreground=$foreground") { status ->
+            val phone = status["phones"]?.jsonArray?.singleOrNull()?.jsonObject ?: return@awaitStatus false
+            phone["phoneId"] == JsonPrimitive(phoneId) && phone["online"] == JsonPrimitive(true) &&
+                phone["direct"] == JsonPrimitive(true) && phone["foreground"] == JsonPrimitive(foreground) &&
+                phone["pushTransport"] == JsonPrimitive("bg_mqtt")
+        }
+    }
+
     private fun configure(port: Int) {
         // These local settings have no channel set flags. Seed them before the daemon starts.
         home.mkdir()
@@ -69,6 +175,7 @@ class RealRustGatewayE2ETest {
             "--username", USERNAME, "--password-stdin", "--relay-url", "http://$HOST:9", "--mac-name", "E2E Mac",
             stdin = PASSWORD,
         )
+        cli("daemon", "start")
     }
 
     private suspend fun exercisePhone(port: Int) {
@@ -205,14 +312,23 @@ class RealRustGatewayE2ETest {
     private suspend fun <T : Any> await(what: String, block: suspend CoroutineScope.() -> T): T =
         withTimeoutOrNull(30_000, block) ?: throw AssertionError("Timed out waiting for $what")
 
-    private suspend fun awaitStatus(what: String, ready: (JsonObject) -> Boolean) = await(what) {
-        fun status() = Json.parseToJsonElement(cli("channel", "ios", "status", "--json")) as? JsonObject
-        var current = status()
-        while (current == null || !ready(current)) {
-            delay(200)
-            current = status()
+    private suspend fun awaitStatus(what: String, ready: (JsonObject) -> Boolean): JsonObject {
+        var last: JsonObject? = null
+        return withTimeoutOrNull(30_000) {
+            fun status() = Json.parseToJsonElement(cli("channel", "ios", "status", "--json")) as? JsonObject
+            var current = status()
+            last = current
+            while (current == null || !ready(current)) {
+                delay(200)
+                current = status()
+                last = current
+            }
+            current
+        } ?: run {
+            val logFile = home.resolve("daemon.log")
+            val logTail = if (logFile.exists()) logFile.readLines().takeLast(30).joinToString("\n") else "<no daemon.log>"
+            throw AssertionError("Timed out waiting for $what (last status=$last)\n--- daemon.log ---\n$logTail")
         }
-        current
     }
 
     private fun cli(vararg args: String, stdin: String = "") =

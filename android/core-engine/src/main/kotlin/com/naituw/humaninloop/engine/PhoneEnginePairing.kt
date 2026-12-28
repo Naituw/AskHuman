@@ -2,12 +2,26 @@ package com.naituw.humaninloop.engine
 
 import com.naituw.humaninloop.protocol.*
 import com.naituw.humaninloop.store.*
+import com.naituw.humaninloop.transport.DirectConnection
+import com.naituw.humaninloop.transport.DirectDialTarget
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 
 internal class PairAttempt(val code: PairCode, phoneId: String) {
-    val broker = BrokerConfig(code.broker)
+    val isDirect: Boolean = code.isDirect
+    val broker: BrokerConfig? = code.broker?.let(::BrokerConfig)
+    val direct: DirectEndpoint? = if (code.isDirect) {
+        DirectEndpoint(
+            port = code.directPort!!,
+            fixedHost = code.directFixedHost?.takeIf { it.isNotBlank() },
+            hosts = code.directHosts.orEmpty(),
+            relayUrl = code.relayUrl,
+        )
+    } else {
+        null
+    }
     val topic = topicPair(code.username, code.ticketId)
     private val secret = decodeBase64Url(code.ticketSecret)
     private val publicKey = decodeBase64Url(code.macPubKey)
@@ -17,6 +31,11 @@ internal class PairAttempt(val code: PairCode, phoneId: String) {
     val keys = derivePairKeys(
         phone.sharedSecret(publicKey), secret, code.macId, phoneId, code.ticketId, publicKey, phone.publicKey,
     )
+    var directConnection: DirectConnection? = null
+    var directJob: Job? = null
+    var authTimer: Job? = null
+    var requestSent: Boolean = false
+    val failedTargets = mutableSetOf<DirectDialTarget>()
 }
 
 internal fun PhoneEngine.restoredMac(secret: PairedMacSecret): MacRuntimeState {
@@ -28,6 +47,7 @@ internal fun PhoneEngine.restoredMac(secret: PairedMacSecret): MacRuntimeState {
         caps = capabilities.available(meta.cachedCaps ?: Caps(false, false, false)), lastSeenAtMs = meta.lastSeenAtMs,
         pushState = push, probeStatus = if (push?.verified == true) "verified" else null,
         marks = meta.marksSnapshot.takeIf { capabilities.sessionMarks }.orEmpty().associateBy { it.key }, marksRev = meta.marksRev,
+        isDirect = secret.isDirect,
     )
 }
 
@@ -40,26 +60,40 @@ internal suspend fun PhoneEngine.beginPairing(raw: String) {
         return
     }
     val code = attempt.code
-    if (current.macs.isNotEmpty() && vault.broker?.sameAccount(attempt.broker) != true) {
-        current = current.copy(pairing = PairingSession(PairingStage.FAILED, reason = "Different broker account"))
-        return
+    if (!attempt.isDirect) {
+        val incomingBroker = attempt.broker!!
+        if (hasBrokerMacs() && vault.broker?.sameAccount(incomingBroker) != true) {
+            current = current.copy(pairing = PairingSession(PairingStage.FAILED, reason = "Different broker account"))
+            return
+        }
+        if (mqtt != null && vault.broker?.password != incomingBroker.password) disconnect()
     }
-    if (mqtt != null && vault.broker?.password != attempt.broker.password) disconnect()
     pairing = attempt
     current = current.copy(pairing = PairingSession(PairingStage.WAITING, code.macId, code.macName, expiresAtSec = code.expiresAt))
     pairingTimer = scope.launch {
         delay(code.expiresAt * 1000 - nowMs())
         post { if (pairing === attempt) endPairing("Pairing code expired") }
     }
-    backoff.onConfigChanged()
-    if (current.connection is ConnectionState.Error) current = current.copy(connection = ConnectionState.Disconnected)
     changeForeground(true)
-    if (current.connection is ConnectionState.Connected) {
-        if (subscribeOrReconnect(listOf(attempt.topic))) sendPairRequest(attempt)
-    } else connectIfNeeded()
+    if (attempt.isDirect) {
+        updateDirectBrowser()
+        dialDirectPairing(attempt)
+    } else {
+        backoff.onConfigChanged()
+        if (brokerConnection is ConnectionState.Error) {
+            brokerConnection = ConnectionState.Disconnected
+            refreshConnectionState()
+        }
+        if (brokerConnection is ConnectionState.Connected) {
+            if (subscribeOrReconnect(listOf(attempt.topic))) sendPairRequest(attempt)
+        } else {
+            connectIfNeeded()
+        }
+    }
 }
 
 internal suspend fun PhoneEngine.sendPairRequest(attempt: PairAttempt) {
+    if (attempt.isDirect) return
     val request = PairRequest(vault.phoneId, phoneName, attempt.ek, appVersion, platform = "android")
     val payload = sealMessage(attempt.ticket, attempt.topic, vault.phoneId, KID_TICKET, WireCodec.plain(request, nowMs()))
     if (mqtt?.publish(attempt.topic, payload) == null) return endPairing("Pairing request failed")
@@ -80,8 +114,12 @@ internal suspend fun PhoneEngine.receivePair(
         WireCodec.decode(plain)
     } catch (_: IllegalArgumentException) { return false }
     when {
-        !down && message is PairPending && message.macId == frame.sender ->
+        !down && message is PairPending && message.macId == frame.sender -> {
+            attempt.authTimer?.cancel()
+            attempt.authTimer = null
+            attempt.failedTargets.clear()
             current = current.copy(pairing = current.pairing?.copy(stage = PairingStage.CONFIRMING))
+        }
         !down && message is PairReject -> endPairing(message.reason)
         down && message is PairAccept && message.macId == frame.sender -> finishPair(attempt, message)
         else -> return false
@@ -91,24 +129,51 @@ internal suspend fun PhoneEngine.receivePair(
 
 private suspend fun PhoneEngine.finishPair(attempt: PairAttempt, accept: PairAccept) {
     val id = accept.macId
+    attempt.authTimer?.cancel()
+    attempt.authTimer = null
     val secret = PairedMacSecret(
         id, accept.macName.ifBlank { attempt.code.macName }, DeviceIcon.normalize(accept.macIcon)?.id,
         m2p = attempt.keys.m2p, p2m = attempt.keys.p2m, pairedAtMs = nowMs(),
+        direct = attempt.direct,
+        relayUrl = if (attempt.isDirect) null else attempt.code.relayUrl,
     )
     val previous = vault.pairing(id)
-    val topic = topicUp(attempt.broker.username, id)
+    val topic = topicUp(attempt.code.username, id)
     // Registration is separate. PairDone cannot express provider, verification or generation.
     val done = sealMessage(secret.p2m, topic, vault.phoneId, KID_PAIR, WireCodec.plain(PairDone(phoneName), nowMs()))
-    val acknowledged = try {
-        mqtt?.publishAndAwaitAck(topic, done) == true
-    } catch (_: IOException) {
-        false
+    val directConn = attempt.directConnection
+    val acknowledged = if (attempt.isDirect) {
+        try {
+            directConn?.sendFrame(done, priority = true)
+            directConn != null
+        } catch (_: IOException) {
+            false
+        }
+    } else {
+        try {
+            mqtt?.publishAndAwaitAck(topic, done) == true
+        } catch (_: IOException) {
+            false
+        }
     }
     if (!acknowledged) return endPairing("Pairing was not acknowledged")
-    vault.savePairing(secret)
-    vault.saveBroker(attempt.broker.copy(lastVia = mqtt?.lastSuccessfulVia?.name))
+    // Stop any previous session for this Mac before installing the new pairing keys and mode.
     if (previous != null) {
-        vault.pushRegistration(attempt.broker.relayUrl)?.let {
+        stopDirectPeer(id)
+        peerOffline(id)
+    }
+    vault.savePairing(secret)
+    attempt.broker?.let { incoming ->
+        vault.saveBroker(incoming.copy(lastVia = mqtt?.lastSuccessfulVia?.name))
+    }
+    if (previous != null) {
+        val oldRelay = previous.effectiveRelayUrl(vault.broker?.relayUrl)
+        if (oldRelay.isNotBlank()) {
+            vault.pushRegistration(oldRelay)?.let {
+                vault.savePushRegistration(it.copy(verifiedByMac = it.verifiedByMac - id))
+            }
+        }
+        vault.pushRegistration(UNIFIED_PUSH_VAULT_KEY)?.let {
             vault.savePushRegistration(it.copy(verifiedByMac = it.verifiedByMac - id))
         }
     }
@@ -116,22 +181,52 @@ private suspend fun PhoneEngine.finishPair(attempt: PairAttempt, accept: PairAcc
         macName = secret.macName, macIcon = secret.macIcon, cachedCaps = accept.caps, lastSeenAtMs = nowMs(),
     ))
     current = current.copy(macs = current.macs + (id to restoredMac(secret)))
+    // Detach the live direct socket before endPairing so it is reused immediately for hello().
+    if (attempt.isDirect) {
+        attempt.directConnection = null
+    }
     endPairing(null, success = true)
-    hello(id)
+    if (!hasBrokerMacs() && mqtt != null) {
+        disconnect()
+        vault.saveBroker(null)
+    }
+    if (attempt.isDirect && directConn != null) {
+        if (wantsDirectPeer(id)) {
+            installDirectConnection(id, directConn, directConn.target)
+        } else {
+            directConn.close()
+        }
+    } else {
+        hello(id)
+    }
     emit(EngineEvent.PairingFinished(id))
 }
 
 internal suspend fun PhoneEngine.endPairing(reason: String?, success: Boolean = false) {
     pairingTimer?.cancel()
-    pairing?.let { mqtt?.unsubscribe(it.topic) }
-    if (pairing != null && current.macs.isEmpty()) disconnect()
+    val previous = pairing
+    previous?.authTimer?.cancel()
+    previous?.authTimer = null
+    previous?.directJob?.cancel()
+    previous?.directJob = null
+    previous?.directConnection?.close()
+    previous?.directConnection = null
+    if (previous != null && !previous.isDirect) {
+        mqtt?.unsubscribe(previous.topic)
+    }
     pairing = null
+    if (previous != null && !previous.isDirect && !hasBrokerMacs()) disconnect()
     val result = when {
         success -> current.pairing?.copy(stage = PairingStage.DONE)
         reason != null -> current.pairing?.copy(stage = PairingStage.FAILED, reason = reason)
         else -> null
     }
     current = current.copy(pairing = result)
+    updateDirectBrowser()
+    refreshConnectionState()
+    if (previous != null && !success && wantsDirectPeer(previous.code.macId)) {
+        connectDirectPeer(previous.code.macId, resetBackoff = true)
+    }
 }
 
 internal fun PhoneEngine.updateInfo(id: String, info: MacInfo) {
@@ -144,6 +239,8 @@ internal fun PhoneEngine.updateInfo(id: String, info: MacInfo) {
 
 internal suspend fun PhoneEngine.removeMac(id: String, notifyPeer: Boolean, forgettingAll: Boolean = false) {
     if (notifyPeer) send(id, Unpair)
+    stopDirectPeer(id)
+    directPeers.remove(id)
     peerOffline(id)
     failTransfers(id)
     stopProbe(id)
@@ -170,9 +267,11 @@ internal suspend fun PhoneEngine.removeMac(id: String, notifyPeer: Boolean, forg
         outbox = current.outbox.filterNot { it.macId == id },
     )
     refreshInbox()
-    if (current.macs.isEmpty() && pairing == null) {
+    if (!hasBrokerMacs() && pairing?.isDirect != false) {
         disconnect()
         vault.saveBroker(null)
     }
+    updateDirectBrowser()
+    refreshConnectionState()
     if (!forgettingAll) emitTrayChange(EngineEvent.MacUnpaired(id))
 }

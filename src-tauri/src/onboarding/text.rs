@@ -948,8 +948,8 @@ impl Flow<'_> {
             "多设备互联　① 选择连接方式　② 安装 App　③ 配对手机",
         );
         self.say(
-            "Android and linked computers require an MQTT broker account. iOS also supports Direct mode without a broker.",
-            "Android 和关联电脑需要 MQTT Broker 账号。iOS 也支持无需 Broker 的直连模式。",
+            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked computers require an MQTT broker account.",
+            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联电脑需要 MQTT Broker 账号。",
         );
         let guide = ios_guide::setup_guide_url(self.lang);
         self.say(&format!("Guide: {guide}"), &format!("指南：{guide}"));

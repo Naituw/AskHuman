@@ -735,18 +735,18 @@ export default {
           flespi: { name: "flespi", sub: "欧洲节点 · 免费测试套餐" },
           cloudflare: { name: "Cloudflare Workers", sub: "海外 · 无月流量上限" },
           custom: { name: "自建或其它", sub: "如 Mosquitto" },
-          direct: { name: "直连模式", sub: "仅限 iOS · 局域网或私有网络" },
+          direct: { name: "直连模式", sub: "iOS 与 Android · 局域网或私有网络" },
         },
         guide: {
           fold: "配置步骤",
           foldNamed: "配置步骤（{name}）",
-          lead: "iOS 设备可以直连，也可以通过 Broker 连接。Android 设备和关联电脑需要使用 Broker。",
+          lead: "iOS 和 Android 设备都可以直连，也可以通过 Broker 连接。关联电脑需要使用 Broker。",
           word: { username: "用户名", number: "编号" },
           direct: {
-            notice: "直连模式仅限 iOS。iOS 设备可直接连接这台电脑，无需 Broker 账号。Android 设备和关联电脑需要使用 Broker。",
+            notice: "直连模式支持 iOS 和 Android，无需 Broker 账号即可直接连接这台电脑。关联电脑仍需要使用 Broker。",
             step1: "让手机和这台电脑连接同一 Wi-Fi，或通过 Tailscale、Surge、WireGuard 访问这台电脑。",
             step2: "使用蜂窝网络且未接入私有网络时，请切换到 Broker 模式。",
-            step3: "公共推送中继仍可发送通知。",
+            step3: "锁屏通知可经公共推送中继（APNs / FCM）、UnifiedPush 或 Android 后台直连保活送达。",
           },
           emqx: {
             notice: "需要注意：如果免费额度（每月 100 万连接分钟、1 GB 流量）用完，最低充值金额可能需要 ¥100。建议关注流量使用，尽量保持在免费额度内。",

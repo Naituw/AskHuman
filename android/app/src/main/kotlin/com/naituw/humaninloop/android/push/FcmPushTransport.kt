@@ -9,6 +9,8 @@ import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.platform.BackgroundMqttHost
 import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.protocol.sha256Hex
+import com.naituw.humaninloop.store.Vault
+import com.naituw.humaninloop.store.normalizeRelayUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -56,15 +58,30 @@ class FcmPushTransport(context: Context) : PushTransport {
         }
     }
 
+    private fun relayUrls(vault: Vault, targetMacId: String? = null): List<String> {
+        val fallback = vault.broker?.relayUrl
+        val candidates = if (targetMacId != null) {
+            listOfNotNull(vault.pairing(targetMacId)?.effectiveRelayUrl(fallback) ?: fallback)
+        } else if (vault.pairings.isNotEmpty()) {
+            vault.pairings.values.map { it.effectiveRelayUrl(fallback) }
+        } else {
+            listOfNotNull(fallback)
+        }
+        return candidates.mapNotNull { raw ->
+            raw.trim().takeIf { it.isNotEmpty() }?.let { runCatching { normalizeRelayUrl(it) }.getOrNull() }
+        }.distinct()
+    }
+
     suspend fun renewIfDue() = withContext(Dispatchers.IO) {
         registrationLock.withLock {
             if (!stores.localStore.preferences.deliveryMode.acceptsFcm || !isAvailable()) return@withLock
-            val url = stores.vault.broker?.relayUrl.orEmpty()
-            if (url.isBlank()) return@withLock
-            val previous = stores.vault.pushRegistration(url)
-            if (!pendingTokenRefresh && (previous?.provider != "fcm" || previous.env != BuildConfig.PUSH_ENV)) {
-                return@withLock
+            val urls = relayUrls(stores.vault)
+            if (urls.isEmpty()) return@withLock
+            val needsRefresh = pendingTokenRefresh || urls.any { url ->
+                val previous = stores.vault.pushRegistration(url)
+                previous?.provider == "fcm" && previous.env == BuildConfig.PUSH_ENV
             }
+            if (!needsRefresh) return@withLock
             try {
                 refreshToken()
             } catch (cancelled: CancellationException) {
@@ -85,22 +102,25 @@ class FcmPushTransport(context: Context) : PushTransport {
     // The gateway creates an unverified generation on every register, even for the same handle.
     private suspend fun saveToken(token: String, force: Boolean = false, targetMacId: String? = null) {
         val vault = stores.vault
-        val url = vault.broker?.relayUrl.orEmpty()
-        check(url.isNotBlank()) { "No push relay configured" }
-        val previous = vault.pushRegistration(url)
+        val urls = relayUrls(vault, targetMacId)
+        check(urls.isNotEmpty()) { "No push relay configured" }
         val digest = sha256Hex(token.encodeToByteArray())
-        if (force || previous?.matchesFcmToken(BuildConfig.PUSH_ENV, digest, System.currentTimeMillis() / 1000) != true) {
-            val registration = PushRelayHttpClient(url).register(token)
-            val engine = BackgroundMqttHost.instance
-            if (engine == null) {
-                // A cold token rotation invalidates the previous generation's probe receipts.
-                for (ack in vault.pendingProbeAcks) vault.removePendingProbeAck(ack.macId, ack.probeNonce)
-                vault.savePushRegistration(registration)
-            } else {
-                engine.registerPushHandle(
-                    registration.provider, registration.handle, registration.env, registration.expiresAtSec,
-                    registration.tokenDigest, registration.relayUrl, force = force, targetMacId = targetMacId,
-                )
+        val nowSec = System.currentTimeMillis() / 1000
+        for (url in urls) {
+            val previous = vault.pushRegistration(url)
+            if (force || previous?.matchesFcmToken(BuildConfig.PUSH_ENV, digest, nowSec) != true) {
+                val registration = PushRelayHttpClient(url).register(token)
+                val engine = BackgroundMqttHost.instance
+                if (engine == null) {
+                    // A cold token rotation invalidates the previous generation's probe receipts.
+                    for (ack in vault.pendingProbeAcks) vault.removePendingProbeAck(ack.macId, ack.probeNonce)
+                    vault.savePushRegistration(registration)
+                } else {
+                    engine.registerPushHandle(
+                        registration.provider, registration.handle, registration.env, registration.expiresAtSec,
+                        registration.tokenDigest, registration.relayUrl, force = force, targetMacId = targetMacId,
+                    )
+                }
             }
         }
         if (pendingTokenRefresh) pendingTokenRefresh = false
@@ -109,17 +129,21 @@ class FcmPushTransport(context: Context) : PushTransport {
     override suspend fun health(): PushHealth = withContext(Dispatchers.IO) {
         NotificationChannels.create(app)
         val vault = stores.vault
-        val url = vault.broker?.relayUrl.orEmpty()
-        val registration = vault.pushRegistration(url)
+        val urls = relayUrls(vault)
         val nowSec = System.currentTimeMillis() / 1000
-        val registered = registration?.provider == "fcm" && registration.env == BuildConfig.PUSH_ENV &&
-            registration.expiresAtSec > nowSec
-        val relay = if (url.isBlank()) null else runCatching { PushRelayHttpClient(url).health() }.getOrNull()
-        val earliestExpiry = registration?.let { reg ->
+        val registrations = urls.mapNotNull { vault.pushRegistration(it) }
+        val registered = urls.isNotEmpty() && registrations.size == urls.size && registrations.all { reg ->
+            reg.provider == "fcm" && reg.env == BuildConfig.PUSH_ENV && reg.expiresAtSec > nowSec
+        }
+        val relay = urls.firstOrNull()?.let { url -> runCatching { PushRelayHttpClient(url).health() }.getOrNull() }
+        val allRelaysSupportFcm = urls.isNotEmpty() && urls.all { url ->
+            runCatching { PushRelayHttpClient(url).health().fcm }.getOrDefault(false)
+        }
+        val earliestExpiry = registrations.minOfOrNull { reg ->
             (reg.verifiedExpiryByMac.values + reg.expiresAtSec).minOrNull() ?: reg.expiresAtSec
         } ?: Long.MAX_VALUE
         PushHealth(
-            available = isAvailable() && relay?.fcm == true,
+            available = isAvailable() && allRelaysSupportFcm,
             registered = registered,
             urgentEnabled = NotificationChannels.canPost(app, NotificationChannels.URGENT),
             quietEnabled = NotificationChannels.canPost(app, NotificationChannels.QUIET),

@@ -1365,10 +1365,10 @@ describe("IosPage", () => {
         "flespiEU region · free dev plan",
         "Cloudflare WorkersGlobal edge · no monthly cap",
         "Self-hosted or othere.g. Mosquitto",
-        "Direct modeiOS only · Wi-Fi or private network",
+        "Direct modeiOS & Android · Wi-Fi or private network",
       ]);
       expect(wrapper.get(".ios-lead").text()).toBe(
-        "Connect an iOS device directly or through a broker. Android and linked computers require a broker.",
+        "Connect iOS and Android devices directly or through a broker. Linked computers require a broker.",
       );
       wrapper.unmount();
     });
@@ -1399,7 +1399,7 @@ describe("IosPage", () => {
       expect(persist).toHaveBeenCalledTimes(1);
       const notice = byId(wrapper, "ios-notice-direct").text();
       expect(notice).toContain("without a broker account");
-      expect(notice).toContain("Android and linked computers require a broker.");
+      expect(notice).toContain("Linked computers still require a broker.");
       expect(byId(wrapper, "ios-guide-steps").findAll("li")).toHaveLength(3);
       for (const id of ["host", "username", "password", "import-open", "import-input"]) {
         expect(wrapper.find(`[data-testid="ios-${id}"]`).exists()).toBe(false);

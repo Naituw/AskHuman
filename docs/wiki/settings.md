@@ -147,7 +147,7 @@ macOS 的「Agents → Cursor」页（「Cursor 专属」一栏）提供 **Curso
 
 **设置 → 远程控制** 汇集了「人不在电脑前也能响应」的入口。
 
-- **渠道**　在「多设备互联」里配置 [iOS](ios-setup.md)、[Android](android-setup.md) 和「关联电脑」。直连模式仅支持 iOS。Android 和关联电脑都需要 MQTT Broker。[飞书](feishu-setup.md)、[Telegram](telegram-setup.md)、[钉钉](dingtalk-setup.md) 和 [Slack](slack-setup.md) 可分别开启。
+- **渠道**　在「多设备互联」里配置 [iOS](ios-setup.md)、[Android](android-setup.md) 和「关联电脑」。iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker，关联电脑需要 MQTT Broker。[飞书](feishu-setup.md)、[Telegram](telegram-setup.md)、[钉钉](dingtalk-setup.md) 和 [Slack](slack-setup.md) 可分别开启。
 - **Agent 任务**　「允许从手机 / IM 创建 Agent 任务」由手机 App 和所有 IM 渠道共用。开启后，后台服务固定为「常驻」，系统支持时会自动启动。运行环境、权限与安全、可启动任务的位置都在这一页。Cursor、Codex、Antigravity 和 DeepSeek Harness 各自的新建任务选项在对应的 Agent 页面。
 - **IM 分发**（在「远程控制」页）：「IM 渠道按需发送」和「切换渠道时自动结束关注」。
 

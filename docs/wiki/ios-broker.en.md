@@ -2,7 +2,7 @@
 
 [简体中文](./ios-broker.md) | English
 
-An MQTT broker relays messages between computers and phones. Android and linked computers require a broker. On iOS, you can also use Direct mode on the same Wi-Fi or a reachable private network. You supply your own broker. AskHuman does not host or resell one. Messages are end-to-end encrypted, so the broker only sees ciphertext and metadata such as "who is online" (see [iOS app channel setup](./ios-setup.en.md#how-it-works-and-who-can-see-what)).
+An MQTT broker relays messages between computers and phones. Linked computers require a broker. On both iOS and Android, you can also use Direct mode without a broker on the same Wi-Fi or a reachable private network. You supply your own broker. AskHuman does not host or resell one. Messages are end-to-end encrypted, so the broker only sees ciphertext and metadata such as "who is online" (see [iOS app channel setup](./ios-setup.en.md#how-it-works-and-who-can-see-what)).
 
 This page lists the **requirements** first, then four **tested** paths side by side: EMQX Cloud Serverless, flespi, a self-hosted Mosquitto and Cloudflare Workers. Any MQTT broker that meets the requirements works; run the repository's [compatibility suite](#verify-a-broker-yourself) against it to find out.
 

@@ -60,12 +60,14 @@ internal fun PhoneEngine.recordTraffic(host: String, delta: MqttTraffic) {
 }
 
 internal suspend fun PhoneEngine.mergeTraffic(id: String, usage: TrafficUsage) {
-    val ledger = current.trafficLedger.merge(usage.records, broker!!.host.brokerId(), month())
+    val host = broker?.host?.brokerId() ?: return
+    val ledger = current.trafficLedger.merge(usage.records, host, month())
     updateTraffic(ledger.copy(syncedAt = ledger.syncedAt + (id to nowMs())))
     if (usage.want) sendTraffic(id, want = false)
 }
 
 internal suspend fun PhoneEngine.sendTraffic(id: String, want: Boolean) {
-    val records = current.trafficLedger.records(broker!!.host.brokerId(), month())
+    val host = broker?.host?.brokerId() ?: return
+    val records = current.trafficLedger.records(host, month())
     send(id, TrafficUsage(records, want))
 }

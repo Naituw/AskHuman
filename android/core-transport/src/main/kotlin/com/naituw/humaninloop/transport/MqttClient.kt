@@ -44,7 +44,7 @@ import javax.net.ssl.SSLSocketFactory
 import kotlin.math.ceil
 import kotlin.random.Random
 
-enum class MqttTransportVia { TLS, WSS, PLAINTEXT_LOOPBACK }
+enum class MqttTransportVia { TLS, WSS, PLAINTEXT_LOOPBACK, DIRECT }
 
 data class MqttConfig(
     val host: String,

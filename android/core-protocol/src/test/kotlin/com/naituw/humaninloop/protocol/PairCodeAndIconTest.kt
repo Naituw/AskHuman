@@ -46,8 +46,51 @@ class PairCodeAndIconTest {
         assertEquals(setOf("v", "h", "p", "w", "u", "pw", "r", "m", "mn", "t", "ts", "ek", "x"), body(code).keys)
         assertEquals(pair, PairCode.decode(" $code\n", nowSecs = 1000))
         assertEquals(broker, pair.broker)
+        assertFalse(pair.isDirect)
         assertFalse(pair.toString().contains(pair.ticketSecret))
         assertThrows(IllegalArgumentException::class.java) { PairCode.decode(code, nowSecs = 1001) }
+    }
+
+    @Test
+    fun directPairCodeWireShapeAndValidation() {
+        val direct = PairCode(
+            host = "",
+            port = 0,
+            wsPort = 0,
+            username = DIRECT_USER,
+            password = "",
+            relayUrl = "https://relay.example.com/askhuman",
+            macId = pair.macId,
+            macName = "Studio Mac",
+            ticketId = pair.ticketId,
+            ticketSecret = pair.ticketSecret,
+            macPubKey = pair.macPubKey,
+            expiresAt = 1001,
+            directMode = true,
+            directHosts = listOf("192.0.2.10", "fd00::1"),
+            directPort = 48791,
+            directFixedHost = "studio.example",
+        )
+        val encoded = direct.encode()
+        val decoded = PairCode.decode(encoded, nowSecs = 1000)
+        assertEquals(direct, decoded)
+        assertTrue(decoded.isDirect)
+        assertNull(decoded.broker)
+        assertEquals(48791, decoded.directPort)
+        assertEquals(listOf("192.0.2.10", "fd00::1"), decoded.directHosts)
+        assertEquals("studio.example", decoded.directFixedHost)
+        assertTrue(body(encoded).keys.containsAll(setOf("dm", "dh", "dp", "df")))
+
+        // Missing or zero direct port, wrong user, or plaintext public relay must fail.
+        val fields = body(encoded)
+        for ((field, value) in listOf(
+            "dp" to JsonPrimitive(0),
+            "u" to JsonPrimitive("notdirect"),
+            "r" to JsonPrimitive("http://relay.example.com"),
+        )) {
+            val bad = PairCode.PREFIX + encodeBase64Url(JsonObject(fields + (field to value)).toString().toByteArray())
+            assertThrows(IllegalArgumentException::class.java) { PairCode.decode(bad, nowSecs = 1000) }
+        }
     }
 
     @Test

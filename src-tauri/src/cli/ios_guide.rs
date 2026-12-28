@@ -317,7 +317,7 @@ struct Words {
 const ZH: Words = Words {
     title: r#"# AskHuman 多设备互联配置指南
 
-你在帮用户连接手机、关联多台电脑（无需手机），也可以同时配置两者。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。消息端到端加密，Broker 只能看到密文。直连模式仅支持 iOS，Android 和关联电脑均需使用 Broker。"#,
+你在帮用户连接手机、关联多台电脑（无需手机），也可以同时配置两者。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。消息端到端加密，Broker 只能看到密文。直连模式支持 iOS 和 Android，关联电脑需使用 Broker。"#,
     rules: r#"## 规则
 
 1. 由用户完成登录验证、同意条款、在手机上安装 App、核对确认码和点测试问题的「收到」。没有 SSH 时，请用户在设备之间私下传递连接串。其余由你完成。有浏览器或电脑操作工具时，你也负责在控制台里创建部署、用户和访问规则，读取主机和 token。
@@ -356,8 +356,8 @@ const ZH: Words = Words {
 3. 运行 `AskHuman channel ios status --json`，在 `pairing.stage` 为 `pending` 时核对 `pairing.sas`，忽略空格。数字相同才运行 `AskHuman channel ios allow`。不同则运行 `AskHuman channel ios deny`，重新配对。
 4. 用 `AskHuman channel ios devices` 核对手机状态为 `active`。仅在本次使用过剪贴板时，运行 `{clear}` 清空。"#,
     ],
-    direct_step: "请让 iOS 设备与这台电脑使用同一 Wi-Fi 或可互通的专用网络。运行 `AskHuman channel enable ios` 和 `AskHuman channel test ios`，用 `AskHuman channel ios status` 确认直连端口已监听。直连无需 Broker 账号。",
-    install_android: "- Android 10 及以上，从 GitHub Releases {apk} 安装 direct 版 APK。它使用 Broker，可开启后台 MQTT，无需 Google Play 服务或推送中继。",
+    direct_step: "请让手机（iOS 或 Android）与这台电脑使用同一 Wi-Fi 或可互通的专用网络。运行 `AskHuman channel enable ios` 和 `AskHuman channel test ios`，用 `AskHuman channel ios status` 确认直连端口已监听。直连无需 Broker 账号。",
+    install_android: "- Android 10 及以上，从 GitHub Releases {apk} 安装 direct 版 APK。支持直连模式或 Broker 模式，后台直连 / 后台 MQTT / UnifiedPush 均无需 Google Play 服务或推送中继。",
     pair_terminal: "请用户在自己的交互式终端运行 `AskHuman channel ios pair`。二维码和配对码只应出现在用户终端，不能进入工具输出。在手机的「电脑」→「添加电脑」里扫描终端二维码（5 分钟有效），核对两端的 6 位确认码，仅在一致时输入 `y`，否则拒绝。用 `AskHuman channel ios devices` 核对手机状态为 `active`，提前提醒用户点测试问题的「收到」。",
     desktop_qr: "也可以请用户运行 `AskHuman --settings remote/ios` 进入「多设备互联」，点「配对新手机」，用手机扫码，核对确认码后允许。",
     reuse_clipboard: "没有 SSH 时，在已配置的电脑上打开「多设备互联」→「连接设置」→「复制连接串」，或用 `AskHuman channel ios export | {copy}`。私下传到目标电脑后，运行 `{paste} | AskHuman channel ios import -`，用 `{clear}` 清空刚用过的剪贴板。",
@@ -436,7 +436,7 @@ const ZH: Words = Words {
 const EN: Words = Words {
     title: r#"# AskHuman Multi-Device Interconnect setup guide
 
-Help the user connect a phone, link computers without a phone, or do both. `AskHuman channel mobile` is an alias for `AskHuman channel ios`. Messages are encrypted end to end. The broker only sees ciphertext. Direct mode supports iOS only. Android and linked computers require a broker."#,
+Help the user connect a phone, link computers without a phone, or do both. `AskHuman channel mobile` is an alias for `AskHuman channel ios`. Messages are encrypted end to end. The broker only sees ciphertext. Direct mode supports iOS and Android. Linked computers require a broker."#,
     rules: r#"## Rules
 
 1. The user signs in, accepts terms, installs the app, checks codes and taps "Received" on the test question. Without SSH, ask them to transfer the connection string privately between devices. Do the rest yourself. With a browser or computer-use tool, create the deployment, users and access rules in the provider console and read the host and token.
@@ -475,8 +475,8 @@ Ask the user to open AskHuman, allow notifications and reply when ready. This co
 3. Run `AskHuman channel ios status --json`. When `pairing.stage` is `pending`, compare `pairing.sas` with the user's digits, ignoring spaces. If they match, run `AskHuman channel ios allow`. Otherwise run `AskHuman channel ios deny` and start pairing over.
 4. Check that the phone is `active` in `AskHuman channel ios devices`. Clear the clipboard with `{clear}` only if you used it."#,
     ],
-    direct_step: "Put the iOS device and this computer on the same Wi-Fi or a private network where they can reach each other. Run `AskHuman channel enable ios` and `AskHuman channel test ios`, then check the listening port with `AskHuman channel ios status`. Direct mode needs no broker account.",
-    install_android: "- On Android 10 or later, install the direct APK from GitHub Releases {apk}. It uses a broker. Background MQTT works without Google Play services or a push relay.",
+    direct_step: "Put the phone (iOS or Android) and this computer on the same Wi-Fi or a private network where they can reach each other. Run `AskHuman channel enable ios` and `AskHuman channel test ios`, then check the listening port with `AskHuman channel ios status`. Direct mode needs no broker account.",
+    install_android: "- On Android 10 or later, install the direct APK from GitHub Releases {apk}. It works in Direct mode or Broker mode, and supports background keepalive and UnifiedPush without Google Play services or a push relay.",
     pair_terminal: r#"Have the user run `AskHuman channel ios pair` in their own interactive terminal. Keep the QR code and pairing code out of tool output. On the phone, open Computers → Add a computer and scan the terminal QR code within 5 minutes. Compare the 6-digit codes, answering `y` only for a match. Check for an `active` phone with `AskHuman channel ios devices`. Tell the user to tap "Received" on the test question."#,
     desktop_qr: r#"The user can also open Multi-Device with `AskHuman --settings remote/ios`, click "Pair a new phone", scan the QR code, compare codes and click "Allow" for a match."#,
     reuse_clipboard: r#"Without SSH, open Multi-Device → "Connection" → "Copy connection string" on the configured computer, or run `AskHuman channel ios export | {copy}` there. Transfer it privately to the target computer and run `{paste} | AskHuman channel ios import -`. Clear the clipboard you used with `{clear}`."#,
@@ -693,8 +693,8 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
 
     if state.context.mode.is_direct() {
         lines.push(pick(
-            "- Transport: Direct (iOS only, no broker password required)",
-            "- 连接方式：直连（仅支持 iOS，无需 Broker 密码）",
+            "- Transport: Direct (iOS & Android, no broker password required)",
+            "- 连接方式：直连（支持 iOS 与 Android，无需 Broker 密码）",
         ));
     } else {
         lines.push(pick("- Transport: Broker", "- 连接方式：Broker"));
@@ -941,11 +941,7 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
     } else {
         "printf '%s' \"$password\""
     };
-    let android = if context.mode.is_broker() {
-        format!("\n{}", words.install_android)
-    } else {
-        String::new()
-    };
+    let android = format!("\n{}", words.install_android);
     // Only fill templates from the compiled text. A user's host name is never a template.
     let fill = |text: &str| {
         let optional = |body: &str| {
@@ -1303,20 +1299,20 @@ mod tests {
                 Lang::Zh,
                 "正在监听直连请求",
                 "密码：已填",
-                "Android 和关联电脑均需使用 Broker",
+                "直连模式支持 iOS 和 Android，关联电脑需使用 Broker",
             ),
             (
                 Lang::En,
                 "listening for Direct connections",
                 "Password: set",
-                "Android and linked computers require a broker",
+                "Direct mode supports iOS and Android. Linked computers require a broker",
             ),
         ] {
             let text = render(&state, lang);
             assert!(text.contains(status));
             assert!(text.contains(limitation));
             assert!(text.contains(JOIN_URL));
-            assert!(!text.contains(ANDROID_APK_URL));
+            assert!(text.contains(ANDROID_APK_URL));
             assert!(!text.contains(password));
             assert!(!text.contains("old.example.invalid"));
         }

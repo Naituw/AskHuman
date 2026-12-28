@@ -57,6 +57,7 @@
     <string name="status_syncing">同步中</string>
     <string name="status_connection_error">连接异常</string>
     <string name="status_connection_blocked">连接受限</string>
+    <string name="status_via_direct">直连</string>
     <string name="away_banner_active">离开模式开启中</string>
     <string name="mac_offline_banner">电脑已离线</string>
     <string name="traffic_reminder_approaching">本月流量即将达到 %1$d GB</string>
@@ -294,6 +295,9 @@
     <string name="macs_channel_active">提问渠道 · 本设备生效中</string>
     <string name="macs_channel_inactive">提问渠道 · 未接管</string>
     <string name="macs_channel_auto">已开启自动接管</string>
+    <string name="macs_connection_direct">直连模式</string>
+    <string name="macs_connection_direct_host">直连 · %1$s</string>
+    <string name="macs_connection_broker">经 Broker</string>
     <string name="macs_take_channel">接管提问渠道</string>
     <string name="macs_demo_title">示例演示模式</string>
     <string name="macs_demo_active_body">当前正在展示示例数据，关闭后可配置真实推送与连接。</string>
@@ -346,6 +350,7 @@
     <string name="delivery_health_allow_notif">允许通知</string>
     <string name="delivery_health_notif_warn">部分或全部通知渠道被关闭，可能会漏接提醒。</string>
     <string name="delivery_transport_bg_mqtt">后台 MQTT</string>
+    <string name="delivery_transport_bg_direct">后台直连</string>
     <string name="delivery_transport_fcm_verified">FCM 已验证</string>
     <string name="delivery_transport_fcm_unverified">FCM 未验证</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>

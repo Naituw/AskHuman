@@ -35,11 +35,41 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
     if (foreground) loadLocal() else flushTraffic()
     if (!foreground && !current.deliveryMode.persistent) {
         disconnect()
+        stopAllDirectPeers(resetBackoff = false)
         return
     }
+    // Update direct peers independently of broker state.
+    if (hasDirectMacs()) {
+        for ((id, mac) in current.macs.toList()) {
+            if (!isDirectMac(id)) continue
+            val conn = directPeers[id]?.connection
+            if (conn == null) {
+                connectDirectPeer(id, resetBackoff = foreground)
+            } else if (!foreground) {
+                conn.setBackgroundKeepalive(true)
+                suspendViews()
+                hello(id)
+            } else {
+                conn.setBackgroundKeepalive(false)
+                val peer = sessions[id]
+                if (peer == null || peer.deferred) hello(id)
+                else if (mac.online) {
+                    resumeViews(id)
+                    scope.launch { probeConnection(timeoutMs = 6_000L, minIdleMs = 15_000L) }
+                }
+            }
+        }
+        updateDirectBrowser()
+        refreshConnectionState()
+    } else {
+        updateDirectBrowser()
+    }
     val client = mqtt
-    if (client == null) return connectIfNeeded()
-    if (current.connection !is ConnectionState.Connected) return
+    if (client == null) {
+        connectIfNeeded()
+        return
+    }
+    if (brokerConnection !is ConnectionState.Connected) return
     client.setProactivePingIntervalSecs(if (foreground) minOf(KEEPALIVE_SECS, keepAlive) else null)
     if (!foreground) {
         publishPresence(true, false)
@@ -47,8 +77,11 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
         return
     }
     // The presence is shared. On a warm connection any full handshake is sufficient for catch-up.
-    if (current.macs.values.any { it.online && sessions[it.macId]?.deferred == false }) publishPresence(true, true)
+    if (current.macs.values.any { !it.isDirect && it.online && sessions[it.macId]?.deferred == false }) {
+        publishPresence(true, true)
+    }
     for ((id, mac) in current.macs) {
+        if (isDirectMac(id)) continue
         val peer = sessions[id]
         if (peer == null || peer.deferred) hello(id)
         else if (mac.online) resumeViews(id)
@@ -58,12 +91,13 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
 }
 
 internal fun PhoneEngine.connectIfNeeded() {
-    if (!started || mqtt != null || (current.connection as? ConnectionState.Error)?.permanent == true) return
+    if (!started || mqtt != null || (brokerConnection as? ConnectionState.Error)?.permanent == true) return
     if (!current.foreground && !current.deliveryMode.persistent) return
-    if (current.macs.isEmpty() && pairing == null) return
+    if (!hasBrokerMacs() && pairing?.isDirect != false) return
     val config = broker ?: return
     reconnectJob?.cancel()
-    current = current.copy(connection = ConnectionState.Connecting)
+    brokerConnection = ConnectionState.Connecting
+    refreshConnectionState()
     val client = mqttFactory { delta -> post { recordTraffic(config.host, delta) } }
     mqtt = client
     keepAlive = if (current.deliveryMode.persistent) store.preferences.bgKeepAliveSecs else KEEPALIVE_SECS
@@ -73,7 +107,7 @@ internal fun PhoneEngine.connectIfNeeded() {
         proactivePingIntervalSecs = if (current.foreground) minOf(KEEPALIVE_SECS, keepAlive) else null,
         willTopic = topicPresence(config.username, vault.phoneId), willPayload = presence(false, false),
         insecureLocal = config.insecureLocal,
-        preferredVia = MqttTransportVia.entries.find { it.name == config.lastVia },
+        preferredVia = MqttTransportVia.entries.find { it.name == config.lastVia && it != MqttTransportVia.DIRECT },
     )
     fun transportTask(action: suspend () -> Unit) = scope.launch {
         try {
@@ -114,36 +148,43 @@ private suspend fun PhoneEngine.onMqtt(event: MqttEvent) {
     when (event) {
         is MqttEvent.Connected -> {
             val config = broker ?: return
+            val brokerPairing = pairing?.takeIf { !it.isDirect }
             val topics = listOfNotNull(
-                topicDown(config.username, vault.phoneId), topicPresenceFilter(config.username), pairing?.topic,
+                topicDown(config.username, vault.phoneId), topicPresenceFilter(config.username), brokerPairing?.topic,
             )
             if (!subscribeOrReconnect(topics)) return
             backoff.onConnected()
             mqtt?.setProactivePingIntervalSecs(if (current.foreground) minOf(KEEPALIVE_SECS, keepAlive) else null)
-            if (vault.broker != null && pairing == null && config.lastVia != event.via.name) {
+            if (vault.broker != null && brokerPairing == null && config.lastVia != event.via.name) {
                 vault.saveBroker(config.copy(lastVia = event.via.name))
             }
-            current = current.copy(connection = ConnectionState.Connected(event.via))
+            brokerConnection = ConnectionState.Connected(event.via)
+            refreshConnectionState()
             if (!current.foreground) publishPresence(true, false)
-            pairing?.let { sendPairRequest(it) }
-            for (id in current.macs.keys) hello(id)
-        }
-        is MqttEvent.Disconnected -> connectionLost(event.reason, event.isPermanentAuthOrQuotaFailure)
-        is MqttEvent.PubAck -> {
-            probePackets.remove(event.packetId)?.let { vault.removePendingProbeAck(it.macId, it.probeNonce) }
-            unregisterPackets.remove(event.packetId)?.let { id ->
-                clearPendingUnregister(id)
-                if (id !in pushDisabled) registerIfNeeded(id)
+            brokerPairing?.let { sendPairRequest(it) }
+            for (id in current.macs.keys) {
+                if (!isDirectMac(id)) hello(id)
             }
         }
+        is MqttEvent.Disconnected -> connectionLost(event.reason, event.isPermanentAuthOrQuotaFailure)
+        is MqttEvent.PubAck -> onPacketAcknowledged(event.packetId)
         is MqttEvent.Message -> receive(event)
+    }
+}
+
+internal suspend fun PhoneEngine.onPacketAcknowledged(packetId: Int) {
+    probePackets.remove(packetId)?.let { vault.removePendingProbeAck(it.macId, it.probeNonce) }
+    unregisterPackets.remove(packetId)?.let { id ->
+        clearPendingUnregister(id)
+        if (id !in pushDisabled) registerIfNeeded(id)
     }
 }
 
 private suspend fun PhoneEngine.connectionLost(reason: String, permanent: Boolean = false) {
     disconnect(clean = false)
-    if (permanent && pairing != null) endPairing(reason)
-    current = current.copy(connection = ConnectionState.Error(reason, permanent))
+    if (permanent && pairing?.isDirect == false) endPairing(reason)
+    brokerConnection = ConnectionState.Error(reason, permanent)
+    refreshConnectionState()
     val wait = backoff.nextDelayMillis(permanent) ?: return
     reconnectJob = scope.launch {
         delay(wait)
@@ -154,25 +195,31 @@ private suspend fun PhoneEngine.connectionLost(reason: String, permanent: Boolea
 internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     reconnectJob?.cancel()
     if (clean) backoff.onDisconnected()
-    if (clean && current.connection is ConnectionState.Connected) publishPresence(false, false)
+    if (clean && brokerConnection is ConnectionState.Connected) publishPresence(false, false)
     reader?.cancelAndJoin()
     connectionAttempt?.cancelAndJoin()
     if (clean) mqtt?.disconnect() else mqtt?.disconnectImmediately()
     mqtt = null
     flushTraffic()
     presenceFg = null
-    probePackets.clear()
-    unregisterPackets.clear()
-    sessions.clear()
-    watchingTodos = null
-    historyReads.clear()
-    failLinks(null)
+    probePackets.entries.removeAll { it.key >= 0 }
+    unregisterPackets.entries.removeAll { it.key >= 0 }
+    brokerConnection = ConnectionState.Disconnected
+    val brokerMacIds = current.macs.keys.filter { !isDirectMac(it) }.toSet()
+    for (id in brokerMacIds) {
+        sessions.remove(id)
+        failLinks(id)
+    }
+    if (watchingTodos in brokerMacIds) watchingTodos = null
+    historyReads.entries.removeAll { it.value.key.macId in brokerMacIds }
     current = current.copy(
-        connection = ConnectionState.Disconnected,
-        macs = current.macs.mapValues { it.value.offline() },
-        watches = current.watches.mapValues { WatchState() },
-        todos = current.todos.mapValues { it.value.copy(proxyMacId = null) },
+        macs = current.macs.mapValues { (id, mac) -> if (id in brokerMacIds) mac.offline() else mac },
+        watches = current.watches.mapValues { (key, watch) -> if (key.macId in brokerMacIds) WatchState() else watch },
+        todos = current.todos.mapValues { (_, todo) ->
+            if (todo.proxyMacId in brokerMacIds) todo.copy(proxyMacId = null) else todo
+        },
     )
+    refreshConnectionState()
 }
 
 private fun MacRuntimeState.offline() = copy(online = false, syncDeferred = false, fullSynced = false)
@@ -194,29 +241,42 @@ private fun PhoneEngine.presence(online: Boolean, foreground: Boolean) = WireCod
 
 private suspend fun PhoneEngine.publishPresence(online: Boolean, foreground: Boolean) {
     if (online && presenceFg == foreground) return
-    val topic = topicPresence(broker!!.username, vault.phoneId)
+    val user = broker?.username ?: return
+    val topic = topicPresence(user, vault.phoneId)
     if (mqtt?.publish(topic, presence(online, foreground), retain = true, priority = true) != null) {
         presenceFg = foreground
     }
 }
 
 internal suspend fun PhoneEngine.hello(id: String) {
+    val direct = isDirectMac(id)
     val deferred = !current.foreground
-    if (deferred && (!capabilities.bgMqttPush || store.meta(id).cachedCaps?.bgMqttPush == false)) return
+    if (direct) {
+        if (directPeers[id]?.connection == null) return
+        if (deferred && (!capabilities.bgMqttPush || !current.deliveryMode.persistent)) return
+    } else {
+        if (deferred && (!capabilities.bgMqttPush || store.meta(id).cachedCaps?.bgMqttPush == false)) return
+    }
     val displayed = if (deferred) store.displayedForHello(id) else null
     val nonce = randomMsgId()
+    val bgPush = if (direct) capabilities.bgMqttPush && current.deliveryMode.persistent else capabilities.bgMqttPush
     val hello = with(capabilities) {
         Hello(
             nonce, appVersion, phoneName, platform = "android", deviceIcon = phoneIcon,
-            bgMqttPush = bgMqttPush, deferSync = deferred,
+            bgMqttPush = bgPush, deferSync = deferred && bgPush,
             displayedRequestIds = displayed?.displayedRequestIds.orEmpty(),
             displayedOverflow = displayed?.displayedOverflow == true,
-            binary = binary, compression = compression, inlineSnapshot = inlineSnapshot, trafficUsage = trafficUsage,
+            binary = binary, compression = compression, inlineSnapshot = inlineSnapshot,
+            trafficUsage = if (direct) false else trafficUsage,
             lifecycleResults = lifecycleResults, leanWatch = leanWatch, leanAgents = leanAgents,
             inlineAssets = inlineAssets, messageRefs = messageRefs, sessionMarks = sessionMarks,
+            foreground = if (direct) current.foreground else null,
         )
     }
-    sessions[id] = PeerSession(nonce, deferred)
+    if (direct) {
+        directPeers[id]?.connection?.setBackgroundKeepalive(deferred && bgPush)
+    }
+    sessions[id] = PeerSession(nonce, deferred && bgPush)
     updateMac(id) { it.offline() }
     send(id, hello)
 }
@@ -225,7 +285,30 @@ private suspend fun PhoneEngine.acknowledgeHello(id: String, ack: HelloAck) {
     val session = sessions[id] ?: return
     val mac = current.macs[id] ?: return
     if (ack.nonce != session.nonce || mac.online || (ack.syncDeferred && !session.deferred)) return
-    if (current.foreground && !ack.syncDeferred) publishPresence(true, true)
+    val direct = isDirectMac(id)
+    if (!direct && current.foreground && !ack.syncDeferred) publishPresence(true, true)
+    if (direct) {
+        directPeers[id]?.let { peer ->
+            peer.authTimer?.cancel()
+            peer.authTimer = null
+            peer.remainingTargets = null
+            peer.backoff.onConnected()
+        }
+        vault.pairing(id)?.let { secret ->
+            val ep = secret.direct
+            if (ep != null) {
+                val nextHosts = ack.directHosts ?: ep.hosts
+                val nextPort = ack.directPort?.takeIf { it in 1..65535 } ?: ep.port
+                val nextFixed = if (ack.directPort != null || ack.directFixedHost != null) {
+                    ack.directFixedHost?.takeIf { it.isNotBlank() }
+                } else {
+                    ep.fixedHost
+                }
+                val updated = ep.copy(port = nextPort, hosts = nextHosts, fixedHost = nextFixed)
+                if (updated != ep) vault.savePairing(secret.copy(direct = updated))
+            }
+        }
+    }
     val name = ack.macName.ifBlank { mac.name }
     val old = store.meta(id)
     val icon = DeviceIcon.normalize(ack.macIcon)?.id ?: old.macIcon ?: vault.pairing(id)?.macIcon
@@ -247,14 +330,15 @@ private suspend fun PhoneEngine.acknowledgeHello(id: String, ack: HelloAck) {
     current = current.copy(agents = current.agents - id)
     resumeViews(id)
     resumeDownloads(id)
-    if (capabilities.trafficUsage && ack.caps.trafficUsage) sendTraffic(id, want = true)
+    if (!direct && capabilities.trafficUsage && ack.caps.trafficUsage) sendTraffic(id, want = true)
 }
 
 internal suspend fun PhoneEngine.send(id: String, message: WireMessage, blob: ByteArray? = null): Int? {
     val mac = current.macs[id] ?: return null
     if (!mac.online && message !is Hello && message !is PairDone && message !is Unpair) return null
     val keys = vault.pairing(id) ?: return null
-    val topic = topicUp(broker!!.username, id)
+    val user = topicUser(id) ?: return null
+    val topic = topicUp(user, id)
     val binary = capabilities.binary && mac.online && mac.caps.binary
     val time = nowMs()
     val payload = if (blob != null && binary) {
@@ -264,7 +348,12 @@ internal suspend fun PhoneEngine.send(id: String, message: WireMessage, blob: By
         val plain = WireCodec.plain(body, time, (body as? Hello)?.nonce ?: randomMsgId())
         sealMessage(keys.p2m, topic, vault.phoneId, keys.kid, plain, if (binary) WireFormat.BINARY else WireFormat.JSON)
     }
-    return mqtt?.publish(topic, payload, priority = message is PushAck || message is PushProbeAck)
+    val priority = message !is AssetGet && message !is UploadChunk
+    return if (keys.isDirect) {
+        sendDirectFrameAsync(id, payload, priority = priority)
+    } else {
+        mqtt?.publish(topic, payload, priority = message is PushAck || message is PushProbeAck)
+    }
 }
 
 private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
@@ -272,7 +361,7 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
     val topic = event.topic
     val device = presenceDevice(user, topic)
     if (device != null) {
-        if (device !in current.macs) return
+        if (device !in current.macs || isDirectMac(device)) return
         val value = try {
             WireCodec.json.decodeFromString<Presence>(event.payload.decodeToString())
         } catch (_: IllegalArgumentException) { return }
@@ -290,12 +379,16 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
     val frame = try { parseFrame(event.payload) } catch (_: IllegalArgumentException) { return }
     val id = frame.sender
     val down = topic == topicDown(user, vault.phoneId)
-    val attempt = pairing
+    val attempt = pairing?.takeIf { !it.isDirect }
     if (attempt != null && id == attempt.code.macId && receivePair(attempt, topic, frame, down)) return
     if (!down) return
     val secret = vault.pairing(id) ?: return
-    if (frame.kid != secret.kid) return
+    if (secret.isDirect || frame.kid != secret.kid) return
     val opened = try { openMessage(secret.m2p, topic, frame) } catch (_: IllegalArgumentException) { return }
+    handleOpenedMacMessage(id, opened)
+}
+
+internal suspend fun PhoneEngine.handleOpenedMacMessage(id: String, opened: OpenedMessage) {
     val head = opened.head
     val now = nowMs()
     if (head.ts !in now - CLOCK_SKEW_MS..now + CLOCK_SKEW_MS) return
@@ -322,13 +415,14 @@ private suspend fun PhoneEngine.receive(event: MqttEvent.Message) {
         is PushDeliver -> acceptDelivery(id, message)
         is PushState -> pushState(id, message)
         is Ping -> send(id, Pong(message.t))
+        is Pong -> directPeers[id]?.pendingPings?.remove(message.t)?.complete(true)
         is MacInfo -> updateInfo(id, message)
         else -> {
             val peer = sessions[id] ?: return
             val mac = current.macs[id] ?: return
             if (!mac.online || peer.deferred) return
             when (message) {
-                is TrafficUsage -> mergeTraffic(id, message)
+                is TrafficUsage -> if (!isDirectMac(id)) mergeTraffic(id, message)
                 is InboxSnapshot, is RequestNew, is RequestFull, is RequestResolved, is AnswerAck,
                 is ConfirmAck, is NoteAckBatchAck -> requestMessage(id, peer, message)
                 is AssetChunk -> receiveChunk(id, message, blob)

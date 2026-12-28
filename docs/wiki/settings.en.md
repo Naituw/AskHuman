@@ -156,7 +156,7 @@ turns Max off by default when it creates a Cursor task ("Max mode" on the Agents
 
 **Settings → Remote control** gathers the ways to respond when you are away from the computer.
 
-- **Channels** — Open **Multi-Device** to set up [iOS](ios-setup.en.md), [Android](android-setup.en.md) and **Linked computers**. Direct mode is for iOS only. Android and computer linking require an MQTT broker. You can also enable [Feishu](feishu-setup.en.md), [Telegram](telegram-setup.en.md), [DingTalk](dingtalk-setup.en.md) and [Slack](slack-setup.en.md) independently.
+- **Channels** — Open **Multi-Device** to set up [iOS](ios-setup.en.md), [Android](android-setup.en.md) and **Linked computers**. Both iOS and Android support Direct mode (no broker) or an MQTT broker; computer linking requires an MQTT broker. You can also enable [Feishu](feishu-setup.en.md), [Telegram](telegram-setup.en.md), [DingTalk](dingtalk-setup.en.md) and [Slack](slack-setup.en.md) independently.
 - **Agent tasks** — **Allow creating Agent tasks from phone or IM** applies to the mobile app and every IM channel. It sets the background service to **Always running** and enables automatic startup where supported. Configure the environment, permissions and workspaces here. Cursor, Codex, Antigravity and DeepSeek Harness have additional options on their Agent pages.
 - **IM delivery** (on the Remote control page) — "On-demand IM delivery" and "Auto-stop watches when the active channel switches".
 

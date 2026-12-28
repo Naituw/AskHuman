@@ -2489,6 +2489,7 @@ impl Actor {
             return;
         }
         let now = self.now();
+        let was_live = self.is_live(phone_id);
         let caps = self.phone_caps();
         let bg_mqtt_push = hello.bg_mqtt_push && caps.bg_mqtt_push;
         let sync_deferred = hello.defer_sync && bg_mqtt_push;
@@ -2544,6 +2545,22 @@ impl Actor {
             rt.watches.clear();
             rt.sent_streams.clear();
         }
+        if self.cfg.mode.is_direct() {
+            let bg_keepalive = self
+                .rt
+                .get(phone_id)
+                .is_some_and(|rt| rt.bg_mqtt_push && !rt.foreground);
+            if let Some(sender) = self.direct_sender(phone_id) {
+                sender.set_background_keepalive(bg_keepalive);
+            }
+            if was_live && bg_keepalive {
+                for request in &mut self.requests.pending {
+                    if let Some(delivery) = request.phones.get_mut(phone_id) {
+                        delivery.mqtt_sent_ms = None;
+                    }
+                }
+            }
+        }
         let live = self.is_live(phone_id);
         self.trace(format_args!(
             "phone {} hello (app {}, lean agents {}, compression {}, binary {}); live now: {live}",
@@ -2572,7 +2589,6 @@ impl Actor {
     fn phone_caps(&self) -> Caps {
         let mut caps = self.host.caps();
         caps.traffic_usage &= self.cfg.mode.is_broker();
-        caps.bg_mqtt_push &= self.cfg.mode.is_broker();
         caps
     }
 

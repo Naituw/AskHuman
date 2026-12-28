@@ -755,3 +755,111 @@ async fn saturated_revoke(memory: bool) {
     assert!(removed && server.gateway.state().await.unwrap().phones.is_empty());
     server.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn direct_background_push_delivers_and_adapts_idle_timeout() {
+    let server = Server::start(true).await;
+    let mut phone = Phone::paired(&server).await;
+
+    // Transition into deferred background push mode over the existing direct link.
+    let nonce = crypto::new_msg_id();
+    phone
+        .send(
+            t::HELLO,
+            json!({
+                "nonce": nonce,
+                "appVer": "1",
+                "proto": PROTO,
+                "deviceName": "Android",
+                "platform": "android",
+                "foreground": false,
+                "bgMqttPush": true,
+                "deferSync": true,
+                "binary": true
+            }),
+            None,
+        )
+        .await;
+    let (ack, _) = phone.receive(t::HELLO_ACK).await;
+    assert_eq!(ack["nonce"], nonce);
+    assert_eq!(ack["syncDeferred"], true);
+    assert_eq!(ack["caps"]["bgMqttPush"], true);
+
+    // Stay silent for 100s (well beyond the 25s foreground timeout) and verify the link stays alive.
+    tokio::time::advance(Duration::from_secs(100)).await;
+    tokio::task::yield_now().await;
+    assert!(server.gateway.state().await.unwrap().phones[0].online);
+
+    // A new Ask request notifies over the direct background connection via push.deliver.
+    let (ask, view) = sample_ask("bg-direct");
+    server.gateway.deliver(DeliverRequest {
+        view,
+        sink: requests::Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: vec![],
+    });
+    let (deliver, _) = phone.receive(t::PUSH_DELIVER).await;
+    assert_eq!(deliver["payload"]["rid"], "bg-direct");
+    let event_id = deliver["eventId"].as_str().unwrap().to_string();
+    phone
+        .send(t::PUSH_ACK, json!({"eventId": event_id}), None)
+        .await;
+
+    // Returning to foreground restores full sync and tightens idle timeout back to 25s.
+    phone
+        .hello_with(json!({"foreground": true, "bgMqttPush": true, "deferSync": false}))
+        .await;
+    // Drain trailing snapshots (away/marks) before testing the silent foreground read timeout.
+    phone.send(t::PING, json!({"t": 1}), None).await;
+    phone.receive(t::PONG).await;
+    assert!(server.gateway.state().await.unwrap().phones[0].foreground);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    // Drain any 10s keepalive headers until EOF confirms the 25s foreground read timeout fired.
+    let mut buf = Vec::new();
+    phone.socket.read_to_end(&mut buf).await.unwrap();
+    assert!(buf.iter().all(|&b| b == 0));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn direct_foreground_to_background_pushes_unacked_request() {
+    let server = Server::start(true).await;
+    let mut phone = Phone::paired(&server).await;
+
+    // Receive a request while in foreground without sending request.ack.
+    let (ask, view) = sample_ask("unacked-fg");
+    server.gateway.deliver(DeliverRequest {
+        view,
+        sink: requests::Sink::Ask(FakeAsk::new()),
+        ask: Some(ask),
+        deadline_ms: None,
+        assets: vec![],
+    });
+    phone.receive(t::REQUEST_NEW).await;
+
+    // Move to background persistent direct mode; the unacked request should push immediately.
+    let nonce = crypto::new_msg_id();
+    phone
+        .send(
+            t::HELLO,
+            json!({
+                "nonce": nonce,
+                "appVer": "1",
+                "proto": PROTO,
+                "deviceName": "Android",
+                "platform": "android",
+                "foreground": false,
+                "bgMqttPush": true,
+                "deferSync": true,
+                "binary": true
+            }),
+            None,
+        )
+        .await;
+    let (ack, _) = phone.receive(t::HELLO_ACK).await;
+    assert_eq!(ack["syncDeferred"], true);
+    let (deliver, _) = phone.receive(t::PUSH_DELIVER).await;
+    assert_eq!(deliver["payload"]["rid"], "unacked-fg");
+    server.stop().await;
+}

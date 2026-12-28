@@ -7,12 +7,12 @@ Answer your Agent’s questions on your iPhone. Pair several computers with the 
 **What you need**
 
 - AskHuman on a computer running macOS, Windows or Linux, and an iPhone running iOS 17 or later.
-- **Direct mode** for iOS on the same Wi-Fi or a reachable private network, or an [MQTT broker](./ios-broker.en.md) for access from other networks. [Android](./android-setup.en.md) and [linked computers](./ios-usage.en.md#link-another-computer) require a broker.
+- **Direct mode** for iOS and [Android](./android-setup.en.md) on the same Wi-Fi or a reachable private network, or an [MQTT broker](./ios-broker.en.md) for access from other networks. [Linked computers](./ios-usage.en.md#link-another-computer) require a broker.
 - The public push relay works by default with either connection method. You don’t need an Apple developer account.
 
 Open Settings → **Remote control** → **Multi-Device** and click **Start setup**. You can also click **Set up with an Agent** and send the copied instructions to your Agent. In a terminal or over SSH, `AskHuman channel ios --agent-guide` shows the steps for your system. `AskHuman channel mobile` is an alias for `AskHuman channel ios`.
 
-For iOS without a broker, select **Direct mode** in Settings and click **Check readiness**. From a terminal or over SSH, you can select Direct mode, enable the channel and check the listening port.
+For iOS or Android without a broker, select **Direct mode** in Settings and click **Check readiness**. From a terminal or over SSH, you can select Direct mode, enable the channel and check the listening port.
 
 ```sh
 AskHuman config set channels.ios.mode direct

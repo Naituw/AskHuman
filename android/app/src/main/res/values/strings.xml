@@ -57,6 +57,7 @@
     <string name="status_syncing">Syncing</string>
     <string name="status_connection_error">Connection error</string>
     <string name="status_connection_blocked">Connection blocked</string>
+    <string name="status_via_direct">Direct</string>
     <string name="away_banner_active">Away mode active</string>
     <string name="mac_offline_banner">Computer offline</string>
     <string name="traffic_reminder_approaching">Monthly traffic is approaching %1$d GB</string>
@@ -294,6 +295,9 @@
     <string name="macs_channel_active">Question channel · Active on this device</string>
     <string name="macs_channel_inactive">Question channel · Inactive</string>
     <string name="macs_channel_auto">Automatic activation enabled</string>
+    <string name="macs_connection_direct">Direct mode</string>
+    <string name="macs_connection_direct_host">Direct · %1$s</string>
+    <string name="macs_connection_broker">Via broker</string>
     <string name="macs_take_channel">Take over question channel</string>
     <string name="macs_demo_title">Demo mode</string>
     <string name="macs_demo_active_body">Sample data is active. Leave demo mode to set up delivery on this device.</string>
@@ -346,6 +350,7 @@
     <string name="delivery_health_allow_notif">Allow notifications</string>
     <string name="delivery_health_notif_warn">Notifications are disabled for some or all alerts. You may miss reminders.</string>
     <string name="delivery_transport_bg_mqtt">Background MQTT</string>
+    <string name="delivery_transport_bg_direct">Background direct</string>
     <string name="delivery_transport_fcm_verified">FCM Verified</string>
     <string name="delivery_transport_fcm_unverified">FCM Unverified</string>
     <string name="delivery_transport_unifiedpush">UnifiedPush</string>

@@ -1480,7 +1480,7 @@ pub(crate) fn help(lang: Lang) -> String {
   channel ios export                 Print the connection string (includes the broker password)\n\
   channel ios import <text|->        Import another computer’s settings and switch to Broker mode\n\
 \n\
-  Direct mode supports iOS only. Android and linked computers require Broker mode.\n\
+  Direct mode supports iOS and Android. Linked computers require Broker mode.\n\
   Computer name:   AskHuman channel set mobile --computer-name <name> (alias: --mac-name)\n\
   Broker settings: AskHuman channel set ios --host <h> --username <u>\n\
                    --password-{env <VAR>|file <path>|stdin}  (or --connection-{env|file|stdin})\n\
@@ -1502,7 +1502,7 @@ pub(crate) fn help(lang: Lang) -> String {
   channel ios export                 打印连接串（包含 Broker 密码）\n\
   channel ios import <文本|->        导入另一台电脑的设置并切换到 Broker 模式\n\
 \n\
-  直连模式仅支持 iOS。Android 和关联电脑需要使用 Broker 模式。\n\
+  直连模式支持 iOS 和 Android。关联电脑需要使用 Broker 模式。\n\
   电脑名称:    AskHuman channel set mobile --computer-name <名称>（别名：--mac-name）\n\
   Broker 设置: AskHuman channel set ios --host <主机> --username <用户名>\n\
                --password-{env <变量>|file <路径>|stdin}（或 --connection-{env|file|stdin}）\n\

@@ -7,16 +7,27 @@ Agent 在电脑上提问，你在 Android 手机上回答。多台电脑可以�
 **需要准备**：
 
 - 一台装有新版 AskHuman 的电脑（macOS / Windows / Linux）与一部 Android 10（API 29）及以上手机；
-- 一个自备的 MQTT Broker（国内推荐使用 EMQX Cloud Serverless 杭州节点或自建 Mosquitto，海外可用 Cloudflare Workers / flespi，见 [Broker 要求与选择](./ios-broker.md)）；
-- **无需 Google Play 服务、无需代理、无需企业账号**：中国大陆机型可直接开启内置「后台 MQTT」稳定接收加密推送与实时撤回；海外 / GMS 机型可使用验证后的 Google FCM；已使用 ntfy / Sunup / NextPush 的用户可直接启用 **UnifiedPush**（双风味通用、无需公共中继）。
+- **免 Broker 直连模式**（同 Wi-Fi 或 Tailscale / Surge / WireGuard 等私有网络，零账号、30 秒扫码直连，支持 mDNS/NSD 自动发现与固定域名/IP），**或**一个自备的 MQTT Broker（跨网使用：国内推荐 EMQX Cloud Serverless 杭州节点或自建 Mosquitto，海外可用 Cloudflare Workers / flespi，见 [Broker 要求与选择](./ios-broker.md)）；
+- **无需 Google Play 服务、无需代理、无需企业账号**：中国大陆机型可直接开启内置「后台 MQTT / 后台直连保活」稳定接收加密推送与实时撤回；海外 / GMS 机型可使用验证后的 Google FCM；已使用 ntfy / Sunup / NextPush 的用户可直接启用 **UnifiedPush**（双风味通用、无需公共中继）。
 
 ---
 
-## 1. 在电脑端连接 Broker
+## 1. 在电脑端选择连接方式（直连或 Broker）
 
-在「设置 → 远程控制 → 多设备互联」中选择 MQTT Broker，详见[移动端配置](./ios-setup.md)。Android 和关联电脑都需要 Broker。直连模式仅支持 iOS，Android 的 `direct` 版仍通过 Broker 连接。
+在「设置 → 远程控制 → 多设备互联」中选择**直连模式**（同 Wi-Fi / 私有网络免 Broker）或 MQTT Broker，详见[移动端配置](./ios-setup.md)。同一部 Android 手机支持同时配对多台直连电脑，也可与 Broker 电脑混合共存；只有「关联电脑」仍需使用 Broker。
 
-命令行支持 `AskHuman channel mobile` 和等价的 `AskHuman channel ios`。请通过标准输入提供 Broker 密码。
+命令行支持 `AskHuman channel mobile` 和等价的 `AskHuman channel ios`。
+
+**直连模式（免 Broker，同网 / Tailnet 推荐）：**
+
+```bash
+AskHuman config set channels.ios.mode direct
+AskHuman channel enable mobile
+AskHuman channel test mobile
+AskHuman channel mobile status
+```
+
+**Broker 模式（跨网 / 蜂窝网络）：**请通过标准输入提供 Broker 密码。
 
 ```bash
 AskHuman channel set mobile --enable --host <主机> --username <用户名> --password-stdin

@@ -7,12 +7,12 @@ Agent 在电脑上提问，你在 iPhone 上回答。多台电脑可以和同一
 **需要准备**
 
 - 一台安装了 AskHuman 的 macOS、Windows 或 Linux 电脑，以及一部运行 iOS 17 或更高版本的 iPhone。
-- iOS 设备与电脑在同一 Wi-Fi 或可互通的私有网络时，可用**直连模式**。需要跨网络连接时，可用 [MQTT Broker](./ios-broker.md)。[Android](./android-setup.md) 和[关联电脑](./ios-usage.md#关联另一台电脑)需要使用 Broker。
+- 手机（iOS 或 [Android](./android-setup.md)）与电脑在同一 Wi-Fi 或可互通的私有网络时，可用**直连模式**。需要跨网络连接时，可用 [MQTT Broker](./ios-broker.md)。[关联电脑](./ios-usage.md#关联另一台电脑)需要使用 Broker。
 - 两种连接方式默认都使用公共推送中继，不需要 Apple 开发者账号。
 
 在 AskHuman 设置 → **远程控制** → **多设备互联** 点「开始设置」。也可以点「交给 Agent 配置」，把复制的文字发给你的 Agent。在终端或 SSH 会话中运行 `AskHuman channel ios --agent-guide` 可查看适用于当前系统的步骤。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。
 
-如果 iOS 设备不使用 Broker，在设置中选择「直连模式」并点「检查直连状态」。也可以在终端或 SSH 会话中选择直连模式、启用渠道并查看监听端口。
+如果手机不使用 Broker，在设置中选择「直连模式」并点「检查直连状态」。也可以在终端或 SSH 会话中选择直连模式、启用渠道并查看监听端口。
 
 ```sh
 AskHuman config set channels.ios.mode direct

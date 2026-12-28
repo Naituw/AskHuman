@@ -1168,7 +1168,7 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
     );
     assert!(
         said.contains(
-            "Android and linked computers require an MQTT broker account. iOS also supports Direct mode without a broker."
+            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked computers require an MQTT broker account."
         ),
         "{said}"
     );
@@ -1329,7 +1329,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
     );
     assert!(
         said.contains(
-            "Android 和关联电脑需要 MQTT Broker 账号。iOS 也支持无需 Broker 的直连模式。"
+            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联电脑需要 MQTT Broker 账号。"
         ),
         "{said}"
     );

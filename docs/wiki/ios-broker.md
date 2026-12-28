@@ -2,7 +2,7 @@
 
 简体中文 | [English](./ios-broker.en.md)
 
-MQTT Broker 在电脑和手机之间中转消息。Android 和关联电脑需要使用 Broker，iOS 设备在同一 Wi-Fi 或可互通的私有网络中也可使用直连模式。Broker 由你自备，AskHuman 不代管也不转售。消息是端到端加密的，broker 只看得到密文和「谁在线」这类元数据（见 [iOS App 渠道配置](./ios-setup.md#它怎么工作以及谁能看到什么)）。
+MQTT Broker 在电脑和手机之间中转消息。关联电脑需要使用 Broker；iOS 和 Android 手机在同一 Wi-Fi 或可互通的私有网络中也可直接使用免 Broker 的直连模式。Broker 由你自备，AskHuman 不代管也不转售。消息是端到端加密的，broker 只看得到密文和「谁在线」这类元数据（见 [iOS App 渠道配置](./ios-setup.md#它怎么工作以及谁能看到什么)）。
 
 下面先列对 broker 的**要求**，再并列四条**已经实测**的路径：EMQX Cloud Serverless、flespi、自建 Mosquitto、Cloudflare Workers。任何满足要求的 MQTT broker 都能用，拿仓库里的[兼容套件](#怎样自己验证)跑一遍就知道。
 

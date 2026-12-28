@@ -30,6 +30,18 @@ data class BrokerConfig(
 }
 
 @Serializable
+data class DirectEndpoint(
+    val port: Int,
+    val fixedHost: String? = null,
+    val hosts: List<String> = emptyList(),
+    val relayUrl: String = "",
+) {
+    init {
+        require(port in 1..65535) { "Invalid direct port" }
+    }
+}
+
+@Serializable
 data class PairedMacSecret(
     val macId: String,
     val macName: String,
@@ -39,7 +51,14 @@ data class PairedMacSecret(
     val p2m: ByteArray,
     val pairedAtMs: Long,
     val platform: String? = null,
+    val direct: DirectEndpoint? = null,
+    val relayUrl: String? = null,
 ) {
+    val isDirect: Boolean get() = direct != null
+
+    fun effectiveRelayUrl(brokerRelayUrl: String?): String =
+        direct?.relayUrl ?: relayUrl ?: brokerRelayUrl.orEmpty()
+
     init {
         require(m2p.size == KEY_BYTES && p2m.size == KEY_BYTES)
     }
@@ -47,6 +66,7 @@ data class PairedMacSecret(
     override fun equals(other: Any?): Boolean = other is PairedMacSecret &&
         macId == other.macId && macName == other.macName && macIcon == other.macIcon &&
         kid == other.kid && pairedAtMs == other.pairedAtMs && platform == other.platform &&
+        direct == other.direct && relayUrl == other.relayUrl &&
         m2p.contentEquals(other.m2p) && p2m.contentEquals(other.p2m)
 
     override fun hashCode(): Int = macId.hashCode()

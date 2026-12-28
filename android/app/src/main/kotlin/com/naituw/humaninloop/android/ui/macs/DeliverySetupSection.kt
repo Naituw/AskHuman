@@ -58,6 +58,7 @@ import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.store.DeliveryMode
 import com.naituw.humaninloop.store.UserPreferences
+import com.naituw.humaninloop.transport.MqttTransportVia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,7 +82,10 @@ private fun readHealth(context: Context, controller: AppController) = DeliveryHe
 private fun connectionLabel(state: ConnectionState) = when (state) {
     ConnectionState.Disconnected -> stringResource(R.string.status_offline)
     ConnectionState.Connecting -> stringResource(R.string.status_connecting)
-    is ConnectionState.Connected -> "${stringResource(R.string.status_connected)} · ${state.via}"
+    is ConnectionState.Connected -> {
+        val via = if (state.via == MqttTransportVia.DIRECT) stringResource(R.string.status_via_direct) else state.via.name
+        "${stringResource(R.string.status_connected)} · $via"
+    }
     is ConnectionState.Error -> "${stringResource(R.string.status_connection_error)} · ${state.reason}"
 }
 
@@ -130,6 +134,8 @@ internal fun DeliverySummaryRow(
         mode.fcm && !fcmReady -> R.string.delivery_transport_fcm_unverified
         mode == DeliveryMode.HYBRID -> R.string.delivery_hybrid
         mode == DeliveryMode.FCM -> R.string.delivery_transport_fcm_verified
+        mode == DeliveryMode.BG_MQTT && devices.isNotEmpty() && devices.all { it.isDirect } ->
+            R.string.delivery_transport_bg_direct
         mode == DeliveryMode.BG_MQTT -> R.string.delivery_transport_bg_mqtt
         else -> R.string.delivery_transport_foreground
     }

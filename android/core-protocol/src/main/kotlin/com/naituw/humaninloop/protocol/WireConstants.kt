@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.protocol
 
 const val PROTO_VERSION = 1
+const val DIRECT_USER = "direct"
 const val KID_TICKET = 0
 const val KID_PAIR = 1
 

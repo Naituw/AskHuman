@@ -47,6 +47,7 @@ class PersistentMqttService : Service() {
     private var backend: RemoteBackend? = null
     private var connection: ConnectionState = ConnectionState.Connecting
     private var foreground = false
+    private var anyDirectOnline = false
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -150,17 +151,28 @@ class PersistentMqttService : Service() {
                 }
                 backend = engine
                 if (intent?.action == ACTION_RECONNECT) reconnect(manual = true)
-                engine.state.map { Triple(it.connection, it.foreground, it.deliveryMode in persistentModes && it.macs.isNotEmpty()) }
-                    .distinctUntilChanged().collect { (state, fg, shouldRun) ->
-                        if (!shouldRun) {
-                            stopSelf()
-                        } else {
-                            connection = state
-                            foreground = fg
-                            updateKeepaliveAlarm()
-                            refresh()
-                        }
+                engine.state.map {
+                    listOf(
+                        it.connection,
+                        it.foreground,
+                        it.deliveryMode in persistentModes && it.macs.isNotEmpty(),
+                        it.macs.values.any { mac -> mac.isDirect && mac.online },
+                    )
+                }.distinctUntilChanged().collect { snapshot ->
+                    val state = snapshot[0] as ConnectionState
+                    val fg = snapshot[1] as Boolean
+                    val shouldRun = snapshot[2] as Boolean
+                    val directOnline = snapshot[3] as Boolean
+                    if (!shouldRun) {
+                        stopSelf()
+                    } else {
+                        connection = state
+                        foreground = fg
+                        anyDirectOnline = directOnline
+                        updateKeepaliveAlarm()
+                        refresh()
                     }
+                }
             }
         } else when (intent?.action) {
             ACTION_RECONNECT -> reconnect(manual = true)
@@ -183,7 +195,7 @@ class PersistentMqttService : Service() {
 
     private fun handleKeepalivePing() {
         val engine = backend ?: return
-        if (foreground || connection !is ConnectionState.Connected) return
+        if (foreground || (connection !is ConnectionState.Connected && !anyDirectOnline)) return
         scope.launch {
             val alive = withContext(Dispatchers.IO) {
                 acquireForFrame(15_000L).use {
@@ -202,7 +214,7 @@ class PersistentMqttService : Service() {
     )
 
     private fun updateKeepaliveAlarm() {
-        if (started && !foreground && connection is ConnectionState.Connected) {
+        if (started && !foreground && (connection is ConnectionState.Connected || anyDirectOnline)) {
             val keepAliveSecs = runCatching {
                 AndroidStoreFactory.create(applicationContext).localStore.preferences.bgKeepAliveSecs
             }.getOrDefault(60)

@@ -12,9 +12,13 @@ import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.PhoneEngine
 import com.naituw.humaninloop.engine.RemoteBackend
+import com.naituw.humaninloop.transport.DirectDialResult
+import com.naituw.humaninloop.transport.DirectDialTarget
+import com.naituw.humaninloop.transport.DirectDialer
 import com.naituw.humaninloop.transport.MqttClient
 import com.naituw.humaninloop.transport.MqttConfig
 import com.naituw.humaninloop.transport.MqttTraffic
+import com.naituw.humaninloop.transport.RealDirectDialer
 import com.naituw.humaninloop.transport.RealMqttClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -41,10 +45,22 @@ object BackgroundMqttHost {
     private fun createEngine(app: Context): RemoteBackend {
         val stores = AndroidStoreFactory.create(app)
         val presenter = AndroidNotificationPresenter(app)
+        val baseDirectDialer = RealDirectDialer(
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+            acquireWakeLock = { acquireForFrame?.invoke() },
+            canDial = { online.first { it } },
+        )
+        val directDialer = object : DirectDialer {
+            override suspend fun dial(targets: List<DirectDialTarget>, allowLoopback: Boolean): DirectDialResult? =
+                baseDirectDialer.dial(targets, allowLoopback = allowLoopback || loopbackPlaintextForTest)
+        }
         return PhoneEngine(
             stores.vault, stores.localStore,
             mqttFactory = ::mqttClient,
             appVersion = BuildConfig.VERSION_NAME,
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+            directDialer = directDialer,
+            directBrowser = AndroidDirectBrowser(app),
             onProbeStarted = presenter::expectProbe,
             onPushDisabled = FcmPushTransport(app)::disable,
             onUnifiedPushDisabled = UnifiedPushTransport(app)::disableLocalOnly,

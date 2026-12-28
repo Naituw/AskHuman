@@ -7,16 +7,27 @@ Answer Agent questions, inspect live sessions, steer running Agents, and manage 
 **Requirements**:
 
 - A computer running AskHuman (macOS / Windows / Linux) and an Android 10 (API 29)+ phone or tablet;
-- An MQTT broker (EMQX Cloud Serverless, self-hosted Mosquitto, Cloudflare Workers, or flespi — see [Broker Guide](./ios-broker.en.md));
-- **Works with or without Google Play Services**: mainland China and de-Googled devices can use the built-in **Background MQTT** delivery mode (`direct` APK) with full encrypted previews and instant notification withdrawal; GMS devices with Google connectivity can use verified **Google FCM**; users running ntfy, Sunup, or NextPush can use **UnifiedPush** on both flavors with zero public relay dependency.
+- **Direct mode (no broker)** on the same Wi-Fi or a reachable private network (Tailscale / Surge / WireGuard — automatic mDNS/NSD discovery plus optional fixed hostname/IP), **or** an MQTT broker for access across networks (EMQX Cloud Serverless, self-hosted Mosquitto, Cloudflare Workers, or flespi — see [Broker Guide](./ios-broker.en.md));
+- **Works with or without Google Play Services**: mainland China and de-Googled devices can use the built-in background keepalive delivery mode (`direct` APK — works over both Direct TCP and Broker MQTT) with full encrypted previews and instant notification withdrawal; GMS devices with Google connectivity can use verified **Google FCM**; users running ntfy, Sunup, or NextPush can use **UnifiedPush** on both flavors with zero public relay dependency.
 
 ---
 
-## 1. Connect your Broker on Desktop
+## 1. Choose Direct Mode or a Broker on Desktop
 
-Open **Settings → Remote control → Multi-Device** and choose an MQTT broker. [Multi-Device Interconnect](./ios-setup.en.md) requires a broker for Android and linked computers. Direct mode is for iOS only. The Android `direct` APK still uses a broker.
+Open **Settings → Remote control → Multi-Device** and choose **Direct mode** (same Wi-Fi / private network, no broker account needed) or an MQTT broker. See [Multi-Device Interconnect](./ios-setup.en.md). One Android phone can pair with multiple Direct computers and mix Direct and Broker computers simultaneously; only **Linked computers** still require a broker.
 
-On the command line, `AskHuman channel mobile` and `AskHuman channel ios` are equivalent. Supply the broker password through standard input.
+On the command line, `AskHuman channel mobile` and `AskHuman channel ios` are equivalent.
+
+**Direct mode (no broker, LAN / Tailnet):**
+
+```bash
+AskHuman config set channels.ios.mode direct
+AskHuman channel enable mobile
+AskHuman channel test mobile
+AskHuman channel mobile status
+```
+
+**Broker mode (cross-network / cellular):** supply the broker password through standard input.
 
 ```bash
 AskHuman channel set mobile --enable --host <host> --username <username> --password-stdin

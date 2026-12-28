@@ -9,7 +9,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 use tokio_util::task::AbortOnDropHandle;
@@ -259,19 +259,33 @@ async fn serve(phone: &str, id: &str, tx: &UnboundedSender<Cmd>) -> io::Result<(
     }
     let mut socket = timeout(Duration::from_secs(6), accept(listener, &secret, id)).await??;
     socket.write_all(&proof(&secret, id, 1)).await?;
-    run_connection(
-        socket,
-        emit,
-        Duration::from_secs(10),
-        Duration::from_secs(25),
-    )
-    .await
+    run_connection(socket, emit, DirectTimings::FOREGROUND).await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DirectTimings {
+    pub(crate) keepalive: Duration,
+    pub(crate) read_timeout: Duration,
+}
+
+impl DirectTimings {
+    pub(crate) const FOREGROUND: Self = Self {
+        keepalive: Duration::from_secs(10),
+        read_timeout: Duration::from_secs(25),
+    };
+    // Background persistent Android links wake via inexact Doze alarms at 70% of keepalive
+    // (presets 60/120/240s, max ~294s), so 360s prevents false idle drops while asleep.
+    pub(crate) const BACKGROUND: Self = Self {
+        keepalive: Duration::from_secs(120),
+        read_timeout: Duration::from_secs(360),
+    };
 }
 
 pub(crate) struct DirectSender {
     high: mpsc::Sender<Interactive>,
     bulk: mpsc::Sender<Vec<u8>>,
     stream: mpsc::Sender<Vec<u8>>,
+    timings: watch::Sender<DirectTimings>,
 }
 
 enum Interactive {
@@ -283,21 +297,49 @@ pub(crate) struct Lanes {
     interactive: mpsc::Receiver<Interactive>,
     chunks: mpsc::Receiver<Vec<u8>>,
     preview: mpsc::Receiver<Vec<u8>>,
+    timings: watch::Receiver<DirectTimings>,
 }
 
 impl DirectSender {
     fn channels() -> (Self, Lanes) {
+        Self::channels_with(DirectTimings::FOREGROUND)
+    }
+
+    fn channels_with(initial: DirectTimings) -> (Self, Lanes) {
         let (high, interactive) = mpsc::channel(256);
         let (bulk, chunks) = mpsc::channel(256);
         let (stream, preview) = mpsc::channel(16);
+        let (timings, timings_rx) = watch::channel(initial);
         (
-            Self { high, bulk, stream },
+            Self {
+                high,
+                bulk,
+                stream,
+                timings,
+            },
             Lanes {
                 interactive,
                 chunks,
                 preview,
+                timings: timings_rx,
             },
         )
+    }
+
+    pub(super) fn set_background_keepalive(&self, background: bool) {
+        let next = if background {
+            DirectTimings::BACKGROUND
+        } else {
+            DirectTimings::FOREGROUND
+        };
+        let _ = self.timings.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
     }
 
     pub(super) async fn send_terminal(&self, frame: Vec<u8>) -> bool {
@@ -332,13 +374,32 @@ impl DirectSender {
 async fn read_idle(
     reader: &mut (impl AsyncRead + Unpin),
     mut buf: &mut [u8],
-    idle: Duration,
+    timings: &mut watch::Receiver<DirectTimings>,
+    timings_open: &mut bool,
 ) -> io::Result<bool> {
     while !buf.is_empty() {
-        match timeout(idle, reader.read(buf)).await {
-            Ok(Ok(0)) | Err(_) => return Ok(false),
-            Ok(Ok(n)) => buf = &mut buf[n..],
-            Ok(Err(err)) => return Err(err),
+        let start = tokio::time::Instant::now();
+        let deadline = tokio::time::sleep_until(start + timings.borrow().read_timeout);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                read = reader.read(buf) => match read {
+                    Ok(0) => return Ok(false),
+                    Ok(n) => {
+                        buf = &mut buf[n..];
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                },
+                _ = &mut deadline => return Ok(false),
+                changed = timings.changed(), if *timings_open => {
+                    if changed.is_ok() {
+                        deadline.as_mut().reset(start + timings.borrow().read_timeout);
+                    } else {
+                        *timings_open = false;
+                    }
+                }
+            }
         }
     }
     Ok(true)
@@ -347,39 +408,40 @@ async fn read_idle(
 async fn run_connection(
     socket: impl AsyncRead + AsyncWrite,
     emit: impl Fn(Event) -> bool,
-    keepalive_interval: Duration,
-    read_timeout: Duration,
+    initial: DirectTimings,
 ) -> io::Result<()> {
-    let (sender, lanes) = DirectSender::channels();
+    let (sender, lanes) = DirectSender::channels_with(initial);
     if !emit(Event::Connected(sender)) {
         return Ok(());
     }
-    drive_connection(
-        socket,
-        lanes,
-        |frame, done| emit(Event::Frame(frame, done)),
-        keepalive_interval,
-        read_timeout,
-    )
-    .await
+    drive_connection(socket, lanes, |frame, done| emit(Event::Frame(frame, done))).await
 }
 
 async fn drive_connection(
     socket: impl AsyncRead + AsyncWrite,
     lanes: Lanes,
     emit: impl Fn(Vec<u8>, oneshot::Sender<()>) -> bool,
-    keepalive_interval: Duration,
-    read_timeout: Duration,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = tokio::io::split(socket);
     let Lanes {
         mut interactive,
         mut chunks,
         mut preview,
+        timings,
     } = lanes;
+    let mut read_timings = timings.clone();
+    let mut write_timings = timings;
     let incoming = async {
         let mut header = [0; 4];
-        while read_idle(&mut reader, &mut header, read_timeout).await? {
+        let mut timings_open = true;
+        while read_idle(
+            &mut reader,
+            &mut header,
+            &mut read_timings,
+            &mut timings_open,
+        )
+        .await?
+        {
             let n = u32::from_be_bytes(header) as usize;
             if n == 0 {
                 continue;
@@ -388,7 +450,7 @@ async fn drive_connection(
                 break;
             }
             let mut data = vec![0; n];
-            if !read_idle(&mut reader, &mut data, read_timeout).await? {
+            if !read_idle(&mut reader, &mut data, &mut read_timings, &mut timings_open).await? {
                 break;
             }
             let (done, wait) = oneshot::channel();
@@ -399,6 +461,10 @@ async fn drive_connection(
         Ok(())
     };
     let outgoing = async {
+        let mut timings_open = true;
+        let mut last_write = tokio::time::Instant::now();
+        let keepalive = tokio::time::sleep_until(last_write + write_timings.borrow().keepalive);
+        tokio::pin!(keepalive);
         loop {
             let frame = tokio::select! {
                 biased;
@@ -413,11 +479,23 @@ async fn drive_connection(
                 },
                 frame = chunks.recv() => frame,
                 frame = preview.recv() => frame,
-                _ = tokio::time::sleep(keepalive_interval) => Some(Vec::new()),
+                changed = write_timings.changed(), if timings_open => {
+                    if changed.is_ok() {
+                        keepalive.as_mut().reset(last_write + write_timings.borrow().keepalive);
+                    } else {
+                        timings_open = false;
+                    }
+                    continue;
+                },
+                _ = &mut keepalive => Some(Vec::new()),
             };
             let Some(frame) = frame else { return Ok(()) };
             writer.write_u32(frame.len() as u32).await?;
             writer.write_all(&frame).await?;
+            last_write = tokio::time::Instant::now();
+            keepalive
+                .as_mut()
+                .reset(last_write + write_timings.borrow().keepalive);
         }
     };
     tokio::select! { result=incoming=>result, result=outgoing=>result }
@@ -592,14 +670,7 @@ pub(super) async fn inbound(
         tx.send(Cmd::DirectPeerFrame(id.clone(), frame, done))
             .is_ok()
     };
-    let result = drive_connection(
-        socket,
-        lanes,
-        emit,
-        Duration::from_secs(10),
-        Duration::from_secs(25),
-    )
-    .await;
+    let result = drive_connection(socket, lanes, emit).await;
     let _ = tx.send(Cmd::DirectPeerClosed(id));
     result
 }
@@ -887,8 +958,7 @@ mod tests {
                 sender.try_send_high(vec![1]).unwrap();
                 tx.send(sender).is_ok()
             },
-            Duration::from_secs(10),
-            Duration::from_secs(25),
+            DirectTimings::FOREGROUND,
         ));
         let sender = rx.recv().await.unwrap();
         for expected in 1..=3 {
@@ -906,8 +976,10 @@ mod tests {
         let task = tokio::spawn(run_connection(
             socket,
             move |event| tx.send(event).is_ok(),
-            Duration::from_millis(10),
-            Duration::from_millis(250),
+            DirectTimings {
+                keepalive: Duration::from_millis(10),
+                read_timeout: Duration::from_millis(250),
+            },
         ));
         let Some(Event::Connected(_sender)) = rx.recv().await else {
             panic!()
@@ -979,8 +1051,7 @@ mod tests {
                         }
                         sent
                     },
-                    Duration::from_secs(10),
-                    Duration::from_secs(25),
+                    DirectTimings::FOREGROUND,
                 )
                 .await;
                 emit(Event::Closed);

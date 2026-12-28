@@ -115,10 +115,13 @@ internal fun MacRuntimeState.transport(mode: DeliveryMode, persistent: Boolean):
         else R.string.delivery_transport_unifiedpush_unverified,
     )
     val mqtt = persistent && bgMqttSupported
+    val persistentLabel = stringResource(
+        if (isDirect) R.string.delivery_transport_bg_direct else R.string.delivery_transport_bg_mqtt,
+    )
     return when {
         mode == DeliveryMode.UNIFIED_PUSH -> unified
-        mode == DeliveryMode.HYBRID && mqtt -> "${stringResource(R.string.delivery_transport_bg_mqtt)} · $fcm"
-        mode == DeliveryMode.BG_MQTT && mqtt -> stringResource(R.string.delivery_transport_bg_mqtt)
+        mode == DeliveryMode.HYBRID && mqtt -> "$persistentLabel · $fcm"
+        mode == DeliveryMode.BG_MQTT && mqtt -> persistentLabel
         mode == DeliveryMode.FCM || mode == DeliveryMode.HYBRID -> fcm
         else -> stringResource(R.string.delivery_transport_foreground)
     }
@@ -148,8 +151,12 @@ private fun MacIdentity(
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(8.dp).background(if (mac.online) green else colors.onSurfaceVariant, CircleShape))
-                Text("${mac.presence()} · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
+                val viaSuffix = if (mac.isDirect) " · ${stringResource(R.string.status_via_direct)}" else ""
+                Text(
+                    "${mac.presence()}$viaSuffix · ${stringResource(R.string.macs_pending_count, mac.pendingCount)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
         trailing()
@@ -286,7 +293,7 @@ fun MacsSettingsScreen(
                             }
                         }
                         SettingsSection(R.string.macs_section_general) { PhoneSection(controller, prefs, demo) }
-                        if (state.macs.isNotEmpty() || state.trafficLedger.records.isNotEmpty()) {
+                        if (state.macs.values.any { !it.isDirect } || state.trafficLedger.records.isNotEmpty()) {
                             TrafficSection(controller, state, prefs)
                         }
                         SettingsSection(R.string.macs_section_about) {
@@ -467,6 +474,13 @@ private fun MacDetailSubScreen(
                 GroupedListCard {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(transport, style = MaterialTheme.typography.titleSmall)
+                        val route = when {
+                            mac.isDirect && !mac.directAddress.isNullOrBlank() ->
+                                stringResource(R.string.macs_connection_direct_host, mac.directAddress!!)
+                            mac.isDirect -> stringResource(R.string.macs_connection_direct)
+                            else -> stringResource(R.string.macs_connection_broker)
+                        }
+                        Text(route, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         mac.pushState?.let {
                             val status = when (it.status) {
                                 "ok" -> stringResource(R.string.delivery_probe_registered)

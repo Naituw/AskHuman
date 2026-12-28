@@ -26,6 +26,10 @@ class PhoneEngine(
     internal val capabilities: FeatureCapabilities = FeatureCapabilities.FULL,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     internal val nowMs: () -> Long = System::currentTimeMillis,
+    internal val elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    internal val directDialer: DirectDialer = RealDirectDialer(elapsedRealtimeMs = elapsedRealtimeMs),
+    internal val directBrowser: DirectBrowser = NoOpDirectBrowser,
+    internal val allowDirectLoopback: Boolean = false,
     internal val onProbeStarted: ((String, PushProbe) -> Unit)? = null,
     private val onPushDisabled: suspend () -> Unit = {},
     private val onUnifiedPushDisabled: suspend () -> Unit = {},
@@ -80,10 +84,15 @@ class PhoneEngine(
 
     internal var started = false
     internal var mqtt: MqttClient? = null
+    internal var brokerConnection: ConnectionState = ConnectionState.Disconnected
     internal var reader: Job? = null
     internal var connectionAttempt: Job? = null
     internal val backoff = ReconnectPolicy()
     internal var reconnectJob: Job? = null
+    internal val directPeers = mutableMapOf<String, DirectPeerRuntime>()
+    internal val discoveredServices = mutableMapOf<String, DiscoveredDirectService>()
+    internal var directBrowserJob: Job? = null
+    internal var nextDirectPacketId = -1
     internal var trafficCheckpoint: Job? = null
     internal var unflushedBytes = 0L
     internal var keepAlive = KEEPALIVE_SECS
@@ -137,6 +146,7 @@ class PhoneEngine(
             if (current.foreground) loadLocal()
             started = true
             connectIfNeeded()
+            startDirectPeers()
         }
     }
 
@@ -144,19 +154,30 @@ class PhoneEngine(
 
     override suspend fun reconnect() = command {
         disconnect(clean = true)
+        stopAllDirectPeers(resetBackoff = true)
         backoff.onConfigChanged()
         connectIfNeeded()
+        startDirectPeers(resetBackoff = true)
     }
 
     override suspend fun reconnectUngracefully() = command {
         disconnect(clean = false)
+        stopAllDirectPeers(resetBackoff = true)
         backoff.onConfigChanged()
         connectIfNeeded()
+        startDirectPeers(resetBackoff = true)
     }
 
     override suspend fun probeConnection(timeoutMs: Long, minIdleMs: Long): Boolean {
-        val client = command { mqtt.takeIf { current.connection is ConnectionState.Connected } } ?: return false
-        return client.probeAlive(timeoutMs = timeoutMs, minIdleMs = minIdleMs)
+        val (client, direct) = command {
+            val mqttClient = mqtt.takeIf { brokerConnection is ConnectionState.Connected }
+            mqttClient to startDirectProbes(minIdleMs = minIdleMs)
+        }
+        val (hasDirect, directHandles) = direct
+        if (client == null && !hasDirect) return false
+        val mqttOk = if (client != null) client.probeAlive(timeoutMs = timeoutMs, minIdleMs = minIdleMs) else true
+        val directOk = if (directHandles.isNotEmpty()) awaitDirectProbes(directHandles, timeoutMs = timeoutMs) else true
+        return mqttOk && directOk
     }
 
     override suspend fun setDeliveryMode(mode: DeliveryMode) {
@@ -172,11 +193,22 @@ class PhoneEngine(
             if ((!previous.fcm && mode.fcm) || (!previous.unifiedPush && mode.unifiedPush)) {
                 pushDisabled.clear()
             }
-            if (previous.persistent != mode.persistent) disconnect()
+            if (previous.persistent != mode.persistent) {
+                disconnect()
+                if (!current.foreground) {
+                    if (mode.persistent) startDirectPeers(resetBackoff = true)
+                    else stopAllDirectPeers(resetBackoff = true)
+                } else {
+                    for (id in current.macs.keys.toList()) {
+                        if (isDirectMac(id) && directPeers[id]?.connection != null) hello(id)
+                    }
+                }
+            }
             if ((mode.fcm && !previous.fcm) || (mode.unifiedPush && !previous.unifiedPush)) {
                 current.macs.keys.forEach { registerIfNeeded(it) }
             }
             connectIfNeeded()
+            startDirectPeers()
             disablingFcm to disablingUnified
         }
         // Registration holds the transport mutex while submitting its handle to this actor.
@@ -188,6 +220,7 @@ class PhoneEngine(
         command {
             started = false
             disconnect()
+            stopAllDirectPeers()
             failTransfers(null)
             // Include traffic callbacks queued by the final presence publication.
             post { flushTraffic() }
@@ -202,11 +235,13 @@ class PhoneEngine(
     override suspend fun unpairMac(macId: String) = command { removeMac(macId, notifyPeer = true) }
     override suspend fun forgetAll() = command {
         endPairing(null)
-        for (id in current.macs.keys) removeMac(id, notifyPeer = true, forgettingAll = true)
+        for (id in current.macs.keys.toList()) removeMac(id, notifyPeer = true, forgettingAll = true)
+        stopAllDirectPeers()
         vault.forgetAll()
         store.clearHistory()
         store.clearAssets()
         store.saveTrafficLedger(TrafficLedger())
+        brokerConnection = ConnectionState.Disconnected
         current = EngineState(foreground = current.foreground, deliveryMode = current.deliveryMode)
         emitTrayChange(EngineEvent.MacUnpaired(null))
     }

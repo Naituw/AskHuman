@@ -29,20 +29,23 @@ internal suspend fun PhoneEngine.acceptDelivery(id: String, delivery: PushDelive
     if (event != null) emit(event)
 }
 
-private val PhoneEngine.fcmRegistration: CachedPushRegistration?
-    get() = broker?.let { vault.pushRegistration(it.relayUrl) }
+private fun PhoneEngine.relayUrlFor(macId: String): String =
+    vault.pairing(macId)?.effectiveRelayUrl(broker?.relayUrl) ?: broker?.relayUrl.orEmpty()
+
+private fun PhoneEngine.fcmRegistrationFor(macId: String): CachedPushRegistration? =
+    relayUrlFor(macId).takeIf { it.isNotBlank() }?.let { vault.pushRegistration(it) }
 
 private val PhoneEngine.unifiedPushRegistration: CachedPushRegistration?
     get() = vault.pushRegistration(UNIFIED_PUSH_VAULT_KEY)
 
-private fun PhoneEngine.registrationFor(provider: String? = null): CachedPushRegistration? = when (provider) {
+private fun PhoneEngine.registrationFor(macId: String, provider: String? = null): CachedPushRegistration? = when (provider) {
     "unifiedpush" -> unifiedPushRegistration
-    "fcm" -> fcmRegistration
-    else -> if (current.deliveryMode.unifiedPush) unifiedPushRegistration else fcmRegistration
+    "fcm" -> fcmRegistrationFor(macId)
+    else -> if (current.deliveryMode.unifiedPush) unifiedPushRegistration else fcmRegistrationFor(macId)
 }
 
-private val PhoneEngine.activeFcm: CachedPushRegistration?
-    get() = fcmRegistration?.takeIf { it.provider == "fcm" && it.handle.isNotBlank() && it.expiresAtSec > nowMs() / 1000 }
+private fun PhoneEngine.activeFcmFor(macId: String): CachedPushRegistration? =
+    fcmRegistrationFor(macId)?.takeIf { it.provider == "fcm" && it.handle.isNotBlank() && it.expiresAtSec > nowMs() / 1000 }
 
 private val PhoneEngine.activeUnifiedPush: CachedPushRegistration?
     get() = unifiedPushRegistration?.takeIf {
@@ -51,9 +54,9 @@ private val PhoneEngine.activeUnifiedPush: CachedPushRegistration?
             it.expiresAtSec > nowMs() / 1000
     }
 
-private fun PhoneEngine.activeExternalRegistration(): CachedPushRegistration? = when {
+private fun PhoneEngine.activeExternalRegistration(macId: String): CachedPushRegistration? = when {
     current.deliveryMode.unifiedPush -> activeUnifiedPush
-    current.deliveryMode.fcm -> activeFcm
+    current.deliveryMode.fcm -> activeFcmFor(macId)
     else -> null
 }
 
@@ -67,7 +70,7 @@ internal fun PhoneEngine.restoredPushState(id: String): PushState? {
     if (id in pushDisabled) return null
     val reg = when {
         store.preferences.deliveryMode.unifiedPush -> activeUnifiedPush
-        store.preferences.deliveryMode.fcm -> activeFcm
+        store.preferences.deliveryMode.fcm -> activeFcmFor(id)
         else -> null
     } ?: return null
     if (!reg.isMacVerifiedLive(id, nowMs() / 1000)) return null
@@ -117,13 +120,21 @@ internal suspend fun PhoneEngine.registerHandle(
         auth = if (isUnified) auth else null,
     )
     vault.savePushRegistration(registration)
-    if (!isUnified && registration.relayUrl != broker?.let { normalizeRelayUrl(it.relayUrl) }) return
+    val matchingIds = if (isUnified) {
+        current.macs.keys.toList()
+    } else {
+        current.macs.keys.filter { id ->
+            val macRelay = relayUrlFor(id)
+            macRelay.isNotBlank() && normalizeRelayUrl(macRelay) == registration.relayUrl
+        }
+    }
+    if (matchingIds.isEmpty()) return
+    val targets = if (scopedRefresh) listOfNotNull(targetMacId?.takeIf { it in matchingIds }) else matchingIds
     if (scopedRefresh) {
         pushDisabled.remove(targetMacId)
     } else {
-        pushDisabled.clear()
+        pushDisabled.removeAll(targets.toSet())
     }
-    val targets = if (scopedRefresh) listOfNotNull(targetMacId?.takeIf { it in current.macs }) else current.macs.keys
     val resetExisting = force || active?.handle != handle
     for (id in targets) {
         if (resetExisting) {
@@ -144,7 +155,7 @@ internal suspend fun PhoneEngine.registerIfNeeded(id: String) {
         return
     }
     if (id in pushDisabled) return
-    val reg = activeExternalRegistration() ?: return
+    val reg = activeExternalRegistration(id) ?: return
     if (!mac.supportsExternalProvider(reg.provider)) return
     val nowSec = nowMs() / 1000
     val macExpired = id in reg.verifiedByMac && !reg.isMacVerifiedLive(id, nowSec)
@@ -205,7 +216,7 @@ internal fun PhoneEngine.stopProbe(id: String) {
 private suspend fun PhoneEngine.sendUnregister(id: String) {
     if (id in unregisterPackets.values) return
     val generation = current.macs[id]?.pushState?.regGeneration
-        ?: fcmRegistration?.verifiedByMac?.get(id)?.toULong()
+        ?: fcmRegistrationFor(id)?.verifiedByMac?.get(id)?.toULong()
         ?: unifiedPushRegistration?.verifiedByMac?.get(id)?.toULong()
     val packet = send(id, PushUnregister(generation)) ?: return
     unregisterPackets[packet] = id
@@ -220,7 +231,6 @@ internal fun PhoneEngine.clearPendingUnregister(id: String) {
 
 internal suspend fun PhoneEngine.disablePush(macId: String?, provider: String? = null) {
     val targetProvider = provider ?: if (current.deliveryMode.unifiedPush) "unifiedpush" else "fcm"
-    val reg = registrationFor(targetProvider)
     val ids = current.macs.keys.filter { macId == null || it == macId }
     val prefs = store.preferences
     store.preferences = prefs.copy(pendingPushUnregisterMacIds = prefs.pendingPushUnregisterMacIds + ids)
@@ -236,13 +246,15 @@ internal suspend fun PhoneEngine.disablePush(macId: String?, provider: String? =
         for (cached in vault.pushRegistrations.values) {
             if (cached.provider == targetProvider) vault.removePushRegistration(cached.relayUrl)
         }
-    } else if (reg != null) {
-        vault.savePushRegistration(
-            reg.copy(
-                verifiedByMac = reg.verifiedByMac - macId,
-                verifiedExpiryByMac = reg.verifiedExpiryByMac - macId,
-            ),
-        )
+    } else {
+        registrationFor(macId, targetProvider)?.let { reg ->
+            vault.savePushRegistration(
+                reg.copy(
+                    verifiedByMac = reg.verifiedByMac - macId,
+                    verifiedExpiryByMac = reg.verifiedExpiryByMac - macId,
+                ),
+            )
+        }
     }
 }
 
@@ -251,7 +263,7 @@ internal fun PhoneEngine.pushState(id: String, state: PushState) {
     val peer = sessions[id] ?: return
     if (!mac.online || !mac.caps.pushProbe || id in pushDisabled) return
     val provider = state.provider
-    val reg = registrationFor(provider)
+    val reg = registrationFor(id, provider)
     val generation = state.regGeneration
     val last = mac.pushState?.regGeneration ?: reg?.verifiedByMac?.get(id)?.toULong()
     if (last != null && generation != null && generation < last) return

@@ -738,18 +738,18 @@ export default {
           flespi: { name: "flespi", sub: "EU region · free dev plan" },
           cloudflare: { name: "Cloudflare Workers", sub: "Global edge · no monthly cap" },
           custom: { name: "Self-hosted or other", sub: "e.g. Mosquitto" },
-          direct: { name: "Direct mode", sub: "iOS only · Wi-Fi or private network" },
+          direct: { name: "Direct mode", sub: "iOS & Android · Wi-Fi or private network" },
         },
         guide: {
           fold: "Setup instructions",
           foldNamed: "Setup instructions ({name})",
-          lead: "Connect an iOS device directly or through a broker. Android and linked computers require a broker.",
+          lead: "Connect iOS and Android devices directly or through a broker. Linked computers require a broker.",
           word: { username: "username", number: "number" },
           direct: {
-            notice: "Direct mode is for iOS only. Your iOS device connects to this computer without a broker account. Android and linked computers require a broker.",
+            notice: "Direct mode supports iOS and Android without a broker account. Linked computers still require a broker.",
             step1: "Connect both devices to the same Wi-Fi network or reach this computer through Tailscale, Surge or WireGuard.",
             step2: "On cellular without a private network, switch to a broker to connect.",
-            step3: "The public push relay can still deliver notifications.",
+            step3: "Background notifications work via the public push relay (APNs / FCM), UnifiedPush, or Android direct keepalive.",
           },
           emqx: {
             notice: "Note: if the free allowance (1 million connection minutes and 1 GB of traffic per month) runs out, the minimum top-up may be ¥100. Keep an eye on traffic and try to stay within the free allowance.",
