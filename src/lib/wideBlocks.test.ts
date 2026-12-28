@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeFitTableColumnWidths, serializeTableToMarkdown, shouldDefaultWrap } from "./wideBlocks";
+import { computeFitTableColumnWidths, formatFitTableColumnWidth, serializeTableToMarkdown, shouldDefaultWrap } from "./wideBlocks";
 
 describe("shouldDefaultWrap", () => {
   const quote = "According to the document,\n\n  this paragraph should wrap in a narrow column.";
@@ -88,5 +88,19 @@ describe("computeFitTableColumnWidths", () => {
     expect(computeFitTableColumnWidths([100], 930, 240)).toBeNull();
     expect(computeFitTableColumnWidths([0, 240], 930, 240)).toBeNull();
     expect(computeFitTableColumnWidths([100, 240], 0, 240)).toBeNull();
+  });
+});
+
+describe("formatFitTableColumnWidth", () => {
+  it("formats fitted column widths as container percentages rounded to 4 decimals", () => {
+    expect(formatFitTableColumnWidth(160, 800)).toBe("20%");
+    expect(formatFitTableColumnWidth(180, 930)).toBe("19.3548%");
+  });
+
+  it("clamps percentages at 100% and falls back to px for invalid container widths", () => {
+    expect(formatFitTableColumnWidth(1200, 800)).toBe("100%");
+    expect(formatFitTableColumnWidth(180, 0)).toBe("180px");
+    expect(formatFitTableColumnWidth(180, Number.NaN)).toBe("180px");
+    expect(formatFitTableColumnWidth(180, Number.POSITIVE_INFINITY)).toBe("180px");
   });
 });

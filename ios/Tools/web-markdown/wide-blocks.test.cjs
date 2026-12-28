@@ -452,7 +452,7 @@ test('fitting tables pin short columns via colgroup and clear on overflow or car
   assert.equal(window.getComputedStyle(table).width, '100%');
   assert.equal(window.getComputedStyle(table.querySelector('td')).maxWidth, 'none');
   const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
-  assert.deepEqual(cols.map(col => col.style.width), ['180px', '56px', '']);
+  assert.deepEqual(cols.map(col => col.style.width), ['20%', '6.2222%', '']);
 
   // Expanded HTML snapshot remains free of injected colgroup markup.
   block.querySelector('[aria-label="Expand"]').click();
@@ -480,7 +480,7 @@ test('fitting tables with multiple capped columns measure uncapped widths and av
   assert.ok(block.matches('.is-fit-table:not(.has-bar)'));
   assert.ok(!block.classList.contains('is-measuring-uncapped'));
   const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
-  assert.deepEqual(cols.map(col => col.style.width), ['186px', '']);
+  assert.deepEqual(cols.map(col => col.style.width), ['30.3426%', '']);
 });
 
 test('a diagram process failure preserves the document and only the failed block is retried', async t => {

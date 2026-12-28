@@ -412,7 +412,7 @@ it("applies fitting table column widths in the expanded preview panel when the w
     expect(expanded.classes()).toContain("is-fit-table");
     expect(expanded.classes()).not.toContain("has-sticky-col");
     const cols = Array.from(expanded.element.querySelectorAll("colgroup[data-ah-table-cols] col"));
-    expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["160px", "56px", ""]);
+    expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["20%", "7%", ""]);
     // Toggling card mode removes the colgroup and fit class cleanly.
     await wrapper.get(".block-mode").trigger("click"); await flushPromises();
     expect(expanded.classes()).toContain("is-card");

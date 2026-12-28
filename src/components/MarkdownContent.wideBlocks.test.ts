@@ -289,7 +289,7 @@ describe("desktop inline wide blocks", () => {
         expect(getComputedStyle(cell.element).maxWidth).toBe("none");
       }
       const cols = Array.from(table.querySelectorAll("colgroup[data-ah-table-cols] col"));
-      expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["180px", ""]);
+      expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["19.3548%", ""]);
 
       // When both columns hit the 240px cap, measure uncapped widths via .is-measuring-uncapped
       // and inject cube-root water-filling widths so the medium column is never crushed to 56px.
@@ -305,7 +305,7 @@ describe("desktop inline wide blocks", () => {
       expect(block.classes()).not.toContain("is-measuring");
       expect(block.classes()).not.toContain("is-measuring-uncapped");
       const multiCappedCols = Array.from(table.querySelectorAll("colgroup[data-ah-table-cols] col"));
-      expect(multiCappedCols.map(col => (col as HTMLElement).style.width)).toEqual(["186px", ""]);
+      expect(multiCappedCols.map(col => (col as HTMLElement).style.width)).toEqual(["30.3426%", ""]);
 
       // Narrow back to overflow: colgroup and is-fit-table are cleared, card mode resets table sizing.
       viewport = 300;

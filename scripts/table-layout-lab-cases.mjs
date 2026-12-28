@@ -212,6 +212,21 @@ export const BUILTIN_CASES = [
       "| 测试用例 | 陈宇 | 36 |",
     ].join("\n"),
   },
+  {
+    id: "bc13-four-col-scaled-fit",
+    title: "BC #13 · 4-col scaled WebKitGTK fit (zoom / fractional DPI)",
+    historyRef: "WebKitGTK AutoTableLayout px col zoom bug",
+    category: "bad-case",
+    description: "Under WebKit page zoom or fractional GTK DPI (e.g. 144 DPI = 1.5x), fixed px <col> widths under table-layout: auto are over-scaled and crush the lone auto column to 56px.",
+    expectedBehavior: "Express fitted <col> widths as container percentages so the lone auto column keeps its remaining share at any zoom/DPI.",
+    focusViewports: [560, 720, 930],
+    markdown: [
+      "| 选项 | 核实到的上游运行时缺口 / 风险 | 成本评估 | 建议 |",
+      "| --- | --- | --- | --- |",
+      "| `enable` / `package` / `finalPackage` | 无（仅需在文档注明直启 `.SampleApp-wrapped` 会绕过外层 wrapper） | 极低，核心能力 | **保留** |",
+      "| `displayWorkaround` | Linux 专用 `SAMPLE_DISABLE_DMABUF=1`（上游未处理 Wayland 渲染异常） | 极低，解决真实痛点 | **保留** |",
+    ].join("\n"),
+  },
 ];
 
 /**

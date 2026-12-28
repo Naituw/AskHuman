@@ -246,3 +246,16 @@ export function computeFitTableColumnWidths(
   }
   return result;
 }
+
+/**
+ * Express a fitted `<col>` width as a percentage of `containerWidth` (up to 4 decimals).
+ * Percentage widths are scale-invariant under WebKit page zoom and fractional GTK DPI,
+ * avoiding WebCore `AutoTableLayout`'s over-scaling of fixed `px` `<col>` widths.
+ */
+export function formatFitTableColumnWidth(colWidth: number, containerWidth: number): string {
+  if (containerWidth > 0 && Number.isFinite(containerWidth)) {
+    const pct = Math.min(100, (colWidth / containerWidth) * 100);
+    return `${Number(pct.toFixed(4))}%`;
+  }
+  return `${colWidth}px`;
+}
