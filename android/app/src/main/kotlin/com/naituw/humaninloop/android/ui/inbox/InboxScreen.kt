@@ -2,12 +2,12 @@
 
 package com.naituw.humaninloop.android.ui.inbox
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,7 +145,9 @@ fun InboxScreen(
                     2 -> it.summary.kind == "confirm"
                     else -> true
                 }
-            }.groupBy { it.macId to it.summary.project.key }
+            }.groupBy { it.macId to it.summary.project.key }.mapValues { (_, requests) ->
+                requests.groupBy { it.noteGroup() ?: it.key }.entries.toList()
+            }
         }
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
@@ -174,25 +176,31 @@ fun InboxScreen(
                 }
             }
         }) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (filtered) item("filter") {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+            ) {
+                if (filtered) item("filter", contentType = "filter") {
                     val activeFilterLabel = listOfNotNull(
                         if (type != 0) stringResource(filters[type]) else null,
                         state.macs[macId]?.displayName,
                     ).joinToString(" · ")
-                    FilterActiveRow(label = activeFilterLabel, onClear = ::clearFilter, modifier = Modifier.animateItem())
+                    FilterActiveRow(
+                        label = activeFilterLabel,
+                        onClear = ::clearFilter,
+                        modifier = Modifier.animateItem().padding(bottom = 10.dp),
+                    )
                 }
-                if (state.trafficReminder != null) item("traffic") {
-                    TrafficReminderBanner(state.trafficReminder, Modifier.animateItem())
+                if (state.trafficReminder != null) item("traffic", contentType = "banner") {
+                    TrafficReminderBanner(state.trafficReminder, Modifier.animateItem().padding(bottom = 10.dp))
                 }
-                if (state.connection is ConnectionState.Error) item("connection") {
+                if (state.connection is ConnectionState.Error) item("connection", contentType = "banner") {
                     CalmNoticeRow(Icons.Rounded.CloudOff, MaterialTheme.colorScheme.error,
-                        stringResource(R.string.status_connection_error), Modifier.animateItem(),
+                        stringResource(R.string.status_connection_error), Modifier.animateItem().padding(bottom = 10.dp),
                         actionLabel = stringResource(R.string.action_reconnect),
                         onAction = { scope.launchUi(context) { backend.reconnect() } })
                 }
-                if (groups.isEmpty() && state.connection !is ConnectionState.Error) item("empty") {
+                if (groups.isEmpty() && state.connection !is ConnectionState.Error) item("empty", contentType = "empty") {
                     when {
                         state.syncingRequests(macId) -> SkeletonListPlaceholder(rows = 3, modifier = Modifier.animateItem())
                         state.macs.values.none { it.online && (macId == null || it.macId == macId) } ->
@@ -205,36 +213,42 @@ fun InboxScreen(
                             Modifier.animateItem(), body = stringResource(R.string.inbox_empty_body))
                     }
                 }
-                groups.forEach { (group, requests) ->
+                val multiple = state.macs.size > 1
+                groups.forEach { (group, rowEntries) ->
                     val mac = state.macs[group.first] ?: return@forEach
-                    val project = requests.first().summary.project
-                    item(key = "project/${mac.macId}/${project.key}") {
-                        Column(Modifier.animateItem()) {
-                            val multiple = state.macs.size > 1
-                            CalmSectionTitle(
-                                title = if (multiple) "${mac.displayName} · ${project.name}" else project.name,
-                                leadingIcon = if (multiple) deviceIconVector(mac.icon) else null,
-                                trailing = if (!mac.online) stringResource(R.string.status_offline) else null,
-                            )
-                            GroupedListCard(Modifier.animateContentSize()) {
-                                val rows = remember(requests) { requests.groupBy { it.noteGroup() ?: it.key } }
-                                rows.entries.forEachIndexed { index, (id, notes) ->
-                                    key(id) {
-                                        if (index > 0) GroupedListDivider(leadingInset = 64.dp)
-                                        InboxRow(notes, mac, state, selectedRequest, onOpenRequest, onOpenAgent, onEditSessionMark,
-                                            onReceive = {
-                                                controller.scope.launchUi(context) {
-                                                    backend.receiveNotes(mac.macId, notes)
-                                                }
-                                            },
-                                            onRemove = {
-                                                controller.scope.launchUi(context) {
-                                                    notes.forEach { backend.dismissOfflineRequest(mac.macId, it.requestId) }
-                                                }
-                                            })
+                    val project = rowEntries.firstOrNull()?.value?.firstOrNull()?.summary?.project ?: return@forEach
+                    item(key = "hdr/${mac.macId}/${project.key}", contentType = "header") {
+                        CalmSectionTitle(
+                            title = if (multiple) "${mac.displayName} · ${project.name}" else project.name,
+                            leadingIcon = if (multiple) deviceIconVector(mac.icon) else null,
+                            trailing = if (!mac.online) stringResource(R.string.status_offline) else null,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = rowEntries,
+                        key = { _, (id, _) -> "row/${mac.macId}/${project.key}/$id" },
+                        contentType = { _, _ -> "inboxRow" },
+                    ) { index, (_, notes) ->
+                        val picked = notes.any { it.key == selectedRequest }
+                        GroupedLazyRow(
+                            index = index,
+                            count = rowEntries.size,
+                            containerColor = if (picked) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerLowest,
+                            dividerLeadingInset = 64.dp,
+                        ) {
+                            InboxRow(notes, mac, state, selectedRequest, onOpenRequest, onOpenAgent, onEditSessionMark,
+                                onReceive = {
+                                    controller.scope.launchUi(context) {
+                                        backend.receiveNotes(mac.macId, notes)
                                     }
-                                }
-                            }
+                                },
+                                onRemove = {
+                                    controller.scope.launchUi(context) {
+                                        notes.forEach { backend.dismissOfflineRequest(mac.macId, it.requestId) }
+                                    }
+                                })
                         }
                     }
                 }
@@ -364,12 +378,15 @@ private fun InboxRow(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FlowRow(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(title ?: first.summary.agent.label, Modifier.align(Alignment.CenterVertically),
+                        Row(
+                            Modifier.weight(1f).alignByBaseline(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(title ?: first.summary.agent.label, Modifier.weight(1f, fill = false),
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall,
                                 color = if (picked) colors.onPrimaryContainer else colors.onSurface)
-                            SessionMarkLabel(mark, Modifier.align(Alignment.CenterVertically))
+                            SessionMarkLabel(mark)
                         }
                         RelativeTimeText(first.summary.createdAt, Modifier.alignByBaseline(),
                             style = MaterialTheme.typography.labelSmall, color = secondary)

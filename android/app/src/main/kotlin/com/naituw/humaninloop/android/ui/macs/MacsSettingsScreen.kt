@@ -3,7 +3,6 @@ package com.naituw.humaninloop.android.ui.macs
 import android.content.Context
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -150,10 +149,10 @@ private fun MacIdentity(
     }
 }
 
-private sealed interface SettingsPage {
-    data object Root : SettingsPage
-    data class Mac(val device: MacRuntimeState) : SettingsPage
-    data object Delivery : SettingsPage
+private sealed interface SettingsRoute {
+    data object Root : SettingsRoute
+    data class Mac(val macId: String) : SettingsRoute
+    data object Delivery : SettingsRoute
 }
 
 @Composable
@@ -194,10 +193,12 @@ fun MacsSettingsScreen(
         if (initialProbeMacId != null) delivery = true
     }
     val mac = state.macs[selected]
-    val page = when {
-        delivery -> SettingsPage.Delivery
-        mac != null -> SettingsPage.Mac(mac)
-        else -> SettingsPage.Root
+    val settingsStack = remember(delivery, mac?.macId) {
+        when {
+            delivery -> listOf(SettingsRoute.Root, SettingsRoute.Delivery)
+            mac != null -> listOf(SettingsRoute.Root, SettingsRoute.Mac(mac.macId))
+            else -> listOf(SettingsRoute.Root)
+        }
     }
     val scroll = rememberScrollState()
     val reduceMotion = AskHumanMotion.reduceMotion()
@@ -211,29 +212,29 @@ fun MacsSettingsScreen(
             else if (mac == null) selected = null
         }
     }
-    BackHandler(page == SettingsPage.Delivery, onBack = ::leaveDelivery)
-    AnimatedContent(
-        targetState = page,
-        contentKey = { if (it is SettingsPage.Mac) it.device.macId else it },
-        transitionSpec = {
-            AskHumanMotion.pushPopTransition(
-                forward = targetState == SettingsPage.Delivery || initialState == SettingsPage.Root,
-                reduceMotion = reduceMotion,
-                targetDepth = if (targetState == SettingsPage.Root) 0 else 1,
-            )
-        },
-        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), label = "settings",
-    ) { current ->
+    BackHandler(delivery, onBack = ::leaveDelivery)
+    PushPopHost(
+        stack = settingsStack,
+        reduceMotion = reduceMotion,
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+    ) { current, isActive ->
         when (current) {
-            is SettingsPage.Mac -> MacDetailSubScreen(
-                controller, current.device, current.device.transport(state.deliveryMode, persistent, unifiedSelected && !demo),
-                popToRootTick,
-            ) { selected = null }
-            SettingsPage.Delivery -> DeliverySetupSubScreen(
+            is SettingsRoute.Mac -> {
+                val liveDevice = state.macs[current.macId]
+                var cachedDevice by remember(current.macId) { mutableStateOf(liveDevice) }
+                if (liveDevice != null) cachedDevice = liveDevice
+                cachedDevice?.let { device ->
+                    MacDetailSubScreen(
+                        controller, device, device.transport(state.deliveryMode, persistent, unifiedSelected && !demo),
+                        popToRootTick, active = isActive,
+                    ) { selected = null }
+                }
+            }
+            SettingsRoute.Delivery -> DeliverySetupSubScreen(
                 controller, state, prefs, unified, unifiedSelected, { unifiedSelected = it },
                 guide, blocked, initialProbeMacId, onConsumedProbeMacId, demo, ::leaveDelivery,
             )
-            SettingsPage.Root -> TabRoot(compactBottomBar) {
+            SettingsRoute.Root -> TabRoot(compactBottomBar) {
                 Column(Modifier.fillMaxSize().imePadding()) {
                     CalmTopBar(title = { Text(stringResource(R.string.tab_macs), style = MaterialTheme.typography.titleLarge) })
                     Column(
@@ -359,7 +360,7 @@ private fun DeliverySetupSubScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacDetailSubScreen(
-    controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, close: () -> Unit,
+    controller: AppController, mac: MacRuntimeState, transport: String, popToRootTick: Int, active: Boolean, close: () -> Unit,
 ) {
     val backend = controller.backend
     val scope = rememberCoroutineScope()
@@ -400,7 +401,7 @@ private fun MacDetailSubScreen(
             back()
         }
     }
-    BackHandler { back() }
+    BackHandler(enabled = active) { back() }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         SettingsPageBar(mac.displayName, ::back)
         Column(

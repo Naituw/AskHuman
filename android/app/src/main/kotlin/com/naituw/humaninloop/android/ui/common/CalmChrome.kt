@@ -28,6 +28,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -192,6 +194,46 @@ fun FilterActiveRow(
     }
 }
 
+private val GroupedCardRadius = 16.dp
+private val GroupedSingleShape = RoundedCornerShape(GroupedCardRadius)
+private val GroupedTopShape = RoundedCornerShape(topStart = GroupedCardRadius, topEnd = GroupedCardRadius)
+private val GroupedBottomShape = RoundedCornerShape(bottomStart = GroupedCardRadius, bottomEnd = GroupedCardRadius)
+
+/** Per-row shape for flat [LazyColumn] items rendered with iOS `.insetGrouped` appearance. */
+fun groupedListRowShape(index: Int, count: Int): Shape = when {
+    count <= 1 -> GroupedSingleShape
+    index == 0 -> GroupedTopShape
+    index == count - 1 -> GroupedBottomShape
+    else -> RectangleShape
+}
+
+/**
+ * Single lazy row styled seamlessly as part of an iOS `.insetGrouped` section so `LazyColumn`
+ * composes and recycles only visible rows instead of eagerly building every row in one item.
+ */
+@Composable
+fun GroupedLazyRow(
+    index: Int,
+    count: Int,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    dividerLeadingInset: Dp = 16.dp,
+    showTopDivider: Boolean = index > 0,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = groupedListRowShape(index, count),
+        color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showTopDivider) GroupedListDivider(leadingInset = dividerLeadingInset)
+            content()
+        }
+    }
+}
+
 /**
  * Clean iOS `.insetGrouped`-style grouped container for list sections and settings groups.
  * Holds multiple rows separated by [GroupedListDivider] without stacked double card padding.
@@ -204,7 +246,7 @@ fun GroupedListCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = GroupedSingleShape,
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {

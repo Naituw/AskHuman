@@ -2,7 +2,6 @@ package com.naituw.humaninloop.android.ui.history
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -76,12 +75,15 @@ import com.naituw.humaninloop.store.AssetKey
 import com.naituw.humaninloop.store.Draft
 import com.naituw.humaninloop.store.HistoryEntry
 import com.naituw.humaninloop.store.HistoryOutcome
+import com.naituw.humaninloop.store.SavedTitleTimeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
+
+private const val HISTORY_ROOT_KEY = "history_root"
 
 private fun date(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
 
@@ -113,16 +115,21 @@ private val HistoryEntry.outcomeLabel get() = when (outcome) {
     HistoryOutcome.ENDED -> R.string.agents_phase_ended
 }
 
-private fun historyRows(context: Context, state: EngineState, query: String): List<HistoryRow> {
-    val timelines = state.titleTimelines.associate { AgentKey(it.macId, it.agentKey) to it.changes }
+private fun historyRows(
+    context: Context,
+    history: List<HistoryEntry>,
+    titleTimelines: List<SavedTitleTimeline>,
+    liveAgentTitles: Map<AgentKey, String>,
+    query: String,
+): List<HistoryRow> {
+    val timelines = titleTimelines.associate { AgentKey(it.macId, it.agentKey) to it.changes }
     fun String?.matches() = this?.contains(query, ignoreCase = true) == true
     // LocalStore applies the 90-day and 500-entry retention limits on write and prunes on read.
-    return state.history.mapNotNull { entry ->
+    return history.mapNotNull { entry ->
         val request = entry.request
         val key = request.agentKey?.let { AgentKey(entry.macId, it) }
         val changes = timelines[key].orEmpty()
-        val title = state.agents[entry.macId]?.get(request.agentKey)?.title?.takeIf(String::isNotBlank)
-            ?: changes.lastOrNull()?.title ?: request.sessionTitle
+        val title = key?.let(liveAgentTitles::get) ?: changes.lastOrNull()?.title ?: request.sessionTitle
         val former = if (query.isBlank()) null else
             (changes.asReversed().map { it.title } + listOfNotNull(request.sessionTitle))
                 .firstOrNull { it != title && it.matches() }
@@ -156,10 +163,22 @@ fun HistoryScreen(
     var selected by rememberSaveable(backend) { mutableStateOf<String?>(null) }
     var error by remember(backend) { mutableStateOf<String?>(null) }
     val filter = query.trim()
-    val rows = remember(state.history, state.titleTimelines, state.agents, filter, LocalConfiguration.current) {
-        historyRows(context, state, filter)
+    // Project only non-blank agent titles so unrelated agent activity ticks do not re-scan up to 500 history items.
+    val liveTitles = remember(state.agents) {
+        buildMap {
+            state.agents.forEach { (macId, map) ->
+                map.forEach { (agentKey, agent) ->
+                    if (agent.title.isNotBlank()) put(AgentKey(macId, agentKey), agent.title)
+                }
+            }
+        }
     }
-    val row = rows.find { it.entry.id == selected }
+    var stableLiveTitles by remember { mutableStateOf(liveTitles) }
+    if (stableLiveTitles != liveTitles) stableLiveTitles = liveTitles
+    val rows = remember(state.history, state.titleTimelines, stableLiveTitles, filter, LocalConfiguration.current) {
+        historyRows(context, state.history, state.titleTimelines, stableLiveTitles, filter)
+    }
+    val row = remember(rows, selected) { rows.find { it.entry.id == selected } }
     var clearAll by remember(backend) { mutableStateOf(false) }
     var deleteId by remember(backend) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -174,8 +193,8 @@ fun HistoryScreen(
             open = { selected = it }, clear = { clearAll = true }, delete = { deleteId = it },
         )
     }
-    val detail: @Composable (HistoryRow) -> Unit = { item ->
-        HistoryDetail(controller, state, item, onOpenAgent, onEditSessionMark,
+    val detail: @Composable (HistoryRow, Boolean) -> Unit = { item, active ->
+        HistoryDetail(controller, state, item, active, onOpenAgent, onEditSessionMark,
             back = { selected = null }, delete = { deleteId = item.entry.id })
     }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -185,7 +204,7 @@ fun HistoryScreen(
                 Box(Modifier.weight(0.42f)) { list() }
                 VerticalDivider()
                 Box(Modifier.weight(0.58f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    if (row != null) key(row.entry.id) { detail(row) }
+                    if (row != null) key(row.entry.id) { detail(row, true) }
                     else Text(
                         stringResource(R.string.history_select_placeholder), Modifier.padding(24.dp),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -193,18 +212,25 @@ fun HistoryScreen(
                 }
             }
         } else {
-            AnimatedContent(
-                targetState = row, contentKey = { it?.entry?.id },
-                transitionSpec = {
-                    AskHumanMotion.pushPopTransition(
-                        forward = targetState != null,
-                        reduceMotion = reduceMotion,
-                        targetDepth = if (targetState != null) 1 else 0,
-                    )
-                },
-                label = "history",
-            ) { current ->
-                if (current == null) TabRoot(compactBottomBar, content = list) else detail(current)
+            val activeHistoryId = row?.entry?.id
+            val historyStack = remember(activeHistoryId) {
+                if (activeHistoryId != null) listOf<Any>(HISTORY_ROOT_KEY, activeHistoryId)
+                else listOf<Any>(HISTORY_ROOT_KEY)
+            }
+            PushPopHost(
+                stack = historyStack,
+                reduceMotion = reduceMotion,
+                modifier = Modifier.fillMaxSize(),
+            ) { route, isActive ->
+                if (route == HISTORY_ROOT_KEY) {
+                    TabRoot(compactBottomBar, content = list)
+                } else {
+                    val itemId = route as String
+                    val liveRow = rows.find { it.entry.id == itemId }
+                    var cachedRow by remember(itemId) { mutableStateOf(liveRow) }
+                    if (liveRow != null) cachedRow = liveRow
+                    cachedRow?.let { detail(it, isActive) }
+                }
             }
         }
     }
@@ -341,7 +367,8 @@ private fun HistoryListRow(item: HistoryRow, state: EngineState, picked: Boolean
                 }
                 val preview = item.message.ifBlank { item.entry.request.confirm?.detail?.summary.orEmpty() }
                 if (preview.isNotBlank()) {
-                    Text(PreviewLine.make(preview), style = MaterialTheme.typography.bodyMedium,
+                    val summaryLine = remember(preview) { PreviewLine.make(preview) }
+                    Text(summaryLine, style = MaterialTheme.typography.bodyMedium,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,7 +598,7 @@ private fun AnnotationRow(number: Int, caption: String, note: String?) {
 
 @Composable
 private fun HistoryDetail(
-    controller: AppController, state: EngineState, row: HistoryRow, onOpenAgent: (AgentKey) -> Unit,
+    controller: AppController, state: EngineState, row: HistoryRow, active: Boolean, onOpenAgent: (AgentKey) -> Unit,
     onEdit: (String, String, String?) -> Unit, back: () -> Unit, delete: () -> Unit,
 ) {
     val entry = row.entry
@@ -631,7 +658,7 @@ private fun HistoryDetail(
         )
     }
     var info by remember { mutableStateOf(false) }
-    BackHandler(search.visible, onBack = search::close)
+    BackHandler(active && search.visible, onBack = search::close)
 
     val canFetch = owner?.online == true && owner.caps.sessionHistory && !owner.syncDeferred
     LaunchedEffect(backend, entry.macId, request.id, canFetch) {

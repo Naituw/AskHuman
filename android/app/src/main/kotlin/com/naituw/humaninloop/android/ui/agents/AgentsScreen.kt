@@ -1,6 +1,5 @@
 package com.naituw.humaninloop.android.ui.agents
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -8,6 +7,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -67,13 +67,17 @@ fun AgentsScreen(
     LaunchedEffect(state.tasks, state.agents) {
         if (launches.reconcile(state)) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
     }
-    val visibleMacs = state.macs.values.filter { activeFilter == null || activeFilter == it.macId }
-    val syncing = visibleMacs.any { mac ->
-        state.connection == ConnectionState.Connecting || mac.syncDeferred || (mac.online && mac.macId !in state.agents)
+    val visibleMacs = remember(state.macs, activeFilter) {
+        state.macs.values.filter { activeFilter == null || activeFilter == it.macId }
+    }
+    val syncing = remember(state.connection, visibleMacs, state.agents) {
+        visibleMacs.any { mac ->
+            state.connection == ConnectionState.Connecting || mac.syncDeferred || (mac.online && mac.macId !in state.agents)
+        }
     }
     val scope = rememberCoroutineScope()
-    val awayMacs = state.awayMacIds()
-    val groups = remember(state.agents, state.macs, activeFilter) {
+    val awayMacs = remember(state.macs) { state.awayMacIds() }
+    val groups = remember(state.agents, visibleMacs) {
         visibleMacs.flatMap { mac -> state.agents[mac.macId].orEmpty().values.map { mac to it } }
             .sortedByDescending { it.second.lastActivityAt }
             .groupBy { it.second.state }
@@ -137,28 +141,34 @@ fun AgentsScreen(
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (activeFilter != null) item(key = "filter") {
-                    FilterActiveRow(state.macs.getValue(activeFilter).displayName, { filter = null }, Modifier.animateItem())
+                if (activeFilter != null) item(key = "filter", contentType = "filter") {
+                    FilterActiveRow(
+                        state.macs.getValue(activeFilter).displayName,
+                        { filter = null },
+                        Modifier.animateItem().padding(bottom = 8.dp),
+                    )
                 }
                 if (unresolved.isNotEmpty()) {
-                    item {
+                    item(key = "hdr|tasks", contentType = "header") {
                         CalmSectionTitle(
                             title = stringResource(R.string.new_task_title), leadingIcon = Icons.Rounded.RocketLaunch,
                             trailing = unresolved.size.toString(),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
                     }
-                    items(unresolved, key = { "task|${it.clientMsgId}" }) { status ->
+                    items(unresolved, key = { "task|${it.clientMsgId}" }, contentType = { "task" }) { status ->
                         val launch = launches.request(state, status.clientMsgId)
-                        LaunchRow(
-                            status, launch, state.macs[launch?.macId]?.displayName,
-                            onOpen = { resumeId = status.clientMsgId; showTask = true },
-                            onDismiss = { launches.dismiss(status.clientMsgId) },
-                        )
+                        Box(Modifier.padding(bottom = 8.dp)) {
+                            LaunchRow(
+                                status, launch, state.macs[launch?.macId]?.displayName,
+                                onOpen = { resumeId = status.clientMsgId; showTask = true },
+                                onDismiss = { launches.dismiss(status.clientMsgId) },
+                            )
+                        }
                     }
                 }
-                if (groups.isEmpty() && unresolved.isEmpty()) item(key = "empty") {
+                if (groups.isEmpty() && unresolved.isEmpty()) item(key = "empty", contentType = "empty") {
                     val paired = state.macs.isNotEmpty()
                     if (syncing) SkeletonListPlaceholder()
                     else CalmEmptyState(
@@ -170,27 +180,34 @@ fun AgentsScreen(
                 }
                 for (phase in listOf("waiting", "working", "idle", "ended")) {
                     val rows = groups[phase] ?: continue
-                    item(key = phase) {
-                        Column(Modifier.animateItem()) {
-                            CalmSectionTitle(
-                                title = phaseLabel(phase),
-                                statusDotColor = phaseColor(phase),
-                                trailing = rows.size.toString(),
+                    item(key = "hdr|$phase", contentType = "header") {
+                        CalmSectionTitle(
+                            title = phaseLabel(phase),
+                            statusDotColor = phaseColor(phase),
+                            trailing = rows.size.toString(),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                        )
+                    }
+                    itemsIndexed(
+                        items = rows,
+                        key = { _, (mac, agent) -> "${mac.macId}|${agent.key}" },
+                        contentType = { _, _ -> "agent" },
+                    ) { index, (mac, agent) ->
+                        val id = remember(mac.macId, agent.key) { AgentKey(mac.macId, agent.key) }
+                        val isSelected = selectedAgent == id
+                        GroupedLazyRow(
+                            index = index,
+                            count = rows.size,
+                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerLowest,
+                            dividerLeadingInset = 64.dp,
+                        ) {
+                            AgentRow(
+                                mac, agent, state.isFollowing(id, agent), isSelected,
+                                onSelect = { onSelectAgent(id) },
+                                onEdit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf(String::isNotBlank)) },
+                                onOpenRequest = onOpenRequest,
                             )
-                            GroupedListCard(Modifier.animateContentSize()) {
-                                rows.forEachIndexed { index, (mac, agent) ->
-                                    val id = AgentKey(mac.macId, agent.key)
-                                    if (index > 0) GroupedListDivider(leadingInset = 64.dp)
-                                    key(id) {
-                                        AgentRow(
-                                            mac, agent, state.isFollowing(id, agent), selectedAgent == id,
-                                            onSelect = { onSelectAgent(id) },
-                                            onEdit = { onEditSessionMark(mac.macId, agent.key, agent.title.takeIf(String::isNotBlank)) },
-                                            onOpenRequest = onOpenRequest,
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -328,16 +345,34 @@ internal fun AgentIdentity(
             cutoutColor = cardColor,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }, Modifier.align(Alignment.CenterVertically),
-                    style = MaterialTheme.typography.titleMedium, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
-                )
-                SessionMarkLabel(mark, Modifier.align(Alignment.CenterVertically))
+            val heading = agent.title.ifBlank { agent.spawnLabel ?: agent.kindLabel }
+            if (compact) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        heading,
+                        Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    SessionMarkLabel(mark)
+                }
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        heading, Modifier.align(Alignment.CenterVertically),
+                        style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    SessionMarkLabel(mark, Modifier.align(Alignment.CenterVertically))
+                }
+            }
+            val offlineLabel = if (!mac.online) stringResource(R.string.status_offline) else null
+            val subtitle = remember(offlineLabel, agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel) {
+                listOfNotNull(offlineLabel, agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
             }
             Text(
-                listOfNotNull(if (!mac.online) stringResource(R.string.status_offline) else null,
-                    agent.project.name, agent.kindLabel, mac.displayName, agent.placementLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android
 
 import android.content.Context
+import androidx.compose.runtime.Stable
 import com.naituw.humaninloop.android.platform.BackgroundMqttHost
 import com.naituw.humaninloop.android.platform.FlavorCapabilities
 import com.naituw.humaninloop.android.platform.FlavorCapabilitiesProvider
@@ -47,6 +48,7 @@ sealed interface DeepLinkTarget {
 }
 
 /** Coordinates the active backend (real PhoneEngine or demo MockBackend), lifecycle, and shared app services. */
+@Stable
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppController private constructor(private val appContext: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

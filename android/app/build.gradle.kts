@@ -49,12 +49,32 @@ android {
         }
     }
 
+    signingConfigs {
+        val storePath = (findProperty("ASKHUMAN_RELEASE_STORE_FILE") as? String)
+            ?: System.getenv("ASKHUMAN_RELEASE_STORE_FILE")
+        if (!storePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = (findProperty("ASKHUMAN_RELEASE_STORE_PASSWORD") as? String)
+                    ?: System.getenv("ASKHUMAN_RELEASE_STORE_PASSWORD")
+                keyAlias = (findProperty("ASKHUMAN_RELEASE_KEY_ALIAS") as? String)
+                    ?: System.getenv("ASKHUMAN_RELEASE_KEY_ALIAS")
+                keyPassword = (findProperty("ASKHUMAN_RELEASE_KEY_PASSWORD") as? String)
+                    ?: System.getenv("ASKHUMAN_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("String", "PUSH_ENV", "\"dev\"")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Fall back to the local debug keystore when no release keystore is configured so local
+            // non-debuggable R8 builds upgrade in-place over dev installs without wiping paired data.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             buildConfigField("String", "PUSH_ENV", "\"prod\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -80,6 +100,10 @@ android {
             excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
 }
 
 dependencies {

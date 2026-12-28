@@ -209,6 +209,7 @@ internal class MarkdownPage(
     private var pendingVisualRevision: Long? = null
     private var measuredHeightDp = 0
     private var mermaidHeightFloor = 0
+    private var appliedDark: Boolean? = null
     private var onHeight: ((Int, Boolean) -> Unit)? = null
     private var onFailure: (() -> Unit)? = null
     private val slop = ViewConfiguration.get(wrapper).scaledTouchSlop
@@ -225,6 +226,7 @@ internal class MarkdownPage(
     init {
         layoutParams = matchParentParams()
         configureOffline(client)
+        appliedDark = (wrapper.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         setBackgroundColor(Color.TRANSPARENT)
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -361,7 +363,10 @@ internal class MarkdownPage(
         annotate = if (notes.enabled || notes.allowsHtmlAnnotations) bridge::annotate else null
         input = next
         viewport = visible
-        applyWebDarkMode(next.dark)
+        if (appliedDark != next.dark) {
+            applyWebDarkMode(next.dark)
+            appliedDark = next.dark
+        }
         if (ready && drawn == next) {
             if (oldViewport != visible) evaluateJavascript("AH.imageViewport(${visible.top}, ${visible.bottom})", null)
             if (oldNotes != notes) evaluateJavascript(notes.updateScript(oldNotes), null)

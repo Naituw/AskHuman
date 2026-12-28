@@ -2,8 +2,6 @@ package com.naituw.humaninloop.android.ui.todos
 
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -343,17 +342,18 @@ fun TodosScreen(
                 }
             }
         } else {
-            AnimatedContent(
-                targetState = TodoPage(project, todo),
-                transitionSpec = {
-                    AskHumanMotion.pushPopTransition(
-                        forward = targetState.depth > initialState.depth,
-                        reduceMotion = reduceMotion,
-                        targetDepth = targetState.depth,
-                    )
-                },
-                label = "todos",
-            ) { destination ->
+            val todoStack = remember(project, todo) {
+                buildList {
+                    add(TodoPage(null, null))
+                    if (project != null) add(TodoPage(project, null))
+                    if (todo != null) add(TodoPage(project, todo))
+                }
+            }
+            PushPopHost(
+                stack = todoStack,
+                reduceMotion = reduceMotion,
+                modifier = Modifier.fillMaxSize(),
+            ) { destination, _ ->
                 if (destination.depth == 0) {
                     TabRoot(compactBottomBar) { page(destination) }
                 } else {
@@ -453,39 +453,76 @@ private fun Projects(
         TodoPlaceholder(loading = available)
         return
     }
-    val projects = catalog.projects.filter { row ->
+    val (active, empty) = remember(catalog, cloud, search) {
+        val projects = catalog.projects.filter { row ->
+            if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly"
+        }
+        val q = search.trim()
+        projects.filter { row ->
+            listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(q, ignoreCase = true) }
+        }.partition { it.pending > 0uL }
+    }
+    val hasAnyProjects = catalog.projects.any { row ->
         if (cloud) row.scope != "localOnly" && row.scope != "local" else row.scope != "cloudOnly"
     }
     val query = search.trim()
-    val (active, empty) = projects.filter { row ->
-        listOfNotNull(row.name, row.hint, row.repo, row.agent).any { it.contains(query, ignoreCase = true) }
-    }.partition { it.pending > 0uL }
+    val emptyExpanded = showEmpty || query.isNotEmpty()
     LazyColumn(
         Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (projects.isNotEmpty()) item {
+        if (hasAnyProjects) item(key = "search", contentType = "search") {
             val focusManager = LocalFocusManager.current
             TonalSearchField(
                 search, onSearch, placeholder = stringResource(R.string.todos_search_projects),
+                modifier = Modifier.padding(bottom = 8.dp),
                 onSearch = { focusManager.clearFocus() },
             )
         }
-        catalog.sync?.let { sync -> item { SyncSummary(sync) } }
-        if (active.isEmpty() && empty.isEmpty()) item {
+        catalog.sync?.let { sync ->
+            item(key = "sync", contentType = "sync") {
+                Box(Modifier.padding(bottom = 8.dp)) { SyncSummary(sync) }
+            }
+        }
+        if (active.isEmpty() && empty.isEmpty()) item(key = "empty", contentType = "empty") {
             CalmEmptyState(
                 Icons.Rounded.Checklist,
                 stringResource(if (query.isEmpty()) R.string.todos_empty_projects else R.string.todos_no_matches),
             )
         }
-        if (active.isNotEmpty()) item { ProjectRows(active, select) }
-        if (empty.isNotEmpty()) item {
-            CollapsibleSection(
-                "${stringResource(R.string.todos_empty_projects_section)} (${empty.size})", showEmpty || query.isNotEmpty(),
-                toggleEmpty, enabled = query.isEmpty(),
-            ) { ProjectRows(empty, select) }
+        itemsIndexed(
+            items = active,
+            key = { _, row -> "active|${row.id}" },
+            contentType = { _, _ -> "projectRow" },
+        ) { index, row ->
+            GroupedLazyRow(index = index, count = active.size, dividerLeadingInset = 48.dp) {
+                ProjectRowItem(row, select)
+            }
         }
-        if (catalog.truncated) item { Text(stringResource(R.string.todos_partial_projects)) }
+        if (empty.isNotEmpty()) {
+            item(key = "emptyHeader", contentType = "collapsibleHeader") {
+                CollapsibleSectionHeader(
+                    title = "${stringResource(R.string.todos_empty_projects_section)} (${empty.size})",
+                    expanded = emptyExpanded,
+                    toggle = toggleEmpty,
+                    enabled = query.isEmpty(),
+                    modifier = Modifier.padding(top = if (active.isNotEmpty()) 8.dp else 0.dp),
+                )
+            }
+            if (emptyExpanded) {
+                itemsIndexed(
+                    items = empty,
+                    key = { _, row -> "empty|${row.id}" },
+                    contentType = { _, _ -> "projectRow" },
+                ) { index, row ->
+                    GroupedLazyRow(index = index, count = empty.size, dividerLeadingInset = 48.dp) {
+                        ProjectRowItem(row, select)
+                    }
+                }
+            }
+        }
+        if (catalog.truncated) item(key = "truncated", contentType = "notice") {
+            Text(stringResource(R.string.todos_partial_projects), Modifier.padding(top = 8.dp))
+        }
     }
 }
 
@@ -511,56 +548,52 @@ private fun SyncSummary(sync: TodoSyncInfo) {
 }
 
 @Composable
-private fun ProjectRows(rows: List<TodoProjectRow>, select: (String) -> Unit) {
-    GroupedListCard {
-        rows.forEachIndexed { index, row ->
-            if (index > 0) GroupedListDivider(leadingInset = 48.dp)
-            Row(
-                Modifier.fillMaxWidth().clickable { select(row.id) }.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Rounded.Folder, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(row.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val scope = when (row.scope) {
-                        "cloudOnly" -> R.string.todos_cloud_only
-                        "synced", "shared" -> R.string.todos_synced
-                        else -> R.string.todos_local
-                    }
-                    Text(
-                        listOfNotNull(
-                            row.hint, stringResource(scope), row.macs.takeIf { it.isNotEmpty() }?.joinToString(),
-                            stringResource(R.string.todos_completed_tab, row.history.toLong()).takeIf { row.history > 0uL },
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (row.pending > 0uL) Text(row.pending.toString(), style = MaterialTheme.typography.labelLarge)
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+private fun ProjectRowItem(row: TodoProjectRow, select: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { select(row.id) }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.Folder, null, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(row.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val scope = when (row.scope) {
+                "cloudOnly" -> R.string.todos_cloud_only
+                "synced", "shared" -> R.string.todos_synced
+                else -> R.string.todos_local
             }
+            Text(
+                listOfNotNull(
+                    row.hint, stringResource(scope), row.macs.takeIf { it.isNotEmpty() }?.joinToString(),
+                    stringResource(R.string.todos_completed_tab, row.history.toLong()).takeIf { row.history > 0uL },
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
+        if (row.pending > 0uL) Text(row.pending.toString(), style = MaterialTheme.typography.labelLarge)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun CollapsibleSection(
-    title: String, expanded: Boolean, toggle: () -> Unit, enabled: Boolean = true, content: @Composable () -> Unit,
+private fun CollapsibleSectionHeader(
+    title: String,
+    expanded: Boolean,
+    toggle: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
-        Row(
-            Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (enabled) Icon(
-                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
-                Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (expanded) content()
+    Row(
+        modifier.fillMaxWidth().clickable(enabled = enabled, onClick = toggle).heightIn(min = 48.dp).padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (enabled) Icon(
+            if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            stringResource(if (expanded) R.string.action_collapse else R.string.action_expand),
+            Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -633,78 +666,106 @@ private fun ProjectView(
     }
     LazyColumn(
         Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!list.hasFullQueue) item { Text(stringResource(R.string.todos_partial_queue)) }
-        if (list.pending.isEmpty()) item {
-            Text(stringResource(R.string.todos_empty_active), Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else item {
-            GroupedListCard(Modifier.animateContentSize()) {
-                list.pending.forEachIndexed { index, item ->
-                    if (index > 0) GroupedListDivider(leadingInset = 48.dp)
-                    key(item.id) {
-                        val complete = stringResource(R.string.todos_complete, item.text)
-                        var menu by remember { mutableStateOf(false) }
-                        Box {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .background(if (selected == item.id) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                    .combinedClickable(
-                                        onClick = { open(item.id) },
-                                        onLongClickLabel = stringResource(R.string.action_more),
-                                        onLongClick = if (enabled) ({ menu = true }) else null,
-                                    ).padding(end = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    false, { change { completeTodo(list.id, item.id) } }, enabled = enabled,
-                                    modifier = Modifier.semantics { contentDescription = complete },
-                                )
-                                PendingTodoSummary(item, reordering, Modifier.weight(1f))
-                                if (reordering) {
-                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index > 0,
-                                        onClick = { move(index, index - 1) }) {
-                                        Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.todos_move_up))
-                                    }
-                                    IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index < list.pending.lastIndex,
-                                        onClick = { move(index, index + 1) }) {
-                                        Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
-                                    }
-                                } else ThreadBadge(item.thread)
-                            }
-                            DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text(stringResource(R.string.action_done)) }, onClick = {
-                                    menu = false
-                                    change { completeTodo(list.id, item.id) }
-                                })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.todos_edit)) }, onClick = {
-                                    menu = false
-                                    edit(Edit.Write(item))
-                                })
-                                if (item.claimedBy != null) {
-                                    DropdownMenuItem(text = { Text(stringResource(R.string.todos_release_claim)) }, onClick = {
-                                        menu = false
-                                        change { releaseTodoClaim(list.id, item.id) }
-                                    })
+        if (!list.hasFullQueue) item(key = "partial", contentType = "notice") {
+            Text(stringResource(R.string.todos_partial_queue), Modifier.padding(bottom = 8.dp))
+        }
+        if (list.pending.isEmpty()) {
+            item(key = "emptyActive", contentType = "empty") {
+                Text(stringResource(R.string.todos_empty_active), Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            itemsIndexed(
+                items = list.pending,
+                key = { _, item -> "pending|${item.id}" },
+                contentType = { _, _ -> "pendingTodo" },
+            ) { index, item ->
+                val isSelected = selected == item.id
+                GroupedLazyRow(
+                    index = index,
+                    count = list.pending.size,
+                    containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    dividerLeadingInset = 48.dp,
+                ) {
+                    val complete = stringResource(R.string.todos_complete, item.text)
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { open(item.id) },
+                                    onLongClickLabel = stringResource(R.string.action_more),
+                                    onLongClick = if (enabled) ({ menu = true }) else null,
+                                ).padding(end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                false, { change { completeTodo(list.id, item.id) } }, enabled = enabled,
+                                modifier = Modifier.semantics { contentDescription = complete },
+                            )
+                            PendingTodoSummary(item, reordering, Modifier.weight(1f))
+                            if (reordering) {
+                                IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index > 0,
+                                    onClick = { move(index, index - 1) }) {
+                                    Icon(Icons.Rounded.ArrowUpward, stringResource(R.string.todos_move_up))
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                                    onClick = { menu = false; edit(Edit.Delete(item)) },
-                                )
+                                IconButton(modifier = Modifier.size(48.dp), enabled = enabled && index < list.pending.lastIndex,
+                                    onClick = { move(index, index + 1) }) {
+                                    Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
+                                }
+                            } else ThreadBadge(item.thread)
+                        }
+                        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.action_done)) }, onClick = {
+                                menu = false
+                                change { completeTodo(list.id, item.id) }
+                            })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.todos_edit)) }, onClick = {
+                                menu = false
+                                edit(Edit.Write(item))
+                            })
+                            if (item.claimedBy != null) {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.todos_release_claim)) }, onClick = {
+                                    menu = false
+                                    change { releaseTodoClaim(list.id, item.id) }
+                                })
                             }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                                onClick = { menu = false; edit(Edit.Delete(item)) },
+                            )
                         }
                     }
                 }
             }
         }
-        if (list.historyTotal > 0uL) item {
-            CollapsibleSection(stringResource(R.string.todos_completed_tab, list.historyTotal.toLong()), completed, toggleCompleted) {
-                GroupedListCard {
-                    list.history.forEachIndexed { index, done ->
-                        if (index > 0) GroupedListDivider()
+        if (list.historyTotal > 0uL) {
+            item(key = "completedHeader", contentType = "collapsibleHeader") {
+                CollapsibleSectionHeader(
+                    title = stringResource(R.string.todos_completed_tab, list.historyTotal.toLong()),
+                    expanded = completed,
+                    toggle = toggleCompleted,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            if (completed) {
+                val hasLatestFooter = list.history.size < list.historyTotal.toInt()
+                val totalRows = list.history.size + if (hasLatestFooter) 1 else 0
+                itemsIndexed(
+                    items = list.history,
+                    key = { _, done -> "done|${done.id}" },
+                    contentType = { _, _ -> "doneTodo" },
+                ) { index, done ->
+                    val isSelected = selected == done.id
+                    GroupedLazyRow(
+                        index = index,
+                        count = totalRows,
+                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ) {
                         Row(
                             Modifier.fillMaxWidth()
-                                .background(if (selected == done.id) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .clickable { open(done.id) }.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -719,7 +780,13 @@ private fun ProjectView(
                             }
                         }
                     }
-                    if (list.history.size < list.historyTotal.toInt()) LatestFooter(list.history.size, list.historyTotal.toInt())
+                }
+                if (hasLatestFooter) {
+                    item(key = "latestFooter", contentType = "latestFooter") {
+                        GroupedLazyRow(index = totalRows - 1, count = totalRows) {
+                            LatestFooter(list.history.size, list.historyTotal.toInt())
+                        }
+                    }
                 }
             }
         }

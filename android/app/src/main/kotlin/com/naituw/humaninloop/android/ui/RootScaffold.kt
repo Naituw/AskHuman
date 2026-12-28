@@ -70,6 +70,7 @@ import com.naituw.humaninloop.android.ui.agents.AgentDetailScreen
 import com.naituw.humaninloop.android.ui.agents.AgentsScreen
 import com.naituw.humaninloop.android.ui.common.AskHumanMotion
 import com.naituw.humaninloop.android.ui.common.AwayBottomStrip
+import com.naituw.humaninloop.android.ui.common.PushPopHost
 import com.naituw.humaninloop.android.ui.history.HistoryScreen
 import com.naituw.humaninloop.android.ui.inbox.InboxScreen
 import com.naituw.humaninloop.android.ui.inbox.visibleRequests
@@ -89,6 +90,9 @@ enum class RootTab(val labelRes: Int, val icon: ImageVector) {
     MACS(R.string.tab_macs, Icons.Rounded.Computer),
 }
 
+private const val INBOX_ROOT_KEY = "inbox_root"
+private const val AGENTS_ROOT_KEY = "agents_root"
+
 private data class MarkEditTarget(
     val macId: String,
     val agentKey: String,
@@ -101,6 +105,48 @@ internal fun TabRoot(compactBottomBar: (@Composable () -> Unit)?, content: @Comp
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(Modifier.weight(1f).fillMaxWidth()) { content() }
         compactBottomBar?.invoke()
+    }
+}
+
+@Composable
+private fun CompactBottomBar(
+    controller: AppController,
+    activeTab: RootTab,
+    onSelectTab: (RootTab) -> Unit,
+) {
+    val state by controller.state.collectAsState()
+    val unreadInboxCount = remember(state.inbox) { state.inbox.count { !it.locallyDismissedWhileOffline } }
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        AwayBottomStrip(controller, state)
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 0.dp,
+        ) {
+            val itemColors = NavigationBarItemDefaults.colors(
+                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            RootTab.entries.forEach { tab ->
+                NavigationBarItem(
+                    selected = activeTab == tab,
+                    colors = itemColors,
+                    onClick = { onSelectTab(tab) },
+                    icon = {
+                        if (tab == RootTab.INBOX && unreadInboxCount > 0) {
+                            BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
+                                Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
+                            }
+                        } else {
+                            Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
+                        }
+                    },
+                    label = { Text(stringResource(tab.labelRes)) },
+                )
+            }
+        }
     }
 }
 
@@ -132,27 +178,38 @@ fun RootScaffold(
     var openPairingOnMacs by remember { mutableStateOf(false) }
     var markEditTarget by remember { mutableStateOf<MarkEditTarget?>(null) }
 
-    val selectedRequest = if (selectedRequestMacId != null && selectedRequestId != null) {
-        RequestKey(selectedRequestMacId!!, selectedRequestId!!)
-    } else null
-    val selectedAgent = if (selectedAgentMacId != null && selectedAgentKey != null) {
-        AgentKey(selectedAgentMacId!!, selectedAgentKey!!)
-    } else null
-    fun setSelectedRequest(key: RequestKey?) {
-        switchDirection = if (selectedRequest != null && key != null) {
-            val pending = state.visibleRequests()
-            pending.indexOfFirst { it.key == key }.compareTo(pending.indexOfFirst { it.key == selectedRequest })
-        } else 0
-        selectedRequestMacId = key?.macId
-        selectedRequestId = key?.requestId
+    val selectedRequest = remember(selectedRequestMacId, selectedRequestId) {
+        if (selectedRequestMacId != null && selectedRequestId != null) {
+            RequestKey(selectedRequestMacId!!, selectedRequestId!!)
+        } else null
     }
-    fun setSelectedAgent(key: AgentKey?) {
-        selectedAgentMacId = key?.macId
-        selectedAgentKey = key?.agentKey
+    val selectedAgent = remember(selectedAgentMacId, selectedAgentKey) {
+        if (selectedAgentMacId != null && selectedAgentKey != null) {
+            AgentKey(selectedAgentMacId!!, selectedAgentKey!!)
+        } else null
+    }
+    val setSelectedRequest: (RequestKey?) -> Unit = remember(controller) {
+        { key ->
+            val current = if (selectedRequestMacId != null && selectedRequestId != null) {
+                RequestKey(selectedRequestMacId!!, selectedRequestId!!)
+            } else null
+            switchDirection = if (current != null && key != null) {
+                val pending = controller.state.value.visibleRequests()
+                pending.indexOfFirst { it.key == key }.compareTo(pending.indexOfFirst { it.key == current })
+            } else 0
+            selectedRequestMacId = key?.macId
+            selectedRequestId = key?.requestId
+        }
+    }
+    val setSelectedAgent: (AgentKey?) -> Unit = remember {
+        { key ->
+            selectedAgentMacId = key?.macId
+            selectedAgentKey = key?.agentKey
+        }
     }
 
     val isExpanded = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
-    val unreadInboxCount = state.inbox.count { !it.locallyDismissedWhileOffline }
+    val unreadInboxCount = remember(state.inbox) { state.inbox.count { !it.locallyDismissedWhileOffline } }
 
     fun selectTab(tab: RootTab) {
         if (activeTab == tab) {
@@ -215,35 +272,43 @@ fun RootScaffold(
         }
     }
 
-    val openMarkEditor: (String, String, String?) -> Unit = { macId, agentKey, title ->
-        markEditTarget = MarkEditTarget(macId, agentKey, title)
+    val openMarkEditor: (String, String, String?) -> Unit = remember {
+        { macId, agentKey, title -> markEditTarget = MarkEditTarget(macId, agentKey, title) }
     }
 
-    val openRequestFromAnywhere: (RequestKey) -> Unit = { key ->
-        setSelectedAgent(null)
-        activeTab = RootTab.INBOX
-        setSelectedRequest(key)
+    val openRequestFromAnywhere: (RequestKey) -> Unit = remember(setSelectedRequest, setSelectedAgent) {
+        { key ->
+            setSelectedAgent(null)
+            activeTab = RootTab.INBOX
+            setSelectedRequest(key)
+        }
     }
 
-    val openAgentFromAnywhere: (AgentKey) -> Unit = { key ->
-        setSelectedRequest(null)
-        activeTab = RootTab.AGENTS
-        setSelectedAgent(key)
+    val openAgentFromAnywhere: (AgentKey) -> Unit = remember(setSelectedRequest, setSelectedAgent) {
+        { key ->
+            setSelectedRequest(null)
+            activeTab = RootTab.AGENTS
+            setSelectedAgent(key)
+        }
     }
 
-    val openTodoFromAnywhere: (String?, String) -> Unit = { macId, todoId ->
-        setSelectedRequest(null)
-        setSelectedAgent(null)
-        activeTab = RootTab.TODOS
-        pendingTodoId = todoId
-        pendingTodoMacId = macId
+    val openTodoFromAnywhere: (String?, String) -> Unit = remember(setSelectedRequest, setSelectedAgent) {
+        { macId, todoId ->
+            setSelectedRequest(null)
+            setSelectedAgent(null)
+            activeTab = RootTab.TODOS
+            pendingTodoId = todoId
+            pendingTodoMacId = macId
+        }
     }
 
-    val openPairingFromInbox: () -> Unit = {
-        setSelectedRequest(null)
-        setSelectedAgent(null)
-        activeTab = RootTab.MACS
-        openPairingOnMacs = true
+    val openPairingFromInbox: () -> Unit = remember(setSelectedRequest, setSelectedAgent) {
+        {
+            setSelectedRequest(null)
+            setSelectedAgent(null)
+            activeTab = RootTab.MACS
+            openPairingOnMacs = true
+        }
     }
 
     val openActionLabel = stringResource(R.string.action_open)
@@ -278,38 +343,15 @@ fun RootScaffold(
         }
     }
 
-    val compactBottomBar: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-            AwayBottomStrip(controller, state)
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-            ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                RootTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = activeTab == tab,
-                        colors = itemColors,
-                        onClick = { selectTab(tab) },
-                        icon = {
-                            if (tab == RootTab.INBOX && unreadInboxCount > 0) {
-                                BadgedBox(badge = { Badge { Text(unreadInboxCount.toString()) } }) {
-                                    Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
-                                }
-                            } else {
-                                Icon(tab.icon, contentDescription = stringResource(tab.labelRes))
-                            }
-                        },
-                        label = { Text(stringResource(tab.labelRes)) },
-                    )
-                }
-            }
+    // Keep a single stable slot reference across recompositions so tab roots never recompose
+    // merely because the bottom bar lambda was recreated.
+    val compactBottomBar: @Composable () -> Unit = remember(controller) {
+        {
+            CompactBottomBar(
+                controller = controller,
+                activeTab = activeTab,
+                onSelectTab = ::selectTab,
+            )
         }
     }
 
@@ -385,7 +427,7 @@ fun RootScaffold(
                                     controller = controller,
                                     state = state,
                                     selectedRequest = selectedRequest,
-                                    onOpenRequest = ::setSelectedRequest,
+                                    onOpenRequest = setSelectedRequest,
                                     onOpenPairing = openPairingFromInbox,
                                     onOpenAgent = openAgentFromAnywhere,
                                     onEditSessionMark = openMarkEditor,
@@ -400,7 +442,7 @@ fun RootScaffold(
                                         requestKey = activeReq,
                                         active = activeTab == RootTab.INBOX,
                                         onBack = { setSelectedRequest(null) },
-                                        onSwitchRequest = ::setSelectedRequest,
+                                        onSwitchRequest = setSelectedRequest,
                                         onOpenAgent = openAgentFromAnywhere,
                                         onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
                                         onEditSessionMark = openMarkEditor,
@@ -414,28 +456,26 @@ fun RootScaffold(
                                 }
                             }
                         } else {
-                            AnimatedContent(
-                                targetState = selectedRequest,
-                                transitionSpec = {
-                                    if (initialState != null && targetState != null) {
-                                        AskHumanMotion.peerSwitchTransition(switchDirection, reduceMotion)
-                                    } else {
-                                        AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
-                                    }
-                                },
+                            val inboxStack = remember(selectedRequest) {
+                                if (selectedRequest != null) listOf<Any>(INBOX_ROOT_KEY, selectedRequest)
+                                else listOf<Any>(INBOX_ROOT_KEY)
+                            }
+                            PushPopHost(
+                                stack = inboxStack,
+                                peerDirection = switchDirection,
+                                reduceMotion = reduceMotion,
                                 modifier = Modifier.fillMaxSize(),
-                                label = "compactInbox",
-                            ) { activeReq ->
-                                if (activeReq != null) {
+                            ) { route, isActive ->
+                                if (route is RequestKey) {
                                     RequestDetailScreen(
                                         controller = controller,
                                         state = state,
-                                        requestKey = activeReq,
-                                        active = activeTab == RootTab.INBOX && activeReq == selectedRequest,
+                                        requestKey = route,
+                                        active = activeTab == RootTab.INBOX && isActive,
                                         onBack = { setSelectedRequest(null) },
-                                        onSwitchRequest = ::setSelectedRequest,
+                                        onSwitchRequest = setSelectedRequest,
                                         onOpenAgent = openAgentFromAnywhere,
-                                        onOpenTodo = { todoId -> openTodoFromAnywhere(activeReq.macId, todoId) },
+                                        onOpenTodo = { todoId -> openTodoFromAnywhere(route.macId, todoId) },
                                         onEditSessionMark = openMarkEditor,
                                     )
                                 } else {
@@ -445,7 +485,7 @@ fun RootScaffold(
                                                 controller = controller,
                                                 state = state,
                                                 selectedRequest = null,
-                                                onOpenRequest = ::setSelectedRequest,
+                                                onOpenRequest = setSelectedRequest,
                                                 onOpenPairing = openPairingFromInbox,
                                                 onOpenAgent = openAgentFromAnywhere,
                                                 onEditSessionMark = openMarkEditor,
@@ -464,7 +504,7 @@ fun RootScaffold(
                                     controller = controller,
                                     state = state,
                                     selectedAgent = selectedAgent,
-                                    onSelectAgent = ::setSelectedAgent,
+                                    onSelectAgent = setSelectedAgent,
                                     onOpenRequest = openRequestFromAnywhere,
                                     onEditSessionMark = openMarkEditor,
                                     modifier = Modifier.weight(0.42f).fillMaxHeight(),
@@ -489,19 +529,20 @@ fun RootScaffold(
                                 }
                             }
                         } else {
-                            AnimatedContent(
-                                targetState = selectedAgent,
-                                transitionSpec = {
-                                    AskHumanMotion.pushPopTransition(forward = targetState != null, reduceMotion = reduceMotion)
-                                },
+                            val agentsStack = remember(selectedAgent) {
+                                if (selectedAgent != null) listOf<Any>(AGENTS_ROOT_KEY, selectedAgent)
+                                else listOf<Any>(AGENTS_ROOT_KEY)
+                            }
+                            PushPopHost(
+                                stack = agentsStack,
+                                reduceMotion = reduceMotion,
                                 modifier = Modifier.fillMaxSize(),
-                                label = "compactAgents",
-                            ) { activeAgent ->
-                                if (activeAgent != null) {
+                            ) { route, _ ->
+                                if (route is AgentKey) {
                                     AgentDetailScreen(
                                         controller = controller,
                                         state = state,
-                                        agentKey = activeAgent,
+                                        agentKey = route,
                                         onBack = { setSelectedAgent(null) },
                                         onOpenRequest = openRequestFromAnywhere,
                                         onEditSessionMark = openMarkEditor,
@@ -513,7 +554,7 @@ fun RootScaffold(
                                                 controller = controller,
                                                 state = state,
                                                 selectedAgent = null,
-                                                onSelectAgent = ::setSelectedAgent,
+                                                onSelectAgent = setSelectedAgent,
                                                 onOpenRequest = openRequestFromAnywhere,
                                                 onEditSessionMark = openMarkEditor,
                                             )

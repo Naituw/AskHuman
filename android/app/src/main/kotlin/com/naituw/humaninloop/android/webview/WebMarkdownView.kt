@@ -8,7 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -374,7 +374,7 @@ fun WebMarkdownView(
                 withFrameNanos { animateHeight = true }
             }
         }
-        val opacity by animateFloatAsState(
+        val opacityState = animateFloatAsState(
             targetValue = if (phase == WebPhase.Loading) 0f else 1f,
             animationSpec = tween(120, easing = FastOutSlowInEasing),
             label = "Markdown reveal",
@@ -384,25 +384,32 @@ fun WebMarkdownView(
             var height by remember(widthDp, fontScale) {
                 mutableIntStateOf(WebHeights.get(source, widthDp, fontScale) ?: WebHeights.estimateDp(source))
             }
-            val frameHeight = if (animateHeight) {
-                animateDpAsState(
-                    targetValue = height.dp,
-                    animationSpec = tween(200, easing = FastOutSlowInEasing),
-                    label = "Markdown height",
-                ).value
-            } else {
-                height.dp
-            }
+            val animatedHeightState = animateDpAsState(
+                targetValue = height.dp,
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                label = "Markdown height",
+            )
             AndroidView<View>(
-                modifier = Modifier.fillMaxWidth().height(frameHeight).graphicsLayer { alpha = opacity }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // Read animated height and reveal opacity in layout/draw phases so the reveal
+                    // and diagram resizes never recompose WebMarkdownView or re-invoke AndroidView.update.
+                    .layout { measurable, constraints ->
+                        val targetDp = if (animateHeight) animatedHeightState.value else height.dp
+                        val px = targetDp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+                        val placeable = measurable.measure(constraints.copy(minHeight = px, maxHeight = px))
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                    }
+                    .graphicsLayer { alpha = opacityState.value }
                     .onGloballyPositioned { layout ->
                         if (options.attachmentLinks || options.projectFileLinks) {
                             val bounds = layout.boundsInWindow()
                             val origin = layout.positionInWindow().y
-                            viewport = ImageViewport(
+                            val next = ImageViewport(
                                 ((bounds.top - origin) / density).roundToInt(),
                                 ((bounds.bottom - origin) / density).roundToInt(),
                             )
+                            if (next != viewport) viewport = next
                         }
                     },
                 factory = { context -> WebViewPool.acquire(context) ?: View(context).also { phase = WebPhase.Failed } },
