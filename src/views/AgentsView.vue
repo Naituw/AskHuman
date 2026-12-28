@@ -236,7 +236,7 @@ const selOwnMode = computed(() => (sel.value && !isRemoteSel.value ? ownMode(awa
 const canSetAway = computed(() => !!sel.value && !isRemoteSel.value && sel.value.state !== "ended");
 const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!away.value.global && !away.value.global.muteAll));
 const crossAwayScope = ref<string>("local");
-const crossAwayBusy = ref(false);
+const crossAwayBusy = ref<string | null>(null);
 const crossAwayNote = ref("");
 const crossAwayMenuOpen = ref(false);
 const confirmMode = ref<"mute" | "away" | null>(null);
@@ -316,7 +316,7 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
       : { kind: "host", id: scopeId };
   const operation =
     scopeId === "allAway" ? { op: "end" } : { op: "setGlobal", mode, note: null };
-  crossAwayBusy.value = true;
+  crossAwayBusy.value = opId;
   try {
     const results = await new Promise<Record<string, AwayResult>>((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -335,20 +335,20 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
           reject(err);
         });
     });
-    if (gen !== awayMutationGen) return;
+    if (crossAwayBusy.value !== opId) return;
     // Ending everywhere only speaks up when a Mac did not apply it; the banner lists the Macs that
     // are still away, so a note about them would say it twice.
     const failedSome = Object.values(results).some((res) => res.status === "failed");
     crossAwayNote.value =
       (scopeId === "allAway" || scopeOverride === "local") && !failedSome ? "" : formatAwayResults(results, scopeId === "allAway");
     const localRes = results.local;
-    if (localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
+    if (gen === awayMutationGen && localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
       away.value = localRes.state as AwaySnapshot;
     }
   } catch (err) {
-    if (gen === awayMutationGen) crossAwayNote.value = String(err);
+    if (crossAwayBusy.value === opId) crossAwayNote.value = String(err);
   } finally {
-    if (gen === awayMutationGen) crossAwayBusy.value = false;
+    if (crossAwayBusy.value === opId) crossAwayBusy.value = null;
   }
 }
 
@@ -1563,6 +1563,12 @@ function gotoAgents(targetHost?: string | null, session?: string | null) {
   selectTargetOrDefault();
 }
 
+function clearAwayWaiters(): void {
+  crossAwayBusy.value = null;
+  for (const finish of awayWaiters.values()) finish({});
+  awayWaiters.clear();
+}
+
 function handleDesktopV7Event(ev: DesktopV7Event): void {
   switch (ev.event) {
     case "consoleState": {
@@ -1647,6 +1653,7 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
         v7Off = null;
         v7Client?.close();
         v7Client = null;
+        clearAwayWaiters();
         remoteHosts.value = remoteHosts.value.map((h) => ({ ...h, online: false, brokerConnected: false }));
         scheduleV7Reconnect();
         return;
@@ -1744,6 +1751,8 @@ onMounted(() => {
       selectTargetOrDefault();
     }),
     subscribe<AwaySnapshot>("away-updated", ({ payload }) => {
+      // The local snapshot in a multi-host reply predates the wait for remote acknowledgements.
+      ++awayMutationGen;
       away.value = payload ?? emptyAway();
     }),
     subscribe<AgentDetailFrame>("agent-detail", ({ payload }) => onDetail(payload)),
@@ -1811,6 +1820,7 @@ onBeforeUnmount(() => {
   v7Off?.();
   v7Client?.close();
   v7Client = null;
+  clearAwayWaiters();
   window.removeEventListener("keydown", onKeydown);
   if (ticker) window.clearInterval(ticker);
   agentsFocus(null).catch(() => {});
@@ -1857,9 +1867,9 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <div v-else class="ws-pop-actions">
-          <button type="button" :disabled="crossAwayBusy" data-away-action="away" @click="chooseMode('away')">{{ t("console.away.modeAway") }}</button>
-          <button type="button" :disabled="crossAwayBusy" data-away-action="mute" @click="chooseMode('mute')">{{ t("console.away.modeMute") }}</button>
-          <button type="button" :disabled="crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
+          <button type="button" :disabled="!!crossAwayBusy" data-away-action="away" @click="chooseMode('away')">{{ t("console.away.modeAway") }}</button>
+          <button type="button" :disabled="!!crossAwayBusy" data-away-action="mute" @click="chooseMode('mute')">{{ t("console.away.modeMute") }}</button>
+          <button type="button" :disabled="!!crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
         </div>
       </div>
       <div v-if="sidebarLoading" class="ws-list-note"><span class="ws-spinner" /></div>

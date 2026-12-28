@@ -1543,6 +1543,27 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       expect(mocks.v7Sent.find(op => op.op === "targetAway")?.scope).toEqual({ kind: "local" });
     });
 
+    it("keeps newer local changes while waiting for other computers and releases the menu", async () => {
+      const { w } = await openWithAwayMacs();
+      await openAwayScope(w);
+      await w.get('[data-testid="cross-away-scope"]').setValue("allOnline");
+      await w.get('[data-away-action="off"]').trigger("click");
+      const opId = mocks.v7Sent.find(op => op.op === "targetAway")!.opId as string;
+      mocks.emitTauri("away-updated", { global: { sinceMs: Date.now(), muteAll: true, replies: 0 }, sessions: [], escalatedWaiting: 0 });
+      mocks.invoke.mockResolvedValue({ global: { sinceMs: Date.now(), muteAll: true, replies: 0 }, sessions: [], escalatedWaiting: 0 });
+      await w.get('[data-testid="console-more"]').trigger("click");
+      await flushPromises();
+      document.body.querySelector<HTMLButtonElement>('[data-setting="mute"]')!.click();
+      await flushPromises();
+      mocks.emitV7({ event: "targetAwayResult", opId, resultsByHost: {
+        local: { status: "applied", state: { global: null, sessions: [], escalatedWaiting: 0 } },
+      } });
+      await flushPromises();
+      expect(w.find('[data-testid="away-banner-resume"]').exists()).toBe(true);
+      await openAwayScope(w);
+      expect(w.get<HTMLButtonElement>('[data-away-action="mute"]').element.disabled).toBe(false);
+    });
+
     it("resets a selected peer that goes offline", async () => {
       const { w, hosts } = await openWithAwayMacs();
       await openAwayScope(w);
