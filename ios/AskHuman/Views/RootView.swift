@@ -50,6 +50,9 @@ struct RootView: View {
             )
         }
         .background { rootBackground(inboxCount: inboxCount) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+            presentation.inboxDrop.reset()
+        }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if let id = UserDefaults.standard.string(forKey: "AHNoteEditorFixture"), let backend = store.backend as? MockBackend {

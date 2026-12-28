@@ -17,7 +17,7 @@ final class InboxAttachmentDragTests: RequestPageTestCase {
         var drag = InboxAttachmentDrag()
         drag.aim(at: .list, point: .zero)
         XCTAssertEqual(drag.waiting?.milliseconds, 500)
-        drag.opened(at: .zero)
+        XCTAssertTrue(drag.finishWait(for: .list, hit: .list, at: .zero))
         drag.aim(at: .row("b"), point: CGPoint(x: 2, y: 2))
         XCTAssertNil(drag.waiting)
         drag.aim(at: .row("b"), point: CGPoint(x: 4, y: 0))
@@ -25,6 +25,19 @@ final class InboxAttachmentDragTests: RequestPageTestCase {
         XCTAssertEqual(drag.waiting?.milliseconds, 250)
         drag.aim(at: nil, point: .zero)
         XCTAssertNil(drag.waiting)
+    }
+
+    func testAReplacedOrInvalidatedHoverCannotOpenThePreviousRow() {
+        var drag = InboxAttachmentDrag()
+        drag.aim(at: .row("a"), point: .zero)
+        drag.aim(at: .row("b"), point: .zero)
+        XCTAssertFalse(drag.finishWait(for: .row("a"), hit: .row("a"), at: .zero))
+        XCTAssertEqual(drag.waiting, .row("b"))
+        XCTAssertFalse(drag.finishWait(for: .row("b"), hit: nil, at: .zero))
+        XCTAssertNil(drag.waiting)
+        XCTAssertTrue(drag.aim(at: .row("b"), point: .zero))
+        drag.cancelWait()
+        XCTAssertFalse(drag.finishWait(for: .row("b"), hit: .row("b"), at: .zero))
     }
 
     func testTravellingThroughARowRestartsItsWaitAndLeavingCancelsIt() {
@@ -64,6 +77,19 @@ final class InboxAttachmentDragTests: RequestPageTestCase {
         form(q).attachmentPreparation(for: 0).working = false
         form(n).isSending = true
         XCTAssertNil(store.attachmentDestination(in: row, from: "another"))
+    }
+
+    func testStaleRowCannotTakeADropDuringSubmission() async throws {
+        var n = note(1)
+        let q = questionCard()
+        await open([n, q])
+        let row = try XCTUnwrap(store.requestPages([n, q]).rows.first)
+        n.state = .sending(clientMsgId: "send", since: .now)
+        await snapshot([n, q])
+        XCTAssertNil(store.attachmentDestination(in: row, from: nil))
+        n.state = .pending
+        await snapshot([n, q])
+        XCTAssertEqual(store.attachmentDestination(in: row, from: nil)?.id, q.id)
     }
 
     func testNotesPreferOpenThenNewestWritableAndSkipDisabledReplies() async throws {

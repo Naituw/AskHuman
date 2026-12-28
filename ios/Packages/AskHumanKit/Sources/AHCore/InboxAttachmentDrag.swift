@@ -40,8 +40,11 @@ public struct InboxAttachmentDrag {
 
     public mutating func cancelWait() { waiting = nil }
 
-    public mutating func opened(at point: CGPoint) {
+    public mutating func finishWait(for target: Target, hit: Target?, at point: CGPoint) -> Bool {
+        guard waiting == target else { return false }
         waiting = nil
+        guard hit == target else { return false }
         openedAt = point
+        return true
     }
 }

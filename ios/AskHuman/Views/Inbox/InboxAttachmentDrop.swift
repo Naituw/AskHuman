@@ -78,6 +78,7 @@ final class InboxAttachmentDrop: NSObject, UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
         guard let view = interaction.view, let window = view.window, let origin = origin(session) else {
+            clearAim()
             return UIDropProposal(operation: .cancel)
         }
         let point = session.location(in: window)
@@ -92,7 +93,8 @@ final class InboxAttachmentDrop: NSObject, UIDropInteractionDelegate {
                 if case .row = target { rowWaitStarted = .now }
                 wait = Task { [weak self, weak view] in
                     do { try await Task.sleep(for: .milliseconds(target.milliseconds)) } catch { return }
-                    guard let self, let view, let window = view.window else { return }
+                    guard !Task.isCancelled, let self else { return }
+                    guard let view, let window = view.window else { self.clearAim(); return }
                     self.open(target, at: session.location(in: window), in: view, from: origin)
                 }
             }
@@ -101,11 +103,11 @@ final class InboxAttachmentDrop: NSObject, UIDropInteractionDelegate {
     }
 
     private func open(_ target: InboxAttachmentDrag.Target, at point: CGPoint, in view: UIView, from origin: AttachmentDrag.Origin) {
-        rowWaitStarted = nil
-        drag.cancelWait()
         // Scrolling can move a different row under the same finger during the wait.
-        guard let store, hit(point, in: view, from: origin).target == target else { return }
-        drag.opened(at: point)
+        let current = hit(point, in: view, from: origin).target
+        let open = drag.finishWait(for: target, hit: current, at: point)
+        clearAim()
+        guard let store, open else { return }
         switch target {
         case .list:
             origin.dismissGallery?()
@@ -143,6 +145,10 @@ final class InboxAttachmentDrop: NSObject, UIDropInteractionDelegate {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        reset()
+    }
+
+    func reset() {
         clearAim()
         drag = InboxAttachmentDrag()
         revealSidebar = false
