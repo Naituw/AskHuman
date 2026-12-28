@@ -756,6 +756,32 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn focus_from_a_replaced_popup_cannot_consume_the_current_note_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let kind = AgentKind::Claude;
+        let note = card(&state, kind, "reconnected");
+        let (old, mut stale) = tokio::sync::mpsc::unbounded_channel();
+        let (current, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let entry = InteractionEntry::Ask(note.clone());
+        inbox::show_entry(&entry, &old, &state);
+        inbox::show_entry(&entry, &current, &state);
+        assert!(matches!(stale.try_recv(), Ok(ServerMsg::Show(_))));
+        assert!(matches!(live.try_recv(), Ok(ServerMsg::Show(_))));
+        event(&state, kind, LifecycleEvent::TurnStart, "reconnected");
+        inbox::refresh_note_mode(&state, &note, &old);
+        inbox::refresh_note_modes(&state);
+        assert!(matches!(
+            live.try_recv(),
+            Ok(ServerMsg::AgentResolved {
+                reply_mode: Some(ReplyMode::Interject),
+                ..
+            })
+        ));
+        assert!(stale.try_recv().is_err());
+    }
+
     fn idle_parent(state: &Arc<ServerState>, kind: AgentKind) -> Arc<RequestEntry> {
         state.agents.apply_event(
             kind,

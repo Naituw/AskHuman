@@ -6544,20 +6544,23 @@ fn spawn_agent_resolve(
         } else {
             broadcast_tray_state(&state);
         }
-        if let Ok(slot) = entry.gui.lock() {
-            if let Some(tx) = slot.as_ref() {
-                let _ = tx.send(ServerMsg::AgentResolved {
-                    request_id: Some(entry.request_id.clone()),
-                    kind: resolved.kind,
-                    pid: resolved.pid,
-                    launch_id: resolved.launch_id,
-                    reply_mode: None,
-                });
-                // A trusted session can be available before its Agent family is resolved.
-                if entry.show.agent_kind.is_none() {
-                    inbox::refresh_session_title(&InteractionEntry::Ask(entry.clone()), tx, &state);
-                }
-            }
+        let Some(tx) = entry.gui.lock().unwrap().clone() else {
+            return;
+        };
+        if entry.request().r#async {
+            inbox::refresh_note_mode(&state, &entry, &tx);
+        } else {
+            let _ = tx.send(ServerMsg::AgentResolved {
+                request_id: Some(entry.request_id.clone()),
+                kind: resolved.kind,
+                pid: resolved.pid,
+                launch_id: resolved.launch_id,
+                reply_mode: None,
+            });
+        }
+        // A trusted session can be available before its Agent family is resolved.
+        if entry.show.agent_kind.is_none() {
+            inbox::refresh_session_title(&InteractionEntry::Ask(entry.clone()), &tx, &state);
         }
     });
     Some(resolved_rx)

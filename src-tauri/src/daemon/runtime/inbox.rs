@@ -398,10 +398,10 @@ pub(super) fn refresh_note_modes(state: &Arc<ServerState>) {
         if !entry.request().r#async || entry.coordinator.is_finalizing() {
             continue;
         }
+        let mut last = entry.gui_note_mode.lock().unwrap();
         let Some(tx) = entry.gui.lock().unwrap().clone() else {
             continue;
         };
-        let mut last = entry.gui_note_mode.lock().unwrap();
         let mode = notes::reply_mode(state, &entry);
         if last.replace(mode) != Some(mode) {
             send_note_mode(state, &entry, &tx, mode);
@@ -419,6 +419,15 @@ pub(super) fn refresh_note_mode(
         return;
     }
     let mut last = entry.gui_note_mode.lock().unwrap();
+    if !entry
+        .gui
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|current| current.same_channel(tx))
+    {
+        return;
+    }
     let mode = notes::reply_mode(state, entry);
     *last = Some(mode);
     send_note_mode(state, entry, tx, mode);
