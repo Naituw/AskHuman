@@ -68,8 +68,8 @@ impl InviteCode {
             .trim()
             .strip_prefix(INVITE_PREFIX)
             .and_then(crypto::b64u_decode)
-            .ok_or("Invalid computer invitation")?;
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid computer invitation".into())
+            .ok_or("Invalid device invitation")?;
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid device invitation".into())
     }
 
     pub fn validate(&self, fingerprint: &str, now_ms: i64) -> Result<([u8; 32], [u8; 32]), String> {
@@ -86,7 +86,7 @@ impl InviteCode {
             || crypto::id_to_bytes(&self.m).is_none()
             || crypto::id_to_bytes(&self.t).is_none()
         {
-            return Err("Invalid computer invitation".into());
+            return Err("Invalid device invitation".into());
         }
         Ok((
             key_bytes(&self.ts).ok_or("invalid ticket secret")?,

@@ -221,7 +221,7 @@ describe("the sidebar of the Agent window", () => {
 
     it("groups the projects under the Mac they run on: this one first, the others by name, and each session under its own", async () => {
       const w = await openMacs();
-      expect(w.findAll(".dev-name").map((name) => name.text())).toEqual(["This computer", "Laptop Mac", "Studio Mac"]);
+      expect(w.findAll(".dev-name").map((name) => name.text())).toEqual(["This device", "Laptop Mac", "Studio Mac"]);
       const under = (id: string) => w.get(`.dev[data-host-id="${id}"]`).findAll(".sess-title").map((title) => title.text());
       expect(under("local")).toEqual(["Local work"]);
       expect(under("mac-a")).toEqual(["Studio work"]);

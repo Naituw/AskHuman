@@ -339,12 +339,12 @@ final class AskHumanHistoryPicturesUITests: XCTestCase {
         XCTAssertTrue(partly.buttons["session-picture-0"].exists, "the one that is still there")
         let place = partly.buttons["session-picture-gone-1"]
         XCTAssertTrue(place.exists, "the one that is gone is a place held")
-        XCTAssertTrue(place.label.contains(localized("no longer on the computer", "已不在电脑上")), place.label)
+        XCTAssertTrue(place.label.contains(localized("no longer on the device", "已不在设备上")), place.label)
         shot("gone-place")
         place.tap()
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "a note says why there is nothing to open")
-        XCTAssertTrue(alert.staticTexts[localized("No longer on the computer", "已不在电脑上")].exists)
+        XCTAssertTrue(alert.staticTexts[localized("No longer on the device", "已不在设备上")].exists)
         XCTAssertFalse(element("image-gallery").exists, "there is no viewer for it")
         alert.buttons.firstMatch.tap()
         waitFor("the note stayed") { !self.app.alerts.firstMatch.exists }

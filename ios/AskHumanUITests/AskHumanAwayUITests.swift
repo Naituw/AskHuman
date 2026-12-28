@@ -163,7 +163,7 @@ final class AskHumanAwayUITests: XCTestCase {
         requireElement("away-mac-mockhomemacmacmacmacmacmac").tap()
         requireElement("away-start").tap()
         requireElement("away-strip")
-        tab("Computers", "电脑").tap()
+        tab("Connect", "互联").tap()
         requireElement("away-end").tap()
         XCTAssertTrue(gone("away-strip"))
     }
@@ -174,7 +174,7 @@ final class AskHumanAwayUITests: XCTestCase {
         let middle = app.windows.firstMatch.frame.midY
         XCTAssertGreaterThan(requireElement("away-strip").frame.minY, middle)
         shot("away-3-strip-agents")
-        for (en, zh) in [("Inbox", "收件箱"), ("Todos", "待办"), ("History", "历史"), ("Computers", "电脑"), ("Agents", "Agents")] {
+        for (en, zh) in [("Inbox", "收件箱"), ("Todos", "待办"), ("History", "历史"), ("Connect", "互联"), ("Agents", "Agents")] {
             tab(en, zh).tap()
             XCTAssertGreaterThan(requireElement("away-strip").frame.minY, middle, "the strip on the \(en) tab")
         }

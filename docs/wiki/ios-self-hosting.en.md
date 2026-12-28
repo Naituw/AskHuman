@@ -37,9 +37,9 @@ You only need it if you **build and install the app with your own Apple develope
 1. Open `ios/AskHuman.xcodeproj` in Xcode (run `cd ios && xcodegen generate` first) and check that the team and the bundle IDs are yours.
 2. Pick your device and Run. Allow notifications on first launch.
 
-## 4. Configure the relay on your computer
+## 4. Configure the relay on your device
 
-On macOS, Windows or Linux, go to AskHuman Settings → **Remote control** → **Multi-Device**. Open "Connection" and then "More settings", choose "Use a self-hosted relay", enter the function URL and click **Test connection**, then pair your own signed app with this computer again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
+On macOS, Windows or Linux, go to AskHuman Settings → **Remote control** → **Multi-Device**. Open "Connection" and then "More settings", choose "Use a self-hosted relay", enter the function URL and click **Test connection**, then pair your own signed app with this device again (see [step 3 of the setup guide](./ios-setup.en.md#3-pair-the-phone)). On the command line: add `--relay-url <function URL>` to `AskHuman channel set ios …`.
 
 ## Cost
 

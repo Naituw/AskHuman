@@ -619,8 +619,8 @@ describe("setup wizard", () => {
       const w = await mountWizard();
       // The page leads with the notice, and the header no longer claims anything was preselected.
       expect(find(w, "agents-none").exists()).toBe(true);
-      expect(text(w, "agents-none")).toContain("No Agent was found on this computer");
-      expect(text(w, "agents-lead")).toContain("Install an Agent on this computer first");
+      expect(text(w, "agents-none")).toContain("No Agent was found on this device");
+      expect(text(w, "agents-lead")).toContain("Install an Agent on this device first");
       expect(find(w, "agents-main").exists()).toBe(false);
       // What AskHuman supports is still there: small, unticked tiles under their own title.
       expect(text(w, "agents-others")).toContain("Supported Agents");
@@ -2013,8 +2013,8 @@ describe("setup wizard", () => {
 
     describe("the desktop popup check", () => {
       it.each([
-        ["en", "only on this computer", "The test was cancelled."],
-        ["zh", "仅在这台电脑", "本次测试已取消"],
+        ["en", "only on this device", "The test was cancelled."],
+        ["zh", "仅在本机", "本次测试已取消"],
       ] as const)("describes a local test and cancellation without assuming a window was closed (%s)", async (language, local, cancelled) => {
         payload.config.general.language = language;
         const w = await mountWizard("done");

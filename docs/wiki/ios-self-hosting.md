@@ -37,9 +37,9 @@
 1. 用 Xcode 打开 `ios/AskHuman.xcodeproj`（先 `cd ios && xcodegen generate`），确认 Team 与 Bundle ID 是你自己的。
 2. 选你的设备，Run。首次启动时允许通知。
 
-## 4. 让电脑使用你的中继
+## 4. 让设备使用你的中继
 
-在 macOS、Windows 或 Linux 电脑上，进入 AskHuman 设置 → **远程控制** → **多设备互联**，在「连接设置」里展开「更多设置」，选「使用自建中继」，填函数 URL，点 **测试连接**，再把自己签名的 App 重新配对到这台电脑（见[配置指南的第 3 步](./ios-setup.md#3-配对手机)）。命令行：在 `AskHuman channel set ios …` 后面加 `--relay-url <函数URL>`。
+在 macOS、Windows 或 Linux 设备上，进入 AskHuman 设置 → **远程控制** → **多设备互联**，在「连接设置」里展开「更多设置」，选「使用自建中继」，填函数 URL，点 **测试连接**，再把自己签名的 App 重新配对到这台设备（见[配置指南的第 3 步](./ios-setup.md#3-配对手机)）。命令行：在 `AskHuman channel set ios …` 后面加 `--relay-url <函数URL>`。
 
 ## 费用
 

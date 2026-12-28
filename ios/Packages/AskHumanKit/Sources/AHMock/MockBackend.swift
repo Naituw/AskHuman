@@ -1034,7 +1034,7 @@ public actor MockBackend: RemoteBackend {
             view.contentHash = "h-" + id
             view.sessionTitle = sessionTitle
         }
-        let name = state.macs.first { $0.id == macId }?.name ?? "Computer"
+        let name = state.macs.first { $0.id == macId }?.name ?? "Device"
         state.inbox.insert(
             InboxItem(
                 macId: macId, macName: name, requestId: id,

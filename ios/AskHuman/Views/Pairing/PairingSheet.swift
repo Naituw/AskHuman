@@ -17,7 +17,7 @@ struct PairingSheet: View {
                     PairingInput()
                 }
             }
-            .navigationTitle("Add a computer")
+            .navigationTitle("Add a device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // From iOS 26 "Done" is a blue ✓ on the trailing side, as everywhere else; before, it keeps
@@ -88,8 +88,8 @@ private struct PairingInput: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Scan the code from your computer").font(.title3.weight(.bold))
-                    Text("On the computer, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code.")
+                    Text("Scan the code from the target device").font(.title3.weight(.bold))
+                    Text("On the target device, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -123,7 +123,7 @@ private struct PairingInput: View {
                     }
                 }
                 .card()
-                Text("The code works once and expires after five minutes. Your computer asks you to confirm before anything is shared.")
+                Text("The code works once and expires after five minutes. The target device asks you to confirm before anything is shared.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -198,14 +198,14 @@ private struct PairingProgress: View {
                         .font(.system(size: 44, weight: .bold, design: .monospaced))
                         .tracking(2)
                         .accessibilityIdentifier("pairing-sas")
-                    Text("Your computer shows the same number. Click Allow on the computer only if they match.")
+                    Text("The target device shows the same number. Click Allow on that device only if they match.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 .card()
             } else {
-                Text(pairing.stage == .connecting ? "Connecting…" : "Asking your computer…").font(.title3.weight(.bold))
+                Text(pairing.stage == .connecting ? "Connecting…" : "Asking the device…").font(.title3.weight(.bold))
             }
             HStack(spacing: 8) {
                 ProgressView()
@@ -220,8 +220,8 @@ private struct PairingProgress: View {
     private var statusLine: LocalizedStringKey {
         switch pairing.stage {
         case .connecting: "Connecting…"
-        case .waitingForMac: "Waiting for your computer"
-        case .macConfirming: "Waiting for you to allow it on the computer"
+        case .waitingForMac: "Waiting for the device"
+        case .macConfirming: "Waiting for you to allow it on the target device"
         case .finishing: "Finishing"
         default: ""
         }
@@ -231,7 +231,7 @@ private struct PairingProgress: View {
         VStack(spacing: 18) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(.green).padding(.top, 24)
             Text("Paired with \(pairing.macName)").font(.title2.weight(.bold)).multilineTextAlignment(.center)
-            Text("Questions and confirmations from this computer now arrive on this device.")
+            Text("Questions and confirmations from the paired device now arrive on this device.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -279,14 +279,14 @@ private struct PairingProgress: View {
 
     private func message(for failure: PairingFailure) -> String {
         switch failure {
-        case .invalidCode: String(localized: "That is not a valid pairing code. Copy it again from the computer.")
-        case .expired: String(localized: "The pairing code has expired. Create a new one on the computer.")
-        case .differentBroker: String(localized: "This code uses a different broker account from your paired computers.")
+        case .invalidCode: String(localized: "That is not a valid pairing code. Copy it again from the target device.")
+        case .expired: String(localized: "The pairing code has expired. Create a new one on the target device.")
+        case .differentBroker: String(localized: "This code uses a different broker account from your paired devices.")
         case .brokerUnreachable: String(localized: "The broker could not be reached. Check your network and try again.")
         case .authFailed: String(localized: "The broker refused the credentials in the code.")
         case .rejected(let reason):
-            reason == "cancelled" ? String(localized: "The pairing was cancelled on the computer.") : String(localized: "The computer refused the pairing.")
-        case .timeout: String(localized: "The computer did not answer in time. Make sure AskHuman is running on it.")
+            reason == "cancelled" ? String(localized: "The pairing was cancelled on the target device.") : String(localized: "The device refused the pairing.")
+        case .timeout: String(localized: "The device did not answer in time. Make sure AskHuman is running on it.")
         case .failed(let reason): reason
         }
     }

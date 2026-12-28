@@ -1168,7 +1168,7 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
     );
     assert!(
         said.contains(
-            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked computers require an MQTT broker account."
+            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked devices require an MQTT broker account."
         ),
         "{said}"
     );
@@ -1282,7 +1282,7 @@ fn the_agent_option_prints_the_prompt_and_changes_nothing() {
     assert_eq!(code, 0, "{:?}", io.noted);
     // The prompt of the settings card, a line to a line, so it copies cleanly.
     for line in [
-        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked computers). Run this command first.",
+        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked devices). Run this command first.",
         "AskHuman channel ios --agent-guide",
         "Then follow the steps it prints.",
     ] {
@@ -1329,7 +1329,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
     );
     assert!(
         said.contains(
-            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联电脑需要 MQTT Broker 账号。"
+            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联设备需要 MQTT Broker 账号。"
         ),
         "{said}"
     );
@@ -1342,7 +1342,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         "{said}"
     );
     for line in [
-        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联电脑）。先运行以下命令。",
+        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联设备）。先运行以下命令。",
         "AskHuman channel ios --agent-guide",
         "然后按输出的步骤做。",
     ] {

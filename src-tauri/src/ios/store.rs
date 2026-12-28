@@ -444,7 +444,7 @@ impl Store {
         let (mesh, mesh_load_error) = match super::multiplex::store::load(&dir) {
             Ok(mesh) => (mesh, None),
             Err(error) => {
-                eprintln!("askhuman: computer linking disabled: {error}");
+                eprintln!("askhuman: device linking disabled: {error}");
                 (Default::default(), Some(error))
             }
         };

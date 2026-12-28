@@ -81,7 +81,7 @@ impl Actor {
         change: impl FnOnce(&mut MacPeer),
     ) -> Result<(), String> {
         let mut next = self.store.mesh.clone();
-        change(next.peers.get_mut(id).ok_or("Unknown linked computer")?);
+        change(next.peers.get_mut(id).ok_or("Unknown linked device")?);
         self.store.save_mesh(next)
     }
 
@@ -96,7 +96,7 @@ impl Actor {
     fn check_subscription_budget(&self) -> Result<(), String> {
         // Three base subscriptions plus one reserved for phone pairing leave six ticket filters.
         if self.mac_filters().len() >= 6 {
-            Err("Too many pending computer pairing requests".into())
+            Err("Too many pending device pairing requests".into())
         } else {
             Ok(())
         }
@@ -104,14 +104,14 @@ impl Actor {
 
     pub(super) async fn start_invite(&mut self) -> Result<InviteCode, String> {
         if self.cfg.mode.is_direct() {
-            return Err("Linking computers requires Broker mode".into());
+            return Err("Linking devices requires Broker mode".into());
         }
         self.expire_mac_pairings().await;
         if self.cfg.host.trim().is_empty() || self.user.trim().is_empty() {
             return Err("configure the broker first".into());
         }
         if self.store.mesh.peers.len() >= MAX_MAC_PEERS {
-            return Err("Linked computer limit reached".into());
+            return Err("Linked device limit reached".into());
         }
         if self
             .store
@@ -122,7 +122,7 @@ impl Actor {
             .count()
             >= MAX_ACTIVE_INVITES
         {
-            return Err("Too many active invitations to link computers".into());
+            return Err("Too many active invitations to link devices".into());
         }
         self.check_subscription_budget()?;
         let now = self.now();
@@ -160,7 +160,7 @@ impl Actor {
 
     pub(super) async fn start_join(&mut self, encoded: &str) -> Result<JoinRecord, String> {
         if self.cfg.mode.is_direct() {
-            return Err("Linking computers requires Broker mode".into());
+            return Err("Linking devices requires Broker mode".into());
         }
         self.expire_mac_pairings().await;
         let code = InviteCode::decode(encoded)?;
@@ -170,7 +170,7 @@ impl Actor {
             || self.store.mesh.invites.contains_key(&code.t)
             || self.store.mesh.terminal_tickets.contains_key(&code.t)
         {
-            return Err("This computer created the invitation or someone already used it".into());
+            return Err("This device created the invitation or someone already used it".into());
         }
         if let Some(join) = self.store.mesh.joins.get(&code.t) {
             if join.broker_fingerprint == code.bf
@@ -180,7 +180,7 @@ impl Actor {
             {
                 return Ok(join.clone());
             }
-            return Err("Conflicting computer invitation".into());
+            return Err("Conflicting device invitation".into());
         }
         self.store.mesh.admit(&code.m, &code.bf)?;
         self.check_subscription_budget()?;
@@ -601,7 +601,7 @@ impl Actor {
                     && i.stage == InviteStage::Requested
                     && i.selected_claim_id.as_deref() == Some(id)
             })
-            .ok_or("Computer pairing request is no longer pending")?;
+            .ok_or("Device pairing request is no longer pending")?;
         if !allow {
             return self
                 .commit_rejection(next, ticket, InviteStage::Rejected, "denied")
@@ -611,7 +611,7 @@ impl Actor {
         if next.admit(&claim.mac_id, &self.fingerprint()).is_err() {
             self.reject_claims(next, ticket, InviteStage::Rejected, "unavailable")
                 .await?;
-            return Err("Computer unavailable or linked computer limit reached".into());
+            return Err("Device unavailable or linked device limit reached".into());
         }
         let public = key_bytes(&claim.ek).ok_or("invalid saved claim")?;
         let keys = self.pair_keys(ticket, &claim.mac_id, &public, true)?;
@@ -693,7 +693,7 @@ impl Actor {
         let peer = next
             .peers
             .get_mut(id)
-            .ok_or("Computer awaiting confirmation not found")?;
+            .ok_or("Device awaiting confirmation not found")?;
         peer.state = PeerState::Active;
         peer.last_seen_at_ms = self.now();
         invite.stage = InviteStage::Done;
@@ -718,7 +718,7 @@ impl Actor {
             (stage == InviteStage::Expired || i.broker_fingerprint == self.fingerprint())
                 && i.stage.pending()
         }) {
-            return Err("Computer invitation is no longer pending".into());
+            return Err("Device invitation is no longer pending".into());
         }
         self.reject_claims(next, ticket, stage, reason).await
     }
@@ -816,7 +816,7 @@ impl Actor {
                     && (j.stage == JoinStage::Joining
                         || (stage == JoinStage::Expired && j.stage == JoinStage::Accepted))
             })
-            .ok_or("Request to link computers is no longer pending")?;
+            .ok_or("Request to link devices is no longer pending")?;
         let mut cleanup = vec![
             self.clear(ticket, MacPairPhase::Req, &join.claim_id),
             self.clear(ticket, MacPairPhase::Res, &join.claim_id),
@@ -922,7 +922,7 @@ impl Actor {
                 outgoing.push(packet);
             }
             Err(error) => self.report_mac_error(Err(format!(
-                "Computer unlinked locally. Could not notify the other computer: {error}"
+                "Device unlinked locally. Could not notify the other device: {error}"
             ))),
         }
     }
@@ -931,7 +931,7 @@ impl Actor {
         let keys = self
             .store
             .mesh_host_keys(id)
-            .ok_or("Missing pairing keys for the linked computer")?;
+            .ok_or("Missing pairing keys for the linked device")?;
         let peer = &self.store.mesh.peers[id];
         let mut packet = self.packet(
             wire::topic_up(&peer.broker_username, id),
@@ -949,7 +949,7 @@ impl Actor {
     pub(super) async fn remove_mac(&mut self, id: &str, notify: bool) -> Result<(), String> {
         let mut next = self.store.mesh.clone();
         if !next.retire_peer(id) {
-            return Err("Unknown linked computer".into());
+            return Err("Unknown linked device".into());
         }
         let pending = next
             .invites

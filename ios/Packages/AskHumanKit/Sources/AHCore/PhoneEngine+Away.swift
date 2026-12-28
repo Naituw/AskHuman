@@ -9,7 +9,7 @@ extension PhoneEngine {
     public func setAway(macId: String, on: Bool, note: String?, muteAll: Bool? = nil) async throws {
         try requireAwayMac(macId)
         if muteAll != nil && macs[macId]?.away?.muteAll == nil {
-            throw BackendError.invalid(String(localized: "Update AskHuman on this computer first"))
+            throw BackendError.invalid(String(localized: "Update AskHuman on that device first"))
         }
         let message = AwaySet(clientMsgId: Bytes.newMsgId(), on: on, note: AwayNote.clean(note), muteAll: muteAll)
         guard await send(message, to: macId) else { throw BackendError.macOffline }
@@ -28,7 +28,7 @@ extension PhoneEngine {
     /// The Mac answers and has away mode: an older Mac would take the message for noise and the user would think it was on.
     private func requireAwayMac(_ macId: String) throws {
         guard let mac = macs[macId], mac.sync == .synced else { throw BackendError.macOffline }
-        guard (mac.caps ?? mac.record.caps).away else { throw BackendError.invalid(String(localized: "This computer has no away mode.")) }
+        guard (mac.caps ?? mac.record.caps).away else { throw BackendError.invalid(String(localized: "That device has no away mode.")) }
     }
 }
 

@@ -147,12 +147,12 @@
         }
       }
     },
-    "%@, no longer on the computer" : {
+    "%@, no longer on the device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，已不在电脑上"
+            "value" : "%@，已不在设备上"
           }
         }
       }
@@ -281,7 +281,7 @@
         }
       }
     },
-    "%lld computers" : {
+    "%lld devices" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -289,13 +289,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld computer"
+                  "value" : "%lld device"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld computers"
+                  "value" : "%lld devices"
                 }
               }
             }
@@ -304,7 +304,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld 台电脑"
+            "value" : "%lld 台设备"
           }
         }
       }
@@ -1118,18 +1118,18 @@
         }
       }
     },
-    "A selected skill is no longer available on your computer. Refresh the skill list and check your selection." : {
+    "A selected skill is no longer available on the device. Refresh the skill list and check your selection." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A selected skill is no longer available on your computer. Refresh the skill list and check your selection."
+            "value" : "A selected skill is no longer available on the device. Refresh the skill list and check your selection."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上有一项已选技能已不可用。请刷新技能列表并检查选择。"
+            "value" : "设备上有一项已选技能已不可用。请刷新技能列表并检查选择。"
           }
         }
       }
@@ -1180,22 +1180,22 @@
         }
       }
     },
-    "Add a computer" : {
+    "Add a device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加电脑"
+            "value" : "添加设备"
           }
         }
       }
     },
-    "Add a computer to see its todos here." : {
+    "Add a device to see its todos here." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加一台电脑后，它的待办会显示在这里。"
+            "value" : "添加一台设备后，它的待办会显示在这里。"
           }
         }
       }
@@ -1310,22 +1310,22 @@
         }
       }
     },
-    "Agent sessions show up here while a computer is connected." : {
+    "Agent sessions show up here while a device is connected." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑连接时，Agent 会话会显示在这里。"
+            "value" : "设备连接时，Agent 会话会显示在这里。"
           }
         }
       }
     },
-    "Agent tasks are turned off in AskHuman Settings on this computer." : {
+    "Agent tasks are turned off in AskHuman Settings on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑的 AskHuman 设置里关闭了 Agent 任务。"
+            "value" : "目标设备的 AskHuman 设置里关闭了 Agent 任务。"
           }
         }
       }
@@ -1390,12 +1390,12 @@
         }
       }
     },
-    "All computers" : {
+    "All devices" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "全部电脑"
+            "value" : "全部设备"
           }
         }
       }
@@ -1650,12 +1650,12 @@
         }
       }
     },
-    "Applies to these computers" : {
+    "Applies to these devices" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "生效的电脑"
+            "value" : "生效的设备"
           }
         }
       }
@@ -1723,12 +1723,12 @@
         }
       }
     },
-    "Asking your computer…" : {
+    "Asking the device…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在联系电脑…"
+            "value" : "正在联系设备…"
           }
         }
       }
@@ -1813,12 +1813,12 @@
         }
       }
     },
-    "Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and your computer." : {
+    "Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and the paired device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "开启离开模式后，系统会自动回复 Agent，告诉它你不在，请它自行判断并继续。只有它确实无法继续时才会再次提问，届时本设备和你的电脑都会提醒你。"
+            "value" : "开启离开模式后，系统会自动回复 Agent，告诉它你不在，请它自行判断并继续。只有它确实无法继续时才会再次提问，届时本设备和已配对设备都会提醒你。"
           }
         }
       }
@@ -1989,12 +1989,12 @@
         }
       }
     },
-    "Can't reach the computer" : {
+    "Can't reach the device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连不上电脑"
+            "value" : "连不上设备"
           }
         }
       }
@@ -2059,22 +2059,22 @@
         }
       }
     },
-    "Cannot connect to this computer" : {
+    "Cannot connect to the device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法连接这台电脑"
+            "value" : "无法连接到该设备"
           }
         }
       }
     },
-    "Cannot identify the computer or local service" : {
+    "Cannot identify the device or local service" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法确定来源电脑或本地服务"
+            "value" : "无法识别设备或本地服务"
           }
         }
       }
@@ -2239,12 +2239,12 @@
         }
       }
     },
-    "Choose computers and mode" : {
+    "Choose devices and mode" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择电脑并设置模式"
+            "value" : "选择设备并设置模式"
           }
         }
       }
@@ -2379,12 +2379,12 @@
         }
       }
     },
-    "Codex Desktop is disconnected. Open the chat on your computer and try again." : {
+    "Codex Desktop is disconnected. Open the chat on the paired device and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex Desktop 已断开连接。请在电脑上打开原聊天后重试。"
+            "value" : "Codex Desktop 已断开连接。请在已配对设备上打开原聊天后重试。"
           }
         }
       }
@@ -2479,66 +2479,6 @@
         }
       }
     },
-    "Computer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑"
-          }
-        }
-      }
-    },
-    "Computer name" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑名称"
-          }
-        }
-      }
-    },
-    "Computer not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑暂时连不上"
-          }
-        }
-      }
-    },
-    "Computer offline" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑离线"
-          }
-        }
-      }
-    },
-    "Computers" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑"
-          }
-        }
-      }
-    },
-    "Computers you pair with from now on will show this name for this device." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "以后配对的电脑会用这个名称显示本设备。"
-          }
-        }
-      }
-    },
     "Configured speed: Fast" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2559,12 +2499,12 @@
         }
       }
     },
-    "Confirm that it is you before an Agent is started on your computer." : {
+    "Confirm that it is you before an Agent is started on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在你的电脑上启动 Agent 之前，请确认是你本人操作。"
+            "value" : "在目标设备上启动 Agent 之前，请确认是你本人操作。"
           }
         }
       }
@@ -2585,6 +2525,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "确认"
+          }
+        }
+      }
+    },
+    "Connect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "互联"
           }
         }
       }
@@ -2629,12 +2579,12 @@
         }
       }
     },
-    "Connection refused. Check the connection settings on your computer." : {
+    "Connection refused. Check the connection settings on the paired device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接被拒绝，请在电脑上检查连接设置。"
+            "value" : "连接被拒绝，请在已配对设备上检查连接设置。"
           }
         }
       }
@@ -2775,32 +2725,32 @@
         }
       }
     },
-    "Could not open the linked file on the computer." : {
+    "Could not open the linked file on the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法在电脑上打开链接指向的文件。"
+            "value" : "无法在设备上打开链接指向的文件。"
           }
         }
       }
     },
-    "Could not reach the computer to finish the pairing." : {
+    "Could not reach the device to finish the pairing." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法连接电脑以完成配对。"
+            "value" : "无法连接设备以完成配对。"
           }
         }
       }
     },
-    "Could not reach the computer." : {
+    "Could not reach the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法连接电脑。"
+            "value" : "无法连接设备。"
           }
         }
       }
@@ -3055,6 +3005,86 @@
         }
       }
     },
+    "Device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备"
+          }
+        }
+      }
+    },
+    "Device is no longer paired" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备已不再配对"
+          }
+        }
+      }
+    },
+    "Device is no longer paired." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备已不再配对。"
+          }
+        }
+      }
+    },
+    "Device name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备名称"
+          }
+        }
+      }
+    },
+    "Device needs an update" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备需要更新"
+          }
+        }
+      }
+    },
+    "Device not reachable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备暂时连不上"
+          }
+        }
+      }
+    },
+    "Device offline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备离线"
+          }
+        }
+      }
+    },
+    "Devices you pair with from now on will show this name for this device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后配对的设备会用这个名称显示本设备。"
+          }
+        }
+      }
+    },
     "Diagnostics copied" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3295,12 +3325,12 @@
         }
       }
     },
-    "Downloading from your computer…" : {
+    "Downloading from the origin device…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在从电脑下载…"
+            "value" : "正在从来源设备下载…"
           }
         }
       }
@@ -3675,12 +3705,12 @@
         }
       }
     },
-    "File not found on the computer." : {
+    "File not found on the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在电脑上找不到这个文件。"
+            "value" : "在设备上找不到这个文件。"
           }
         }
       }
@@ -4358,12 +4388,12 @@
         }
       }
     },
-    "Leave it empty to use the computer’s own name." : {
+    "Leave it empty to use the device’s own name." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "留空则使用电脑本身的名称。"
+            "value" : "留空则使用设备本身的名称。"
           }
         }
       }
@@ -4484,12 +4514,12 @@
         }
       }
     },
-    "Marks can’t be edited while the computer is offline" : {
+    "Marks can’t be edited while the device is offline" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑离线，暂时不能修改标记"
+            "value" : "设备离线，暂时不能修改标记"
           }
         }
       }
@@ -4804,12 +4834,12 @@
         }
       }
     },
-    "No Agent on this computer is ready to start tasks." : {
+    "No Agent on the target device is ready to start tasks." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑上没有可以启动任务的 Agent。"
+            "value" : "目标设备上没有可以启动任务的 Agent。"
           }
         }
       }
@@ -4874,32 +4904,32 @@
         }
       }
     },
-    "No computer is online with away mode right now." : {
+    "No device is online with away mode right now." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "现在没有在线且支持离开模式的电脑。"
+            "value" : "现在没有在线且支持离开模式的设备。"
           }
         }
       }
     },
-    "No computer is paired yet." : {
+    "No device is paired yet." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还没有配对的电脑。"
+            "value" : "还没有配对的设备。"
           }
         }
       }
     },
-    "No computer paired" : {
+    "No device paired" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还没有配对电脑"
+            "value" : "还没有配对设备"
           }
         }
       }
@@ -4909,7 +4939,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法直连电脑"
+            "value" : "无法直连设备"
           }
         }
       }
@@ -4934,12 +4964,12 @@
         }
       }
     },
-    "No longer on the computer" : {
+    "No longer on the device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已不在电脑上"
+            "value" : "已不在设备上"
           }
         }
       }
@@ -5040,62 +5070,62 @@
         }
       }
     },
-    "No session appeared within a minute. Check Codex Desktop on your computer." : {
+    "No session appeared within a minute. Check Codex Desktop on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在电脑上查看 Codex Desktop。"
+            "value" : "一分钟内未检测到会话。请在目标设备上查看 Codex Desktop。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check Cursor’s Agents window on your computer." : {
+    "No session appeared within a minute. Check Cursor’s Agents window on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在电脑上查看 Cursor 的 Agents 窗口。"
+            "value" : "一分钟内未检测到会话。请在目标设备上查看 Cursor 的 Agents 窗口。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the Antigravity app on your computer." : {
+    "No session appeared within a minute. Check the Antigravity app on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在电脑上查看 Antigravity App。"
+            "value" : "一分钟内未检测到会话。请在目标设备上查看 Antigravity App。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the connected DeepSeek Harness on your computer." : {
+    "No session appeared within a minute. Check the connected DeepSeek Harness on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在电脑上检查已连接的 DeepSeek Harness。"
+            "value" : "一分钟内未检测到会话。请在目标设备上检查已连接的 DeepSeek Harness。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check the terminal on your computer. The Agent may be waiting for input." : {
+    "No session appeared within a minute. Check the terminal on the target device. The Agent may be waiting for input." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请查看电脑上的终端窗口，Agent 可能在等待你输入。"
+            "value" : "一分钟内未检测到会话。请查看目标设备上的终端窗口，Agent 可能在等待你输入。"
           }
         }
       }
     },
-    "No session appeared within a minute. Check whether the Agent started on your computer." : {
+    "No session appeared within a minute. Check whether the Agent started on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一分钟内未检测到会话。请在电脑上检查 Agent 是否已启动。"
+            "value" : "一分钟内未检测到会话。请在目标设备上检查 Agent 是否已启动。"
           }
         }
       }
@@ -5116,12 +5146,12 @@
         }
       }
     },
-    "No supported terminal, desktop app or connected Agent host is available on this computer. On headless Linux, install tmux." : {
+    "No supported terminal, desktop app or connected Agent host is available on the target device. On headless Linux, install tmux." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑上没有可用的终端、桌面应用或已连接的 Agent 主机。Linux 无图形界面时可安装 tmux。"
+            "value" : "目标设备上没有可用的终端、桌面应用或已连接的 Agent 主机。Linux 无图形界面时可安装 tmux。"
           }
         }
       }
@@ -5156,12 +5186,12 @@
         }
       }
     },
-    "None of your online Macs sync their todos through iCloud. Turn on sync in AskHuman Settings on a Mac, or choose a computer above." : {
+    "None of your online Macs sync their todos through iCloud. Turn on sync in AskHuman Settings on a Mac, or choose a device above." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在线的 Mac 都没有通过 iCloud 同步待办。请在某台 Mac 的 AskHuman 设置里开启同步，或在上方选择一台电脑。"
+            "value" : "在线的 Mac 都没有通过 iCloud 同步待办。请在某台 Mac 的 AskHuman 设置里开启同步，或在上方选择一台设备。"
           }
         }
       }
@@ -5206,12 +5236,12 @@
         }
       }
     },
-    "Not on this computer" : {
+    "Not on that device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "不在这台电脑上"
+            "value" : "不在该设备上"
           }
         }
       }
@@ -5346,12 +5376,12 @@
         }
       }
     },
-    "Notes can be written when the computer is reachable." : {
+    "Notes can be written when the device is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑可连接时才能写入内容。"
+            "value" : "设备可连接时才能写入内容。"
           }
         }
       }
@@ -5516,32 +5546,32 @@
         }
       }
     },
-    "On the computer, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
+    "On the old request-based plan, Max is billed at API rates. The target device keeps Max off for each new task unless you allow it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联，点“配对新手机”，会显示二维码和配对码。"
+            "value" : "旧的按次计费套餐里，Max 按 API 价格计费。每次新建任务时，目标设备默认关闭 Max，除非你明确允许。"
           }
         }
       }
     },
-    "On the computer, open AskHuman Settings → Remote control → Multi-Device." : {
+    "On the target device, open AskHuman Settings → Remote control → Multi-Device and choose “Pair a new phone”. It shows a QR code and a pairing code." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在电脑上打开 AskHuman 设置 → 远程控制 → 多设备互联。"
+            "value" : "在目标设备上打开 AskHuman 设置 → 远程控制 → 多设备互联，点“配对新手机”，会显示二维码和配对码。"
           }
         }
       }
     },
-    "On the old request-based plan, Max is billed at API rates. Your computer keeps Max off for each new task unless you allow it." : {
+    "On the target device, open AskHuman Settings → Remote control → Multi-Device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旧的按次计费套餐里，Max 按 API 价格计费。每次新建任务时，电脑默认关闭 Max，除非你明确允许。"
+            "value" : "在目标设备上打开 AskHuman 设置 → 远程控制 → 多设备互联。"
           }
         }
       }
@@ -5945,12 +5975,12 @@
         }
       }
     },
-    "Pair this device with AskHuman on your computer. Questions and confirmations from your coding Agents then arrive here, wherever you are." : {
+    "Pair this device with AskHuman on another device. Questions and confirmations from your coding Agents then arrive here, wherever you are." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把本设备与电脑上的 AskHuman 配对。之后无论你在哪里，编码 Agent 的提问和确认都会送到这里。"
+            "value" : "把本设备与另一台设备上的 AskHuman 配对。之后无论你在哪里，编码 Agent 的提问和确认都会送到这里。"
           }
         }
       }
@@ -5965,12 +5995,22 @@
         }
       }
     },
-    "Paired computers" : {
+    "Paired device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已配对的电脑"
+            "value" : "已配对设备"
+          }
+        }
+      }
+    },
+    "Paired devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已配对的设备"
           }
         }
       }
@@ -6253,12 +6293,12 @@
         }
       }
     },
-    "Projects show up here once an Agent has worked in them on a computer." : {
+    "Projects show up here once an Agent has worked in them on a device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent 在电脑上处理过的项目会显示在这里。"
+            "value" : "Agent 在设备上处理过的项目会显示在这里。"
           }
         }
       }
@@ -6373,22 +6413,22 @@
         }
       }
     },
-    "Questions and confirmations from this computer now arrive on this device." : {
+    "Questions and confirmations from the paired device now arrive on this device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑的提问和确认现在会发到本设备。"
+            "value" : "这台已配对设备的提问和确认现在会发到本设备。"
           }
         }
       }
     },
-    "Questions and permission requests from all paired computers can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds." : {
+    "Questions and permission requests from all paired devices can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "适用于所有已配对电脑上待你处理的提问和权限确认。在“睡眠”或“勿扰”中允许即时通知后，这些提醒可穿透专注模式。设备静音时不会响铃。"
+            "value" : "适用于所有已配对设备上待你处理的提问和权限确认。在“睡眠”或“勿扰”中允许即时通知后，这些提醒可穿透专注模式。设备静音时不会响铃。"
           }
         }
       }
@@ -6591,12 +6631,12 @@
         }
       }
     },
-    "Registered on this computer" : {
+    "Registered on paired device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在这台电脑登记"
+            "value" : "已在该设备登记"
           }
         }
       }
@@ -6765,12 +6805,12 @@
         }
       }
     },
-    "Rename computer" : {
+    "Rename device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重命名电脑"
+            "value" : "重命名设备"
           }
         }
       }
@@ -6845,12 +6885,12 @@
         }
       }
     },
-    "Requests show up here as soon as a computer is connected." : {
+    "Requests show up here as soon as a device is connected." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑一连上，请求就会显示在这里。"
+            "value" : "设备一连上，请求就会显示在这里。"
           }
         }
       }
@@ -7005,12 +7045,12 @@
         }
       }
     },
-    "Scan the code from your computer" : {
+    "Scan the code from the target device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扫描电脑上的配对码"
+            "value" : "扫描目标设备上的配对码"
           }
         }
       }
@@ -7071,12 +7111,12 @@
         }
       }
     },
-    "Select a computer" : {
+    "Select a device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择一台电脑"
+            "value" : "选择一台设备"
           }
         }
       }
@@ -7241,12 +7281,12 @@
         }
       }
     },
-    "Sent to your computer" : {
+    "Sent to the target device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已发到你的电脑"
+            "value" : "已发到目标设备"
           }
         }
       }
@@ -7613,12 +7653,12 @@
         }
       }
     },
-    "Start an Agent on your computer, or create a task from here." : {
+    "Start an Agent on a paired device, or create a task from here." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在电脑上启动一个 Agent，或在这里新建任务。"
+            "value" : "在已配对设备上启动一个 Agent，或在这里新建任务。"
           }
         }
       }
@@ -7713,12 +7753,12 @@
         }
       }
     },
-    "Stored only on this computer" : {
+    "Stored only on that device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仅保存在这台电脑上"
+            "value" : "仅保存在该设备上"
           }
         }
       }
@@ -7893,12 +7933,12 @@
         }
       }
     },
-    "Target computer" : {
+    "Target device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目标电脑"
+            "value" : "目标设备"
           }
         }
       }
@@ -7953,12 +7993,42 @@
         }
       }
     },
-    "That TODO is gone from the computer." : {
+    "That TODO is gone from the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "那条 TODO 已不在电脑上。"
+            "value" : "那条 TODO 已不在设备上。"
+          }
+        }
+      }
+    },
+    "That device has no away mode." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备不支持离开模式。"
+          }
+        }
+      }
+    },
+    "That device is paused. This setting applies when it resumes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备已暂停接管。恢复后，此会话按这里的设置提问。"
+          }
+        }
+      }
+    },
+    "That device runs an older version of AskHuman that cannot change marks or titles." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该设备的 AskHuman 版本较旧，不能修改标记或标题。"
           }
         }
       }
@@ -7993,12 +8063,12 @@
         }
       }
     },
-    "That is not a valid pairing code. Copy it again from the computer." : {
+    "That is not a valid pairing code. Copy it again from the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这不是有效的配对码，请从电脑重新复制。"
+            "value" : "这不是有效的配对码，请从目标设备重新复制。"
           }
         }
       }
@@ -8033,12 +8103,12 @@
         }
       }
     },
-    "That speed is no longer available on the computer. Open the form again and choose another." : {
+    "That speed is no longer available on the device. Open the form again and choose another." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已不支持所选速度，请重新打开表单选择。"
+            "value" : "设备已不支持所选速度，请重新打开表单选择。"
           }
         }
       }
@@ -8139,12 +8209,12 @@
         }
       }
     },
-    "The Agent is not ready on the computer." : {
+    "The Agent is not ready on the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上的这个 Agent 还没准备好。"
+            "value" : "设备上的这个 Agent 还没准备好。"
           }
         }
       }
@@ -8179,12 +8249,12 @@
         }
       }
     },
-    "The Agent on the computer no longer offers that model. Open the form again and choose another." : {
+    "The Agent on the device no longer offers that model. Open the form again and choose another." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上的 Agent 已不再提供这个模型。请重新打开表单并另选一个。"
+            "value" : "设备上的 Agent 已不再提供这个模型。请重新打开表单并另选一个。"
           }
         }
       }
@@ -8295,12 +8365,12 @@
         }
       }
     },
-    "The Agent starts on your computer." : {
+    "The Agent starts on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent 会在你的电脑上启动。"
+            "value" : "Agent 会在目标设备上启动。"
           }
         }
       }
@@ -8345,12 +8415,12 @@
         }
       }
     },
-    "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your computer, then pair again." : {
+    "The broker refused the connection. Its settings may have changed, or this month's free data allowance may be used up. Check on your paired device, then pair again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Broker 拒绝了连接。可能是它的设置变了，也可能是本月的免费流量额度已用完。请在电脑上检查，然后重新配对。"
+            "value" : "Broker 拒绝了连接。可能是它的设置变了，也可能是本月的免费流量额度已用完。请在已配对设备上检查，然后重新配对。"
           }
         }
       }
@@ -8365,318 +8435,308 @@
         }
       }
     },
-    "The clocks on this device and a paired computer differ too much, so some messages are ignored. Check Date & Time in Settings." : {
+    "The clocks on this device and a paired device differ too much, so some messages are ignored. Check Date & Time in Settings." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本设备与某台已配对电脑的时间相差过大，部分消息会被忽略。请检查“设置”中的日期与时间。"
+            "value" : "本设备与某台已配对设备的时间相差过大，部分消息会被忽略。请检查“设置”中的日期与时间。"
           }
         }
       }
     },
-    "The code works once and expires after five minutes. Your computer asks you to confirm before anything is shared." : {
+    "The code works once and expires after five minutes. The target device asks you to confirm before anything is shared." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对码只能使用一次，五分钟后失效。在共享任何内容之前，电脑会请你确认。"
+            "value" : "配对码只能使用一次，五分钟后失效。在共享任何内容之前，目标设备会请你确认。"
           }
         }
       }
     },
-    "The computer" : {
+    "The connection dropped. The device may or may not have received the task." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑"
+            "value" : "连接中断了。设备不一定收到了这个任务。"
           }
         }
       }
     },
-    "The computer asked to wake the agent." : {
+    "The device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑要求唤醒 Agent。"
+            "value" : "设备"
           }
         }
       }
     },
-    "The computer could not confirm whether your last message was delivered. Check the original chat before sending again." : {
+    "The device asked to wake the agent." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
+            "value" : "设备要求唤醒 Agent。"
           }
         }
       }
     },
-    "The computer could not open a terminal for the Agent." : {
+    "The device could not confirm whether your last message was delivered. Check the original chat before sending again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑无法为 Agent 打开终端。"
+            "value" : "设备无法确认上一条消息是否已送达。再次发送前，请先检查原聊天。"
           }
         }
       }
     },
-    "The computer could not save that." : {
+    "The device could not open a terminal for the Agent." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没能保存这次修改。"
+            "value" : "设备无法为 Agent 打开终端。"
           }
         }
       }
     },
-    "The computer could only send part of the skill list." : {
+    "The device could not save that." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备没能保存这次修改。"
+          }
+        }
+      }
+    },
+    "The device could only send part of the skill list." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The computer could only send part of the skill list."
+            "value" : "The device could only send part of the skill list."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑只能发送部分技能列表。"
+            "value" : "设备只能发送部分技能列表。"
           }
         }
       }
     },
-    "The computer did not accept the mark of this task. Check its symbol and label." : {
+    "The device did not accept the mark of this task. Check its symbol and label." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑不接受这个任务的标记，请检查它的符号和标签。"
+            "value" : "设备不接受这个任务的标记，请检查它的符号和标签。"
           }
         }
       }
     },
-    "The computer did not accept this task." : {
+    "The device did not accept this task." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有接受这个任务。"
+            "value" : "设备没有接受这个任务。"
           }
         }
       }
     },
-    "The computer did not answer" : {
+    "The device did not answer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有响应"
+            "value" : "设备没有响应"
           }
         }
       }
     },
-    "The computer did not answer in time." : {
+    "The device did not answer in time." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑未及时响应。"
+            "value" : "设备未及时响应。"
           }
         }
       }
     },
-    "The computer did not answer in time. Check that it is online and try again." : {
+    "The device did not answer in time. Check that it is online and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有及时响应。请确认它在线后再试。"
+            "value" : "设备没有及时响应。请确认它在线后再试。"
           }
         }
       }
     },
-    "The computer did not answer in time. Make sure AskHuman is running on it." : {
+    "The device did not answer in time. Make sure AskHuman is running on it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑未及时响应，请确认它上面的 AskHuman 正在运行。"
+            "value" : "设备未及时响应，请确认它上面的 AskHuman 正在运行。"
           }
         }
       }
     },
-    "The computer did not answer. This is the last state it reported." : {
+    "The device did not answer. This is the last state it reported." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有响应，以下是它最后一次报告的状态。"
+            "value" : "设备没有响应，以下是它最后一次报告的状态。"
           }
         }
       }
     },
-    "The computer did not answer. Try again when it is online." : {
+    "The device did not answer. Try again when it is online." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有响应，上线后再试。"
+            "value" : "设备没有响应，上线后再试。"
           }
         }
       }
     },
-    "The computer did not confirm it. You can send it again or discard it and edit your answer." : {
+    "The device did not confirm it. You can send it again or discard it and edit your answer." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有确认收到。你可以重新发送，或放弃后修改回答。"
+            "value" : "设备没有确认这次发送。你可以重发，也可以放弃并修改回答。"
           }
         }
       }
     },
-    "The computer did not confirm that. The list shows what it has now." : {
+    "The device did not confirm that. The list shows what it has now." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有确认这次修改，列表显示的是它现在的内容。"
+            "value" : "设备没有确认这次修改，列表显示的是它现在的内容。"
           }
         }
       }
     },
-    "The computer did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
+    "The device did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
+            "value" : "设备没有回应你的上一条消息。你可以重试，消息不会重复发送。也可以检查原聊天，解锁草稿。"
           }
         }
       }
     },
-    "The computer is offline. The request loads when it is back." : {
+    "The device is offline. The request loads when it is back." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已离线，恢复后会自动加载这条请求。"
+            "value" : "设备已离线，恢复后会自动加载这条请求。"
           }
         }
       }
     },
-    "The computer is offline. Try again when it is back." : {
+    "The device is offline. Try again when it is back." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已离线，请在它恢复后重试。"
+            "value" : "设备已离线，请在它恢复后重试。"
           }
         }
       }
     },
-    "The computer is offline. Your draft is kept." : {
+    "The device is offline. Your draft is kept." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已离线，草稿已保留。"
+            "value" : "设备已离线，草稿已保留。"
           }
         }
       }
     },
-    "The computer is offline. Your draft is kept. Try again when it is back." : {
+    "The device is offline. Your draft is kept. Try again when it is back." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已离线，草稿已保留，请在它恢复后重试。"
+            "value" : "设备已离线，草稿已保留，请在它恢复后重试。"
           }
         }
       }
     },
-    "The computer is told, and its keys are removed from this device. You can pair again at any time." : {
+    "The device no longer has this session." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "会通知这台电脑，并从本设备移除它的密钥。你随时可以重新配对。"
+            "value" : "设备上已没有这个会话。"
           }
         }
       }
     },
-    "The computer no longer has this session." : {
+    "The device no longer lists this session." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上已没有这个会话。"
+            "value" : "设备已不再列出这个会话。"
           }
         }
       }
     },
-    "The computer no longer lists this session." : {
+    "The device refused it (%@)." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑已不再列出这个会话。"
+            "value" : "设备拒绝了它（%@）。"
           }
         }
       }
     },
-    "The computer refused it (%@)." : {
+    "The device refused the change." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑拒绝了它（%@）。"
+            "value" : "设备拒绝了这次修改。"
           }
         }
       }
     },
-    "The computer refused the change." : {
+    "The device refused the pairing." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑拒绝了这次修改。"
+            "value" : "设备拒绝了这次配对。"
           }
         }
       }
     },
-    "The computer refused the pairing." : {
+    "The document has changed on the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑拒绝了这次配对。"
-          }
-        }
-      }
-    },
-    "The connection dropped. The computer may or may not have received the task." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接中断了。电脑不一定收到了这个任务。"
-          }
-        }
-      }
-    },
-    "The document has changed on the computer." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑上的文档已更改。"
+            "value" : "设备上的文档已更改。"
           }
         }
       }
@@ -8691,12 +8751,12 @@
         }
       }
     },
-    "The file was deleted from the computer, often because the system clears temporary files. There is nothing left to show." : {
+    "The file was deleted from the device, often because the system clears temporary files. There is nothing left to show." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "文件已从电脑上删除（临时文件常被系统清理），没有可显示的内容了。"
+            "value" : "文件已从设备上删除（临时文件常被系统清理），没有可显示的内容了。"
           }
         }
       }
@@ -8777,6 +8837,36 @@
         }
       }
     },
+    "The origin device is not reachable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上来源设备"
+          }
+        }
+      }
+    },
+    "The origin device is updating. The request loads when it is back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来源设备正在更新，恢复后会自动加载这条请求。"
+          }
+        }
+      }
+    },
+    "The origin device is updating. Your input is kept and sending resumes automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来源设备正在更新，输入已保留，提交会自动继续。"
+          }
+        }
+      }
+    },
     "The original Agent is unavailable or does not support this action." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8787,22 +8877,32 @@
         }
       }
     },
-    "The pairing code has expired. Create a new one on the computer." : {
+    "The paired device is told, and its keys are removed from this device. You can pair again at any time." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对码已过期，请在电脑上重新生成。"
+            "value" : "会通知该设备，并从本设备移除它的密钥。你随时可以重新配对。"
           }
         }
       }
     },
-    "The pairing was cancelled on the computer." : {
+    "The pairing code has expired. Create a new one on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "配对已在电脑上取消。"
+            "value" : "配对码已过期，请在目标设备上重新生成。"
+          }
+        }
+      }
+    },
+    "The pairing was cancelled on the target device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配对已在目标设备上取消。"
           }
         }
       }
@@ -8817,12 +8917,12 @@
         }
       }
     },
-    "The permission setting on the computer changed. Open the form again." : {
+    "The permission setting on the device changed. Open the form again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上的权限设置变了。请重新打开表单。"
+            "value" : "设备上的权限设置变了。请重新打开表单。"
           }
         }
       }
@@ -8842,7 +8942,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑恢复连接后，如果它还在等你，请求会显示在这里。"
+            "value" : "设备恢复连接后，如果它还在等你，请求会显示在这里。"
           }
         }
       }
@@ -8873,6 +8973,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "符号只能是字母、数字、汉字或文字类符号，不支持彩色 emoji；要图标请从下面的内置图标里选。"
+          }
+        }
+      }
+    },
+    "The target device cannot start tasks right now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标设备现在无法启动任务。"
+          }
+        }
+      }
+    },
+    "The target device has no workspace to start a task in yet. Open a project with an Agent first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标设备上还没有可用的工作目录。请先用 Agent 打开一个项目。"
+          }
+        }
+      }
+    },
+    "The target device lets new tasks skip permission prompts." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标设备允许新任务跳过权限确认。"
+          }
+        }
+      }
+    },
+    "The target device shows the same number. Click Allow on that device only if they match." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标设备上会显示相同的数字。只有两者一致时，才在目标设备上点“允许”。"
           }
         }
       }
@@ -8937,12 +9077,12 @@
         }
       }
     },
-    "The workspace folder no longer exists on the computer." : {
+    "The workspace folder no longer exists on the device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑上已没有这个工作目录。"
+            "value" : "设备上已没有这个工作目录。"
           }
         }
       }
@@ -8997,102 +9137,22 @@
         }
       }
     },
-    "This cannot be undone. Nothing is removed from your computers." : {
+    "This cannot be undone. Nothing is removed from your paired devices." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此操作无法撤销，不会影响你的电脑。"
+            "value" : "此操作无法撤销，不会影响已配对设备。"
           }
         }
       }
     },
-    "This code uses a different broker account from your paired computers." : {
+    "This code uses a different broker account from your paired devices." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个配对码使用的 Broker 账号与已配对电脑的账号不同。"
-          }
-        }
-      }
-    },
-    "This computer cannot start tasks right now." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑现在无法启动任务。"
-          }
-        }
-      }
-    },
-    "This computer has no away mode." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑不支持离开模式。"
-          }
-        }
-      }
-    },
-    "This computer has no workspace to start a task in yet. Open a project with an Agent first." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑上还没有可用的工作目录。请先用 Agent 打开一个项目。"
-          }
-        }
-      }
-    },
-    "This computer is no longer paired" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑已不再配对"
-          }
-        }
-      }
-    },
-    "This computer is no longer paired." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑已不再配对。"
-          }
-        }
-      }
-    },
-    "This computer is paused. This setting applies when it resumes." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑已暂停接管。恢复后，此会话按这里的设置提问。"
-          }
-        }
-      }
-    },
-    "This computer needs an update" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑需要更新"
-          }
-        }
-      }
-    },
-    "This computer runs an older version of AskHuman that cannot change marks or titles." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台电脑的 AskHuman 版本较旧，不能修改标记或标题。"
+            "value" : "这个配对码使用的 Broker 账号与已配对设备的账号不同。"
           }
         }
       }
@@ -9245,12 +9305,12 @@
         }
       }
     },
-    "This removes all paired computers and the broker account from this device. Your computers are notified, and you can pair again at any time. Usage already recorded this month is kept." : {
+    "This removes all paired devices and the broker account from this device. Your paired devices are notified, and you can pair again at any time. Usage already recorded this month is kept." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这会从本设备移除所有已配对的电脑和 Broker 账号，并通知各台电脑。你随时可以重新配对。已记录的本月用量仍会保留。"
+            "value" : "这会从本设备移除所有已配对的设备和 Broker 账号，并通知各台已配对设备。你随时可以重新配对。已记录的本月用量仍会保留。"
           }
         }
       }
@@ -9325,12 +9385,12 @@
         }
       }
     },
-    "This session stays off when the computer resumes." : {
+    "This session stays off when the device resumes." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑恢复接管后，此会话仍不使用 AskHuman。"
+            "value" : "设备恢复接管后，此会话仍不使用 AskHuman。"
           }
         }
       }
@@ -9425,12 +9485,12 @@
         }
       }
     },
-    "To start tasks, run the AskHuman background service in “Always running” mode on this computer." : {
+    "To start tasks, run the AskHuman background service in “Always running” mode on the target device." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要启动任务，请在这台电脑上以“常驻”模式运行 AskHuman 后台服务。"
+            "value" : "要启动任务，请在目标设备上以“常驻”模式运行 AskHuman 后台服务。"
           }
         }
       }
@@ -9475,22 +9535,22 @@
         }
       }
     },
-    "Todos can be added when the computer is reachable." : {
+    "Todos can be added when the device is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑可连接时才能添加待办。"
+            "value" : "设备可连接时才能添加待办。"
           }
         }
       }
     },
-    "Todos can be changed when the computer is reachable." : {
+    "Todos can be changed when the device is reachable." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "电脑可连接时才能修改待办。"
+            "value" : "设备可连接时才能修改待办。"
           }
         }
       }
@@ -9625,12 +9685,12 @@
         }
       }
     },
-    "Unpair this computer" : {
+    "Unpair device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "解除与这台电脑的配对"
+            "value" : "解除设备配对"
           }
         }
       }
@@ -9655,12 +9715,12 @@
         }
       }
     },
-    "Update AskHuman and Codex on your computer to choose a task speed." : {
+    "Update AskHuman and Codex on your paired device to choose a task speed." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新电脑上的 AskHuman 和 Codex 后即可选择任务速度。"
+            "value" : "更新设备上的 AskHuman 和 Codex 后即可选择任务速度。"
           }
         }
       }
@@ -9685,52 +9745,52 @@
         }
       }
     },
-    "Update AskHuman on the computer to edit marks and titles" : {
+    "Update AskHuman on that device first" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新这台电脑上的 AskHuman 后才能修改标记和标题"
+            "value" : "请先更新该设备上的 AskHuman"
           }
         }
       }
     },
-    "Update AskHuman on this computer first" : {
+    "Update AskHuman on the device to edit marks and titles" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先更新这台电脑上的 AskHuman"
+            "value" : "更新该设备上的 AskHuman 后才能修改标记和标题"
           }
         }
       }
     },
-    "Update AskHuman on this computer to start tasks with attachments." : {
+    "Update AskHuman on the origin device to open links in attachments." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "更新这台电脑上的 AskHuman 后即可创建带附件的任务。"
+            "value" : "请更新来源设备上的 AskHuman，再打开附件中的链接。"
           }
         }
       }
     },
-    "Update AskHuman on your computer to open links in attachments." : {
+    "Update AskHuman on the origin device to preview local pages." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请更新电脑上的 AskHuman，再打开附件中的链接。"
+            "value" : "请更新来源设备上的 AskHuman，再预览本地网页。"
           }
         }
       }
     },
-    "Update AskHuman on your computer to preview local pages." : {
+    "Update AskHuman on the target device to start tasks with attachments." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请更新电脑上的 AskHuman 以预览本地网页。"
+            "value" : "更新目标设备上的 AskHuman 后即可创建带附件的任务。"
           }
         }
       }
@@ -9911,12 +9971,32 @@
         }
       }
     },
+    "Waiting for the device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待设备响应"
+          }
+        }
+      }
+    },
     "Waiting for the first sync" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待首次同步"
+          }
+        }
+      }
+    },
+    "Waiting for the origin device to confirm…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待来源设备确认…"
           }
         }
       }
@@ -9941,12 +10021,12 @@
         }
       }
     },
-    "Waiting for usage from computers" : {
+    "Waiting for usage from paired devices" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等待电脑同步用量"
+            "value" : "等待已配对设备同步用量"
           }
         }
       }
@@ -9961,12 +10041,12 @@
         }
       }
     },
-    "Waiting for you to allow it on the computer" : {
+    "Waiting for you to allow it on the target device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "等你在电脑上点“允许”"
+            "value" : "等你在目标设备上点“允许”"
           }
         }
       }
@@ -9987,26 +10067,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等你回答"
-          }
-        }
-      }
-    },
-    "Waiting for your computer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待电脑响应"
-          }
-        }
-      }
-    },
-    "Waiting for your computer to confirm…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待电脑确认…"
           }
         }
       }
@@ -10217,22 +10277,22 @@
         }
       }
     },
-    "You get a notification when it finishes or fails, once your computer has been idle for a while." : {
+    "You get a notification when it finishes or fails, once the target device has been idle for a while." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它完成或出错时，等你的电脑空闲一段时间后，你会收到通知。"
+            "value" : "它完成或出错时，等目标设备空闲一段时间后，你会收到通知。"
           }
         }
       }
     },
-    "You get a notification when this Agent finishes or fails, once your computer has been idle for a while." : {
+    "You get a notification when this Agent finishes or fails, once the paired device has been idle for a while." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个 Agent 完成或出错时，等你的电脑空闲一段时间后，你会收到通知。"
+            "value" : "这个 Agent 完成或出错时，等已配对设备空闲一段时间后，你会收到通知。"
           }
         }
       }
@@ -10247,12 +10307,12 @@
         }
       }
     },
-    "You won’t get notifications for this task because this computer has reached its Agent notification limit." : {
+    "You won’t get notifications for this task because the target device has reached its Agent notification limit." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑已达到可通知的 Agent 数量上限，你不会收到这个任务的通知。"
+            "value" : "目标设备已达到可通知的 Agent 数量上限，你不会收到这个任务的通知。"
           }
         }
       }
@@ -10267,82 +10327,12 @@
         }
       }
     },
-    "Your computer" : {
+    "Your devices are not reachable" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你的电脑"
-          }
-        }
-      }
-    },
-    "Your computer is not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上你的电脑"
-          }
-        }
-      }
-    },
-    "Your computer is offline, so the Agent is not told and keeps waiting. If the request is still waiting when your computer is back, it shows up here again. Your draft is kept." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑离线，无法通知 Agent，它会继续等。电脑重新连上后，如果请求还在等你，它会再出现在这里。草稿会保留。"
-          }
-        }
-      }
-    },
-    "Your computer is updating. The request loads when it is back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑正在更新，完成后会自动加载这条请求。"
-          }
-        }
-      }
-    },
-    "Your computer is updating. Your input is kept and sending resumes automatically." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑正在更新，输入已保留，提交会自动继续。"
-          }
-        }
-      }
-    },
-    "Your computer lets new tasks skip permission prompts." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你的电脑允许新任务跳过权限确认。"
-          }
-        }
-      }
-    },
-    "Your computer shows the same number. Click Allow on the computer only if they match." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "电脑上会显示相同的数字。只有两者一致时，才在电脑上点“允许”。"
-          }
-        }
-      }
-    },
-    "Your computers are not reachable" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上你的电脑"
+            "value" : "连不上你的设备"
           }
         }
       }
@@ -10357,12 +10347,22 @@
         }
       }
     },
-    "Your queued draft may have been recalled on the computer. Retry loading it into the composer." : {
+    "Your paired device is offline, so the Agent is not told and keeps waiting. If the request is still waiting when it is back, it shows up here again. Your draft is kept." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "排队中的草稿可能已在电脑上撤回。请重试将其加载到输入框。"
+            "value" : "设备离线，无法通知 Agent，它会继续等。设备重新连上后，如果请求还在等你，它会再出现在这里。草稿会保留。"
+          }
+        }
+      }
+    },
+    "Your queued draft may have been recalled on the device. Retry loading it into the composer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排队中的草稿可能已在设备上撤回。请重试将其加载到输入框。"
           }
         }
       }
@@ -10696,12 +10696,12 @@
         }
       }
     },
-    "iCloud todos are served by a Mac that has sync on. Bring one online, or choose a computer above." : {
+    "iCloud todos are served by a Mac that has sync on. Bring one online, or choose a device above." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iCloud 待办由开启了同步的 Mac 提供。请让其中一台上线，或在上方选择一台电脑。"
+            "value" : "iCloud 待办由开启了同步的 Mac 提供。请让其中一台上线，或在上方选择一台设备。"
           }
         }
       }
@@ -10870,12 +10870,12 @@
         }
       }
     },
-    "this computer" : {
+    "that device" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这台电脑"
+            "value" : "该设备"
           }
         }
       }

@@ -138,7 +138,7 @@
       },
       "phone": {
         "status": "shipped",
-        "behavior": "Message links use the inline file map. A pending Markdown document may use relative links and, when allowed by the origin computer, absolute project paths. Visible local images request a thumbnail. A tap opens the viewer."
+        "behavior": "Message links use the inline file map. A pending Markdown document may use relative links and, when allowed by the origin device, absolute project paths. Visible local images request a thumbnail. A tap opens the viewer."
       },
       "im": {
         "status": "shipped",
@@ -166,7 +166,7 @@
       "syntax": "[label](askhuman://todo/<id>). The tool hands out the whole link as the todo's ref; an Agent pastes it as it is. In a reply box the person types @ and picks a todo, which writes the same link (a pointer only: no text, no files, no state change).",
       "desktop": {
         "status": "shipped",
-        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. In a local or remote desktop popup, clicking a todo in this computer's synced store opens its attachments and thread beside the message. Finished todos are read only. Deleted todos, unsynced remote todos and todos in views without a side panel appear as non-clickable chips without emoji."
+        "behavior": "An inline chip whose state (pending, in progress, waiting for the person, done, gone) follows the todo live. In a local or remote desktop popup, clicking a todo in this device's synced store opens its attachments and thread beside the message. Finished todos are read only. Deleted todos, unsynced remote todos and todos in views without a side panel appear as non-clickable chips without emoji."
       },
       "phone": {
         "status": "shipped",
@@ -177,8 +177,8 @@
         "behavior": "Written out as text, label and short id, before the message is sent. An askhuman: link never reaches an IM channel."
       },
       "text": "The label is the visible text; the state decoration is drawn beside it and is never part of the text, so search, copy and annotation are unaffected.",
-      "sidecar": "Peers advertising message_refs receive refs on each request and history exchange (kind, id, state, project). A phone fetches the todo page with todo.get. A linked computer resolves the todo in its synced local store.",
-      "capability": "The phone or linked computer advertises message_refs in hello. Otherwise, the origin computer sends the links as text.",
+      "sidecar": "Peers advertising message_refs receive refs on each request and history exchange (kind, id, state, project). A phone fetches the todo page with todo.get. A linked device resolves the todo in its synced local store.",
+      "capability": "The phone or linked device advertises message_refs in hello. Otherwise, the origin device sends the links as text.",
       "legacy": "Plain text with the label readable.",
       "security": "Opens in the app only and is never handed to the system to open. The person may write on the thread of an open todo; a finished one is read only. An id that names nothing shows as not found. A person may open any project's todo; an Agent's todo tool reads only the current project.",
       "specs": ["docs/specs/todo-collaboration.md"],

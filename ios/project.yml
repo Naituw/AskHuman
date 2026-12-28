@@ -86,9 +86,9 @@ targets:
             localhost:
               NSIncludesSubdomains: true
               NSExceptionAllowsInsecureHTTPLoads: true
-        NSLocalNetworkUsageDescription: Connect directly to your paired computer for attachments and local web previews.
-        NSCameraUsageDescription: Scan the pairing QR code shown by AskHuman on your computer, or take a photo to attach to a reply.
-        NSFaceIDUsageDescription: Confirm that it is you before a new Agent task is started on your computer.
+        NSLocalNetworkUsageDescription: Connect directly to your paired device for attachments and local web previews.
+        NSCameraUsageDescription: Scan the pairing QR code shown by AskHuman on another device, or take a photo to attach to a reply.
+        NSFaceIDUsageDescription: Confirm that it is you before a new Agent task is started on your paired device.
         NSPhotoLibraryAddUsageDescription: Save image attachments from AskHuman to your photo library.
         AHKeychainGroup: $(AppIdentifierPrefix)com.naituw.humaninloop.ios.shared
         AHPushEnvironment: $(AH_PUSH_ENV)

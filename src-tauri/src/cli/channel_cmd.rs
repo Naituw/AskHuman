@@ -210,7 +210,7 @@ fn parse_flags(args: &[String], lang: Lang) -> Result<ParsedFlags, String> {
                 if v == "-" {
                     pf.secrets.insert(name.to_string(), SecretSource::Stdin);
                 } else {
-                    let name = if name == "computer-name" {
+                    let name = if matches!(name, "device-name" | "computer-name") {
                         "mac-name"
                     } else {
                         name
@@ -713,7 +713,7 @@ fn wizard_inner(name: &str, lang: Lang, enable_by_default: bool) -> Result<(), S
             }
             c.relay_url = cfgio::prompt_line("relayUrl", &c.relay_url)?;
             c.mac_name =
-                cfgio::prompt_line(&cfgio::t(lang, "Computer name", "电脑名称"), &c.mac_name)?;
+                cfgio::prompt_line(&cfgio::t(lang, "Device name", "设备名称"), &c.mac_name)?;
         }
         _ => unreachable!(),
     }
@@ -923,6 +923,10 @@ mod tests {
     #[test]
     fn computer_name_and_mac_name_set_the_same_field() {
         for names in [
+            ["--device-name", "--computer-name"],
+            ["--computer-name", "--device-name"],
+            ["--device-name", "--mac-name"],
+            ["--mac-name", "--device-name"],
             ["--computer-name", "--mac-name"],
             ["--mac-name", "--computer-name"],
         ] {

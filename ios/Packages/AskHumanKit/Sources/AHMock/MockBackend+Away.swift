@@ -56,7 +56,7 @@ extension MockBackend {
         guard let mac = state.macs.first(where: { $0.id == macId }), mac.link == .online, !unreachable.contains(macId) else {
             throw BackendError.macOffline
         }
-        guard mac.caps.away else { throw BackendError.invalid("This computer has no away mode.") }
+        guard mac.caps.away else { throw BackendError.invalid("That device has no away mode.") }
     }
 
     func changeAway(_ macId: String, _ change: (inout AwayState) -> Void) {

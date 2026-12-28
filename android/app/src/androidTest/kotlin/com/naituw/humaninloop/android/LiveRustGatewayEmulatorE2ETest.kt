@@ -3,6 +3,10 @@ package com.naituw.humaninloop.android
 import android.Manifest
 import android.app.NotificationManager
 import android.os.Build
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -79,14 +83,15 @@ class LiveRustGatewayEmulatorE2ETest {
 
         // 1. Open Pairing Sheet from Inbox onboarding and submit the real Rust pairing code.
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithText("Add a computer").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Add a device").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Add a computer").performClick()
+        composeRule.onNodeWithText("Add a device").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Paste pairing code").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Paste pairing code").performTextInput(pairCode)
-        composeRule.onNodeWithText("Connect").performClick()
+        val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        composeRule.onNode(hasText("Connect") and button).performClick()
 
         // 2. Wait for the 6-digit SAS code rendered on screen and verify and approve it on the computer.
         var sasDigits = ""

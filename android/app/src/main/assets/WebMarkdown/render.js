@@ -371,7 +371,7 @@
     htmlTooLarge: 'HTML preview exceeds the 256 KB safety limit; showing source',
     htmlTooMany: 'Auto-preview limit reached; tap Preview to render',
     todoPending: 'To do', todoClaimed: 'In progress', todoWaiting: 'Waiting for your reply',
-    todoDone: 'Done', todoGone: 'Not on this computer'
+    todoDone: 'Done', todoGone: 'Not on that device'
   };
   var strings = DEFAULT_STRINGS;
   function word(key) { return (strings && strings[key]) || DEFAULT_STRINGS[key]; }

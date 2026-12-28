@@ -146,7 +146,7 @@ extension AppTab {
         case .agents: String(localized: "Agents")
         case .todos: String(localized: "Todos")
         case .history: String(localized: "History")
-        case .macs: String(localized: "Computers")
+        case .macs: String(localized: "Connect")
         }
     }
 

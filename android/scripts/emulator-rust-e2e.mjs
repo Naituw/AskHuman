@@ -153,7 +153,7 @@ async function main() {
         '--username', USERNAME,
         '--password-stdin',
         '--relay-url', 'http://127.0.0.1:9',
-        '--mac-name', 'E2E Computer',
+        '--mac-name', 'E2E Device',
       ],
       PASSWORD,
     );

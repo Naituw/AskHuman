@@ -835,7 +835,7 @@ struct SendBar: View {
     }
 
     private var connectionNotice: RequestConnectionNotice? {
-        connection.notice(offlineText: "The computer is offline. Your draft is kept.", removable: store.canRemoveForNow(item))
+        connection.notice(offlineText: "The device is offline. Your draft is kept.", removable: store.canRemoveForNow(item))
     }
 
     /// Where a hint that is a button leads.
@@ -847,7 +847,7 @@ struct SendBar: View {
     private var hint: Hint? {
         if ended { return ("This request has ended.", .secondary, nil) }
         if let notice = connectionNotice { return (notice.text, notice.color, notice.action == nil ? nil : .removeForNow) }
-        if sendingState { return ("Waiting for your computer to confirm…", .secondary, nil) }
+        if sendingState { return ("Waiting for the origin device to confirm…", .secondary, nil) }
         if !composer.ask.isNote, (showsSend || composer.hasReachedEnd), composer.blockedReason == .needsSelection {
             return ("Choose an option for every question.", .secondary, composer.firstWithoutSelection != nil ? .jump : nil)
         }

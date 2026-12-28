@@ -1993,7 +1993,7 @@ impl Actor {
                 phone_id,
                 &plain.i,
                 "clock_skew",
-                Some("Check the clocks on the computer and the phone"),
+                Some("Check the clocks on the device and the phone"),
             );
             return false;
         }

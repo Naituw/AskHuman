@@ -15,7 +15,7 @@ struct SkillPickerScreen: View {
         List {
             if let catalog {
                 if catalog.truncated == true {
-                    Label("The computer could only send part of the skill list.", systemImage: "info.circle")
+                    Label("The device could only send part of the skill list.", systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

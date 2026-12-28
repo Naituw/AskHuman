@@ -51,7 +51,7 @@ final class AskHumanLiveUITests: XCTestCase {
             XCTAssertTrue(app.tabBars.buttons["Inbox"].waitForExistence(timeout: 40), "the pairing sheet did not close")
             // The simulator hands out a device token; the phone registers it with the relay ("On" in
             // the Macs tab) and the Mac gets the handle (the host polls for it).
-            app.tabBars.buttons["Computers"].tap()
+            app.tabBars.buttons["Connect"].tap()
             var status = requireElement("push-status", timeout: 40)
             let started = Date()
             var relaunches = 0
@@ -66,8 +66,8 @@ final class AskHumanLiveUITests: XCTestCase {
                     relaunches += 1
                     app.terminate()
                     app.launch()
-                    XCTAssertTrue(app.tabBars.buttons["Computers"].waitForExistence(timeout: 60), "the app did not come back")
-                    app.tabBars.buttons["Computers"].tap()
+                    XCTAssertTrue(app.tabBars.buttons["Connect"].waitForExistence(timeout: 60), "the app did not come back")
+                    app.tabBars.buttons["Connect"].tap()
                     status = requireElement("push-status", timeout: 60)
                 }
             }
@@ -228,11 +228,11 @@ final class AskHumanLiveUITests: XCTestCase {
         }
 
         try step("unpair from the phone") {
-            app.tabBars.buttons["Computers"].tap()
+            app.tabBars.buttons["Connect"].tap()
             requireRow("mac-row-", timeout: 40).tap()
             shot("mac-detail")
-            reveal("Unpair this computer", by: \.buttons)
-            app.buttons["Unpair this computer"].tap()
+            reveal("Unpair device", by: \.buttons)
+            app.buttons["Unpair device"].tap()
             let confirm = app.buttons["Unpair"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 30), "no confirmation to unpair")
             confirm.tap()

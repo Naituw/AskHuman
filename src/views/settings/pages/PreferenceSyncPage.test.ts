@@ -315,7 +315,7 @@ describe("preference sync", () => {
   it.each(["undo", "restore"] as const)("reviews %s in one modal and waits for explicit approval", async (mode) => {
     const restore = mode === "restore";
     const { wrapper, sheet } = await openConnected(
-      restore ? /断开这台电脑|Disconnect this computer/ : /撤销上次接收|Undo last import/,
+      restore ? /断开本机|Disconnect this device/ : /撤销上次接收|Undo last import/,
     );
     if (restore) {
       expect(sheet.get(".btn-danger").text()).toMatch(/断开|Disconnect/);
@@ -341,7 +341,7 @@ describe("preference sync", () => {
     wrapper.unmount();
   });
   it("keeps the disconnect options and errors in the sheet until cancelled", async () => {
-    const { wrapper, sheet } = await openConnected(/断开这台电脑|Disconnect this computer/);
+    const { wrapper, sheet } = await openConnected(/断开本机|Disconnect this device/);
     sync.mockReset().mockRejectedValueOnce("disconnect failed");
     await sheet.get(".btn-danger").trigger("click");
     await flushPromises();

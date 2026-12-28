@@ -52,8 +52,8 @@ object RomKeepaliveGuide {
             )
         }
         return RomGuideInfo(family, steps + step(
-            "将应用退到后台并锁屏，然后从电脑发送测试通知，确认手机收到提醒。",
-            "Leave the app in the background and lock your phone. Send a test notification from your computer and check that it arrives.",
+            "将应用退到后台并锁屏，然后从已配对设备发送测试通知，确认手机收到提醒。",
+            "Leave the app in the background and lock your phone. Send a test notification from your paired device and check that it arrives.",
         ))
     }
 

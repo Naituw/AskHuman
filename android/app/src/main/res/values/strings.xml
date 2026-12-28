@@ -5,7 +5,7 @@
     <string name="tab_agents">Agents</string>
     <string name="tab_todos">Todos</string>
     <string name="tab_history">History</string>
-    <string name="tab_macs">Computers</string>
+    <string name="tab_macs">Connect</string>
 
     <!-- Common actions -->
     <string name="action_send">Send</string>
@@ -30,7 +30,7 @@
     <string name="action_clear_search">Clear search</string>
     <string name="action_received">Received</string>
     <string name="action_all_received">All received</string>
-    <string name="action_pair_mac">Add a computer</string>
+    <string name="action_pair_mac">Add a device</string>
     <string name="action_scan_qr">Scan QR code</string>
     <string name="action_paste_pair_code">Paste pairing code</string>
     <string name="action_connect">Connect</string>
@@ -59,7 +59,7 @@
     <string name="status_via_direct">Direct</string>
     <string name="status_via_direct_accel">Direct LAN</string>
     <string name="away_banner_active">Away mode active</string>
-    <string name="mac_offline_banner">Computer offline</string>
+    <string name="mac_offline_banner">Device offline</string>
     <string name="traffic_reminder_approaching">Monthly traffic is approaching %1$d GB</string>
     <string name="traffic_reminder_reached">Monthly traffic reached %1$d GB</string>
     <string name="dismiss_reminder">Dismiss reminder</string>
@@ -67,11 +67,11 @@
     <string name="clipboard_too_large">Text is too large to copy to clipboard. Use Share or Save instead.</string>
 
     <!-- Inbox & onboarding -->
-    <string name="onboarding_title">Connect your first computer</string>
+    <string name="onboarding_title">Connect your first device</string>
     <string name="onboarding_body">Answer agent requests on this device.</string>
     <string name="demo_mode_button">Preview with sample data</string>
     <string name="inbox_empty_title">All caught up</string>
-    <string name="inbox_empty_body">Questions, approvals, and notes from your paired computers appear here.</string>
+    <string name="inbox_empty_body">Questions, approvals, and notes from your paired devices appear here.</string>
     <string name="inbox_loading">Syncing requests…</string>
     <string name="inbox_filter_all">All</string>
     <string name="inbox_filter_questions">Questions</string>
@@ -87,19 +87,19 @@
     <string name="inbox_request_actions">Request actions</string>
     <string name="inbox_temp_remove">Temporarily remove</string>
     <string name="inbox_temp_remove_title">Temporarily remove request?</string>
-    <string name="inbox_temp_remove_body">This hides the request on this device until the origin computer comes back online.</string>
+    <string name="inbox_temp_remove_body">This hides the request on this device until the origin device comes back online.</string>
     <string name="inbox_edit_mark">Edit mark &amp; title…</string>
     <string name="inbox_back_to_inbox">Back to inbox</string>
 
     <!-- Request detail, questions, confirmations, notes, attachments -->
     <string name="request_loading">Loading request…</string>
-    <string name="request_offline_uncached">The origin computer is offline. This device has no copy of the full request.</string>
+    <string name="request_offline_uncached">The origin device is offline. This device has no copy of the full request.</string>
     <string name="request_no_longer_pending">This request is no longer pending.</string>
     <string name="request_answered_elsewhere">Already handled on another device</string>
     <string name="request_remaining_count">%1$d remaining</string>
     <string name="request_escalated_notice">The agent needs your decision during away mode.</string>
-    <string name="request_truncated_notice">The origin computer shortened this request.</string>
-    <string name="request_waiting_mac">Waiting for the origin computer…</string>
+    <string name="request_truncated_notice">The origin device shortened this request.</string>
+    <string name="request_waiting_mac">Waiting for the origin device…</string>
     <string name="request_session_info">Session info</string>
     <string name="request_session_history">Session history</string>
     <string name="request_earlier_exchanges">Earlier exchanges</string>
@@ -107,7 +107,7 @@
     <string name="request_next">Next request</string>
     <string name="request_cancel_action">Cancel request</string>
     <string name="request_cancel_title">Cancel request?</string>
-    <string name="request_cancel_body">This will notify the origin computer and close the request.</string>
+    <string name="request_cancel_body">This will notify the origin device and close the request.</string>
     <string name="request_keep">Keep request</string>
     <string name="request_your_answer">Your answer</string>
     <string name="request_additional_details">Additional details</string>
@@ -118,7 +118,7 @@
     <string name="request_annotations_count">Annotations (%1$d)</string>
     <string name="request_quick_replies">Quick replies</string>
     <string name="request_attach_count">Attach · %1$d/%2$d</string>
-    <string name="request_directive_away_mac">Away mode · origin computer</string>
+    <string name="request_directive_away_mac">Away mode · origin device</string>
     <string name="request_directive_away_session">Away mode · this session</string>
     <string name="request_directive_mute_session">Stop using AskHuman</string>
     <string name="request_directive_mute_chip">Stop using AskHuman · this session</string>
@@ -147,7 +147,7 @@
     <string name="attachment_download_original">Downloading original…</string>
     <string name="find_placeholder">Find in page</string>
     <string name="find_no_matches">No matches</string>
-    <string name="session_info_mac">Origin computer</string>
+    <string name="session_info_mac">Origin device</string>
     <string name="session_info_agent">Agent</string>
     <string name="session_info_project">Project</string>
     <string name="session_info_workspace">Workspace</string>
@@ -161,7 +161,7 @@
     <string name="session_info_view_agent">View Agent</string>
 
     <!-- Agents, Live Watch, Away Mode, New Task -->
-    <string name="agents_empty_unpaired">Pair a computer to see its agents.</string>
+    <string name="agents_empty_unpaired">Pair a device to see its agents.</string>
     <string name="agents_empty_paired">No agent sessions here yet.</string>
     <string name="agents_loading">Syncing agent sessions…</string>
     <string name="agents_phase_waiting">Waiting</string>
@@ -175,18 +175,18 @@
     <string name="agents_badge_supervised">Supervised</string>
     <string name="agents_badge_detached">Detached</string>
     <string name="agent_detail_title">Session</string>
-    <string name="agent_detail_waiting_list">Waiting for the session list from the computer…</string>
-    <string name="agent_detail_gone">The computer no longer lists this session.</string>
+    <string name="agent_detail_waiting_list">Waiting for the session list from the device…</string>
+    <string name="agent_detail_gone">The device no longer lists this session.</string>
     <string name="agent_detail_select_placeholder">Select an Agent session to inspect live output or send a message.</string>
     <string name="agent_detail_follow_completion">Follow completion</string>
     <string name="agent_detail_askhuman_mode">AskHuman for this session</string>
-    <string name="agent_detail_mode_follow">Follow Computer</string>
+    <string name="agent_detail_mode_follow">Follow device</string>
     <string name="agent_detail_mode_away">Away</string>
     <string name="agent_detail_mode_normal">Normal</string>
     <string name="agent_detail_mode_mute">Stop using AskHuman</string>
     <string name="agent_detail_live_watch">Live Watch</string>
     <string name="agent_detail_watch_paused">Watch paused</string>
-    <string name="agent_detail_watch_update_mac">Update AskHuman on the computer to use Live Watch.</string>
+    <string name="agent_detail_watch_update_mac">Update AskHuman on the device to use Live Watch.</string>
     <string name="agent_detail_continue_title">Continue session</string>
     <string name="agent_detail_cannot_receive">This session cannot receive messages right now.</string>
     <string name="agent_detail_message_placeholder">Send a message to this agent…</string>
@@ -203,18 +203,18 @@
     <string name="mode_manage">Manage</string>
     <string name="mode_change">Change question mode?</string>
     <string name="mode_counts">Paused %1$d · Away %2$d</string>
-    <string name="mode_update">Update AskHuman on this computer first</string>
+    <string name="mode_update">Update AskHuman on that device first</string>
     <string name="mode_pause_body">Answer in the original chat or terminal for existing and new sessions. Resuming only affects new questions. Sessions you turned off stay off.</string>
     <string name="mode_normal_body">New questions follow your existing settings. Sessions you turned off stay off.</string>
     <string name="mode_exceptions">Approvals, errors and native Codex questions may still appear. You can still answer pending questions.</string>
-    <string name="mode_session_off">This session stays off when the computer resumes.</string>
-    <string name="mode_session_paused">This computer is paused. This setting applies when it resumes.</string>
-    <string name="away_sheet_body">The selected computers will ask agents to use their best judgment and continue. Escalated questions can still reach you.</string>
+    <string name="mode_session_off">This session stays off when the device resumes.</string>
+    <string name="mode_session_paused">That device is paused. This setting applies when it resumes.</string>
+    <string name="away_sheet_body">The selected devices will ask agents to use their best judgment and continue. Escalated questions can still reach you.</string>
     <string name="away_sheet_instructions">Auto-reply instructions (optional)</string>
     <string name="away_sheet_start">Start Away</string>
-    <string name="away_sheet_no_macs">No online computers support away mode right now.</string>
+    <string name="away_sheet_no_macs">No online devices support away mode right now.</string>
     <string name="new_task_title">New Task</string>
-    <string name="new_task_mac">Target computer</string>
+    <string name="new_task_mac">Target device</string>
     <string name="new_task_workspace">Workspace</string>
     <string name="new_task_agent">Agent</string>
     <string name="new_task_initial_mark">Initial session mark</string>
@@ -235,11 +235,11 @@
     <string name="new_task_prompt_placeholder">Describe the task for the agent…</string>
     <string name="new_task_start">Start Task</string>
     <string name="new_task_biometric_title">Confirm new task</string>
-    <string name="new_task_biometric_subtitle">Verify your identity before starting an agent on the target computer.</string>
+    <string name="new_task_biometric_subtitle">Verify your identity before starting an agent on the target device.</string>
 
     <!-- Todos -->
     <string name="todos_source_icloud">iCloud (Mac-proxied)</string>
-    <string name="todos_choose_mac">Choose a computer</string>
+    <string name="todos_choose_mac">Choose a device</string>
     <string name="todos_via_mac">Via %1$s · Automatic failover enabled</string>
     <string name="todos_search_projects">Search projects</string>
     <string name="todos_active_tab">Active (%1$d)</string>
@@ -272,7 +272,7 @@
     <string name="history_clear_title">Clear all history?</string>
     <string name="history_clear_body">All requests and saved title histories will be removed from this device.</string>
     <string name="history_delete_title">Delete this entry?</string>
-    <string name="history_delete_body">Only the copy on this device will be removed. The origin computer keeps its history.</string>
+    <string name="history_delete_body">Only the copy on this device will be removed. The origin device keeps its history.</string>
     <string name="history_answer_heading">Answer</string>
     <string name="history_open_agent">Open agent</string>
     <string name="history_select_placeholder">Select a past request to review its details.</string>
@@ -291,18 +291,18 @@
     <string name="mark_discard_body">Your edits to this session\'s mark or title have not been saved.</string>
 
     <!-- Computers, Delivery Setup, Pairing -->
-    <string name="macs_empty_body">Pair a computer to receive questions and manage sessions on this device.</string>
+    <string name="macs_empty_body">Pair a device to receive questions and manage sessions on this device.</string>
     <string name="macs_pending_count">%1$d pending</string>
-    <string name="macs_forget_all">Forget all computers</string>
-    <string name="macs_forget_all_title">Forget all computers?</string>
+    <string name="macs_forget_all">Forget all devices</string>
+    <string name="macs_forget_all_title">Forget all devices?</string>
     <string name="macs_forget_all_body">This removes all pairings, drafts, history, cached files and traffic records from this device.</string>
     <string name="macs_unpair_title">Unpair %1$s?</string>
-    <string name="macs_unpair_body">This removes the pairing and clears the history, drafts and cached files for this computer from this device. Pair again to reconnect.</string>
-    <string name="macs_unpair_action">Unpair computer</string>
+    <string name="macs_unpair_body">This removes the pairing and clears that device’s history, drafts and cached files from this device. Pair again to reconnect.</string>
+    <string name="macs_unpair_action">Unpair device</string>
     <string name="macs_alias_label">Alias on this device</string>
     <string name="macs_save_alias">Save alias</string>
     <string name="macs_device_icon">Device icon</string>
-    <string name="macs_device_icon_default">Use computer default</string>
+    <string name="macs_device_icon_default">Use paired device default</string>
     <string name="macs_channel_active">Question channel · Active on this device</string>
     <string name="macs_channel_inactive">Question channel · Inactive</string>
     <string name="macs_channel_auto">Automatic activation enabled</string>
@@ -369,12 +369,12 @@
     <string name="delivery_transport_unifiedpush_verified">UnifiedPush Verified</string>
     <string name="delivery_transport_unifiedpush_unverified">UnifiedPush Unverified</string>
     <string name="delivery_transport_foreground">Foreground only</string>
-    <string name="pairing_title">Add a computer</string>
-    <string name="pairing_instructions">On your computer, open AskHuman Settings → Remote control → Multi-Device Interconnect. Choose Direct mode or a broker and select Pair a new phone.</string>
-    <string name="pairing_waiting_mac">Waiting for the computer to receive your request…</string>
-    <string name="pairing_waiting_approval">Waiting for approval on the computer…</string>
+    <string name="pairing_title">Add a device</string>
+    <string name="pairing_instructions">On the target device, open AskHuman Settings → Remote control → Multi-Device Interconnect. Choose Direct mode or a broker and select Pair a new phone.</string>
+    <string name="pairing_waiting_mac">Waiting for the target device to receive your request…</string>
+    <string name="pairing_waiting_approval">Waiting for approval on the target device…</string>
     <string name="pairing_verification_code">Verification code</string>
-    <string name="pairing_compare_hint">Compare all six digits. Approve on the computer only if the codes match. Otherwise, cancel.</string>
+    <string name="pairing_compare_hint">Compare all six digits. Approve on the target device only if the codes match. Otherwise, cancel.</string>
     <string name="pairing_failed_title">Pairing failed</string>
     <string name="pairing_done_message">Paired with %1$s.</string>
     <string name="pairing_delivery_title">Set up lock-screen notifications</string>
@@ -394,7 +394,7 @@
     <string name="pairing_delivery_already_ready">Background lock-screen notifications are already active.</string>
     <string name="pairing_delivery_perm_ok">Notification permission granted</string>
     <string name="pairing_delivery_battery_ok">Unrestricted background battery enabled</string>
-    <string name="pairing_simulate_approve">Simulate approval on the computer</string>
+    <string name="pairing_simulate_approve">Simulate approval on the target device</string>
 
     <!-- Persistent MQTT foreground service notification -->
     <string name="fgs_title_normal">AskHuman · %1$s</string>
@@ -424,14 +424,14 @@
     <string name="attachment_folder">Folders cannot be previewed on phone.</string>
     <string name="attachment_invalid_link">Unsupported link.</string>
     <string name="attachment_limit">Attachment limit reached.</string>
-    <string name="attachment_localhost">Localhost links can only be opened on the origin computer.</string>
+    <string name="attachment_localhost">Localhost links can only be opened on the origin device.</string>
     <string name="local_preview_open_port_title">Open port %1$d on %2$s?</string>
     <string name="local_preview_route_direct">Direct connection</string>
     <string name="local_preview_route_broker">Broker ≈ %1$s</string>
     <string name="local_preview_no_direct">No direct connection</string>
     <string name="local_preview_disconnected">Preview disconnected</string>
-    <string name="local_preview_unsupported">Update AskHuman on your computer to preview local pages.</string>
-    <string name="local_preview_cannot_connect">Cannot connect to this computer</string>
+    <string name="local_preview_unsupported">Update AskHuman on the origin device to preview local pages.</string>
+    <string name="local_preview_cannot_connect">Cannot connect to the origin device</string>
     <string name="local_preview_proxy_unsupported">This Android WebView does not support isolated local preview proxying.</string>
     <string name="local_preview_broker_note">Check Wi-Fi / LAN access and your connection. Using the broker counts page traffic and live updates toward your quota.</string>
     <string name="local_preview_use_broker">Use broker for this preview</string>
@@ -455,7 +455,7 @@
     <string name="find_match_case">Match case</string>
     <string name="find_next">Next match</string>
     <string name="find_previous">Previous match</string>
-    <string name="note_reply_wake_consent">This session is idle. Sending a reply will wake the agent on the origin computer.</string>
+    <string name="note_reply_wake_consent">This session is idle. Sending a reply will wake the agent on the origin device.</string>
     <string name="request_load_older">Load older exchanges</string>
     <string name="request_recommended">Recommended</string>
     <string name="request_send_unanswered">Some questions are still unanswered.</string>
@@ -475,7 +475,7 @@
     <string name="filter_menu">Filter</string>
     <string name="filter_active_label">Filtered: %1$s</string>
     <string name="filter_clear">Clear</string>
-    <string name="onboarding_step_1">On your computer, open AskHuman Settings → Remote control → Multi-Device.</string>
+    <string name="onboarding_step_1">On the target device, open AskHuman Settings → Remote control → Multi-Device.</string>
     <string name="onboarding_step_2">Select Direct mode or a broker, then choose “Pair a new phone” to show a QR code and a pairing code.</string>
     <string name="onboarding_step_3">Scan the QR code here, or paste the pairing code.</string>
     <string name="request_current_divider">Current request</string>
@@ -491,7 +491,7 @@
     <string name="todos_done_reordering">Done</string>
     <string name="todos_add_placeholder">Add a todo…</string>
     <string name="todos_note_placeholder">Add a note…</string>
-    <string name="macs_section_paired">Paired computers</string>
+    <string name="macs_section_paired">Paired devices</string>
     <string name="macs_section_delivery">Notifications &amp; Delivery</string>
     <string name="macs_section_general">General</string>
     <string name="macs_section_about">About</string>
@@ -507,5 +507,5 @@
     <string name="attachment_open_other_app">Open in another app</string>
     <string name="attachment_loading_original_fallback">Loading original image…</string>
     <string name="attachment_pdf_zoom_reset">Reset zoom</string>
-    <string name="history_only_filenames_kept">This device keeps only the file names. The originals stay on the origin computer.</string>
+    <string name="history_only_filenames_kept">This device keeps only the file names. The originals stay on the origin device.</string>
 </resources>

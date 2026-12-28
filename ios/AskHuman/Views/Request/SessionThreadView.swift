@@ -146,7 +146,7 @@ private struct SessionThreadErrorRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
-            Text("Can't reach the computer").font(.subheadline).foregroundStyle(.secondary)
+            Text("Can't reach the device").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Try again", action: retry)
                 .buttonStyle(.bordered)

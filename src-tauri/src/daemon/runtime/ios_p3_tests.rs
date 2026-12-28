@@ -384,7 +384,7 @@ async fn registry_pairing_card_has_one_decision_and_a_ticket_bound_lifetime() {
     assert!(entry.pairing.is_some());
     let computer = &entry.request.context[0];
     assert_eq!(computer.id, "mac");
-    assert_eq!(computer.label, "Computer");
+    assert_eq!(computer.label, "Device");
     assert_eq!(computer.value, claim.mac_name);
     assert_eq!(entry.request.expires_at_ms, claim.expires_at_ms as u64);
     assert!(entry

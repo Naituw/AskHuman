@@ -6,7 +6,7 @@ Answer Agent questions, inspect live sessions, steer running Agents, and manage 
 
 **Requirements**:
 
-- A computer running AskHuman (macOS / Windows / Linux) and an Android 10 (API 29)+ phone or tablet;
+- A device running AskHuman (macOS / Windows / Linux) and an Android 10 (API 29)+ phone or tablet;
 - **Direct mode (no broker)** on the same Wi-Fi or a reachable private network (Tailscale / Surge / WireGuard — automatic mDNS/NSD discovery plus optional fixed hostname/IP), **or** an MQTT broker for access across networks (EMQX Cloud Serverless, self-hosted Mosquitto, Cloudflare Workers, or flespi — see [Broker Guide](./ios-broker.en.md));
 - **Works with or without Google Play Services**: mainland China and de-Googled devices can use the built-in background keepalive delivery mode (`direct` APK — works over both Direct TCP and Broker MQTT) with full encrypted previews and instant notification withdrawal; GMS devices with Google connectivity can use verified **Google FCM**; users running ntfy, Sunup, or NextPush can use **UnifiedPush** on both flavors with zero public relay dependency.
 
@@ -14,7 +14,7 @@ Answer Agent questions, inspect live sessions, steer running Agents, and manage 
 
 ## 1. Choose Direct Mode or a Broker on Desktop
 
-Open **Settings → Remote control → Multi-Device** and choose **Direct mode** (same Wi-Fi / private network, no broker account needed) or an MQTT broker. See [Multi-Device Interconnect](./ios-setup.en.md). One Android phone can pair with multiple Direct computers and mix Direct and Broker computers simultaneously; only **Linked computers** still require a broker.
+Open **Settings → Remote control → Multi-Device** and choose **Direct mode** (same Wi-Fi / private network, no broker account needed) or an MQTT broker. See [Multi-Device Interconnect](./ios-setup.en.md). One Android phone can pair with multiple Direct devices and mix Direct and Broker devices simultaneously; only **Linked devices** still require a broker.
 
 On the command line, `AskHuman channel mobile` and `AskHuman channel ios` are equivalent.
 
@@ -27,14 +27,14 @@ AskHuman channel test mobile
 AskHuman channel mobile status
 ```
 
-**Broker mode (cross-network / cellular):** supply the broker password through standard input. When the phone and computer are on the same LAN or Tailnet in the foreground, Android automatically upgrades traffic onto an encrypted **Direct LAN** channel (zero broker traffic billing), supports tunneling `localhost` dev server previews directly to Android WebView (with optional broker fallback away from LAN) plus content-defined delta downloads for large HTML attachments, and falls back seamlessly to the broker when switching networks or entering the background.
+**Broker mode (cross-network / cellular):** supply the broker password through standard input. When the phone and paired device are on the same LAN or Tailnet in the foreground, Android automatically upgrades traffic onto an encrypted **Direct LAN** channel (zero broker traffic billing), supports tunneling `localhost` dev server previews directly to Android WebView (with optional broker fallback away from LAN) plus content-defined delta downloads for large HTML attachments, and falls back seamlessly to the broker when switching networks or entering the background.
 
 ```bash
 AskHuman channel set mobile --enable --host <host> --username <username> --password-stdin
 AskHuman channel test mobile
 ```
 
-Turn on **Keep this computer reachable** or run `AskHuman config set general.daemonLifecycle keepalive` to keep the service running while idle. See [Linux startup options](./settings.en.md#linux-remote-tasks-and-startup) for automatic and manual startup.
+Turn on **Keep this device reachable** or run `AskHuman config set general.daemonLifecycle keepalive` to keep the service running while idle. See [Linux startup options](./settings.en.md#linux-remote-tasks-and-startup) for automatic and manual startup.
 
 ---
 
@@ -52,26 +52,26 @@ The `play` flavor (`com.naituw.humaninloop.android.play`) uses verified **Google
 
 ## 3. Pair Your Phone
 
-1. On your computer, click **Pair a new phone**. Over SSH, run `AskHuman channel mobile pair` in an interactive terminal to display the QR code.
-2. In the Android app, go to **Computers** → **Add a computer** → scan the QR code (local CameraX + ZXing, no GMS required) or paste the `ahpair1.` pairing code.
-3. Only if the **6-digit confirmation code** matches on both devices, click **Allow** on your computer or enter `y` in the terminal.
+1. On your target device, click **Pair a new phone**. Over SSH, run `AskHuman channel mobile pair` in an interactive terminal to display the QR code.
+2. In the Android app, go to **Connect** → **Add a device** → scan the QR code (local CameraX + ZXing, no GMS required) or paste the `ahpair1.` pairing code.
+3. Only if the **6-digit confirmation code** matches on both devices, click **Allow** on the target device or enter `y` in the terminal.
 4. Once pairing finishes, the sheet automatically detects your APK flavor, OEM ROM, and installed UnifiedPush distributors so you can enable background lock-screen delivery in one step.
 
 ---
 
 ## 4. Choose Your Background Delivery Mode
 
-Open **Computers → Push and background delivery** and select a mode.
+Open **Connect → Push and background delivery** and select a mode.
 
 - **Background MQTT (`direct` APK)**: Uses one lightweight E2EE background MQTT connection (`o=1, fg=0` + `push.deliver`/`push.ack`) without syncing heavy snapshots in the background. Grant notification permission (Android 13+), exempt AskHuman from battery optimization (Doze), and follow the built-in OEM guide for HyperOS/MIUI, EMUI/HarmonyOS 4, ColorOS, OriginOS, or MagicOS. *(HarmonyOS NEXT 5+ is outside the native Android background-delivery guarantee.)*
 - **Google FCM (International / GMS)**: Register with the push relay and run the **6-step lock-screen FCM probe**. AskHuman activates FCM routing only after confirming an encrypted probe actually arrives while the phone is backgrounded and locked.
-- **UnifiedPush (`direct` & `play`)**: Share a single background push connection through an installed distributor (**ntfy**, **Sunup / Mozilla Autopush**, **NextPush**, **Conversations**, etc.) with **no Google Play Services and no AskHuman push relay required**. Your paired computer encrypts each AskHuman notification with **IETF RFC 8291 (`aes128gcm`)** and POSTs directly to your distributor endpoint so the push server sees only ciphertext.
+- **UnifiedPush (`direct` & `play`)**: Share a single background push connection through an installed distributor (**ntfy**, **Sunup / Mozilla Autopush**, **NextPush**, **Conversations**, etc.) with **no Google Play Services and no AskHuman push relay required**. Your paired device encrypts each AskHuman notification with **IETF RFC 8291 (`aes128gcm`)** and POSTs directly to your distributor endpoint so the push server sees only ciphertext.
 
 ### Setting Up UnifiedPush (ntfy / Sunup / NextPush)
 
 1. Install a UnifiedPush distributor on Android and **exempt the distributor app from battery optimization** (and allow autostart on OEM ROMs).
-2. In AskHuman on Android, open **Computers → Push and background delivery** and select **UnifiedPush**.
-3. In the **UnifiedPush** card, pick your distributor and tap **Register with distributor**. Once the status shows **Endpoint registered**, AskHuman automatically syncs the endpoint and Keystore-backed P-256 subscription keys (`p256dh` / `auth`) to every online computer that supports `unifiedPush`.
+2. In AskHuman on Android, open **Connect → Push and background delivery** and select **UnifiedPush**.
+3. In the **UnifiedPush** card, pick your distributor and tap **Register with distributor**. Once the status shows **Endpoint registered**, AskHuman automatically syncs the endpoint and Keystore-backed P-256 subscription keys (`p256dh` / `auth`) to every online paired device that supports `unifiedPush`.
 4. In **Verify UnifiedPush delivery**, tap **Send test in 12 seconds**, leave the app, and lock the screen immediately. After the encrypted probe arrives on the lock screen and acknowledges back, delivery switches to **UnifiedPush Verified** (matching `UnifiedPush (Verified)` in Desktop Multi-Device settings).
 
 #### Distributor Notes
@@ -91,9 +91,9 @@ Open **Computers → Push and background delivery** and select a mode.
 
 #### Endpoint Security & Troubleshooting
 
-- **SSRF policy**: Paired computers only POST directly to `https://` endpoints and private LAN / Tailnet `http://` endpoints. Loopback (`localhost`, `127.0.0.0/8`, `::1`), link-local / cloud metadata addresses, public plaintext `http://`, embedded credentials, and HTTP 30x redirects are strictly blocked.
-- **Probe timed out**: Verify your computer can reach the UnifiedPush server (e.g., same LAN or Tailnet for private ntfy) and that the distributor app stays connected while the phone is locked.
-- **Expired subscriptions**: If the endpoint returns `404` or `410 Gone`, the computer marks push as gone and prompts Android to re-register.
+- **SSRF policy**: Paired devices only POST directly to `https://` endpoints and private LAN / Tailnet `http://` endpoints. Loopback (`localhost`, `127.0.0.0/8`, `::1`), link-local / cloud metadata addresses, public plaintext `http://`, embedded credentials, and HTTP 30x redirects are strictly blocked.
+- **Probe timed out**: Verify your paired device can reach the UnifiedPush server (e.g., same LAN or Tailnet for private ntfy) and that the distributor app stays connected while the phone is locked.
+- **Expired subscriptions**: If the endpoint returns `404` or `410 Gone`, the paired device marks push as gone and prompts Android to re-register.
 
 ---
 

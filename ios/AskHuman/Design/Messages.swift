@@ -15,12 +15,12 @@ extension Error {
         }
         guard let error = self as? BackendError else { return localizedDescription }
         switch error {
-        case .macOffline: return String(localized: "The computer is offline. Your draft is kept. Try again when it is back.")
+        case .macOffline: return String(localized: "The device is offline. Your draft is kept. Try again when it is back.")
         case .unknownRequest: return String(localized: "This request is no longer available.")
-        case .unknownMac: return String(localized: "This computer is no longer paired.")
+        case .unknownMac: return String(localized: "Device is no longer paired.")
         case .tooLarge: return String(localized: "That file is too large (limit 10 MB).")
         case .invalid(let reason): return reason
-        case .timedOut: return String(localized: "The computer did not answer in time.")
+        case .timedOut: return String(localized: "The device did not answer in time.")
         case .cancelled: return String(localized: "Cancelled.")
         case .unavailable(let reason): return reason
         case .rejected(let reason): return Self.rejectionMessage(reason)
@@ -37,11 +37,11 @@ extension Error {
         case "notWorking": String(localized: "The Agent is not working right now. Messages can only be sent while it works.")
         case "unsupported": String(localized: "This Agent cannot receive messages from this device.")
         case "ended": String(localized: "This session has ended.")
-        case "notFound": String(localized: "The computer no longer has this session.")
+        case "notFound": String(localized: "The device no longer has this session.")
         case "empty": String(localized: "There is nothing to send.")
         case "tooLong": String(localized: "That message is too long.")
         case "attachment": String(localized: "An attachment could not be used. Remove it and try again.")
-        case "desktopDisconnected": String(localized: "Codex Desktop is disconnected. Open the chat on your computer and try again.")
+        case "desktopDisconnected": String(localized: "Codex Desktop is disconnected. Open the chat on the paired device and try again.")
         case "desktopSendFailed": String(localized: "Codex Desktop could not accept the message. Your draft is kept; try again.")
         case "terminalUnavailable": String(localized: "The terminal of this session could not be used, so nothing was sent.")
         case "terminalNotReady": String(localized: "The Agent’s terminal input box is not ready right now, so nothing was sent.")
@@ -51,7 +51,7 @@ extension Error {
         case "queueChanged": String(localized: "The queued message changed or was already read by the Agent while you were editing, so nothing was sent.")
         case "silent": String(localized: "This session is silent and cannot receive queued messages.")
         case "desktopUnknown", "controlUnknown", "conflict", "interrupted": String(localized: "The message may have been sent. Check the original chat before sending another message.")
-        default: String(localized: "The computer refused it (\(reason)).")
+        default: String(localized: "The device refused it (\(reason)).")
         }
     }
 }
@@ -61,7 +61,7 @@ extension MacLink {
         switch self {
         case .online: "Connected"
         case .connecting: "Connecting…"
-        case .macOffline: "Computer offline"
+        case .macOffline: "Device offline"
         case .brokerDown: "Broker unreachable"
         }
     }

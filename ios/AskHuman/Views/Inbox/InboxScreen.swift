@@ -169,9 +169,9 @@ private struct InboxDetailPlaceholder: View {
                         )
                     case .unreachable:
                         ContentUnavailableView(
-                            "Your computers are not reachable",
+                            "Your devices are not reachable",
                             systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-                            description: Text("Requests show up here as soon as a computer is connected.")
+                            description: Text("Requests show up here as soon as a device is connected.")
                         )
                     case .loading:
                         ContentUnavailableView("Syncing…", systemImage: "tray")
@@ -333,8 +333,8 @@ private struct EmptyInbox: View {
 private struct UnreachableInbox: View {
     var body: some View {
         ContentUnavailableView(
-            "Your computers are not reachable", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
-            description: Text("Requests show up here as soon as a computer is connected.")
+            "Your devices are not reachable", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+            description: Text("Requests show up here as soon as a device is connected.")
         )
     }
 }
@@ -343,7 +343,7 @@ private struct UnreachableInbox: View {
 private struct SlowInbox: View {
     var body: some View {
         ContentUnavailableView(
-            "Waiting for your computer", systemImage: "hourglass",
+            "Waiting for the device", systemImage: "hourglass",
             description: Text("It has not answered yet. Pull down to try again.")
         )
     }
@@ -364,7 +364,7 @@ private struct InboxFilterMenu: View {
             }
             .pickerStyle(.inline)
             if store.macs.count > 1 {
-                Picker("Computer", selection: $store.filter) {
+                Picker("Device", selection: $store.filter) {
                     ForEach(store.macs) { mac in
                         Label(mac.name, systemImage: mac.effectiveIcon.sfSymbol).tag(InboxFilter.mac(mac.id))
                     }

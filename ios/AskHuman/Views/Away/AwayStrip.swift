@@ -33,7 +33,7 @@ struct AwayStrip: View {
         .alert("Could not change question mode", isPresented: $problem) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("The computer did not answer. Try again when it is online.")
+            Text("The device did not answer. Try again when it is online.")
         }
     }
 

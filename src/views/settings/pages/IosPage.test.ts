@@ -270,7 +270,7 @@ describe("IosPage", () => {
       expect(wrapper.find('[data-testid="ios-agent-box"]').exists()).toBe(false);
       await byId(wrapper, "ios-agent").trigger("click");
       const prompt =
-        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked computers). Run this command first.\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
+        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked devices). Run this command first.\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(prompt);
       expect(writeText).not.toHaveBeenCalled();
 
@@ -291,7 +291,7 @@ describe("IosPage", () => {
       expect(byId(wrapper, "ios-start").text()).toBe("开始设置");
       await byId(wrapper, "ios-agent").trigger("click");
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(
-        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联电脑）。先运行以下命令。\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联设备）。先运行以下命令。\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
       );
       wrapper.unmount();
     });
@@ -786,7 +786,7 @@ describe("IosPage", () => {
       // What the switch does is behind the "i" after its name; there is no line under it.
       expect(byId(wrapper, "ios-keep-row").find(".sx-row-sub").exists()).toBe(false);
       expect(byId(wrapper, "ios-keep-row").get(".sx-info").attributes("data-tip")).toContain(
-        "The background service stays running so phones and linked computers can connect.",
+        "The background service stays running so phones and linked devices can connect.",
       );
       await keep(wrapper).setValue(true);
       expect(changeDaemonLifecycle).toHaveBeenLastCalledWith("keepalive");
@@ -886,7 +886,7 @@ describe("IosPage", () => {
     expect(wrapper.get(".ios-traffic").text()).toContain("2 devices");
     expect(wrapper.get(".ios-traffic").text()).toContain("50.0 MB");
     expect(wrapper.get(".ios-traffic").text()).toContain("History is incomplete");
-    expect(wrapper.get(".ios-traffic-details").text()).toContain("Computer · Office Mac");
+    expect(wrapper.get(".ios-traffic-details").text()).toContain("Device · Office Mac");
     expect(wrapper.text()).toContain("Traffic could not be saved");
     // The traffic area does not name a service or link to its console, and it does not measure the use
     // against a plan: the usage is the broker's to show.
@@ -962,13 +962,13 @@ describe("IosPage", () => {
       iosOp.mockResolvedValue({ kind: "state", state: gateway({ macIdleSecs: 125 }) });
       const wrapper = mountPage();
       await flushPromises();
-      expect(wrapper.get(".ios-idle").text()).toBe("This computer has been idle for 2 min");
+      expect(wrapper.get(".ios-idle").text()).toBe("This device has been idle for 2 min");
       wrapper.unmount();
 
       iosOp.mockResolvedValue({ kind: "state", state: gateway({ macIdleSecs: 7 }) });
       const fresh = mountPage();
       await flushPromises();
-      expect(fresh.get(".ios-idle").text()).toBe("This computer has been idle for 7 s");
+      expect(fresh.get(".ios-idle").text()).toBe("This device has been idle for 7 s");
       fresh.unmount();
 
       iosOp.mockResolvedValue({ kind: "state", state: gateway() });
@@ -1016,7 +1016,7 @@ describe("IosPage", () => {
       await vi.advanceTimersByTimeAsync(0);
       await byId(wrapper, "ios-step-3").get(".ios-step-head").trigger("click");
       // The first thing in step 3 is the way to the phone's side of it, and the primary button.
-      expect(byId(wrapper, "ios-pair-help").text()).toContain("AskHuman → Computers → Add a computer");
+      expect(byId(wrapper, "ios-pair-help").text()).toContain("AskHuman → Connect → Add a device");
       expect(byId(wrapper, "ios-pair").classes()).toContain("btn-primary");
 
       await byId(wrapper, "ios-pair").trigger("click");
@@ -1343,7 +1343,7 @@ describe("IosPage", () => {
       const wrapper = mountPage();
       await flushPromises();
       expect(wrapper.find('[data-testid="ios-export"]').exists()).toBe(false);
-      expect(byId(wrapper, "ios-import-open").text()).toBe("Import from another computer…");
+      expect(byId(wrapper, "ios-import-open").text()).toBe("Import from another device…");
       wrapper.unmount();
     });
   });
@@ -1368,7 +1368,7 @@ describe("IosPage", () => {
         "Direct modeiOS & Android · Wi-Fi or private network",
       ]);
       expect(wrapper.get(".ios-lead").text()).toBe(
-        "Connect iOS and Android devices directly or through a broker. Linked computers require a broker.",
+        "Connect iOS and Android devices directly or through a broker. Linked devices require a broker.",
       );
       wrapper.unmount();
     });
@@ -1399,7 +1399,7 @@ describe("IosPage", () => {
       expect(persist).toHaveBeenCalledTimes(1);
       const notice = byId(wrapper, "ios-notice-direct").text();
       expect(notice).toContain("without a broker account");
-      expect(notice).toContain("Linked computers still require a broker.");
+      expect(notice).toContain("Linked devices still require a broker.");
       expect(byId(wrapper, "ios-guide-steps").findAll("li")).toHaveLength(3);
       for (const id of ["host", "username", "password", "import-open", "import-input"]) {
         expect(wrapper.find(`[data-testid="ios-${id}"]`).exists()).toBe(false);

@@ -128,7 +128,7 @@ final class AskHumanWebUITests: XCTestCase {
         shot("source-rust-lines-45-51")
         requireElement("asset-close").tap()
         link("does-not-exist.rs").tap()
-        XCTAssertTrue(app.staticTexts["File not found on the computer."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["File not found on the device."].waitForExistence(timeout: 5))
     }
 
     func testInlinePictureOpensTheNativeGallery() {

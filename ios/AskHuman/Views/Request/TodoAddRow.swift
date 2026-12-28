@@ -207,7 +207,7 @@ struct TodoEmptyEntry: View {
             .disabled(!picker.canWrite)
             .accessibilityIdentifier("todo-empty-entry")
             if picker.isOffline {
-                Text("Todos can be changed when the computer is reachable.")
+                Text("Todos can be changed when the device is reachable.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("todo-offline-note")

@@ -38,10 +38,10 @@ pub(crate) fn setup_guide_url(lang: Lang) -> String {
 pub(crate) fn agent_prompt(lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => {
-            "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联电脑）。先运行以下命令。\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
+            "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联设备）。先运行以下命令。\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。"
         }
         Lang::En => {
-            "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked computers). Run this command first.\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
+            "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked devices). Run this command first.\nAskHuman channel ios --agent-guide\nThen follow the steps it prints."
         }
     }
 }
@@ -317,16 +317,16 @@ struct Words {
 const ZH: Words = Words {
     title: r#"# AskHuman 多设备互联配置指南
 
-你在帮用户连接手机、关联多台电脑（无需手机），也可以同时配置两者。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。消息端到端加密，Broker 只能看到密文。直连模式支持 iOS 和 Android，关联电脑需使用 Broker。"#,
+你在帮用户连接手机、关联多台设备（无需手机），也可以同时配置两者。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。消息端到端加密，Broker 只能看到密文。直连模式支持 iOS 和 Android，关联设备需使用 Broker。"#,
     rules: r#"## 规则
 
 1. 由用户完成登录验证、同意条款、在手机上安装 App、核对确认码和点测试问题的「收到」。没有 SSH 时，请用户在设备之间私下传递连接串。其余由你完成。有浏览器或电脑操作工具时，你也负责在控制台里创建部署、用户和访问规则，读取主机和 token。
-2. 第一次提问就一次说清用户要做的事，包括配对后在手机上点测试问题的「收到」。之后，能决定的（电脑名称、端口、配对方式）不要问，能查到的（连接状态、配对结果）也不要问。创建账号和保存密码本来就是配置，不用再征求同意。
+2. 第一次提问就一次说清用户要做的事，包括配对后在手机上点测试问题的「收到」。之后，能决定的（设备名称、端口、配对方式）不要问，能查到的（连接状态、配对结果）也不要问。创建账号和保存密码本来就是配置，不用再征求同意。
 3. 由你生成并保存 Broker 密码，flespi 的 token 同理。用 `--password-stdin` 传入，避免出现在日志、文件、命令参数或聊天里。连接串、配对码、二维码和邀请码（`ahmac1.…`）同样要保密。连接串和邀请码只经管道传输，切勿直接运行 `peer invite` 或 `peer invite --json` 让邀请码出现在工具输出中。
 4. 在服务商控制台里只新增，不修改、不删除已有的部署、用户和访问规则。遇到付款、充值、提高消费限额或绑定银行卡的页面，停下来问用户，不要点。
 5. 用户选 EMQX 之前，先把「服务商」一节里 EMQX 的提示原样转告。
 6. 没有浏览器或电脑操作工具时，逐步指导用户操作控制台，通过安全的本地输入传递密码，只让用户把主机地址回给你。
-7. 手机的 6 位确认码与 `status --json` 里的 `pairing.sas` 相同才运行 `allow`，不同就运行 `deny`。关联电脑时同样必须核对两端的 6 位安全码，相同才批准。
+7. 手机的 6 位确认码与 `status --json` 里的 `pairing.sas` 相同才运行 `allow`，不同就运行 `deny`。关联设备时同样必须核对两端的 6 位安全码，相同才批准。
 8. 除非用户要求，不要修改全局设置 `general.daemonLifecycle`。"#,
     state_title: "## 当前状态",
     steps_title: "## 步骤",
@@ -334,39 +334,39 @@ const ZH: Words = Words {
     step_bodies: [
         r#"Broker 在设备之间转发消息，账号由用户自备。
 
-1. 用 AskHuman 问用户选择 EMQX Cloud（国内节点，限量免费额度）、flespi（欧洲节点，免费测试套餐）、Cloudflare Workers（海外或稳定国际路由，一键免费部署，无月流量上限）还是自建或其它服务（如 Mosquitto）。另加一项「这部手机已经配对过另一台电脑」。同一次提问说清用户要做的事（规则 2），选择 EMQX 前先转告它的提示（规则 5）。
+1. 用 AskHuman 问用户选择 EMQX Cloud（国内节点，限量免费额度）、flespi（欧洲节点，免费测试套餐）、Cloudflare Workers（海外或稳定国际路由，一键免费部署，无月流量上限）还是自建或其它服务（如 Mosquitto）。另加一项「这部手机已经配对过另一台设备」。同一次提问说清用户要做的事（规则 2），选择 EMQX 前先转告它的提示（规则 5）。
 2. 打开服务商控制台。需要登录时，请用户登录并等他答复。按「服务商」一节创建用户和访问规则。生成仅含字母和数字的用户名和随机密码，将密码保存在本次会话的变量 `$password` 中。
 3. 运行 `{password} | AskHuman channel set ios --host <主机> --username <用户名> --password-stdin --enable`。默认 TLS 8883，WSS 8084。flespi 的 WSS 端口是 443，加 `--ws-port 443`。Cloudflare Workers 仅支持 WSS 443，加 `--port 0 --ws-port 443`。
 4. 运行 `AskHuman channel test ios`，再运行 `AskHuman channel ios status`。Broker 显示已连接才算完成。失败时见「故障对照」。
 
 可以先让用户安装 App（第 2 步），同时配置 Broker。
 
-选择「这部手机已经配对过另一台电脑」时，一部手机只能使用一个 Broker 账号，跳过第 2、3 行和安装 App 的步骤。沿用原账号，连接串含有密码，不能发进聊天。
-- 有 SSH 时，运行 `ssh HOST 'AskHuman channel ios export' | AskHuman channel ios import -`，其中 `HOST` 是已配置的电脑。{reuse}
+选择「这部手机已经配对过另一台设备」时，一部手机只能使用一个 Broker 账号，跳过第 2、3 行和安装 App 的步骤。沿用原账号，连接串含有密码，不能发进聊天。
+- 有 SSH 时，运行 `ssh HOST 'AskHuman channel ios export' | AskHuman channel ios import -`，其中 `HOST` 是已配置的设备。{reuse}
 - 运行 `AskHuman channel enable ios`，照第 4 行验证。"#,
-        r#"手机已经配对过另一台电脑时，App 已经装好，直接做第 3 步。
+        r#"手机已经配对过另一台设备时，App 已经装好，直接做第 3 步。
 
 用 AskHuman 把对应平台的安装链接发给用户。
 - iOS 17 及以上，安装 TestFlight，用手机打开 {join}，接受邀请并安装 AskHuman。{android}
-请用户打开 AskHuman，允许通知，装好后在 AskHuman 里答复你。这台电脑无法检测手机是否已安装 App。"#,
+请用户打开 AskHuman，允许通知，装好后在 AskHuman 里答复你。这台设备无法检测手机是否已安装 App。"#,
         r#"安装 App 后再开始。配对码 5 分钟内有效。仅在用户可以私下把配对码传给手机时使用下列命令，Android 请直接扫码。
 
 1. 运行 `AskHuman channel ios pair --no-wait | {copy}`。配对码只进入本机剪贴板。
-2. 请用户在手机上打开 AskHuman →「电脑」→「添加电脑」→「粘贴」→「配对」，把手机上的 6 位确认码输入回答。同一条里告诉他，回复后手机上会弹出一条测试问题，点「收到」即可。
+2. 请用户在手机上打开 AskHuman →「互联」→「添加设备」→「粘贴」→「配对」，把手机上的 6 位确认码输入回答。同一条里告诉他，回复后手机上会弹出一条测试问题，点「收到」即可。
 3. 运行 `AskHuman channel ios status --json`，在 `pairing.stage` 为 `pending` 时核对 `pairing.sas`，忽略空格。数字相同才运行 `AskHuman channel ios allow`。不同则运行 `AskHuman channel ios deny`，重新配对。
 4. 用 `AskHuman channel ios devices` 核对手机状态为 `active`。仅在本次使用过剪贴板时，运行 `{clear}` 清空。"#,
     ],
-    direct_step: "请让手机（iOS 或 Android）与这台电脑使用同一 Wi-Fi 或可互通的专用网络。运行 `AskHuman channel enable ios` 和 `AskHuman channel test ios`，用 `AskHuman channel ios status` 确认直连端口已监听。直连无需 Broker 账号。",
+    direct_step: "请让手机（iOS 或 Android）与这台设备使用同一 Wi-Fi 或可互通的专用网络。运行 `AskHuman channel enable ios` 和 `AskHuman channel test ios`，用 `AskHuman channel ios status` 确认直连端口已监听。直连无需 Broker 账号。",
     install_android: "- Android 10 及以上，从 GitHub Releases {apk} 安装 direct 版 APK。支持直连模式或 Broker 模式，后台直连 / 后台 MQTT / UnifiedPush 均无需 Google Play 服务或推送中继。",
-    pair_terminal: "请用户在自己的交互式终端运行 `AskHuman channel ios pair`。二维码和配对码只应出现在用户终端，不能进入工具输出。在手机的「电脑」→「添加电脑」里扫描终端二维码（5 分钟有效），核对两端的 6 位确认码，仅在一致时输入 `y`，否则拒绝。用 `AskHuman channel ios devices` 核对手机状态为 `active`，提前提醒用户点测试问题的「收到」。",
+    pair_terminal: "请用户在自己的交互式终端运行 `AskHuman channel ios pair`。二维码和配对码只应出现在用户终端，不能进入工具输出。在手机的「互联」→「添加设备」里扫描终端二维码（5 分钟有效），核对两端的 6 位确认码，仅在一致时输入 `y`，否则拒绝。用 `AskHuman channel ios devices` 核对手机状态为 `active`，提前提醒用户点测试问题的「收到」。",
     desktop_qr: "也可以请用户运行 `AskHuman --settings remote/ios` 进入「多设备互联」，点「配对新手机」，用手机扫码，核对确认码后允许。",
-    reuse_clipboard: "没有 SSH 时，在已配置的电脑上打开「多设备互联」→「连接设置」→「复制连接串」，或用 `AskHuman channel ios export | {copy}`。私下传到目标电脑后，运行 `{paste} | AskHuman channel ios import -`，用 `{clear}` 清空刚用过的剪贴板。",
-    peer_clipboard: "没有 SSH 时，可在邀请方运行 `AskHuman channel mobile peer invite | {copy}`，私下传到另一台电脑，用 `{paste} | AskHuman channel mobile peer join -` 加入。请用户只回传 6 位安全码。仅在用过剪贴板时执行 `{clear}`。",
-    test_question: "运行 `AskHuman channel ios test-question`，等待手机用户点「收到」（最多 120 秒）。确认命令返回的结果，不要再用 AskHuman 问他点了没有。只需要关联电脑时，跳过此步，直接看「关联另一台电脑」。",
-    keep_alive_hint: "告诉用户可以开启「保持此电脑随时可连接」，让后台服务保持运行。不要替他开（规则 8）。",
-    peer_section: r#"## 关联另一台电脑
+    reuse_clipboard: "没有 SSH 时，在已配置的设备上打开「多设备互联」→「连接设置」→「复制连接串」，或用 `AskHuman channel ios export | {copy}`。私下传到目标设备后，运行 `{paste} | AskHuman channel ios import -`，用 `{clear}` 清空刚用过的剪贴板。",
+    peer_clipboard: "没有 SSH 时，可在邀请方运行 `AskHuman channel mobile peer invite | {copy}`，私下传到另一台设备，用 `{paste} | AskHuman channel mobile peer join -` 加入。请用户只回传 6 位安全码。仅在用过剪贴板时执行 `{clear}`。",
+    test_question: "运行 `AskHuman channel ios test-question`，等待手机用户点「收到」（最多 120 秒）。确认命令返回的结果，不要再用 AskHuman 问他点了没有。只需要关联设备时，跳过此步，直接看「关联另一台设备」。",
+    keep_alive_hint: "告诉用户可以开启「保持本机随时可连接」，让后台服务保持运行。不要替他开（规则 8）。",
+    peer_section: r#"## 关联另一台设备
 
-无需手机。两台电脑须使用同一个 Broker 账号，直连模式不能关联电脑。两台电脑可在 24 小时内交替上线完成配对。先确定邀请方和加入方。下文的 `HOST` 是加入方，在远端使用该机安装的 AskHuman 命令。跨系统时按各自的 `AskHuman channel ios --agent-guide` 选择传输命令。
+无需手机。两台设备须使用同一个 Broker 账号，直连模式不能关联设备。两台设备可在 24 小时内交替上线完成配对。先确定邀请方和加入方。下文的 `HOST` 是加入方，在远端使用该机安装的 AskHuman 命令。跨系统时按各自的 `AskHuman channel ios --agent-guide` 选择传输命令。
 
 1. 在两端运行 `AskHuman channel ios status --json`，核对 `brokerHost` 和 `brokerUsername`。如需复用邀请方的账号，有 SSH 时运行 `AskHuman channel ios export | ssh HOST 'AskHuman channel ios import -'`。导入连接串会切换为 Broker 模式，若原来使用直连，需要重新配对手机。导入后在加入方运行 `AskHuman channel enable ios`。{reuse}
 2. 运行 `AskHuman channel mobile peer invite | ssh HOST 'AskHuman channel mobile peer join -'`。`stderr` 显示票据编号，`stdout` 仅输出一次性邀请码，直接送给加入方。记下加入方显示的 6 位安全码。{peer_clipboard}
@@ -423,12 +423,12 @@ const ZH: Words = Words {
 - 「超时」：主机或端口不对（EMQX 用部署概览里的「连接地址」和 8883；flespi 是 `mqtt.flespi.io`、8883、WSS 443；Cloudflare Workers 填完整 `*.workers.dev` 主机名且不含 `https://`，TLS 端口 `0`，WSS 端口 `443`）；证书不是公共 CA 签发的（自签不被接受）；EMQX 部署可能已经停止（免费额度用完，或连续 30 天没有活跃客户端，要到控制台手动启动）；flespi 在大陆偶尔超时，先再试一次；Cloudflare Workers 在中国大陆直连 `*.workers.dev` 通常不可达，需在海外或稳定国际路由环境下重试。
 - 警告「Broker 允许该账号在其自有话题…之外发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
 - 配对码过期（5 分钟有效）或无法粘贴时，重新配对并扫码。
-- 手机提示「这个配对码使用的 Broker 账号与已配对电脑的账号不同。」请按第 1 步里「这部手机已经配对过另一台电脑」的做法，导入那台电脑的连接串，再重新配对。不要建议用户「忘记所有配对」，这会断开其他已配对的电脑。
+- 手机提示「这个配对码使用的 Broker 账号与已配对设备的账号不同。」请按第 1 步里「这部手机已经配对过另一台设备」的做法，导入那台设备的连接串，再重新配对。不要建议用户「忘记所有配对」，这会断开其他已配对的设备。
 - 确认码不一致时先拒绝，再重新配对。
 - 手机收不到通知时，请确认手机已允许通知并打开过 AskHuman。查看 `AskHuman channel ios devices --json` 中的 `pushTransport`。Android 可使用后台 MQTT 或在手机上验证 FCM。APNs 登记失效（`push` 为 `gone`）时请重新打开 App。默认在本机空闲满 15 分钟后发送通知。
-- 手机或关联电脑显示离线时，确认该电脑没有休眠或断网，并检查「保持此电脑随时可连接」。
-- 关联电脑时若 Broker 或账号不一致，先用 `export` / `import -` 同步连接串再重新邀请。
-- 邀请状态变为 `contested` 表示多台电脑尝试用同一个邀请码加入。用 `channel mobile peer cancel <票据>` 取消该邀请后重新生成。",
+- 手机或关联设备显示离线时，确认该设备没有休眠或断网，并检查「保持本机随时可连接」。
+- 关联设备时若 Broker 或账号不一致，先用 `export` / `import -` 同步连接串再重新邀请。
+- 邀请状态变为 `contested` 表示多台设备尝试用同一个邀请码加入。用 `channel mobile peer cancel <票据>` 取消该邀请后重新生成。",
     commands_title: "## 命令",
     tiers: ["可以直接运行：", "只在用户要求时运行："],
 };
@@ -436,16 +436,16 @@ const ZH: Words = Words {
 const EN: Words = Words {
     title: r#"# AskHuman Multi-Device Interconnect setup guide
 
-Help the user connect a phone, link computers without a phone, or do both. `AskHuman channel mobile` is an alias for `AskHuman channel ios`. Messages are encrypted end to end. The broker only sees ciphertext. Direct mode supports iOS and Android. Linked computers require a broker."#,
+Help the user connect a phone, link devices without a phone, or do both. `AskHuman channel mobile` is an alias for `AskHuman channel ios`. Messages are encrypted end to end. The broker only sees ciphertext. Direct mode supports iOS and Android. Linked devices require a broker."#,
     rules: r#"## Rules
 
 1. The user signs in, accepts terms, installs the app, checks codes and taps "Received" on the test question. Without SSH, ask them to transfer the connection string privately between devices. Do the rest yourself. With a browser or computer-use tool, create the deployment, users and access rules in the provider console and read the host and token.
-2. In your first question, explain what the user will do, including tapping "Received" on the test question after pairing. Do not ask what you can decide (computer name, ports, pairing method) or look up (connection state, pairing result). Creating the account and saving the password are part of setup, so do not ask for permission again.
+2. In your first question, explain what the user will do, including tapping "Received" on the test question after pairing. Do not ask what you can decide (device name, ports, pairing method) or look up (connection state, pairing result). Creating the account and saving the password are part of setup, so do not ask for permission again.
 3. Generate and save the broker password or flespi token. Use `--password-stdin` and keep it out of logs, files, command arguments and chat. The connection string, pairing code, QR code and invite code (`ahmac1.…`) are also secrets. Pipe connection strings and invites directly. Never let `peer invite` or `peer invite --json` expose a code in tool output.
 4. Only add to the provider console. Leave existing deployments, users and access rules alone. Stop and ask the user before any payment, top-up, spending-limit increase or card entry.
 5. Before the user chooses EMQX, relay its note in "Providers" verbatim.
 6. Without a browser or computer-use tool, guide the user through the provider console. Use a secure local input for the password and have the user return only the host.
-7. Only run `allow` when the phone’s 6-digit code matches `pairing.sas` in `status --json`. Otherwise run `deny`. Likewise, approve a computer link only after comparing the 6-digit security codes on both computers.
+7. Only run `allow` when the phone’s 6-digit code matches `pairing.sas` in `status --json`. Otherwise run `deny`. Likewise, approve a device link only after comparing the 6-digit security codes on both devices.
 8. Leave the global `general.daemonLifecycle` setting unchanged unless the user asks."#,
     state_title: "## Current state",
     steps_title: "## Steps",
@@ -453,44 +453,44 @@ Help the user connect a phone, link computers without a phone, or do both. `AskH
     step_bodies: [
         r#"A broker relays messages between devices using the user's own account.
 
-1. Ask the user with AskHuman to choose EMQX Cloud (China region, limited free tier), flespi (EU region, free dev plan), Cloudflare Workers (global edge, one-click free deploy, no monthly traffic cap), or self-hosted / other (e.g. Mosquitto). Include the choice "This phone is already paired with another computer". Explain what the user will do (rule 2) and give the EMQX notice first (rule 5).
+1. Ask the user with AskHuman to choose EMQX Cloud (China region, limited free tier), flespi (EU region, free dev plan), Cloudflare Workers (global edge, one-click free deploy, no monthly traffic cap), or self-hosted / other (e.g. Mosquitto). Include the choice "This phone is already paired with another device". Explain what the user will do (rule 2) and give the EMQX notice first (rule 5).
 2. Open the provider console. Wait for the user to sign in if needed. Follow "Providers" to create a user and access rules. Generate a username using only letters and digits, and keep a random password in the session variable `$password`.
 3. Run `{password} | AskHuman channel set ios --host <host> --username <username> --password-stdin --enable`. The defaults are TLS 8883 and WSS 8084. For flespi, add `--ws-port 443`. Cloudflare Workers supports only WSS on 443, so add `--port 0 --ws-port 443`.
 4. Run `AskHuman channel test ios`, then `AskHuman channel ios status`. Check that the broker is connected. See "Troubleshooting" if it fails.
 
 The user can install the app (step 2) while you set up the broker.
 
-If the user chooses "This phone is already paired with another computer", skip lines 2 and 3 and the app install. A phone uses one broker account at a time. Reuse that account and keep the connection string out of chat because it contains the password.
-- With SSH, run `ssh HOST 'AskHuman channel ios export' | AskHuman channel ios import -`. Replace `HOST` with the configured computer.{reuse}
+If the user chooses "This phone is already paired with another device", skip lines 2 and 3 and the app install. A phone uses one broker account at a time. Reuse that account and keep the connection string out of chat because it contains the password.
+- With SSH, run `ssh HOST 'AskHuman channel ios export' | AskHuman channel ios import -`. Replace `HOST` with the configured device.{reuse}
 - Run `AskHuman channel enable ios` and verify as in line 4."#,
-        r#"If the phone already paired with another computer, the app is installed. You can go straight to step 3.
+        r#"If the phone already paired with another device, the app is installed. You can go straight to step 3.
 
 Send the user the link for their platform with AskHuman.
 - On iOS 17 or later, install TestFlight, open {join} on the phone, accept the invitation and install AskHuman.{android}
-Ask the user to open AskHuman, allow notifications and reply when ready. This computer cannot detect whether the app is installed."#,
+Ask the user to open AskHuman, allow notifications and reply when ready. This device cannot detect whether the app is installed."#,
         r#"Start after installing the app. Pairing codes expire in 5 minutes. Use these commands only if the user can transfer the code privately to the phone. On Android, scan a QR code instead.
 
 1. Run `AskHuman channel ios pair --no-wait | {copy}`. The code goes straight to the local clipboard.
-2. Ask the user to open AskHuman → Computers → Add a computer → Paste → Pair on the phone and type the 6-digit check code into their answer. Tell them that after they reply a test question will pop up on the phone and to tap "Received".
+2. Ask the user to open AskHuman → Connect → Add a device → Paste → Pair on the phone and type the 6-digit check code into their answer. Tell them that after they reply a test question will pop up on the phone and to tap "Received".
 3. Run `AskHuman channel ios status --json`. When `pairing.stage` is `pending`, compare `pairing.sas` with the user's digits, ignoring spaces. If they match, run `AskHuman channel ios allow`. Otherwise run `AskHuman channel ios deny` and start pairing over.
 4. Check that the phone is `active` in `AskHuman channel ios devices`. Clear the clipboard with `{clear}` only if you used it."#,
     ],
-    direct_step: "Put the phone (iOS or Android) and this computer on the same Wi-Fi or a private network where they can reach each other. Run `AskHuman channel enable ios` and `AskHuman channel test ios`, then check the listening port with `AskHuman channel ios status`. Direct mode needs no broker account.",
+    direct_step: "Put the phone (iOS or Android) and this device on the same Wi-Fi or a private network where they can reach each other. Run `AskHuman channel enable ios` and `AskHuman channel test ios`, then check the listening port with `AskHuman channel ios status`. Direct mode needs no broker account.",
     install_android: "- On Android 10 or later, install the direct APK from GitHub Releases {apk}. It works in Direct mode or Broker mode, and supports background keepalive and UnifiedPush without Google Play services or a push relay.",
-    pair_terminal: r#"Have the user run `AskHuman channel ios pair` in their own interactive terminal. Keep the QR code and pairing code out of tool output. On the phone, open Computers → Add a computer and scan the terminal QR code within 5 minutes. Compare the 6-digit codes, answering `y` only for a match. Check for an `active` phone with `AskHuman channel ios devices`. Tell the user to tap "Received" on the test question."#,
+    pair_terminal: r#"Have the user run `AskHuman channel ios pair` in their own interactive terminal. Keep the QR code and pairing code out of tool output. On the phone, open Connect → Add a device and scan the terminal QR code within 5 minutes. Compare the 6-digit codes, answering `y` only for a match. Check for an `active` phone with `AskHuman channel ios devices`. Tell the user to tap "Received" on the test question."#,
     desktop_qr: r#"The user can also open Multi-Device with `AskHuman --settings remote/ios`, click "Pair a new phone", scan the QR code, compare codes and click "Allow" for a match."#,
-    reuse_clipboard: r#"Without SSH, open Multi-Device → "Connection" → "Copy connection string" on the configured computer, or run `AskHuman channel ios export | {copy}` there. Transfer it privately to the target computer and run `{paste} | AskHuman channel ios import -`. Clear the clipboard you used with `{clear}`."#,
-    peer_clipboard: "Without SSH, run `AskHuman channel mobile peer invite | {copy}` on the inviting computer, transfer the code privately and run `{paste} | AskHuman channel mobile peer join -` on the other computer. Have the user return only the 6-digit security code. Use `{clear}` only if you used the clipboard.",
-    test_question: r#"Run `AskHuman channel ios test-question` and wait up to 120 seconds for the user to tap "Received" on the phone. The command reports the result, so do not ask them with AskHuman whether they did. If the user only wants to link computers, skip this step and go to "Link another computer"."#,
-    keep_alive_hint: r#"Tell the user that "Keep this computer reachable" keeps the background service running. Leave the choice to the user (rule 8)."#,
-    peer_section: r#"## Link another computer
+    reuse_clipboard: r#"Without SSH, open Multi-Device → "Connection" → "Copy connection string" on the configured device, or run `AskHuman channel ios export | {copy}` there. Transfer it privately to the target device and run `{paste} | AskHuman channel ios import -`. Clear the clipboard you used with `{clear}`."#,
+    peer_clipboard: "Without SSH, run `AskHuman channel mobile peer invite | {copy}` on the inviting device, transfer the code privately and run `{paste} | AskHuman channel mobile peer join -` on the other device. Have the user return only the 6-digit security code. Use `{clear}` only if you used the clipboard.",
+    test_question: r#"Run `AskHuman channel ios test-question` and wait up to 120 seconds for the user to tap "Received" on the phone. The command reports the result, so do not ask them with AskHuman whether they did. If the user only wants to link devices, skip this step and go to "Link another device"."#,
+    keep_alive_hint: r#"Tell the user that "Keep this device reachable" keeps the background service running. Leave the choice to the user (rule 8)."#,
+    peer_section: r#"## Link another device
 
-No phone is needed. Both computers must use the same broker account. Direct mode cannot link computers. They can take turns coming online within 24 hours to finish pairing. Identify which computer is inviting and which is joining. Replace `HOST` below with the joining computer and use its installed AskHuman command. For different operating systems, use the transfer commands in each computer’s `AskHuman channel ios --agent-guide`.
+No phone is needed. Both devices must use the same broker account. Direct mode cannot link devices. They can take turns coming online within 24 hours to finish pairing. Identify which device is inviting and which is joining. Replace `HOST` below with the joining device and use its installed AskHuman command. For different operating systems, use the transfer commands in each device’s `AskHuman channel ios --agent-guide`.
 
-1. Compare `brokerHost` and `brokerUsername` in `AskHuman channel ios status --json` on both computers. To reuse the inviter's account over SSH, run `AskHuman channel ios export | ssh HOST 'AskHuman channel ios import -'`. Importing a connection string selects Broker mode. After importing, run `AskHuman channel enable ios` on the joining computer. Pair the phone again if switching from Direct.{reuse}
-2. Run `AskHuman channel mobile peer invite | ssh HOST 'AskHuman channel mobile peer join -'`. The ticket ID goes to `stderr` and only the one-time code goes to `stdout`, directly to the joining computer. Note the 6-digit security code it returns.{peer_clipboard}
-3. On the inviting computer, run `AskHuman channel mobile peer status --json`. Match the ticket prefix in `invites` and check `claims.<claimId>.sas` once `stage` is `requested`. Ignore spaces. Only if the codes match, run `AskHuman channel mobile peer approve <claimId>`. Otherwise run `AskHuman channel mobile peer deny <claimId>`.
-4. On each computer, check that `AskHuman channel ios devices --json` shows the other with type `mac` and state `active`."#,
+1. Compare `brokerHost` and `brokerUsername` in `AskHuman channel ios status --json` on both devices. To reuse the inviter's account over SSH, run `AskHuman channel ios export | ssh HOST 'AskHuman channel ios import -'`. Importing a connection string selects Broker mode. After importing, run `AskHuman channel enable ios` on the joining device. Pair the phone again if switching from Direct.{reuse}
+2. Run `AskHuman channel mobile peer invite | ssh HOST 'AskHuman channel mobile peer join -'`. The ticket ID goes to `stderr` and only the one-time code goes to `stdout`, directly to the joining device. Note the 6-digit security code it returns.{peer_clipboard}
+3. On the inviting device, run `AskHuman channel mobile peer status --json`. Match the ticket prefix in `invites` and check `claims.<claimId>.sas` once `stage` is `requested`. Ignore spaces. Only if the codes match, run `AskHuman channel mobile peer approve <claimId>`. Otherwise run `AskHuman channel mobile peer deny <claimId>`.
+4. On each device, check that `AskHuman channel ios devices --json` shows the other with type `mac` and state `active`."#,
     providers: "\
 ## Providers
 
@@ -542,12 +542,12 @@ The result of `AskHuman channel test ios`, or what happens on the phone → like
 - \"Timed out\": wrong host or port (EMQX: the \"connection address\" from the deployment overview and 8883; flespi: `mqtt.flespi.io`, 8883, WSS 443; Cloudflare Workers: full `*.workers.dev` hostname without `https://`, TLS port `0`, WSS port `443`); a certificate that is not from a public CA (self-signed is not accepted); an EMQX deployment that may have stopped (the free allowance ran out, or 30 days without an active client; it has to be started by hand in the console); flespi sometimes times out from mainland China, so try once more; direct access to `*.workers.dev` from mainland China is generally unreachable, so retry on an overseas network or reliable international route.
 - Warning \"The broker let this account publish to and read from a topic outside its own\": it does not block saving or pairing and works for one person; on a broker shared by several people it must be fixed: limit each account to `ah/<username>/#` as in \"Providers\".
 - If the pairing code expired after 5 minutes or cannot be pasted, restart pairing and scan the QR code.
-- \"This code uses a different broker account from your paired computers.\" Follow the instructions for \"This phone is already paired with another computer\" in step 1. Import that computer's connection string, then pair again. Avoid recommending \"Forget all pairings\" because it disconnects the other paired computers.
+- \"This code uses a different broker account from your paired devices.\" Follow the instructions for \"This phone is already paired with another device\" in step 1. Import that device's connection string, then pair again. Avoid recommending \"Forget all pairings\" because it disconnects the other paired devices.
 - Deny a mismatched code and pair again.
-- If notifications do not arrive, check notification permissions and `pushTransport` in `AskHuman channel ios devices --json`. On Android, enable Background MQTT or verify FCM on the phone. If APNs registration expired (`push` is `gone`), reopen the app. By default, notifications are sent after 15 minutes of inactivity on this computer.
-- If a phone or linked computer shows a computer as offline, check that it is awake and connected and review \"Keep this computer reachable\".
-- If the broker account differs between computers, sync the connection string with `export` / `import -` before creating a new invite.
-- An invite becomes `contested` if several computers use it. Cancel it with `channel mobile peer cancel <ticketId>` and create a new one.",
+- If notifications do not arrive, check notification permissions and `pushTransport` in `AskHuman channel ios devices --json`. On Android, enable Background MQTT or verify FCM on the phone. If APNs registration expired (`push` is `gone`), reopen the app. By default, notifications are sent after 15 minutes of inactivity on this device.
+- If a phone or linked device shows a device as offline, check that it is awake and connected and review \"Keep this device reachable\".
+- If the broker account differs between devices, sync the connection string with `export` / `import -` before creating a new invite.
+- An invite becomes `contested` if several devices use it. Cancel it with `channel mobile peer cancel <ticketId>` and create a new one.",
     commands_title: "## Commands",
     tiers: ["You may run:", "Only when the user asks:"],
 };
@@ -575,7 +575,7 @@ const AGENT_RUNS: [Command; 16] = [
     cmd("AskHuman channel ios status [--json]", "", ""),
     cmd("AskHuman channel ios devices [--json]", "", ""),
     cmd(
-        "AskHuman channel set ios --host <host> --username <username> [--port N] [--ws-port N] [--computer-name <name>] [--password-stdin] --enable",
+        "AskHuman channel set ios --host <host> --username <username> [--port N] [--ws-port N] [--device-name <name>] [--password-stdin] --enable",
         "supply passwords only through stdin",
         "密码只通过标准输入传入",
     ),
@@ -625,8 +625,8 @@ const ON_REQUEST: [Command; 10] = [
     cmd("AskHuman channel ios revoke <device>", "", ""),
     cmd(
         "AskHuman channel ios export",
-        "pipe the connection string directly to the other computer",
-        "连接串只通过管道传给另一台电脑",
+        "pipe the connection string directly to the other device",
+        "连接串只通过管道传给另一台设备",
     ),
     cmd(
         "AskHuman channel ios pair",
@@ -635,17 +635,17 @@ const ON_REQUEST: [Command; 10] = [
     ),
     cmd("AskHuman channel mobile peer cancel <ticketId>", "", ""),
     cmd(
-        "AskHuman channel mobile peer pause <computer>",
-        "pause remote popups from that computer",
-        "暂停接收该电脑的远端弹窗",
+        "AskHuman channel mobile peer pause <device>",
+        "pause remote popups from that device",
+        "暂停接收该设备的远端弹窗",
     ),
-    cmd("AskHuman channel mobile peer resume <computer>", "", ""),
+    cmd("AskHuman channel mobile peer resume <device>", "", ""),
     cmd(
-        "AskHuman channel mobile peer rename <computer> <alias>",
+        "AskHuman channel mobile peer rename <device> <alias>",
         "",
         "",
     ),
-    cmd("AskHuman channel mobile peer revoke <computer>", "", ""),
+    cmd("AskHuman channel mobile peer revoke <device>", "", ""),
 ];
 
 fn wiki_link(lang: Lang, anchors: (&str, &str)) -> String {
@@ -794,7 +794,7 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
             "未知（网关没有运行）",
         ),
         Some(g) if g.mac_peers == 0 && g.mac_invites == 0 && g.mac_joins == 0 => {
-            pick("none linked yet", "还没有关联的电脑")
+            pick("none linked yet", "还没有关联的设备")
         }
         Some(g) if zh => format!(
             "已关联 {} 台（{} 台在线），进行中邀请 {} 条、加入 {} 条",
@@ -806,9 +806,9 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
         ),
     };
     lines.push(if zh {
-        format!("- 关联电脑：{macs}")
+        format!("- 关联设备：{macs}")
     } else {
-        format!("- Linked computers: {macs}")
+        format!("- Linked devices: {macs}")
     });
 
     let keep = match state.keep_alive {
@@ -820,9 +820,9 @@ fn state_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> 
         ),
     };
     lines.push(if zh {
-        format!("- 保持此电脑随时可连接：{keep}")
+        format!("- 保持本机随时可连接：{keep}")
     } else {
-        format!("- Keep this computer reachable: {keep}")
+        format!("- Keep this device reachable: {keep}")
     });
 
     let titles = state.step_titles(lang);
@@ -985,8 +985,8 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
     ));
     if context.mode.is_direct() {
         sections.push(match lang {
-            Lang::Zh => "仅当需要 Android 或关联电脑时，再改用 Broker。可通过管道向 `AskHuman channel ios import -` 导入连接串，或运行 `AskHuman config set channels.ios.mode broker` 后重新查看本指南。切换连接方式后需重新配对手机。",
-            Lang::En => "Switch to a broker if the user needs Android or computer linking. Pipe a connection string to `AskHuman channel ios import -`, or run `AskHuman config set channels.ios.mode broker` and read this guide again. Pair the phone again after switching.",
+            Lang::Zh => "仅当需要 Android 或关联设备时，再改用 Broker。可通过管道向 `AskHuman channel ios import -` 导入连接串，或运行 `AskHuman config set channels.ios.mode broker` 后重新查看本指南。切换连接方式后需重新配对手机。",
+            Lang::En => "Switch to a broker if the user needs Android or device linking. Pipe a connection string to `AskHuman channel ios import -`, or run `AskHuman config set channels.ios.mode broker` and read this guide again. Pair the phone again after switching.",
         }.into());
     }
     sections.push(fill(words.peer_section));
@@ -1299,13 +1299,13 @@ mod tests {
                 Lang::Zh,
                 "正在监听直连请求",
                 "密码：已填",
-                "直连模式支持 iOS 和 Android，关联电脑需使用 Broker",
+                "直连模式支持 iOS 和 Android，关联设备需使用 Broker",
             ),
             (
                 Lang::En,
                 "listening for Direct connections",
                 "Password: set",
-                "Direct mode supports iOS and Android. Linked computers require a broker",
+                "Direct mode supports iOS and Android. Linked devices require a broker",
             ),
         ] {
             let text = render(&state, lang);
@@ -1324,13 +1324,13 @@ mod tests {
         for (keep, zh, en) in [
             (
                 KeepAlive::Off,
-                "- 保持此电脑随时可连接：未开启",
-                "- Keep this computer reachable: off",
+                "- 保持本机随时可连接：未开启",
+                "- Keep this device reachable: off",
             ),
             (
                 KeepAlive::On,
-                "- 保持此电脑随时可连接：已开启",
-                "- Keep this computer reachable: on",
+                "- 保持本机随时可连接：已开启",
+                "- Keep this device reachable: on",
             ),
             (
                 KeepAlive::PinnedByTasks,
@@ -1507,9 +1507,9 @@ mod tests {
             // The steps point at rules by number; the numbers must still mean what they say.
             assert!(
                 rule(2).contains(if lang == Lang::Zh {
-                    "电脑名称"
+                    "设备名称"
                 } else {
-                    "computer name"
+                    "device name"
                 }),
                 "{lang:?}: rule 2 is about questions"
             );
@@ -1633,20 +1633,20 @@ mod tests {
             let (choice, card_title, card_button, skip_install, refusal, forget_all, secret) =
                 match lang {
                     Lang::Zh => (
-                        "这部手机已经配对过另一台电脑",
+                        "这部手机已经配对过另一台设备",
                         "连接设置",
                         "复制连接串",
                         "直接做第 3 步",
-                        "这个配对码使用的 Broker 账号与已配对电脑的账号不同。",
+                        "这个配对码使用的 Broker 账号与已配对设备的账号不同。",
                         "忘记所有配对",
                         "连接串",
                     ),
                     Lang::En => (
-                        "This phone is already paired with another computer",
+                        "This phone is already paired with another device",
                         "Connection",
                         "Copy connection string",
                         "go straight to step 3",
-                        "This code uses a different broker account from your paired computers.",
+                        "This code uses a different broker account from your paired devices.",
                         "Forget all pairings",
                         "connection string",
                     ),
@@ -1739,7 +1739,7 @@ mod tests {
             via: Some("tls".into()),
             last_error: None,
             mac_id: "mac".into(),
-            mac_name: "Computer".into(),
+            mac_name: "Device".into(),
             mac_icon: None,
             detected_mac_icon: None,
             phones: vec![PhoneView {
@@ -2053,19 +2053,19 @@ mod tests {
         let zh = render(&s, Lang::Zh);
         assert!(section(&zh, "## 当前状态")
             .contains("已关联 2 台（1 台在线），进行中邀请 1 条、加入 0 条"));
-        assert!(section(&zh, "## 关联另一台电脑").contains("peer join -"));
-        assert!(section(&zh, "## 关联另一台电脑").contains("peer approve"));
+        assert!(section(&zh, "## 关联另一台设备").contains("peer join -"));
+        assert!(section(&zh, "## 关联另一台设备").contains("peer approve"));
         assert!(section(&zh, "## 故障对照").contains("contested"));
         assert!(section(&zh, "## 命令").contains("AskHuman channel mobile peer invite"));
-        assert!(section(&zh, "## 命令").contains("AskHuman channel mobile peer pause <computer>"));
-        assert!(section(&zh, "## 关联另一台电脑").contains("brokerHost"));
+        assert!(section(&zh, "## 命令").contains("AskHuman channel mobile peer pause <device>"));
+        assert!(section(&zh, "## 关联另一台设备").contains("brokerHost"));
 
         let en = render(&s, Lang::En);
         assert!(section(&en, "## Current state")
             .contains("2 linked (1 online), 1 active invites, 0 pending joins"));
-        assert!(section(&en, "## Link another computer").contains("peer join -"));
-        assert!(section(&en, "## Link another computer").contains("peer approve"));
-        assert!(section(&en, "## Link another computer").contains("brokerHost"));
+        assert!(section(&en, "## Link another device").contains("peer join -"));
+        assert!(section(&en, "## Link another device").contains("peer approve"));
+        assert!(section(&en, "## Link another device").contains("brokerHost"));
         assert!(section(&en, "## Troubleshooting").contains("contested"));
         assert!(section(&en, "## Commands").contains("AskHuman channel mobile peer invite"));
     }

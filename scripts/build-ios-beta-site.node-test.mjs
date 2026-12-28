@@ -127,8 +127,8 @@ test("the site builds without a link, as it is published today", () =>
     assert.match(landing, /invitation-only/);
     const guide = await readFile(resolve(output, "beta/index.html"), "utf8");
     const guideZh = await readFile(resolve(output, "beta-zh/index.html"), "utf8");
-    assert.match(guide, /Computers → Add a computer/);
-    assert.match(guideZh, /「电脑」→「添加电脑」/);
+    assert.match(guide, /Connect → Add a device/);
+    assert.match(guideZh, /「互联」→「添加设备」/);
     for (const page of [guide, guideZh]) {
       assert.match(page, /AskHuman channel mobile pair/);
     }

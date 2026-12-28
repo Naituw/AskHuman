@@ -64,7 +64,7 @@ private struct GonePictureCell: View {
                 VStack(spacing: 4) {
                     Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
                     if !compact {
-                        Text("No longer on the computer")
+                        Text("No longer on the device")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -120,13 +120,13 @@ private struct HistoryPictureOpening: ViewModifier {
                 )
                 .coversFind()
             }
-            .alert("No longer on the computer", isPresented: Binding(
+            .alert("No longer on the device", isPresented: Binding(
                 get: { tapped?.gone == true },
                 set: { if !$0 { tapped = nil } }
             )) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("The file was deleted from the computer, often because the system clears temporary files. There is nothing left to show.")
+                Text("The file was deleted from the device, often because the system clears temporary files. There is nothing left to show.")
             }
     }
 }
@@ -150,7 +150,7 @@ extension View {
 
 /// How a cell reads out: its name, and what is special about it.
 private func pictureLabel(_ picture: AssetRef, more: Int = 0) -> Text {
-    if picture.gone { return Text("\(picture.name), no longer on the computer") }
+    if picture.gone { return Text("\(picture.name), no longer on the device") }
     if more > 1 { return Text("\(picture.name), and \(more - 1) more") }
     return Text(verbatim: picture.name)
 }

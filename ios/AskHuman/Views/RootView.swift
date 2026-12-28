@@ -87,7 +87,7 @@ struct RootView: View {
             }
             links.onLocalPreview = { [store] url, macId in
                 guard let mac = store.macs.first(where: { $0.id == macId }), let target = LocalPreviewTarget(url) else {
-                    store.show(Banner(kind: .warning, title: String(localized: "Cannot identify the computer or local service")))
+                    store.show(Banner(kind: .warning, title: String(localized: "Cannot identify the device or local service")))
                     return
                 }
                 LocalPreviewController.confirm(url, target: target, mac: mac, backend: store.backend)

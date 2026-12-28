@@ -2,7 +2,7 @@
 
 [简体中文](./ios-broker.md) | English
 
-An MQTT broker relays messages between computers and phones. Linked computers require a broker. On both iOS and Android, you can also use Direct mode without a broker on the same Wi-Fi or a reachable private network. You supply your own broker. AskHuman does not host or resell one. Messages are end-to-end encrypted, so the broker only sees ciphertext and metadata such as "who is online" (see [iOS app channel setup](./ios-setup.en.md#how-it-works-and-who-can-see-what)).
+An MQTT broker relays messages between devices and phones. Linked devices require a broker. On both iOS and Android, you can also use Direct mode without a broker on the same Wi-Fi or a reachable private network. You supply your own broker. AskHuman does not host or resell one. Messages are end-to-end encrypted, so the broker only sees ciphertext and metadata such as "who is online" (see [iOS app channel setup](./ios-setup.en.md#how-it-works-and-who-can-see-what)).
 
 This page lists the **requirements** first, then four **tested** paths side by side: EMQX Cloud Serverless, flespi, a self-hosted Mosquitto and Cloudflare Workers. Any MQTT broker that meets the requirements works; run the repository's [compatibility suite](#verify-a-broker-yourself) against it to find out.
 
@@ -12,11 +12,11 @@ The broker steps under Settings → Remote control → Multi-Device summarize th
 
 | Requirement | Why |
 |---|---|
-| MQTT 3.1.1, clean session, QoS 1 | The computer and the phone both use this combination |
-| Retained messages and a **retained QoS 1 Last Will** | "Online / offline" is a retained message; when AskHuman is killed or the computer loses its network, the will turns it into offline |
+| MQTT 3.1.1, clean session, QoS 1 | The paired device and the phone both use this combination |
+| Retained messages and a **retained QoS 1 Last Will** | "Online / offline" is a retained message; when AskHuman is killed or the device loses its network, the will turns it into offline |
 | Messages of at least about 1 MB | The app's largest encrypted envelope is 900,000 bytes; a broker with a smaller packet limit drops messages or closes the connection |
-| A fixed user name and password; the user name has only letters and digits | The user name is also the topic namespace `ah/<username>/`; the computer and the phone share one login |
-| Several simultaneous sessions for one user name | Several computers and phones can be online at once |
+| A fixed user name and password; the user name has only letters and digits | The user name is also the topic namespace `ah/<username>/`; the paired device and the phone share one login |
+| Several simultaneous sessions for one user name | Several devices and phones can be online at once |
 | A TLS certificate from a public CA (default port 8883), or WSS-only (set TLS port to `0`) | The apps do not accept self-signed certificates; WSS-only brokers set TLS port to `0` to connect straight over WSS |
 | (Optional, or required for WSS-only) WSS, path `/mqtt`, default port 8084 | A fallback for networks that block 8883, or the sole transport when TLS port is `0` |
 | Account isolation: an account can only read and write `ah/<its own username>/#` | Required when several people share a broker; for one person it works without |
@@ -59,18 +59,18 @@ Compatibility suite (Cloud Serverless, Hangzhou, 2026-11-21): all required check
 
 - Free every month: **1 million connection minutes and 1 GB of traffic** (all public traffic into and out of the deployment; one message counts once when published and once when delivered), plus 1 million rule actions (AskHuman does not use them). Beyond that: ¥8 per million connection minutes and ¥1.5 per GB (official prices, [billing](https://docs.emqx.com/en/cloud/latest/price/pricing.html)).
 - Where to look: the deployment's "Overview" page shows this month's connection minutes and traffic, counted hourly, so it lags about an hour; at 75% of the free allowance EMQX emails the account ([deployment FAQ](https://docs.emqx.com/zh/cloud/latest/faq/deploy.html), Chinese).
-- AskHuman shows this month's traffic too (counted on this device: Settings on the computer and the phone's "Computers" tab) and reminds you near each whole GB. Attachments are the big part: opening a picture of about 2 MB on the phone counts about 0.2 MB at the broker as a preview, and about 4.4 MB in total if you also tap "Original" (about 7 MB on versions without previews).
+- AskHuman shows this month's traffic too (counted on this device: Settings on desktop and the phone's "Connect" tab) and reminds you near each whole GB. Attachments are the big part: opening a picture of about 2 MB on the phone counts about 0.2 MB at the broker as a preview, and about 4.4 MB in total if you also tap "Original" (about 7 MB on versions without previews).
 
 ### Drawbacks
 
 - **Going past the free allowance needs prepaid money.** With the spending limit at 0, the deployment stops as soon as either connection minutes or traffic run out, and the app says "the broker refused the connection, this month's free allowance may be used up". To keep going in the same month you raise the spending limit, and that needs a balance on the account. **The minimum top-up may be ¥100**; EMQX's official docs do not state a minimum, so go by what the console's top-up page says.
 - **A stopped deployment does not come back by itself.** Neither the new allowance next month nor a higher limit starts it again; you start it by hand in the console.
 - **Unused deployments are reclaimed.** With no active client for 30 days the system stops it; if it stays stopped for another 30 days it may be deleted, and a deleted deployment cannot be restored ([creating a Serverless deployment](https://docs.emqx.com/zh/cloud/latest/create/serverless.html), Chinese).
-- Connection minutes are rarely the problem: a connection that is online all day is about 43,000 connection minutes a month, so a computer plus a phone stays far below 1 million. Traffic is what to watch.
+- Connection minutes are rarely the problem: a connection that is online all day is about 43,000 connection minutes a month, so a paired device plus a phone stays far below 1 million. Traffic is what to watch.
 
 ### The will after DISCONNECT over WSS
 
-Over EMQX's WSS the compatibility suite reports one warning: when a client sends `DISCONNECT` and closes the WebSocket straight away, the broker still publishes the will (3 times out of 3; waiting 300 ms after `DISCONNECT` before closing, 0 out of 2; over TLS, 0 out of 6). MQTT says the will must not be published then. It makes no difference to AskHuman: before disconnecting on purpose, the computer and the phone both publish their own retained "offline" first, so at worst there is a duplicate "offline" and the state is never wrong.
+Over EMQX's WSS the compatibility suite reports one warning: when a client sends `DISCONNECT` and closes the WebSocket straight away, the broker still publishes the will (3 times out of 3; waiting 300 ms after `DISCONNECT` before closing, 0 out of 2; over TLS, 0 out of 6). MQTT says the will must not be published then. It makes no difference to AskHuman: before disconnecting on purpose, the paired device and the phone both publish their own retained "offline" first, so at worst there is a duplicate "offline" and the state is never wrong.
 
 ## Path 2: flespi (hosted, Europe)
 
@@ -81,7 +81,7 @@ Compatibility suite (Free plan, 2026-11-21): all required checks pass on TLS and
 1. Register at [flespi.io](https://flespi.io/) and stay on the **Free** plan.
 2. In the left menu open "Tokens", then the "+" at the bottom right to create a token:
    - **Choose type ACL.** Keep a single ACL entry: module `mqtt`, actions `publish` and `subscribe`, topic `ah/#` for now (you narrow it right after creating the token).
-   - **Set a TTL.** flespi does not allow a token without a time limit. Enter the largest value the panel allows, **8760 hours (one year)**. The TTL counts from the last use, and an online MQTT session counts as use, so a computer that stays online never lets it expire; if the token is unused for a whole year it is deleted and cannot be restored, and you create a new one and update both sides ([about tokens](https://flespi.com/kb/tokens-access-keys-to-flespi-platform)).
+   - **Set a TTL.** flespi does not allow a token without a time limit. Enter the largest value the panel allows, **8760 hours (one year)**. The TTL counts from the last use, and an online MQTT session counts as use, so a device that stays online never lets it expire; if the token is unused for a whole year it is deleted and cannot be restored, and you create a new one and update both sides ([about tokens](https://flespi.com/kb/tokens-access-keys-to-flespi-platform)).
 3. After creating it, every token in the list shows a **number** starting with `#` at its top left. **Open the token and change the ACL topic to `ah/<number>/#`** (the "Show JSON" button lets you edit the `acl` array directly: `[{"uri":"mqtt","actions":["publish","subscribe"],"topic":"ah/<number>/#"}]`) and save. flespi ACLs deny by default and only this one entry is allowed, which makes the isolation hold.
 4. In AskHuman enter:
 
@@ -100,7 +100,7 @@ Compatibility suite (Free plan, 2026-11-21): all required checks pass on TLS and
 
 ### Free allowance and usage
 
-- The Free plan has no monthly traffic cap; the limits are rates and storage: 50 simultaneous sessions (the computer and the phone take one each), 200 subscriptions per session, 20,000 messages per minute, 100 MiB of retained messages, 100 MiB of session storage, and REST/MQTT traffic of 50 MiB per minute (a token over it is suspended for 1 minute). flespi states that these limits **cannot be extended** ([restrictions](https://flespi.com/docs/flespi_en_restrictions.pdf), the version published 2026-08-12; [pricing](https://flespi.com/pricing)).
+- The Free plan has no monthly traffic cap; the limits are rates and storage: 50 simultaneous sessions (each paired device and phone takes one), 200 subscriptions per session, 20,000 messages per minute, 100 MiB of retained messages, 100 MiB of session storage, and REST/MQTT traffic of 50 MiB per minute (a token over it is suspended for 1 minute). flespi states that these limits **cannot be extended** ([restrictions](https://flespi.com/docs/flespi_en_restrictions.pdf), the version published 2026-08-12; [pricing](https://flespi.com/pricing)).
 - Where to look: after signing in, the dashboard's "MQTT" card shows sessions, messages and retained storage, and the "Total traffic" card shows traffic for 1 hour / 24 hours / 7 days / 30 days / 1 year; the API shows them too.
 - The monthly traffic AskHuman shows only counts this device's messages.
 
@@ -200,7 +200,7 @@ AH_PROBE_PASSWORD='…' node compat.cjs --host <broker host> --user <username> -
 
 Results come in three levels: a failed **must** check means the broker cannot be used; a failed **should** check is a warning (the channel works, but a safeguard is missing or there is a harmless difference); **info** is a measurement. Exit status: 0 compatible, 1 a required check failed (or any warning with `--strict`), 2 wrong usage.
 
-Every test topic is under `ah/<username>/t/<run id>/`, which your real computer and phone never use, and the suite clears the retained messages it creates. A full run moves about 3 MB per transport, which counts against a free allowance. What each check means is in [`ios/Tools/broker-probe/README.md`](../../ios/Tools/broker-probe/README.md).
+Every test topic is under `ah/<username>/t/<run id>/`, which your real devices and phone never use, and the suite clears the retained messages it creates. A full run moves about 3 MB per transport, which counts against a free allowance. What each check means is in [`ios/Tools/broker-probe/README.md`](../../ios/Tools/broker-probe/README.md).
 
 The repository also keeps `acl-check.cjs`, which runs only the isolation part; old commands keep working.
 

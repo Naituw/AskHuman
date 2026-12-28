@@ -31,7 +31,7 @@ struct AwayToolbarButton: View {
         .alert("Could not change question mode", isPresented: $problem) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("The computer did not answer. Try again when it is online.")
+            Text("The device did not answer. Try again when it is online.")
         }
     }
 
@@ -75,7 +75,7 @@ struct AwayStartSheet: View {
     private var tint: Color { mode == .away ? AwayStyle.tint : AwayStyle.paused }
 
     private var actionTitle: LocalizedStringKey {
-        if managing { return "Choose computers and mode" }
+        if managing { return "Choose devices and mode" }
         switch mode {
         case .away: return "Turn on away mode"
         case .paused: return "Pause AskHuman"
@@ -184,7 +184,7 @@ struct AwayStartSheet: View {
         Group {
             switch mode {
             case .away:
-                Text("Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and your computer.")
+                Text("Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and the paired device.")
             case .paused:
                 Text("Answer in the original chat or terminal for existing and new sessions. Resuming only affects new questions. Sessions you turned off stay off.")
             case .normal:
@@ -194,7 +194,7 @@ struct AwayStartSheet: View {
         .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
         if targets.count > 1 { macs(away) }
         if !targets.contains(where: { $0.canSet(mode) }) {
-            Label("No computer is online with away mode right now.", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+            Label("No device is online with away mode right now.", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 .font(.footnote).foregroundStyle(.orange).accessibilityIdentifier("away-none")
         }
         if mode == .away { noteCard }
@@ -211,7 +211,7 @@ struct AwayStartSheet: View {
 
     private func macs(_ away: AwayOverview) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Applies to these computers")
+            Text("Applies to these devices")
                 .font(.subheadline.weight(.semibold))
                 .padding(.bottom, 6)
             ForEach(Array(away.macs.enumerated()), id: \.element.id) { index, mac in
@@ -224,7 +224,7 @@ struct AwayStartSheet: View {
 
     private func macRow(_ mac: AwayOverview.Entry) -> some View {
         let reason: LocalizedStringKey? = mode == .paused && mac.muteAll == nil
-            ? "Update AskHuman on this computer first" : AwayTexts.unavailable(mac)
+            ? "Update AskHuman on that device first" : AwayTexts.unavailable(mac)
         let on = selected.contains { $0.id == mac.id }
         return Button {
             if on { picked.remove(mac.id) } else { picked.insert(mac.id) }
@@ -300,7 +300,7 @@ struct AwayStartSheet: View {
                 problem = String(localized: "Not turned on for \(names): it did not answer.")
                 picked.subtract(ids.filter { !failed.contains($0) })
             } else {
-                problem = String(localized: "The computer did not answer. Try again when it is online.")
+                problem = String(localized: "The device did not answer. Try again when it is online.")
             }
         }
     }

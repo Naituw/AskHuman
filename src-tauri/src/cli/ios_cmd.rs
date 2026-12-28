@@ -124,7 +124,7 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
     let macs_paused = state.mac_peers.iter().filter(|m| m.receive_paused).count();
     print_line(&format!(
         "{}: {} ({})",
-        cfgio::t(lang, "This computer", "本机"),
+        cfgio::t(lang, "This device", "本机"),
         state.mac_name,
         state.mac_id
     ));
@@ -198,13 +198,13 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
     print_line(&cfgio::t(
         lang,
         &format!(
-            "Paired phones: {} ({online} online), Linked computers: {} ({macs_online} online, {macs_paused} paused), pending requests: {}",
+            "Paired phones: {} ({online} online), Linked devices: {} ({macs_online} online, {macs_paused} paused), pending requests: {}",
             state.phones.len(),
             state.mac_peers.len(),
             state.pending_requests
         ),
         &format!(
-            "已配对的手机：{} 台（{online} 台在线），关联电脑：{} 台（{macs_online} 台在线，{macs_paused} 台暂停弹窗），待回答请求：{}",
+            "已配对的手机：{} 台（{online} 台在线），关联设备：{} 台（{macs_online} 台在线，{macs_paused} 台暂停弹窗），待回答请求：{}",
             state.phones.len(),
             state.mac_peers.len(),
             state.pending_requests
@@ -225,16 +225,16 @@ fn status(args: &[String], lang: Lang) -> Result<(), String> {
         print_line(&cfgio::t(
             lang,
             &format!(
-                "Computer invitations: {pending_invites} active ({pending_approvals} awaiting approval)"
+                "Device invitations: {pending_invites} active ({pending_approvals} awaiting approval)"
             ),
-            &format!("电脑邀请：{pending_invites} 个有效（{pending_approvals} 个待批准）"),
+            &format!("设备邀请：{pending_invites} 个有效（{pending_approvals} 个待批准）"),
         ));
     }
     if let Some(idle) = state.mac_idle_secs {
         print_line(&cfgio::t(
             lang,
             &format!(
-                "This computer has been idle for {}",
+                "This device has been idle for {}",
                 idle_text(idle, Lang::En)
             ),
             &format!("本机已空闲 {}", idle_text(idle, Lang::Zh)),
@@ -279,12 +279,12 @@ fn devices(args: &[String], peers_only: bool, lang: Lang) -> Result<(), String> 
         );
     } else if phones.is_empty() && peers.is_empty() {
         print_line(&if peers_only {
-            cfgio::t(lang, "No linked computers.", "暂无关联电脑。")
+            cfgio::t(lang, "No linked devices.", "暂无关联设备。")
         } else {
             cfgio::t(
                 lang,
-                "No paired devices. Run 'channel ios pair' to pair a phone or 'channel mobile peer invite' to link another computer.",
-                "还没有配对的设备。运行 'channel ios pair' 配对手机或 'channel mobile peer invite' 关联另一台电脑。",
+                "No paired devices. Run 'channel ios pair' to pair a phone or 'channel mobile peer invite' to link another device.",
+                "还没有配对的设备。运行 'channel ios pair' 配对手机或 'channel mobile peer invite' 关联另一台设备。",
             )
         });
     } else {
@@ -341,7 +341,7 @@ fn format_devices_table(phones: &[PhoneView], peers: &[MacPeerView], lang: Lang)
         lines.push(format!(
             "{:<9} {:<type_width$} {:<24} {:<14} {:<7} {}",
             short_id(&mac.host_id),
-            cfgio::t(lang, "Computer", "电脑"),
+            cfgio::t(lang, "Device", "设备"),
             mac_display_name(mac),
             peer_state,
             if mac.online { "yes" } else { "no" },
@@ -409,13 +409,13 @@ fn resolve_mac(state: &GatewayState, query: &str, lang: Lang) -> Result<MacPeerV
         [one] => Ok((*one).clone()),
         [] => Err(cfgio::t(
             lang,
-            &format!("no such computer: {query} (see 'channel ios devices')"),
-            &format!("没有这台电脑：{query}（见 'channel ios devices'）"),
+            &format!("no such device: {query} (see 'channel ios devices')"),
+            &format!("没有这台设备：{query}（见 'channel ios devices'）"),
         )),
         _ => Err(cfgio::t(
             lang,
-            &format!("more than one computer matches: {query}; use its id"),
-            &format!("多台电脑匹配：{query}；请改用 id"),
+            &format!("more than one device matches: {query}; use its id"),
+            &format!("多台设备匹配：{query}；请改用 id"),
         )),
     }
 }
@@ -739,12 +739,12 @@ fn mac_invite(args: &[String], lang: Lang) -> Result<(), String> {
                     cfgio::t(
                         lang,
                         &format!(
-                            "Invitation created (ticket {}, valid until {}). Paste this code on the other computer (stdin via 'channel mobile peer join -'):",
+                            "Invitation created (ticket {}, valid until {}). Paste this code on the other device (stdin via 'channel mobile peer join -'):",
                             short_id(&ticket_id),
                             format_time(expires_at_ms)
                         ),
                         &format!(
-                            "已生成电脑邀请码（票据 {}，有效期至 {}）。请在另一台电脑上通过 'channel mobile peer join -'（stdin）粘贴：",
+                            "已生成设备邀请码（票据 {}，有效期至 {}）。请在另一台设备上通过 'channel mobile peer join -'（stdin）粘贴：",
                             short_id(&ticket_id),
                             format_time(expires_at_ms)
                         ),
@@ -909,13 +909,13 @@ fn resolve_mac_claim(
         [(ticket_id, claim_id, name, _)] => Ok((ticket_id.clone(), claim_id.clone(), name.clone())),
         [] => Err(cfgio::t(
             lang,
-            "no matching computer link request awaiting approval (see 'channel mobile peer status')",
-            "没有匹配的待批准的电脑关联请求（见 'channel mobile peer status'）",
+            "no matching device link request awaiting approval (see 'channel mobile peer status')",
+            "没有匹配的待批准的设备关联请求（见 'channel mobile peer status'）",
         )),
         _ => Err(cfgio::t(
             lang,
-            "more than one computer link request matches; specify its claim or ticket id",
-            "有多个待批准的电脑关联请求，请指定 claim id 或票据 id",
+            "more than one device link request matches; specify its claim or ticket id",
+            "有多个待批准的设备关联请求，请指定 claim id 或票据 id",
         )),
     }
 }
@@ -1025,8 +1025,8 @@ fn mac_status(args: &[String], lang: Lang) -> Result<(), String> {
     if active_invites.is_empty() && active_joins.is_empty() && state.mac_peers.is_empty() {
         print_line(&cfgio::t(
             lang,
-            "No linked computers or active invitations.",
-            "暂无关联电脑或进行中的邀请。",
+            "No linked devices or active invitations.",
+            "暂无关联设备或进行中的邀请。",
         ));
         return Ok(());
     }
@@ -1074,9 +1074,9 @@ fn format_sas(sas: &str) -> String {
 fn mac_help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman channel mobile peer — Linked computers
+        "AskHuman channel mobile peer — Linked devices
 The aliases 'ios' for 'mobile' and 'mac' for 'peer' also work in any combination.
-Linking computers requires Broker mode on both computers.
+Linking devices requires Broker mode on both devices.
 
   channel mobile peer invite [--json]       Create a one-time invitation valid for 24 hours
   channel mobile peer join -                Read the ahmac1. invitation from stdin
@@ -1085,16 +1085,16 @@ Linking computers requires Broker mode on both computers.
   channel mobile peer cancel <ticket>       Cancel an invitation or an outgoing join request
   channel mobile peer invite-cancel <ticket> Cancel an invitation
   channel mobile peer join-cancel <ticket>   Cancel an outgoing join request
-  channel mobile peer list [--json]          List linked computers
-  channel mobile peer status [--json]        Show linked computers, invitations and join requests
-  channel mobile peer pause <name-or-id>     Pause desktop popups from a computer
-  channel mobile peer resume <name-or-id>    Resume desktop popups from a computer
-  channel mobile peer rename <name> <alias>  Set a local alias for a linked computer
-  channel mobile peer revoke <name-or-id>    Unlink a computer
+  channel mobile peer list [--json]          List linked devices
+  channel mobile peer status [--json]        Show linked devices, invitations and join requests
+  channel mobile peer pause <name-or-id>     Pause desktop popups from a device
+  channel mobile peer resume <name-or-id>    Resume desktop popups from a device
+  channel mobile peer rename <name> <alias>  Set a local alias for a linked device
+  channel mobile peer revoke <name-or-id>    Unlink a device
   Put -- before IDs starting with --, e.g. channel mobile peer deny -- --abc123",
-        "AskHuman channel mobile peer —— 关联电脑
+        "AskHuman channel mobile peer —— 关联设备
 mobile 和 peer 可分别替换为 ios 和 mac，任意组合均可。
-关联电脑要求两台电脑都使用 Broker 模式。
+关联设备要求两台设备都使用 Broker 模式。
 
   channel mobile peer invite [--json]        生成 24 小时内有效的一次性邀请码
   channel mobile peer join -                 经 stdin 读入 ahmac1. 邀请码
@@ -1103,12 +1103,12 @@ mobile 和 peer 可分别替换为 ios 和 mac，任意组合均可。
   channel mobile peer cancel <票据>          取消邀请或已发出的加入请求
   channel mobile peer invite-cancel <票据>   取消邀请
   channel mobile peer join-cancel <票据>     取消已发出的加入请求
-  channel mobile peer list [--json]          列出关联电脑
-  channel mobile peer status [--json]        查看关联电脑、邀请和加入请求
-  channel mobile peer pause <名称或id>       暂停接收某台电脑的桌面弹窗
-  channel mobile peer resume <名称或id>      恢复接收某台电脑的桌面弹窗
-  channel mobile peer rename <名称> <别名>   为关联电脑设置本地别名
-  channel mobile peer revoke <名称或id>      解除电脑关联
+  channel mobile peer list [--json]          列出关联设备
+  channel mobile peer status [--json]        查看关联设备、邀请和加入请求
+  channel mobile peer pause <名称或id>       暂停接收某台设备的桌面弹窗
+  channel mobile peer resume <名称或id>      恢复接收某台设备的桌面弹窗
+  channel mobile peer rename <名称> <别名>   为关联设备设置本地别名
+  channel mobile peer revoke <名称或id>      解除设备关联
   以 -- 开头的 id 前请加 --，例如 channel mobile peer deny -- --abc123",
     )
 }
@@ -1463,7 +1463,7 @@ pub(crate) fn apply_connection(cfg: &mut AppConfig, text: &str) -> Result<(), St
 pub(crate) fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman channel ios — Multi-Device Interconnect (iOS / Android / linked computers)\n\
+        "AskHuman channel ios — Multi-Device Interconnect (iOS / Android / linked devices)\n\
   Alias: AskHuman channel mobile <subcommand>\n\
   Install via iOS TestFlight or download the Android APK from GitHub Releases.\n\
 \n\
@@ -1474,18 +1474,18 @@ pub(crate) fn help(lang: Lang) -> String {
                                      --no-wait prints only the code and returns (for an Agent)\n\
   channel ios allow | deny           Decide a waiting pairing request (when not in a terminal)\n\
   channel ios test-question          Send a test question to the phone and wait for the answer\n\
-  channel ios revoke <device>        Unpair a phone or computer (id, id prefix or name)\n\
-  channel ios rename <device> <name> Rename a phone or computer\n\
-  channel mobile peer <subcommand>   Link another computer and manage linked computers (alias: channel ios mac)\n\
+  channel ios revoke <device>        Unpair a phone or device (id, id prefix or name)\n\
+  channel ios rename <device> <name> Rename a phone or device\n\
+  channel mobile peer <subcommand>   Link another device and manage linked devices (alias: channel ios mac)\n\
   channel ios export                 Print the connection string (includes the broker password)\n\
-  channel ios import <text|->        Import another computer’s settings and switch to Broker mode\n\
+  channel ios import <text|->        Import another device’s settings and switch to Broker mode\n\
 \n\
-  Direct mode supports iOS and Android. Linked computers require Broker mode.\n\
-  Computer name:   AskHuman channel set mobile --computer-name <name> (alias: --mac-name)\n\
+  Direct mode supports iOS and Android. Linked devices require Broker mode.\n\
+  Device name:     AskHuman channel set mobile --device-name <name> (aliases: --computer-name, --mac-name)\n\
   Broker settings: AskHuman channel set ios --host <h> --username <u>\n\
                    --password-{env <VAR>|file <path>|stdin}  (or --connection-{env|file|stdin})\n\
   Push relay:      APNs / FCM use the public relay or --relay-url <url>. Background MQTT needs no relay.",
-        "AskHuman channel ios —— 多设备互联（iOS / Android / 关联电脑）\n\
+        "AskHuman channel ios —— 多设备互联（iOS / Android / 关联设备）\n\
   别名：AskHuman channel mobile <子命令>\n\
   iOS 通过 TestFlight 安装，Android APK 从 GitHub Releases 下载。\n\
 \n\
@@ -1496,14 +1496,14 @@ pub(crate) fn help(lang: Lang) -> String {
                                      --no-wait 只打印配对码就返回（给 Agent 用）\n\
   channel ios allow | deny           处理等待中的配对请求（不在终端时）\n\
   channel ios test-question          给手机发一条测试问题，等待回答\n\
-  channel ios revoke <设备>          解除某台手机或电脑的配对（id、id 前缀或名称）\n\
-  channel ios rename <设备> <名称>   重命名手机或电脑\n\
-  channel mobile peer <子命令>       关联另一台电脑或管理关联电脑（别名：channel ios mac）\n\
+  channel ios revoke <设备>          解除某台手机或设备的配对（id、id 前缀或名称）\n\
+  channel ios rename <设备> <名称>   重命名手机或设备\n\
+  channel mobile peer <子命令>       关联另一台设备或管理关联设备（别名：channel ios mac）\n\
   channel ios export                 打印连接串（包含 Broker 密码）\n\
-  channel ios import <文本|->        导入另一台电脑的设置并切换到 Broker 模式\n\
+  channel ios import <文本|->        导入另一台设备的设置并切换到 Broker 模式\n\
 \n\
-  直连模式支持 iOS 和 Android。关联电脑需要使用 Broker 模式。\n\
-  电脑名称:    AskHuman channel set mobile --computer-name <名称>（别名：--mac-name）\n\
+  直连模式支持 iOS 和 Android。关联设备需要使用 Broker 模式。\n\
+  设备名称:    AskHuman channel set mobile --device-name <名称>（别名：--computer-name、--mac-name）\n\
   Broker 设置: AskHuman channel set ios --host <主机> --username <用户名>\n\
                --password-{env <变量>|file <路径>|stdin}（或 --connection-{env|file|stdin}）\n\
   推送中继:    APNs / FCM 默认用公共中继，可用 --relay-url <地址> 指定自建中继。后台 MQTT 无需中继。",
@@ -1702,11 +1702,11 @@ mod tests {
         let lines = format_devices_table(&s.phones, &s.mac_peers, Lang::En);
         assert!(lines[0].contains("type"));
         assert!(lines[1].contains("Phone"));
-        assert!(lines[2].contains("Computer"));
+        assert!(lines[2].contains("Device"));
         assert!(lines[2].contains("paused"));
         let zh = format_devices_table(&[], &s.mac_peers, Lang::Zh);
         assert_eq!(zh.len(), 2);
-        assert!(zh[1].contains("电脑"));
+        assert!(zh[1].contains("设备"));
         let devices = device_entries(&s.phones, &s.mac_peers);
         assert_eq!(devices[0]["type"], "phone");
         assert_eq!(devices[1]["type"], "mac");

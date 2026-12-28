@@ -306,7 +306,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
     }
 
     func testReselectingMacsRevealsTheListAfterSwipingItAwayWithoutPickingAMac() throws {
-        try checkReselectingTab("macs", rowID: "mac-row-mockhomemacmacmacmacmacmac", label: language == "en" ? "Computers" : "电脑")
+        try checkReselectingTab("macs", rowID: "mac-row-mockhomemacmacmacmacmacmac", label: language == "en" ? "Connect" : "互联")
     }
 
     func testReselectingEachTabKeepsItsOpenItem() throws {
@@ -315,7 +315,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
             ("agents", "agent-row-claude:cc-flaky", "Agents"),
             ("todos", "todo-project-a1b2c3d4e5f60001", language == "en" ? "Todos" : "待办"),
             ("history", "history-row-req-old-1", language == "en" ? "History" : "历史"),
-            ("macs", "mac-row-mockhomemacmacmacmacmacmac", language == "en" ? "Computers" : "电脑"),
+            ("macs", "mac-row-mockhomemacmacmacmacmacmac", language == "en" ? "Connect" : "互联"),
         ]
         for (tab, row, label) in cases {
             try XCTContext.runActivity(named: "Reselect \(tab) with a detail open") { _ in
@@ -579,7 +579,7 @@ final class AskHumanLargeScreenUITests: XCTestCase {
     func testUnpairingTheMacThatIsOpenLeadsBackToTheList() throws {
         try launch(extra: ["-AHTab", "macs"])
         require("mac-row-\(homeMac)").tap()
-        let unpair = app.buttons[language == "en" ? "Unpair this computer" : "解除与这台电脑的配对"]
+        let unpair = app.buttons[language == "en" ? "Unpair device" : "解除设备配对"]
         XCTAssertTrue(unpair.waitForExistence(timeout: 20))
         for _ in 0..<4 where !unpair.isHittable { app.swipeUp() }
         unpair.tap()

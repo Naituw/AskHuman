@@ -652,7 +652,7 @@ async fn missing_notification_key_does_not_block_local_revoke_or_expiry() {
             .unwrap()
             .last_error
             .unwrap()
-            .contains("notify the other computer"));
+            .contains("notify the other device"));
     }
 }
 

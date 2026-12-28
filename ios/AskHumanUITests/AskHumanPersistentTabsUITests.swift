@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class AskHumanPersistentTabsUITests: XCTestCase {
     private var app: XCUIApplication!
-    private let tabNames = ["Inbox", "Agents", "Todos", "History", "Computers"]
+    private let tabNames = ["Inbox", "Agents", "Todos", "History", "Connect"]
 
     override func setUp() async throws { continueAfterFailure = false }
 
@@ -139,7 +139,7 @@ final class AskHumanPersistentTabsUITests: XCTestCase {
         type("Also run the build.", into: "interject-field", send: "interject-send")
         dismissKeyboard()
         checkTabs(clearOf: ["interject-field", "interject-send"])
-        app.tabBars.buttons["Computers"].tap()
+        app.tabBars.buttons["Connect"].tap()
         app.tabBars.buttons["Agents"].tap()
         XCTAssertTrue((require("interject-field").value as? String)?.contains("Also run the build.") == true)
     }

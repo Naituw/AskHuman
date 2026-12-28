@@ -148,7 +148,7 @@ const matchingTitle = computed(() =>
     : tr("相同的偏好", "Matching preferences"),
 );
 const sheetTitle = computed(() => {
-  if (stage.value === "leave") return tr("断开这台电脑", "Disconnect this computer");
+  if (stage.value === "leave") return tr("断开本机", "Disconnect this device");
   if (editingScope.value) return tr("同步范围", "Sync scope");
   if (stage.value === "setup") return tr("管理同步", "Manage sync");
   if (showMatching.value) return matchingTitle.value;
@@ -212,7 +212,7 @@ function name(id: string) {
       "Background completions may wake Cursor and consume usage.",
     ],
     max: ["放宽 Max 限制可能增加用量和费用。", "Allowing Max may increase usage and costs."],
-    login: ["允许在这台电脑上添加 AskHuman 登录启动项。", "Allow an AskHuman login item on this device."],
+    login: ["允许在本机上添加 AskHuman 登录启动项。", "Allow an AskHuman login item on this device."],
   };
   return items[id]?.[zh.value ? 0 : 1] ?? id;
 }
@@ -584,7 +584,7 @@ function isText(r: PreferenceRow) {
           <SRow
             link
             :disabled="busy"
-            :title="tr('断开这台电脑', 'Disconnect this computer')"
+            :title="tr('断开本机', 'Disconnect this device')"
             @click="stage = 'leave'"
           />
         </SAdvanced>
@@ -693,8 +693,8 @@ function isText(r: PreferenceRow) {
         <SCallout v-if="joining && !draft?.profile && !showMatching" tone="info">
           {{
             tr(
-              "将用本机偏好创建共享配置。若另一台电脑已创建，请先等文件同步完成。",
-              "This computer will create the profile. If another computer already created it, wait for its files to arrive.",
+              "将用本机偏好创建共享配置。若另一台设备已创建，请先等文件同步完成。",
+              "This device will create the profile. If another device already created it, wait for its files to arrive.",
             )
           }}
           <template v-if="draft?.icloud" #action>

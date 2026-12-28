@@ -428,9 +428,9 @@ public enum BackendError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .macOffline: return "The computer is offline."
+        case .macOffline: return "The device is offline."
         case .unknownRequest: return "The request is no longer available."
-        case .unknownMac: return "Unknown computer."
+        case .unknownMac: return "Unknown device."
         case .tooLarge: return "The file is too large."
         case .invalid(let reason): return reason
         case .timedOut: return "Timed out."

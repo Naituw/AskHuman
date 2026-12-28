@@ -255,16 +255,16 @@ async fn an_edit_can_be_sent_to_a_mac_that_is_online_and_takes_session_edits() {
     let state = new_state(dir.path());
     assert_eq!(
         state.remote.session_edit_ready("nobody", Lang::En),
-        Err("That computer is not paired".to_string())
+        Err("That device is not paired".to_string())
     );
     host(&state, "offline", false, true);
     assert_eq!(
         state.remote.session_edit_ready("offline", Lang::En),
-        Err("That computer is offline".to_string())
+        Err("That device is offline".to_string())
     );
     assert_eq!(
         state.remote.session_edit_ready("offline", Lang::Zh),
-        Err("那台电脑已离线".to_string())
+        Err("那台设备已离线".to_string())
     );
     host(&state, "old", true, false);
     assert!(state

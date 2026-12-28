@@ -39,7 +39,7 @@ extension PhoneEngine {
         guard case .sessionEdit(let result) = reply, result.agentKey == message.agentKey, result.op == message.op else {
             throw BackendError.invalid("reply")
         }
-        guard result.ok else { throw BackendError.rejected(result.error ?? String(localized: "The computer refused the change.")) }
+        guard result.ok else { throw BackendError.rejected(result.error ?? String(localized: "The device refused the change.")) }
         return result
     }
 }

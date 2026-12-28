@@ -181,7 +181,7 @@ pub fn status_lines(
         Some(global) if global.mute_all => lines.push(cfgio::t(
             lang,
             &format!(
-                "AskHuman paused on this computer since {}",
+                "AskHuman paused on this device since {}",
                 clock(global.since_ms)
             ),
             &format!("本机已暂停接管，{} 开始", clock(global.since_ms)),
@@ -225,7 +225,7 @@ pub fn status_lines(
         let own = state.sessions.get(key).map(|e| e.mode);
         let text = match (own, state.global.is_some()) {
             (_, _) if state.is_paused() && own != Some(SessionMode::Mute) => {
-                cfgio::t(lang, "paused on this computer", "本机已暂停接管")
+                cfgio::t(lang, "paused on this device", "本机已暂停接管")
             }
             (Some(SessionMode::Away), _) => cfgio::t(
                 lang,
@@ -280,7 +280,7 @@ fn done_line(command: &Command, lang: Lang) -> String {
             here: true,
         } => cfgio::t(
             lang,
-            "Away mode is off on this computer",
+            "Away mode is off on this device",
             "本机的离开模式已关闭",
         ),
         Command::Off { session: true, .. } => cfgio::t(
@@ -308,7 +308,7 @@ pub fn everywhere_report(
     lang: Lang,
 ) -> EverywhereReport {
     let mut report = EverywhereReport::default();
-    let local_name = cfgio::t(lang, "this computer", "本机");
+    let local_name = cfgio::t(lang, "this device", "本机");
     let mut local_ended = false;
     let mut others: Vec<String> = Vec::new();
     for (id, result) in results {
@@ -324,9 +324,9 @@ pub fn everywhere_report(
             AwayResult::Offline => report.lines.push(cfgio::t(
                 lang,
                 &format!(
-                    "{name} is offline and still in away mode. Turn it off when the computer reconnects."
+                    "{name} is offline and still in away mode. Turn it off when the device reconnects."
                 ),
-                &format!("{name} 离线，仍处于离开模式。请在电脑重新上线后关闭离开模式。"),
+                &format!("{name} 离线，仍处于离开模式。请在设备重新上线后关闭离开模式。"),
             )),
             AwayResult::Failed(error) => report.errors.push(cfgio::t(
                 lang,
@@ -393,7 +393,7 @@ fn parse_error(error: &ParseError, lang: Lang) -> String {
         ),
         ParseError::HereOnlyForOff => cfgio::t(
             lang,
-            "Use 'away off --here' to turn off away mode on this computer alone.",
+            "Use 'away off --here' to turn off away mode on this device alone.",
             "用 'away off --here' 仅关闭本机的离开模式。",
         ),
         ParseError::UnexpectedText(text) => cfgio::t(
@@ -409,7 +409,7 @@ pub fn dispatch(args: &[String], lang: Lang) -> ! {
     if super::help::subcommand_help_requested(args) {
         print_line(&cfgio::t(
             lang,
-            "Usage: AskHuman away on [note] [--session]\n       AskHuman away off [--session | --here]\n       AskHuman away status\nOnly the user can turn away mode off. Use --here to end it on this computer alone.",
+            "Usage: AskHuman away on [note] [--session]\n       AskHuman away off [--session | --here]\n       AskHuman away status\nOnly the user can turn away mode off. Use --here to end it on this device alone.",
             "用法：AskHuman away on [备注] [--session]\n      AskHuman away off [--session | --here]\n      AskHuman away status\n只有用户可以关闭离开模式。使用 --here 仅在本机关闭。",
         ));
         exit(0);
@@ -610,8 +610,8 @@ mod tests {
         assert_eq!(
             report.lines,
             [
-                "Away mode is off: this computer, Studio",
-                "Laptop is offline and still in away mode. Turn it off when the computer reconnects."
+                "Away mode is off: this device, Studio",
+                "Laptop is offline and still in away mode. Turn it off when the device reconnects."
             ]
         );
         assert!(report.errors.is_empty());
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(report.lines[0], "离开模式已关闭：本机、Studio");
         assert_eq!(
             report.lines[1],
-            "Laptop 离线，仍处于离开模式。请在电脑重新上线后关闭离开模式。"
+            "Laptop 离线，仍处于离开模式。请在设备重新上线后关闭离开模式。"
         );
     }
 

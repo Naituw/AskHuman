@@ -38,7 +38,7 @@ struct TodoProjectScreen: View {
                 Section {
                     NoticeRow(
                         id: "todo-offline",
-                        text: "\(todos.openedMacName ?? todos.accessMacName ?? String(localized: "The computer")) is not reachable. This is the last state it reported.",
+                        text: "\(todos.openedMacName ?? todos.accessMacName ?? String(localized: "The device")) is not reachable. This is the last state it reported.",
                         symbol: "desktopcomputer.trianglebadge.exclamationmark", tint: .secondary
                     )
                 }
@@ -228,7 +228,7 @@ private struct TodoProjectHeader: View {
         case "cloudOnly":
             out.append(Line(symbol: "icloud", text: Text("Only in iCloud: no Mac has a folder for it")))
         case "localOnly":
-            let text = mac.map { Text("Only on \($0), not synced") } ?? Text("Stored only on this computer")
+            let text = mac.map { Text("Only on \($0), not synced") } ?? Text("Stored only on that device")
             out.append(Line(symbol: macSymbol, text: text))
         default:
             if !row.macs.isEmpty {
@@ -459,7 +459,7 @@ private struct TodoAddBar: View {
             .task(id: focused) { await stressWhenAsked() }
             #endif
         } else {
-            Text("Todos can be added when the computer is reachable.")
+            Text("Todos can be added when the device is reachable.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(BottomBar.floats ? .center : .leading)

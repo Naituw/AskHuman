@@ -1435,7 +1435,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
 
     it("stays up for Macs that are away while this one is not, and ends them with one click", async () => {
       const { w, hosts } = await openWithAwayMacs();
-      expect(w.get('[data-testid="away-banner-title"]').text()).toBe("Other computers are in away mode");
+      expect(w.get('[data-testid="away-banner-title"]').text()).toBe("Other devices are in away mode");
       expect(w.get('[data-testid="away-banner-desc"]').text()).toBe(
         "Studio Mac · for 1 h 30 min / Laptop Mac · offline, still in away mode",
       );
@@ -1475,7 +1475,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       });
       await flushPromises();
       expect(w.get('[data-testid="away-banner-title"]').text()).toBe("Away mode is on");
-      expect(w.get('[data-testid="away-banner-end"]').text()).toBe("End away mode (This computer + Studio Mac)");
+      expect(w.get('[data-testid="away-banner-end"]').text()).toBe("End away mode (This device + Studio Mac)");
 
       await w.get('[data-testid="away-banner-end"]').trigger("click");
       const call = mocks.v7Sent.find((op) => op.op === "targetAway")!;
@@ -1491,7 +1491,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       });
       await flushPromises();
       const banner = w.get('[data-testid="away-banner"]').text();
-      expect(banner).toContain("Applied: This computer");
+      expect(banner).toContain("Applied: This device");
       expect(banner).toContain("Failed: Studio Mac (Origin did not acknowledge the change)");
       expect(banner).toContain("Offline, still in away mode: Laptop Mac");
     });
@@ -1782,7 +1782,7 @@ describe("Mac Multiplex P5 Agents Console and Multi-Mac New Task", () => {
       await flushPromises();
 
       expect(unknownNotice(w).exists()).toBe(true);
-      expect(unknownNotice(w).text()).toContain("The target computer did not reply. It might already be starting the task.");
+      expect(unknownNotice(w).text()).toContain("The target device did not reply. It might already be starting the task.");
       expect(w.find(".nt-error").exists()).toBe(false);
       expect(w.get("button.nt-btn-launch").attributes("disabled")).toBeUndefined();
     });

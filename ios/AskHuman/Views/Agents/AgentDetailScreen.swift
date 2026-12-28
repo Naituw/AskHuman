@@ -11,7 +11,7 @@ struct AgentDetailScreen: View {
         if let item = store.displayAgent(id: id) {
             AgentDetailContent(item: item, gone: store.agent(id: id) == nil)
         } else {
-            ContentUnavailableView("Session not found", systemImage: "questionmark.circle", description: Text("The computer no longer lists this session."))
+            ContentUnavailableView("Session not found", systemImage: "questionmark.circle", description: Text("The device no longer lists this session."))
         }
     }
 }
@@ -36,7 +36,7 @@ private struct AgentDetailContent: View {
                 if !online {
                     Notice(symbol: "desktopcomputer.trianglebadge.exclamationmark", text: "\(item.macName) is not reachable. This is the last state it reported.", tint: .gray)
                 } else if gone {
-                    Notice(symbol: "tray", text: "The computer no longer lists this session.", tint: .gray)
+                    Notice(symbol: "tray", text: "The device no longer lists this session.", tint: .gray)
                 }
                 AgentHeader(item: item, model: watch?.frame?.model, reasoning: watch?.frame?.reasoning, speed: watch?.frame?.speed)
                 if item.view.state == "waiting", let requestId = item.view.waitingRequestId {
@@ -212,7 +212,7 @@ private struct AgentHeader: View {
             // The Mac drops the follow once the first result was dealt with, and the line goes with it.
             if item.view.followed, !item.isEnded {
                 Label {
-                    Text("You get a notification when this Agent finishes or fails, once your computer has been idle for a while.")
+                    Text("You get a notification when this Agent finishes or fails, once the paired device has been idle for a while.")
                 } icon: {
                     Image(systemName: "bell.fill")
                 }
@@ -290,7 +290,7 @@ private struct PendingCard: View {
         }
         if composer.pendingRecallId != nil {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Your queued draft may have been recalled on the computer. Retry loading it into the composer.")
+                Text("Your queued draft may have been recalled on the device. Retry loading it into the composer.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
@@ -314,9 +314,9 @@ private struct PendingCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Group {
                 if composer.needsDeliveryReview {
-                    Text("The computer could not confirm whether your last message was delivered. Check the original chat before sending again.")
+                    Text("The device could not confirm whether your last message was delivered. Check the original chat before sending again.")
                 } else {
-                    Text("The computer did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft.")
+                    Text("The device did not reply to your last message. You can retry without sending it twice, or check the original chat to unlock the draft.")
                 }
             }
             .font(.footnote)

@@ -45,7 +45,7 @@ private struct MacsColumns: View {
                     .id(mac.id)
             } else {
                 DetailPlaceholder(
-                    title: "Select a computer", symbol: "desktopcomputer",
+                    title: "Select a device", symbol: "desktopcomputer",
                     message: "Pick one from the list to see how it is doing and to manage it."
                 )
             }
@@ -78,13 +78,13 @@ private struct MacsList: View {
                 Button {
                     showPairing = true
                 } label: {
-                    Label("Add a computer", systemImage: "plus.circle.fill")
+                    Label("Add a device", systemImage: "plus.circle.fill")
                 }
                 .accessibilityIdentifier("add-mac")
             } header: {
-                Text("Paired computers")
+                Text("Paired devices")
             } footer: {
-                if store.macs.isEmpty { Text("No computer is paired yet.") }
+                if store.macs.isEmpty { Text("No device is paired yet.") }
             }
 
             Section("Notifications") {
@@ -124,7 +124,7 @@ private struct MacsList: View {
             } header: {
                 Text("General")
             } footer: {
-                Text("Computers you pair with from now on will show this name for this device.")
+                Text("Devices you pair with from now on will show this name for this device.")
             }
 
             Section {
@@ -156,12 +156,12 @@ private struct MacsList: View {
         }
         // The list of a column is a sidebar by default: the settings keep the cards they have on a phone.
         .listStyle(.insetGrouped)
-        .navigationTitle("Computers")
+        .navigationTitle("Connect")
         .confirmationDialog("Forget all pairings?", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("Forget all pairings", role: .destructive) { Task { await store.forgetAll() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes all paired computers and the broker account from this device. Your computers are notified, and you can pair again at any time. Usage already recorded this month is kept.")
+            Text("This removes all paired devices and the broker account from this device. Your paired devices are notified, and you can pair again at any time. Usage already recorded this month is kept.")
         }
         .onChange(of: deviceName) { _, _ in }
         .onDisappear { saveDeviceName() }
@@ -274,7 +274,7 @@ private struct NotificationRow: View {
         )) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Urgent notifications")
-                Text("Questions and permission requests from all paired computers can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds.")
+                Text("Questions and permission requests from all paired devices can break through Sleep or Do Not Disturb when Time Sensitive Notifications are allowed. Silent mode still mutes sounds.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

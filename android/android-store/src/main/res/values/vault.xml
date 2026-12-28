@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="vault_unavailable">Secure storage is unavailable. Unlock this device and try again.</string>
-    <string name="vault_unreadable">The saved pairing keys cannot be read. Retry or forget all computers to reset the keys. You will need to pair each computer again.</string>
+    <string name="vault_unreadable">The saved pairing keys cannot be read. Retry or forget all devices to reset the keys. You will need to pair each device again.</string>
 </resources>

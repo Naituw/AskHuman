@@ -190,7 +190,7 @@ pub fn build_task(target: ProbeTarget, nonce: &str, lang: Lang) -> TaskRequest {
             "AskHuman 设置向导",
         ),
         (ProbeTarget::Popup, Lang::En) => (
-            "This is a test question from the AskHuman setup wizard. Click “Received” to confirm this computer can receive questions.",
+            "This is a test question from the AskHuman setup wizard. Click “Received” to confirm this device can receive questions.",
             "Can you see this test question?",
             "Received",
             "AskHuman setup wizard",

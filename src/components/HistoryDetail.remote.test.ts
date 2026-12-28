@@ -156,8 +156,8 @@ describe("a request another Mac asked, in the history detail", () => {
     expect(named.get(".status-banner").classes()).toContain("elsewhere");
     expect(named.get(".status-banner").classes()).not.toContain("cancel");
     expect(named.findAll(".unanswered").map((line) => line.text())).toEqual([
-      "The reply was sent from another device. This computer keeps no copy of it.",
-      "The reply was sent from another device. This computer keeps no copy of it.",
+      "The reply was sent from another device. This device keeps no copy of it.",
+      "The reply was sent from another device. This device keeps no copy of it.",
     ]);
     // The question and its options are all there, none of them marked as chosen.
     expect(named.findAll(".q-block")[0].findAll(".option")).toHaveLength(2);
@@ -217,6 +217,6 @@ describe("a request another Mac asked, in the history detail", () => {
     expect(text).toContain("Answered on iPhone 15");
     expect(text).toContain("From Mac Studio");
     expect(text).not.toContain("mac:studio");
-    expect(text).toContain("The reply was sent from another device. This computer keeps no copy of it.");
+    expect(text).toContain("The reply was sent from another device. This device keeps no copy of it.");
   });
 });

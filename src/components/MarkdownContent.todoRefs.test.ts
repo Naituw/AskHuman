@@ -223,7 +223,7 @@ describe("MarkdownContent references to todos", () => {
     expect(unsynced.attributes("data-todo-unavailable")).toBe("");
     expect(unsynced.classes()).toContain("is-unavailable");
     expect(unsynced.attributes("data-todo-state")).toBe("claimed");
-    expect(unsynced.attributes("title")).toBe("Todo · in progress (not synced to this computer)");
+    expect(unsynced.attributes("title")).toBe("Todo · in progress (not synced to this device)");
 
     // Deleted on origin Mac too: non-clickable gone chip.
     expect(deleted.attributes("href")).toBeUndefined();
@@ -235,7 +235,7 @@ describe("MarkdownContent references to todos", () => {
     expect(unknown.attributes("href")).toBeUndefined();
     expect(unknown.attributes("data-todo-unavailable")).toBe("");
     expect(unknown.attributes("data-todo-state")).toBeUndefined();
-    expect(unknown.attributes("title")).toBe("Todo · not synced to this computer");
+    expect(unknown.attributes("title")).toBe("Todo · not synced to this device");
 
     // Clicking any unavailable remote chip does nothing.
     for (const chip of [unsynced, deleted, unknown]) {

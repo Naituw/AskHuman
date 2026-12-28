@@ -791,8 +791,8 @@ pub(super) async fn start_new_task_flow(
     .ok();
     let Some((workspaces, readiness, statuses)) = probed else {
         let text = match lang {
-            Lang::Zh => "无法检查这台电脑上的工作目录和 Agent。",
-            Lang::En => "Could not check workspaces and Agents on this computer.",
+            Lang::Zh => "无法检查本机上的工作目录和 Agent。",
+            Lang::En => "Could not check workspaces and Agents on this device.",
         };
         let _ = reply_channel_text(channel_id, config, text).await;
         return;
@@ -800,7 +800,7 @@ pub(super) async fn start_new_task_flow(
     if workspaces.is_empty() {
         let text = match lang {
             Lang::Zh => {
-                "没有找到可用工作目录。请先在电脑上的 Agent 中打开一个项目，或在设置中添加目录。"
+                "没有找到可用工作目录。请先在本机的 Agent 中打开一个项目，或在设置中添加目录。"
             }
             Lang::En => {
                 "No workspace is available. Open a project in a local Agent or add one in Settings."
@@ -1323,21 +1323,21 @@ async fn start_task_input_form(
         .unwrap_or_else(|| payload.workspace.clone());
     let mut task_prompt = match (selected_todo.as_ref(), lang) {
         (Some(todo), Lang::Zh) => format!(
-            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在这台电脑上启动。",
+            "**将启动以下 TODO；可直接启动，或回复本卡补充说明。**\n\n{}\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在本机上启动。",
             todo.text,
             kind.label(),
             workspace_label,
             permission_label
         ),
         (Some(todo), Lang::En) => format!(
-            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this computer.",
+            "**Start this TODO directly, or reply with extra instructions first.**\n\n{}\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this device.",
             todo.text,
             kind.label(),
             workspace_label,
             permission_label
         ),
         (None, Lang::Zh) => format!(
-            "**{}**\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在这台电脑上启动。",
+            "**{}**\n\n- **Agent：** {}\n- **工作目录：** {}\n- **权限模式：** {}\n\n提交后，Agent 将在本机上启动。",
             if has_todo_choices {
                 "请输入需要 Agent 执行的任务，或选择一个项目 TODO。"
             } else {
@@ -1346,7 +1346,7 @@ async fn start_task_input_form(
             kind.label(), workspace_label, permission_label
         ),
         (None, Lang::En) => format!(
-            "**{}**\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this computer.",
+            "**{}**\n\n- **Agent:** {}\n- **Workspace:** {}\n- **Permission mode:** {}\n\nSubmitting starts the Agent on this device.",
             if has_todo_choices {
                 "Enter a task for the Agent, or select a project TODO."
             } else {
@@ -1635,14 +1635,14 @@ async fn start_task_input_form(
             }
             // `dsh web` takes no prompt: the task is created on it once it is up.
             Ok(Started::Terminal) if kind == AgentKind::Dsh => match lang {
-                Lang::Zh => "已在电脑上打开新的终端窗口并启动 dsh web，任务会在它就绪后创建。",
+                Lang::Zh => "已在本机打开新的终端窗口并启动 dsh web，任务会在它就绪后创建。",
                 Lang::En => {
                     "Opened a new terminal window and started dsh web; the task is created once it is up."
                 }
             }
             .to_string(),
             Ok(Started::Terminal) => match lang {
-                Lang::Zh => "已在电脑上打开新的系统终端窗口并启动任务。",
+                Lang::Zh => "已在本机打开新的系统终端窗口并启动任务。",
                 Lang::En => "Opened a new system terminal window and started the task.",
             }
             .to_string(),

@@ -233,8 +233,8 @@ describe("wording", () => {
   });
 
   it.each([
-    ["en", ["broker host", "keep this computer", "linked computers", "interconnect", "invite", "pause"]],
-    ["zh", ["保持此电脑", "关联电脑", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
+    ["en", ["broker host", "keep this device", "linked devices", "interconnect", "invite", "pause"]],
+    ["zh", ["保持本机", "关联设备", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
   ] as const)("finds the multi-device page by what people call it, in %s", (locale, queries) => {
     const entries = build(locale);
     for (const query of queries) {

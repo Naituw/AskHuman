@@ -110,7 +110,7 @@ private struct HistoryList: View {
             Button("Clear history", role: .destructive) { Task { await store.clearHistory() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This cannot be undone. Nothing is removed from your computers.")
+            Text("This cannot be undone. Nothing is removed from your paired devices.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             referenceDate = Date()

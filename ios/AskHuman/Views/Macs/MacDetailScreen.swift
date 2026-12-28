@@ -24,7 +24,7 @@ struct MacDetailScreen: View {
                         }
                     }
                     if mac.alias != nil {
-                        LabeledContent("Computer name", value: mac.macName)
+                        LabeledContent("Device name", value: mac.macName)
                     }
                     DeviceIconMenuRow(
                         title: "Icon",
@@ -99,24 +99,24 @@ struct MacDetailScreen: View {
                 }
 
                 Section("Push notifications") {
-                    LabeledContent("Registered on this computer") { Text(pushText(mac.pushStatus)) }
+                    LabeledContent("Registered on paired device") { Text(pushText(mac.pushStatus)) }
                 }
 
                 Section {
-                    Button("Unpair this computer", role: .destructive) { confirmUnpair = true }
+                    Button("Unpair device", role: .destructive) { confirmUnpair = true }
                 } footer: {
-                    Text("The computer is told, and its keys are removed from this device. You can pair again at any time.")
+                    Text("The paired device is told, and its keys are removed from this device. You can pair again at any time.")
                 }
             }
             .sheet(isPresented: $showMode) { AwayStartSheet(computerID: macId) }
             .navigationTitle(mac.name)
             .navigationBarTitleDisplayMode(.inline)
-            .alert("Rename computer", isPresented: $renaming) {
+            .alert("Rename device", isPresented: $renaming) {
                 TextField(mac.macName, text: $alias)
                 Button("Save") { Task { await store.rename(mac, to: alias) } }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Leave it empty to use the computer’s own name.")
+                Text("Leave it empty to use the device’s own name.")
             }
             .alert("Could not switch", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -135,7 +135,7 @@ struct MacDetailScreen: View {
                 Text("Usage already recorded this month is kept in the estimate.")
             }
         } else {
-            ContentUnavailableView("This computer is no longer paired", systemImage: "desktopcomputer.slash")
+            ContentUnavailableView("Device is no longer paired", systemImage: "desktopcomputer.slash")
         }
     }
 

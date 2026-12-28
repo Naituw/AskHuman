@@ -229,8 +229,8 @@ struct SessionAwayRow: View {
                 }
                 if store.away.paused.contains(where: { $0.id == item.macId }) {
                     let hint: LocalizedStringKey = mode == .mute
-                        ? "This session stays off when the computer resumes."
-                        : "This computer is paused. This setting applies when it resumes."
+                        ? "This session stays off when the device resumes."
+                        : "That device is paused. This setting applies when it resumes."
                     Text(hint).font(.footnote).foregroundStyle(.secondary)
                 }
                 if let problem {

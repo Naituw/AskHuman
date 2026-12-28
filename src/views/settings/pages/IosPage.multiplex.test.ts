@@ -173,8 +173,8 @@ describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
     // Phone checklist stays driven strictly by phones (step 3 is NOT done!)
     expect(w.find('[data-testid="ios-step-1"]').classes()).toContain("done");
     expect(w.find('[data-testid="ios-step-3"]').classes()).not.toContain("done");
-    expect(w.get('[data-testid="ios-mac-section"]').text()).toContain("Linked computers");
-    expect(w.get('[data-testid="mac-join-submit"]').text()).toBe("Link another computer");
+    expect(w.get('[data-testid="ios-mac-section"]').text()).toContain("Linked devices");
+    expect(w.get('[data-testid="mac-join-submit"]').text()).toBe("Link another device");
     expect(w.get('[data-testid="ios-local-icon-picker"] .device-icon').attributes("data-device-icon")).toBe("pc");
     expect(w.get('[data-testid="mac-peer-row"] .device-icon').attributes("data-device-icon")).toBe("pc");
     expect(gotoSettingsTarget).not.toHaveBeenCalled();

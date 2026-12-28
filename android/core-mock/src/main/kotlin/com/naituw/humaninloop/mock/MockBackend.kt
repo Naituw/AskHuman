@@ -77,7 +77,7 @@ class MockBackend(
 
     override suspend fun startPairing(pairCodeRaw: String) {
         val session = if (pairCodeRaw.isBlank()) PairingSession(PairingStage.FAILED, reason = "Invalid code")
-        else PairingSession(PairingStage.SAS, randomDeviceId(), "Demo computer", "042817")
+        else PairingSession(PairingStage.SAS, randomDeviceId(), "Demo device", "042817")
         data = data.copy(pairing = session)
     }
 
@@ -412,7 +412,7 @@ class MockBackend(
         data = data.copy(sessionHistory = data.sessionHistory + (key to (previous + page)))
     }
     override suspend fun fetchHistoryExchange(macId: String, requestId: String): SessionExchange? {
-        check(data.macs[macId]?.online == true) { "Computer offline" }
+        check(data.macs[macId]?.online == true) { "Device offline" }
         val entry = data.history.find { it.macId == macId && it.request.id == requestId } ?: return null
         val ask = entry.request.ask
         val pictures = ask?.message?.files.orEmpty()

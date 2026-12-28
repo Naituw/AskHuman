@@ -151,7 +151,7 @@ impl Inbox {
         }
         let view = origin
             .view
-            .ok_or("waiting for the complete request from the origin computer")?;
+            .ok_or("waiting for the complete request from the origin device")?;
         let op = match message {
             ClientMsg::Answer {
                 action,
@@ -975,7 +975,7 @@ impl Inbox {
         };
         let linked_file = |index: usize, asset: &wire::AssetRef| -> Result<Linked, String> {
             if asset.gone {
-                return Err("file is no longer available on the origin computer".into());
+                return Err("file is no longer available on the origin device".into());
             }
             if asset.too_large {
                 return Err("file exceeds 10 MB transfer limit".into());
@@ -1007,12 +1007,12 @@ impl Inbox {
             }
         }
         let Some(view) = origin.view.as_ref() else {
-            return Err("waiting for the complete request from the origin computer".into());
+            return Err("waiting for the complete request from the origin device".into());
         };
         let norm = crate::inline_links::normalize_inline_href(raw_path)
-            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin device".to_string())?;
         let Some((index_opt, entry)) = view.remote_inline_asset(&norm.ref_key) else {
-            return Err("file does not exist on the origin computer".into());
+            return Err("file does not exist on the origin device".into());
         };
         match entry.status {
             wire::InlineAssetStatus::File => {
@@ -1023,7 +1023,7 @@ impl Inbox {
             }
             wire::InlineAssetStatus::Directory => Ok(Linked::Other),
             wire::InlineAssetStatus::Missing => {
-                Err("file does not exist on the origin computer".into())
+                Err("file does not exist on the origin device".into())
             }
             wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
         }
@@ -1834,7 +1834,7 @@ impl Inbox {
             .remote_ref()
             .ok_or_else(|| "not a remote popup".to_string())?;
         let norm = crate::inline_links::normalize_inline_href(raw_path)
-            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin device".to_string())?;
         let inline_assets = self
             .remote_history_inline_assets
             .lock()
@@ -1845,7 +1845,7 @@ impl Inbox {
         let entry = inline_assets
             .iter()
             .find(|item| item.ref_keys.iter().any(|key| key == &norm.ref_key))
-            .ok_or_else(|| "file does not exist on the origin computer".to_string())?;
+            .ok_or_else(|| "file does not exist on the origin device".to_string())?;
         match entry.status {
             wire::InlineAssetStatus::File => {
                 let asset = entry
@@ -1853,7 +1853,7 @@ impl Inbox {
                     .as_ref()
                     .ok_or_else(|| "remote inline asset unavailable".to_string())?;
                 if asset.gone {
-                    return Err("file is no longer available on the origin computer".into());
+                    return Err("file is no longer available on the origin device".into());
                 }
                 if asset.too_large {
                     return Err("file exceeds 10 MB transfer limit".into());
@@ -1870,7 +1870,7 @@ impl Inbox {
             }
             wire::InlineAssetStatus::Directory => Ok(Linked::Other),
             wire::InlineAssetStatus::Missing => {
-                Err("file does not exist on the origin computer".into())
+                Err("file does not exist on the origin device".into())
             }
             wire::InlineAssetStatus::TooLarge => Err("file exceeds 10 MB transfer limit".into()),
         }

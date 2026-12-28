@@ -248,7 +248,7 @@ it("says why when the other Mac refuses the mark", async () => {
   await openMarkMenu();
   await typeInto("[data-testid=nt-mark] .smf-lbl input", "前端");
   await start();
-  expect(wrapper!.text()).toContain("The target computer does not accept this task's mark.");
+  expect(wrapper!.text()).toContain("The target device does not accept this task's mark.");
 });
 
 it("repeats a request that went unanswered under the same id, and asks anew once the mark has changed", async () => {

@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.*
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
-internal const val COMPUTER_OFFLINE = "Computer offline"
+internal const val COMPUTER_OFFLINE = "Device offline"
 
 /**
  * Only the mailbox consumer mutates the session. Network callbacks, timers and UI calls all enter here.

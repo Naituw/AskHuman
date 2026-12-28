@@ -79,7 +79,7 @@ struct ConfirmScreen: View {
                 if ended {
                     Text("This request has ended.").font(.caption).foregroundStyle(.secondary).barStatusChip(compact: true)
                 } else if let notice = connection.notice(
-                    offlineText: "The computer is offline. Try again when it is back.", removable: store.canRemoveForNow(item)
+                    offlineText: "The device is offline. Try again when it is back.", removable: store.canRemoveForNow(item)
                 ) {
                     let line = HStack(spacing: 3) {
                         if notice.progressing { ProgressView().controlSize(.mini) }
@@ -97,7 +97,7 @@ struct ConfirmScreen: View {
                         line.barStatusChip(compact: true)
                     }
                 } else if sending {
-                    Text("Waiting for your computer to confirm…").font(.caption).foregroundStyle(.secondary).barStatusChip(compact: true)
+                    Text("Waiting for the origin device to confirm…").font(.caption).foregroundStyle(.secondary).barStatusChip(compact: true)
                 }
                 Button {
                     Task {

@@ -562,8 +562,8 @@ impl RequestRegistry {
             format!("Approve pairing with {}", claim.mac_name)
         };
         let risk = label(
-            "Pairing lets the other computer read requests and conversations, answer requests, approve Agent permissions, and start tasks on this computer.",
-            "配对后，对方电脑可以读取本机的提问和会话、代你回答、批准 Agent 权限，并在本机创建任务。",
+            "Pairing lets the other device read requests and conversations, answer requests, approve Agent permissions, and start tasks on the inviting device.",
+            "配对后，对方设备可以读取邀请方设备上的提问和会话、代你回答、批准 Agent 权限，并在邀请方设备上创建任务。",
         );
         let field = |id: &str, label: String, value: String| ConfirmField {
             id: id.into(),
@@ -581,7 +581,7 @@ impl RequestRegistry {
         let spec = ConfirmSpec {
             title: title.clone(),
             context: vec![
-                field("mac", label("Computer", "电脑"), claim.mac_name.clone()),
+                field("mac", label("Device", "设备"), claim.mac_name.clone()),
                 field(
                     "sas",
                     label("Verification code", "核对码"),

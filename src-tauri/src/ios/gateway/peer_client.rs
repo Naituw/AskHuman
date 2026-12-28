@@ -605,7 +605,7 @@ impl Actor {
 
     fn client_command(&mut self, id: &str, ty: &str, mut body: Value) -> Result<(), String> {
         if !self.active_pair(id) {
-            return Err("Unknown linked computer".into());
+            return Err("Unknown linked device".into());
         }
         if durable(ty) {
             let op = body["clientMsgId"]
@@ -656,7 +656,7 @@ impl Actor {
             .host_sessions
             .get_mut(id)
             .filter(|s| s.ready())
-            .ok_or("The linked computer is offline or syncing")?;
+            .ok_or("The linked device is offline or syncing")?;
         if ty == t::WATCH_OPEN {
             s.desktop_generation = body
                 .as_object_mut()

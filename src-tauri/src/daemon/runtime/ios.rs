@@ -760,7 +760,7 @@ pub(super) fn computer_name() -> String {
             return name;
         }
     }
-    "Computer".to_string()
+    "Device".to_string()
 }
 
 fn build_gateway(state: &Arc<ServerState>, cfg: &IosChannelConfig) -> Arc<IosGateway> {

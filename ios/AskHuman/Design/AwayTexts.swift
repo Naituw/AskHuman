@@ -34,7 +34,7 @@ enum AwayTexts {
     static func stripDetail(_ away: AwayOverview, now: Date) -> String {
         if away.active.count > 1 && !away.paused.isEmpty {
             if away.isGlobal { return String(localized: "\(away.paused.count) paused · \(away.globalMacs.count) away") }
-            return String(localized: "\(away.paused.count) computers")
+            return String(localized: "\(away.paused.count) devices")
         }
         var parts: [String] = []
         if let mac = away.singleActive {
@@ -52,7 +52,7 @@ enum AwayTexts {
             parts.append(String(localized: "\(away.replies) automatic replies"))
         }
         if away.globalMacs.count > 1 {
-            parts.append(String(localized: "\(away.globalMacs.count) computers"))
+            parts.append(String(localized: "\(away.globalMacs.count) devices"))
         }
         return parts.joined(separator: " · ")
     }
@@ -87,7 +87,7 @@ enum AwayTexts {
 
     /// Why a Mac cannot be picked in the start sheet.
     static func unavailable(_ mac: AwayOverview.Entry) -> LocalizedStringKey? {
-        if !mac.supported { return "Update AskHuman on this computer first" }
+        if !mac.supported { return "Update AskHuman on that device first" }
         if !mac.online { return "Offline, cannot be set now" }
         return nil
     }

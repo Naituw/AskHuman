@@ -16,12 +16,12 @@ private extension TaskProgress {
 
     var unmatchedMessage: LocalizedStringKey {
         switch launchLocation {
-        case .terminal: "No session appeared within a minute. Check the terminal on your computer. The Agent may be waiting for input."
-        case .codexDesktop: "No session appeared within a minute. Check Codex Desktop on your computer."
-        case .cursorAgents: "No session appeared within a minute. Check Cursor’s Agents window on your computer."
-        case .antigravityApp: "No session appeared within a minute. Check the Antigravity app on your computer."
-        case .connectedHarness: "No session appeared within a minute. Check the connected DeepSeek Harness on your computer."
-        case nil: "No session appeared within a minute. Check whether the Agent started on your computer."
+        case .terminal: "No session appeared within a minute. Check the terminal on the target device. The Agent may be waiting for input."
+        case .codexDesktop: "No session appeared within a minute. Check Codex Desktop on the target device."
+        case .cursorAgents: "No session appeared within a minute. Check Cursor’s Agents window on the target device."
+        case .antigravityApp: "No session appeared within a minute. Check the Antigravity app on the target device."
+        case .connectedHarness: "No session appeared within a minute. Check the connected DeepSeek Harness on the target device."
+        case nil: "No session appeared within a minute. Check whether the Agent started on the target device."
         }
     }
 }
@@ -128,8 +128,8 @@ struct TaskProgressScreen: View {
                     .foregroundStyle(.green)
                 // The Mac followed the Agent (`watching`) unless it already had as many as it allows.
                 let note: LocalizedStringKey = task.stage == "watching"
-                    ? "You get a notification when it finishes or fails, once your computer has been idle for a while."
-                    : "You won’t get notifications for this task because this computer has reached its Agent notification limit."
+                    ? "You get a notification when it finishes or fails, once the target device has been idle for a while."
+                    : "You won’t get notifications for this task because the target device has reached its Agent notification limit."
                 Text(note)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -207,7 +207,7 @@ private struct StageList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            row("Sent to your computer", state: sentState)
+            row("Sent to the target device", state: sentState)
             row(task.launchTitle, state: startState)
                 .accessibilityIdentifier("task-launch-stage")
             row("Waiting for the session to appear", state: findState)

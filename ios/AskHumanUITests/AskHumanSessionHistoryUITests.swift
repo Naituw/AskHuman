@@ -390,7 +390,7 @@ final class AskHumanSessionHistoryUITests: XCTestCase {
         let row = requireElement("session-thread-error")
         settle()
         XCTAssertTrue(row.exists)
-        XCTAssertTrue(app.staticTexts[localized("Can't reach the computer", "连不上电脑")].exists, "the row says why")
+        XCTAssertTrue(app.staticTexts[localized("Can't reach the device", "连不上设备")].exists, "the row says why")
         XCTAssertEqual(cards().count, 0)
         shot("error-row")
         requireElement("session-thread-retry").tap()

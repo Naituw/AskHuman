@@ -49,7 +49,7 @@ internal fun PhoneEngine.refreshConnectionState() {
         directPeers.values.any { it.dialJob != null } || pairing?.let { it.isDirect && it.directJob != null } == true ->
             ConnectionState.Connecting
         directPeers.values.any { it.retryJob != null } -> ConnectionState.Error(
-            directPeers.values.firstNotNullOfOrNull { it.lastError } ?: "Could not reach the computer",
+            directPeers.values.firstNotNullOfOrNull { it.lastError } ?: "Could not reach the device",
             permanent = false,
         )
         else -> ConnectionState.Disconnected
@@ -159,7 +159,7 @@ internal fun PhoneEngine.connectDirectPeer(
                 return@post
             }
             if (result == null) {
-                scheduleDirectRetry(macId, "Could not reach the computer")
+                scheduleDirectRetry(macId, "Could not reach the device")
                 return@post
             }
             val left = targets.filterNot { it == result.target }
@@ -505,7 +505,7 @@ internal fun PhoneEngine.dialDirectPairing(attempt: PairAttempt) {
                     attempt.directConnection = null
                     attempt.requestSent = false
                     if (current.pairing?.stage == PairingStage.CONFIRMING) {
-                        endPairing("Could not reach the computer")
+                        endPairing("Could not reach the device")
                         shouldContinue.complete(false)
                     } else {
                         attempt.failedTargets.add(dialed.target)

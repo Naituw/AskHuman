@@ -47,7 +47,7 @@ struct TrafficSection: View {
                     }
                 }
             } else {
-                Text("Waiting for usage from computers")
+                Text("Waiting for usage from paired devices")
             }
             ForEach(store.brokerMacs.filter { !$0.caps.trafficUsage }) { mac in
                 Text("Update \(mac.name) to include its usage.").foregroundStyle(.secondary)

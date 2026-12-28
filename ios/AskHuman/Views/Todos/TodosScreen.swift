@@ -360,9 +360,9 @@ private struct TodoStaleNotice: View {
     }
 
     private func text(_ failure: TodoFailure, name: String?) -> LocalizedStringKey {
-        let who = name ?? String(localized: "Your computer")
+        let who = name ?? String(localized: "Paired device")
         switch failure {
-        case .timedOut: return "The computer did not answer. This is the last state it reported."
+        case .timedOut: return "The device did not answer. This is the last state it reported."
         default: return "\(who) is not reachable. This is the last state it reported."
         }
     }
@@ -389,7 +389,7 @@ private struct TodosEmptyState: View {
             if todos.query.trimmingCharacters(in: .whitespaces).isEmpty {
                 ContentUnavailableView(
                     "No projects yet", systemImage: "checklist",
-                    description: Text("Projects show up here once an Agent has worked in them on a computer.")
+                    description: Text("Projects show up here once an Agent has worked in them on a device.")
                 )
             } else {
                 ContentUnavailableView.search(text: todos.query)

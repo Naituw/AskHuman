@@ -948,8 +948,8 @@ impl Flow<'_> {
             "多设备互联　① 选择连接方式　② 安装 App　③ 配对手机",
         );
         self.say(
-            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked computers require an MQTT broker account.",
-            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联电脑需要 MQTT Broker 账号。",
+            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked devices require an MQTT broker account.",
+            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联设备需要 MQTT Broker 账号。",
         );
         let guide = ios_guide::setup_guide_url(self.lang);
         self.say(&format!("Guide: {guide}"), &format!("指南：{guide}"));
@@ -1223,8 +1223,8 @@ impl Flow<'_> {
             } else {
                 let current = config.general.daemon_lifecycle == DaemonLifecycleMode::KeepAlive;
                 let keep_alive = self.yes_no(
-                    "Keep AskHuman running in the background (so your phone or IM can reach this computer and start commands any time; uses a little memory)?",
-                    "保持后台常驻（让手机 App / IM 随时能连上这台电脑并发起命令，会常驻少量资源）？",
+                    "Keep AskHuman running in the background (so your phone or IM can reach this device and start commands any time; uses a little memory)?",
+                    "保持后台常驻（让手机 App / IM 随时能连上本机并发起命令，会常驻少量资源）？",
                     current,
                 )?;
                 if keep_alive != current {

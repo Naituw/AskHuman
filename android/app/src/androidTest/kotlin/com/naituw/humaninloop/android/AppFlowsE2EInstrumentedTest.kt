@@ -151,7 +151,7 @@ class AppFlowsE2EInstrumentedTest {
         composeRule.onNodeWithText("History").performClick()
         composeRule.onAllNodesWithText("Reduce startup time").onFirst().assertIsDisplayed()
 
-        composeRule.onNodeWithText("Computers").performClick()
+        composeRule.onNodeWithText("Connect").performClick()
         composeRule.onNodeWithText("Design Studio").assertIsDisplayed()
     }
 
@@ -209,11 +209,11 @@ class AppFlowsE2EInstrumentedTest {
         val controller = AppController.get(context)
         val manager = context.getSystemService(NotificationManager::class.java)!!
 
-        // Navigate to the Computers tab in real mode.
+        // Navigate to the Connect tab in real mode.
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithText("Computers").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Connect").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Computers").performClick()
+        composeRule.onNodeWithText("Connect").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Push and background delivery").fetchSemanticsNodes().isNotEmpty()
         }
@@ -627,10 +627,10 @@ class AppFlowsE2EInstrumentedTest {
         assertEquals("历史", zhContext.getString(R.string.tab_history))
         assertEquals("下一个问题", zhContext.getString(R.string.action_next_question))
         assertEquals("全部已收到", zhContext.getString(R.string.action_all_received))
-        assertEquals("电脑", zhContext.getString(R.string.tab_macs))
-        assertEquals("添加电脑", zhContext.getString(R.string.action_pair_mac))
-        assertEquals("来源电脑", zhContext.getString(R.string.session_info_mac))
-        assertEquals("目标电脑", zhContext.getString(R.string.new_task_mac))
+        assertEquals("互联", zhContext.getString(R.string.tab_macs))
+        assertEquals("添加设备", zhContext.getString(R.string.action_pair_mac))
+        assertEquals("来源设备", zhContext.getString(R.string.session_info_mac))
+        assertEquals("目标设备", zhContext.getString(R.string.new_task_mac))
         assertEquals("本设备", zhContext.getString(R.string.macs_this_device))
         assertEquals("后台 MQTT", zhContext.getString(R.string.delivery_bg_mqtt))
         assertEquals("后台 MQTT 长连接", zhContext.getString(R.string.fgs_text_default))

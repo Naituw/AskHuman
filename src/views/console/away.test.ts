@@ -168,7 +168,7 @@ describe("AwayBanner", () => {
 
   it("stays up as a reminder when only other Macs are away", () => {
     const wrapper = mountBanner({ global: false, macs: [mac("Studio", { sinceMs: 0 })] });
-    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("其他电脑仍在离开模式");
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("其他设备仍在离开模式");
     expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe("Studio");
     // There is no record of this Mac to open, and the end button reaches only the other Mac.
     expect(wrapper.find('[data-testid="away-banner-record"]').exists()).toBe(false);
@@ -183,13 +183,13 @@ describe("AwayBanner", () => {
 
   it("says how many Macs when there are too many to name", () => {
     const wrapper = mountBanner({ macs: [mac("A"), mac("B"), mac("C")] });
-    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("结束离开模式（4 台电脑）");
+    expect(wrapper.get('[data-testid="away-banner-end"]').text()).toBe("结束离开模式（4 台设备）");
   });
 
   it("speaks English about the other Macs", () => {
     i18n.global.locale.value = "en";
     const wrapper = mountBanner({ global: false, macs: [mac("Studio"), mac("Laptop", { online: false })] });
-    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("Other computers are in away mode");
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("Other devices are in away mode");
     expect(wrapper.get('[data-testid="away-banner-desc"]').text()).toBe(
       "Studio · for 30 min / Laptop · offline, still in away mode",
     );

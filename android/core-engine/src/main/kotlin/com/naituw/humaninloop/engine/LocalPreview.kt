@@ -8,7 +8,7 @@ import java.nio.ByteBuffer
 
 sealed class LocalPreviewException(message: String) : IOException(message) {
     class NoDirectPath : LocalPreviewException("No direct connection")
-    class Unsupported : LocalPreviewException("Local preview is unsupported by this computer")
+    class Unsupported : LocalPreviewException("Local preview is unsupported by the origin device")
 }
 
 class LocalPreviewChannel(
