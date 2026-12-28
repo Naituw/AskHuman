@@ -647,3 +647,77 @@ a[data-md-after] + .md-inline-badge { margin-inline-end: .25em; }
 .md-inline-img-badge:empty {
   display: none;
 }
+
+/* Offline source viewer. Only the mounted chunks participate in selection and layout. */
+html:has(> body.ah-source-page),
+body.ah-source-page {
+  height: 100%;
+  overflow: hidden;
+  -webkit-text-size-adjust: none;
+}
+.ah-source {
+  font-family: var(--mono);
+  font-size: 14px;
+  line-height: 1.45;
+  tab-size: 4;
+  background: transparent;
+}
+.ah-source-viewport {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  -webkit-overflow-scrolling: touch;
+}
+.ah-src-list {
+  min-width: 100%;
+  width: max-content;
+  padding-bottom: 24px;
+}
+.ah-source.is-wrapped .ah-src-list { width: auto; }
+.ah-src-row {
+  display: flex;
+  font-family: var(--mono);
+  height: 1.45em;
+}
+.ah-src-gutter {
+  flex: 0 0 max(3ch, var(--gutter-ch));
+  padding: 0 .8ch 0 .7ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--marker);
+  border-right: .5px solid var(--row-line);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ah-src-gutter::before {
+  content: attr(data-line);
+}
+.ah-src-code {
+  min-width: 0;
+  min-height: 1.45em;
+  padding: 0 1.2ch 0 1ch;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.ah-source.is-wrapped .ah-src-row { height: auto; }
+.ah-source.is-wrapped .ah-src-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ah-src-row.is-target-line { background: rgba(255, 190, 40, .24); }
+@media (prefers-color-scheme: dark) {
+  .ah-src-row.is-target-line { background: rgba(255, 190, 40, .22); }
+}
+.ah-source mark.popup-find-hit {
+  background: #ffdb57;
+  color: #111114;
+  border-radius: 2px;
+}
+.ah-source mark.popup-find-hit-current { background: #ff9f0a; }
+.ah-source mark:is(.an-mark, .an-draft) { color: var(--fg); border-radius: 0; }
+.ah-source mark.an-draft {
+  outline: none;
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--note) 80%, transparent);
+}
+.ah-source mark:is(.popup-find-hit, .an-mark, .an-draft) .ah-hl { color: inherit; }

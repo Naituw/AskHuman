@@ -8,6 +8,7 @@ const val HTML_SANDBOX_ORIGIN = "https://sandbox.askhuman.invalid"
 const val HTML_SANDBOX_BASE = "$HTML_SANDBOX_ORIGIN/"
 
 internal const val DIAGRAM_URL = "$APP_ORIGIN/web-markdown/diagram.html"
+internal const val SOURCE_URL = "$APP_ORIGIN/web-markdown/source.html"
 
 internal val sandboxHeaders = mapOf(
     "Content-Security-Policy" to (

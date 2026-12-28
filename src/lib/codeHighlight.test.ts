@@ -1,12 +1,18 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { LiveTokenizer } from "@pierre/highlights/core";
 import {
+  createSourceHighlighter,
   ensureCodeHighlightLoaded,
   highlightCodeElement,
   highlightCodeHtml,
   isCodeHighlightReady,
+  languageForFilename,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_SPANS,
   normalizeHighlightLanguage,
+  SOURCE_HIGHLIGHT_MAX_BYTES,
+  SOURCE_HIGHLIGHT_MAX_LINES,
+  SOURCE_MAX_TOKENIZED_LINE_LENGTH,
 } from "./codeHighlight";
 
 beforeAll(async () => {
@@ -131,5 +137,106 @@ describe("codeHighlight (@pierre/highlights)", () => {
       sel.removeAllRanges();
       selected.remove();
     }
+  });
+});
+
+describe("source highlighting", () => {
+  it("validates filename hints against the loaded language registry", () => {
+    expect(languageForFilename("project/App.kt")).toBe("kotlin");
+    expect(languageForFilename("Dockerfile.dev")).toBe("dockerfile");
+    expect(languageForFilename("index.d.ts")).toBe("ts");
+    expect(languageForFilename("test.mm")).toBe("objc");
+    expect(languageForFilename(".env.local")).toBe("dotenv");
+    for (const name of ["unknown.unknown-language", "plain.txt", ".hidden", null]) {
+      expect(languageForFilename(name)).toBeNull();
+      expect(createSourceHighlighter("const n = 1", name, { isFilename: true })).toBeNull();
+    }
+  });
+
+  it("uses the shared lexer through 32,768 characters, with line-local coordinates on mixed endings", () => {
+    const live = vi.spyOn(LiveTokenizer.prototype, "getLineTokens");
+    const code = "📝\rconst x = 1;\r\n\n".padEnd(32_768, " ");
+    const highlighter = createSourceHighlighter(code, "index.ts", { isFilename: true })!;
+    try {
+      expect(highlighter.lineCount).toBe(4);
+      highlighter.ensureLine(1);
+      const tokens = highlighter.getLineTokens(1)!;
+      expect(tokens[0]).toMatchObject({ start: 0, style: expect.stringMatching(/--hl-l:#cf222e.*--hl-d:#ff7b72/i) });
+      expect(tokens[tokens.length - 1].end).toBe("const x = 1;".length);
+      expect(highlighter.getLineTokens(2)).toBeNull();
+      expect(highlighter.getLineTokens(3)).toBeNull();
+      expect(live).not.toHaveBeenCalled();
+    } finally {
+      highlighter.dispose();
+      live.mockRestore();
+    }
+    expect(highlighter.getLineTokens(1)).toBeNull();
+  });
+
+  it.each([0, 40_000])("skips a 1,000-unit line without losing the next line (padding %i)", padding => {
+    const line = "const value = 123;".padEnd(SOURCE_MAX_TOKENIZED_LINE_LENGTH - 1, " ");
+    const code = line + "\r" + line + " \nlet next = true;\r\n" + "x".repeat(padding);
+    const h = createSourceHighlighter(code, "typescript")!;
+    try {
+      h.ensureLine(2);
+      expect(h.getLineTokens(0)?.length).toBeGreaterThan(1);
+      expect(h.getLineTokens(1)).toBeNull();
+      expect(h.getLineTokens(2)?.[0].style).toContain("--hl-d:");
+      expect(h.lineCount).toBe(4);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("flushes through an unmaterialized line once, coalesces deferred batches and releases the live lexer", async () => {
+    const flush = vi.spyOn(LiveTokenizer.prototype, "flush");
+    const dispose = vi.spyOn(LiveTokenizer.prototype, "dispose");
+    const onDefer = vi.fn();
+    const code = "export const x = 123;\n".repeat(3000);
+    const h = createSourceHighlighter(code, "ts", { initialLines: 0, onDefer })!;
+    try {
+      expect(h.lineCount).toBe(3001);
+      expect(h.getLineTokens(2500)).toBeNull();
+      h.ensureLine(2500);
+      h.ensureLine(2510);
+      expect(flush).toHaveBeenCalledExactlyOnceWith(2620);
+      expect(h.getLineTokens(2500)?.[0]).toMatchObject({ start: 0, style: expect.stringMatching(/--hl-l:.*--hl-d:/) });
+      h.ensureLine(2999);
+      expect(flush).toHaveBeenLastCalledWith(3001);
+      expect(onDefer).not.toHaveBeenCalled();
+      await new Promise(requestAnimationFrame);
+      expect(onDefer).toHaveBeenCalledTimes(1);
+      h.dispose();
+      h.dispose();
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect(h.getLineTokens(2500)).toBeNull();
+      h.ensureLine(2500);
+    } finally {
+      h.dispose();
+      flush.mockRestore();
+      dispose.mockRestore();
+    }
+  });
+
+  it("drops queued notifications on disposal", async () => {
+    const onDefer = vi.fn();
+    const h = createSourceHighlighter("let n = 0;\n".repeat(3500), "ts", { initialLines: 0, onDefer })!;
+    h.ensureLine(20);
+    h.dispose();
+    await new Promise(requestAnimationFrame);
+    expect(onDefer).not.toHaveBeenCalled();
+  });
+
+  it("enforces the original UTF-8 byte limit and counts trailing lines, even with lone CR", () => {
+    const exactBytes = "é".repeat(SOURCE_HIGHLIGHT_MAX_BYTES / 2);
+    expect(createSourceHighlighter(exactBytes + "a", "ts")).toBeNull();
+    expect(createSourceHighlighter("x".repeat(SOURCE_HIGHLIGHT_MAX_BYTES + 1), "ts")).toBeNull();
+    const bytes = createSourceHighlighter(exactBytes, "ts", { initialLines: 0 });
+    expect(bytes?.lineCount).toBe(1);
+    bytes?.dispose();
+    expect(createSourceHighlighter("\r".repeat(SOURCE_HIGHLIGHT_MAX_LINES), "ts")).toBeNull();
+    const lines = createSourceHighlighter("\r\n".repeat(SOURCE_HIGHLIGHT_MAX_LINES - 1), "ts", { initialLines: 0 });
+    expect(lines?.lineCount).toBe(100_000);
+    lines?.dispose();
   });
 });

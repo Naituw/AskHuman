@@ -73,6 +73,10 @@ import com.naituw.humaninloop.android.platform.sniffImageMime
 import com.naituw.humaninloop.android.ui.common.TonalCard
 import com.naituw.humaninloop.android.ui.common.TonalPillChip
 import com.naituw.humaninloop.android.webview.HtmlAnnotatorView
+import com.naituw.humaninloop.android.webview.SourceNote
+import com.naituw.humaninloop.android.webview.SourceSelection
+import com.naituw.humaninloop.android.webview.SourceWebView
+import com.naituw.humaninloop.android.webview.supportsWebBridge
 import com.naituw.humaninloop.engine.MacRuntimeState
 import com.naituw.humaninloop.markdown.FindMatcher
 import com.naituw.humaninloop.protocol.*
@@ -99,7 +103,6 @@ private data class Preview(
     val text: String? = null,
     val kind: PreviewLimits.Kind? = null,
     val tier: PreviewLimits.Tier = PreviewLimits.Tier.EXTERNAL,
-    val code: Boolean = false,
     val isPreview: Boolean = false,
 )
 
@@ -197,9 +200,7 @@ private suspend fun readDocument(doc: Document, browser: AttachmentBrowser, mac:
         if (tier == PreviewLimits.Tier.EXTERNAL || 0.toByte() in bytes) return@withContext Preview(asset)
         val text = try { bytes.decodeToString(throwOnInvalidSequence = true) }
             catch (_: java.nio.charset.CharacterCodingException) { return@withContext Preview(asset) }
-        val code = kind == PreviewLimits.Kind.TEXT && doc.source == null && ext !in listOf("txt", "log", "csv", "") &&
-            measure.bytes <= PreviewLimits.RENDER_BYTES && measure.lines <= PreviewLimits.RENDER_LINES
-        Preview(asset, text, kind, tier, code)
+        Preview(asset, text, kind, tier)
     }
 }
 
@@ -885,23 +886,22 @@ private fun TextPreview(
     val entry = doc.jumpIndex?.let { group?.entries?.getOrNull(it) }
     val html = data.kind == PreviewLimits.Kind.HTML
     val svg = doc.mime == "image/svg+xml"
-    val rich = data.tier == PreviewLimits.Tier.RICH || data.code || svg
+    val rich = data.tier == PreviewLimits.Tier.RICH || svg
     var rendered by remember { mutableStateOf(rich && doc.lines == null && entry?.viewMode != TextAnnotationViewMode.RAW) }
     var wrap by remember { mutableStateOf(true) }
-    val markup = remember(text, data.kind, data.code) {
+    val markup = remember(text, data.kind, svg) {
         if (svg) {
             val encoded = android.util.Base64.encodeToString(data.media.bytes, android.util.Base64.NO_WRAP)
             """<meta name="viewport" content="width=device-width"><img style="width:100%;height:94vh;object-fit:contain"
                 src="data:image/svg+xml;base64,$encoded">"""
-        } else if (data.code || data.kind == PreviewLimits.Kind.DIFF) {
+        } else if (data.kind == PreviewLimits.Kind.DIFF) {
             val ticks = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
             val fence = "`".repeat(maxOf(3, ticks + 1))
-            val lang = if (data.code) doc.name.substringAfterLast('.').filter(Char::isLetterOrDigit) else "diff"
-            "$fence$lang\n$text\n$fence"
+            "${fence}diff\n$text\n$fence"
         } else text
     }
     LaunchedEffect(entry) {
-        if (entry != null) { search.visible = true; search.search(entry.quote, true) }
+        if (rendered && entry != null) search.findQuote(entry)
     }
     Column(modifier) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -913,8 +913,18 @@ private fun TextPreview(
         }
         val body = Modifier.fillMaxWidth().weight(1f)
         when {
-            !rendered -> SourcePreview(text, doc.lines, editor?.takeIf { mac.caps.attachmentAnnotations && !html },
-                target, search, body, wrap)
+            !rendered -> SourcePreview(
+                text, doc.lines, editor?.takeIf { mac.caps.attachmentAnnotations && !html }, target, search, body, wrap,
+                filename = doc.name,
+                language = when (data.kind) {
+                    PreviewLimits.Kind.MARKDOWN -> "markdown"
+                    PreviewLimits.Kind.HTML -> "html"
+                    PreviewLimits.Kind.DIFF -> "diff"
+                    else -> null
+                },
+                jumpEntry = entry,
+                includeRenderedNotes = !rich,
+            )
             svg -> HtmlAnnotatorView(markup, body)
             html -> HtmlAnnotations(doc, text, editor?.takeIf { mac.caps.htmlAnnotations }, body)
             else -> TonalCard(body) {
@@ -926,8 +936,84 @@ private fun TextPreview(
     }
 }
 
+private fun PageSearch.findQuote(entry: TextAttachmentEntry) {
+    visible = true
+    search(entry.quote, true)
+}
+
+private fun RequestEditor.canAddSourceNote(target: AttachmentAnnotationTarget, quote: String) =
+    quote.isNotBlank() && quote.codePointCount(0, quote.length) <= MAX_QUOTE_CHARS &&
+        (group(target)?.count ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET &&
+        draft.annotationCount < MAX_TOTAL_ANNOTATIONS
+
 @Composable
 private fun SourcePreview(
+    text: String, lines: LongRange?, editor: RequestEditor?, target: AttachmentAnnotationTarget?,
+    search: PageSearch, modifier: Modifier, wrap: Boolean, filename: String, language: String?,
+    jumpEntry: TextAttachmentEntry?, includeRenderedNotes: Boolean = false,
+) {
+    var webFailed by remember(text) { mutableStateOf(!supportsWebBridge()) }
+    if (webFailed) {
+        LaunchedEffect(jumpEntry) { if (jumpEntry != null) search.findQuote(jumpEntry) }
+        FallbackSourcePreview(text, lines, editor, target, search, modifier, wrap)
+        return
+    }
+    val find = rememberWebSearch()
+    val entries = (target?.let { editor?.group(it) } as? AttachmentAnnotationGroup.Text)?.entries.orEmpty()
+    val notes = remember(entries, includeRenderedNotes) {
+        // Older Compose notes kept literal whitespace; plain code files previously saved RENDERED notes.
+        val whitespace = Regex("""\s+""")
+        entries.mapIndexedNotNull { index, entry ->
+            if (!includeRenderedNotes && entry.viewMode != TextAnnotationViewMode.RAW) null
+            else SourceNote(index + 1, entry.start ?: 0, entry.end ?: 0, entry.quote.trim().replace(whitespace, " "))
+        }
+    }
+    var selection by remember(text) { mutableStateOf<SourceSelection?>(null) }
+    var pending by remember(text) { mutableStateOf<SourceSelection?>(null) }
+    fun editNote(id: Int) {
+        val note = notes.find { it.id == id } ?: return
+        val entry = entries[id - 1]
+        pending = SourceSelection(note.start, note.end, entry.quote,
+            entry.lineStart ?: 1, entry.lineEnd ?: entry.lineStart ?: 1, id)
+    }
+    fun annotate(anchor: SourceSelection) {
+        val overlap = anchor.overlapId
+        if (overlap != null) editNote(overlap)
+        else if (editor != null && target != null && editor.canAddSourceNote(target, anchor.quote)) pending = anchor
+    }
+    Column(modifier) {
+        if (editor != null && target != null) selection?.let { anchor ->
+            FilledTonalButton(
+                onClick = { annotate(anchor) },
+                enabled = anchor.overlapId != null || editor.canAddSourceNote(target, anchor.quote),
+            ) { Text(stringResource(R.string.action_add_annotation)) }
+        }
+        SourceWebView(
+            text = text, filename = filename, language = language, lines = lines, wrap = wrap,
+            annotatable = editor != null && target != null, notes = notes,
+            pending = pending?.takeIf { it.overlapId == null },
+            jumpNoteId = notes.find { entries.getOrNull(it.id - 1) == jumpEntry }?.id,
+            findController = find.controller, onFindResult = find.onResult,
+            onSelection = { selection = it }, onAddAnnotation = ::annotate, onNoteTap = ::editNote,
+            onFailed = { webFailed = true },
+            modifier = Modifier.weight(1f).fillMaxWidth().then(find.modifier),
+        )
+    }
+    if (editor != null && target != null) pending?.let { anchor ->
+        val index = anchor.overlapId?.minus(1)
+        val entry = index?.let { entries.getOrNull(it) } ?: TextAttachmentEntry(
+            anchor.quote, "", TextAnnotationViewMode.RAW, lineStart = anchor.lineStart, lineEnd = anchor.lineEnd,
+            start = anchor.start, end = anchor.end,
+        )
+        TextEntryDialog(editor, target, entry, index) {
+            pending = null
+            selection = null
+        }
+    }
+}
+
+@Composable
+private fun FallbackSourcePreview(
     text: String, lines: LongRange?, editor: RequestEditor?, target: AttachmentAnnotationTarget?,
     search: PageSearch, modifier: Modifier, wrap: Boolean,
 ) {
@@ -995,9 +1081,7 @@ private fun SourcePreview(
                 pending = TextAttachmentEntry(quote, "", TextAnnotationViewMode.RAW,
                     lineStart = lineOf(selection.min) + 1, lineEnd = lineOf(selection.max - 1) + 1,
                     start = selection.min, end = selection.max)
-            }, enabled = quote.isNotBlank() && quote.codePointCount(0, quote.length) <= MAX_QUOTE_CHARS &&
-                (editor.group(target)?.count ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET &&
-                editor.draft.annotationCount < MAX_TOTAL_ANNOTATIONS) { Text(stringResource(R.string.action_add_annotation)) }
+            }, enabled = editor.canAddSourceNote(target, quote)) { Text(stringResource(R.string.action_add_annotation)) }
         }
         Box(Modifier.weight(1f).verticalScroll(scroll).then(width)) {
             BasicTextField(TextFieldValue(display, selection), { selection = it.selection },

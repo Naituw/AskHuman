@@ -9,7 +9,10 @@ import com.naituw.humaninloop.protocol.InlineAssetRef
 import com.naituw.humaninloop.protocol.InlineAssetStatus
 import com.naituw.humaninloop.protocol.MAX_ANNOTATIONS
 import com.naituw.humaninloop.protocol.MAX_TOTAL_ANNOTATIONS
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,12 +38,30 @@ class WebSecurityPolicyTest {
     @Test
     fun onlyPackagedPathsAndSandboxTokensAreCandidatesForLocalLookup() {
         for (url in listOf(
-            APP_BASE_URL, DIAGRAM_URL, "$APP_ORIGIN/web-markdown/markdown-it.min.js",
+            APP_BASE_URL, DIAGRAM_URL, SOURCE_URL, "$APP_ORIGIN/web-markdown/markdown-it.min.js",
             "$APP_ORIGIN/html-annotator/annotator.js",
         )) {
             assertEquals(WebResource.AppAsset, classify(url))
         }
         assertEquals(WebResource.Sandbox("h-T_1"), classify("${HTML_SANDBOX_BASE}h-T_1"))
+    }
+
+    @Test
+    fun sourceSelectionsPreserveLineAndOverlapIdsAndClearInvalidRanges() {
+        fun selection(start: Int, end: Int, quote: String) = SourceSelection.parse(buildJsonObject {
+            put("start", start)
+            put("end", end)
+            put("quote", quote)
+            put("lineStart", 2)
+            put("lineEnd", 4)
+            put("overlapId", 7)
+        })
+        assertEquals(SourceSelection(3, 12, "a b", 2, 4, 7), selection(3, 12, "a b"))
+        assertNull(SourceSelection.parse(buildJsonObject { put("quote", JsonNull) }))
+        assertNull(selection(0, 1, " "))
+        assertNull(selection(-1, 1, "a"))
+        assertNull(selection(1, 1, "a"))
+        assertNull(selection(2, 1, "a"))
     }
 
     @Test

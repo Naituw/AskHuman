@@ -33,6 +33,33 @@
 .attachment-preview button:focus-visible, .attachment-preview-body:focus-visible, .attachment-image-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .attachment-preview-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; position: relative; }
 .attachment-preview-text { margin: 0; padding: 18px; min-width: max-content; font: 12px/1.75 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; tab-size: 4; user-select: text; }
+.ah-src-root { padding: 12px 16px 18px 8px; overflow-anchor: none; }
+.ah-src-list { min-width: 100%; }
+.ah-src-chunk { display: block; }
+.ah-src-row { display: flex; height: 21px; }
+.ah-src-gutter {
+  flex: 0 0 var(--gutter-ch);
+  box-sizing: content-box;
+  padding-right: 8px;
+  margin-right: 10px;
+  border-right: var(--hairline) solid var(--border);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ah-src-gutter::before { content: attr(data-line); }
+.ah-src-code { flex: 1 0 auto; }
+.ah-src-root.is-wrapped { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ah-src-root.is-wrapped .ah-src-row { height: auto; min-height: 21px; }
+.ah-src-root.is-wrapped .ah-src-code { flex: 1; min-width: 0; }
+.ah-src-code mark.an-mark { border-radius: 0; }
+.ah-src-code mark.an-draft {
+  border-radius: 0;
+  outline: none;
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--accent-annotation) 80%, transparent);
+}
 .attachment-preview-status { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 24px; overflow: auto; align-items: center; justify-content: center; text-align: center; color: var(--text-secondary); font-size: 13px; }
 .attachment-preview-status strong { overflow-wrap: anywhere; color: var(--text-primary); }
 .attachment-preview-status p { margin: 0; }
@@ -165,7 +192,8 @@
 .inline-block-table.has-sticky-col thead th:first-child { z-index: 2; }
 .inline-block-mermaid .attachment-zoom-content { overflow: hidden; }
 .inline-block-mermaid iframe { pointer-events: none; }
-.attachment-preview-actions .block-mode[aria-pressed=true] { background: var(--hover); }
+.attachment-preview-actions .block-mode[aria-pressed=true],
+.attachment-preview-actions .attachment-preview-wrap[aria-pressed="true"] { background: var(--hover); }
 @container (max-width: 360px) { .attachment-preview-mode-slot { flex-basis: auto; min-width: 68px; } .attachment-preview-toolbar { padding: 0 4px; gap: 3px; } .attachment-preview-actions { gap: 1px; } .attachment-preview-actions button { padding: 4px; } }
 
 .confirm-request {
@@ -1157,12 +1185,16 @@ mark.popup-find-hit-current,
   scroll-margin: 64px 12px;
 }
 /* Override syntax-highlight foreground tokens inside code blocks so Find hits always keep high contrast. */
-pre code mark.popup-find-hit {
+pre code mark.popup-find-hit,
+.ah-src-code mark.popup-find-hit,
+pre code mark.popup-find-hit-current,
+.ah-src-code mark.popup-find-hit-current {
   color: #111114;
 }
-pre code mark.popup-find-hit-current {
-  color: #111114;
-}
+mark.popup-find-hit .ah-hl,
+mark.popup-find-hit-current .ah-hl,
+.theme-dark mark.popup-find-hit .ah-hl,
+.theme-dark mark.popup-find-hit-current .ah-hl { color: inherit; }
 .theme-dark mark.popup-find-hit,
 .theme-dark .popup-find-hit {
   background: color-mix(in srgb, #ffd60a 42%, transparent);
@@ -1172,11 +1204,13 @@ pre code mark.popup-find-hit-current {
   background: color-mix(in srgb, #ff9f0a 55%, transparent);
   outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
 }
-.theme-dark pre code mark.popup-find-hit {
+.theme-dark pre code mark.popup-find-hit,
+.theme-dark .ah-src-code mark.popup-find-hit {
   background: color-mix(in srgb, #ffd60a 78%, transparent);
   color: #111114;
 }
-.theme-dark pre code mark.popup-find-hit-current {
+.theme-dark pre code mark.popup-find-hit-current,
+.theme-dark .ah-src-code mark.popup-find-hit-current {
   background: color-mix(in srgb, #ff9f0a 92%, transparent);
   color: #111114;
 }
@@ -1190,14 +1224,18 @@ pre code mark.popup-find-hit-current {
     background: color-mix(in srgb, #ff9f0a 55%, transparent);
     outline-color: color-mix(in srgb, #ff9f0a 80%, #fff);
   }
-  :root:not(.theme-light) pre code mark.popup-find-hit {
+  :root:not(.theme-light) pre code mark.popup-find-hit,
+  :root:not(.theme-light) .ah-src-code mark.popup-find-hit {
     background: color-mix(in srgb, #ffd60a 78%, transparent);
     color: #111114;
   }
-  :root:not(.theme-light) pre code mark.popup-find-hit-current {
+  :root:not(.theme-light) pre code mark.popup-find-hit-current,
+  :root:not(.theme-light) .ah-src-code mark.popup-find-hit-current {
     background: color-mix(in srgb, #ff9f0a 92%, transparent);
     color: #111114;
   }
+  :root:not(.theme-light) mark.popup-find-hit .ah-hl,
+  :root:not(.theme-light) mark.popup-find-hit-current .ah-hl { color: inherit; }
 }
 .popup-find-atomic-proxy {
   position: absolute;

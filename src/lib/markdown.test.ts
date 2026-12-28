@@ -1,12 +1,29 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeInlineHref } from "./inlineRef";
-import { attachCodeHighlightUpgrade, ensureCodeHighlightReady, handleCodeCopyClick, markdownReady, renderMarkdown } from "./markdown";
+import {
+  attachCodeHighlightUpgrade, codeHighlightReady, createSourceHighlighter, ensureCodeHighlightReady,
+  handleCodeCopyClick, languageForFilename, markdownReady, renderMarkdown,
+} from "./markdown";
 import { todoLink } from "./todoRefs";
 import inlineSpacing from "../../ios/Fixtures/wire-v1/inline_spacing.json";
 import notes from "../../ios/Fixtures/wire-v1/markdown-notes.json";
 
 // The renderer is loaded lazily (R4 bundle split); tests exercise the real one.
 beforeAll(() => markdownReady);
+
+it("exposes lazy source highlighting and publishes readiness for reactive consumers", async () => {
+  expect(codeHighlightReady.value).toBe(false);
+  expect(languageForFilename("README.txt")).toBeNull();
+  expect(createSourceHighlighter("const x = 42;", "example.ts", { isFilename: true })).toBeNull();
+  expect(languageForFilename("App.kt")).toBeNull();
+  expect(await ensureCodeHighlightReady()).toBe(true);
+  expect(codeHighlightReady.value).toBe(true);
+  expect(languageForFilename("App.kt")).toBe("kotlin");
+  expect(languageForFilename("README.txt")).toBeNull();
+  const h = createSourceHighlighter("const x = 42;", "example.ts", { isFilename: true });
+  expect(h?.getLineTokens(0)?.[0].style).toContain("--hl-l:");
+  h?.dispose();
+});
 
 describe("notes and tasks shared with file previews", () => {
   function render(source: string) {

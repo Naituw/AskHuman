@@ -8,7 +8,6 @@ import { directoryOf, handleMarkdownLinkClick, localFileTarget, resolveMarkdownL
 import { attachCodeHighlightUpgrade, highlightCodeHtml, isEligibleHighlightLanguage } from "../../lib/markdown";
 import * as annotationsEngine from "../../lib/annotations";
 import {
-  computeRawLineRange,
   extractDiffSelectionLocation,
   findNearestHeading,
   MAX_ATTACHMENT_NOTE_CHARS,
@@ -19,6 +18,7 @@ import type { HtmlFindHandle, HtmlFindKey } from "../../lib/htmlFind";
 import { useAttachmentPanelContext } from "./attachmentPanelContext";
 import { useNativeAttachmentPreview } from "./useNativeAttachmentPreview";
 import AttachmentDiffPreview from "./AttachmentDiffPreview.vue";
+import AttachmentSourcePreview, { type SourceFindHandle } from "./AttachmentSourcePreview.vue";
 import InlineBlockMermaidPreview from "./InlineBlockMermaidPreview.vue";
 import InlineBlockTable from "./InlineBlockTable.vue";
 import AttachmentImagePreview from "./AttachmentImagePreview.vue";
@@ -71,6 +71,7 @@ registerNativePreviewSync?.(syncNativePreview);
 onBeforeUnmount(() => registerNativePreviewSync?.(null));
 const body = ref<HTMLElement | null>(null);
 const htmlSurfaceRef = ref<InstanceType<typeof HtmlAnnotationSurface> | null>(null);
+const sourcePreviewRef = ref<SourceFindHandle | null>(null);
 watch([htmlSurfaceRef, activeBlock], ([surface, block]) => {
   if (!surface || !block?.htmlSelection) return;
   surface.openSelection(block.htmlSelection);
@@ -169,6 +170,12 @@ const canToggle = computed(
     previewContent.value?.kind === "html",
 );
 const raw = computed(() => !!(canToggle.value && currentReadingState.value?.raw));
+const sourceContent = computed(() => {
+  const content = previewContent.value;
+  if (!content || isInlineBlockPreview.value) return null;
+  if (content.kind === "text") return content;
+  return raw.value && (content.kind === "markdown" || content.kind === "html" || content.kind === "diff") ? content : null;
+});
 const reason = computed(() => nativeFailed.value ? "unsupported" : imageFailed.value ? "imageFailed" : previewContent.value?.kind === "unavailable" ? previewContent.value.reason : null);
 // A todo beside the message has no text for the attachment find to search: it answers "unsupported" instead of waiting.
 const findFailed = computed(() => activeTodoId.value !== null ? "unsupported" : reason.value);
@@ -185,7 +192,14 @@ async function restoreScroll() {
   if (version !== restoreVersion || !body.value || !currentReadingState.value) return;
   const state = currentReadingState.value;
   const saved = state.scroll[state.raw ? "raw" : "preview"];
-  body.value.scrollTop = saved.top; body.value.scrollLeft = saved.left; top.value = body.value.scrollTop;
+  if (sourcePreviewRef.value) {
+    await sourcePreviewRef.value.syncScroll(saved.top, saved.left);
+    if (version !== restoreVersion || !body.value) return;
+  } else {
+    body.value.scrollTop = saved.top;
+    body.value.scrollLeft = saved.left;
+  }
+  top.value = body.value.scrollTop;
 }
 function toggleRaw() { saveScroll(); if (currentReadingState.value) currentReadingState.value.raw = !currentReadingState.value.raw; void restoreScroll(); }
 const { adapter, diffQuery, diffCaseSensitive, diffCurrent } = useAttachmentFind({
@@ -194,6 +208,7 @@ const { adapter, diffQuery, diffCaseSensitive, diffCurrent } = useAttachmentFind
   enabled: computed(() => findActive.value && findScope.value === "attachment"),
   body, nativeBody, failed: findFailed, restoreScroll, syncNative: syncNativePreview, setTop: value => { top.value = value; },
   html: computed<HtmlFindHandle | null>(() => htmlSurfaceRef.value),
+  source: computed(() => sourcePreviewRef.value),
 });
 const unregisterAttachmentFind = registerAttachmentFind(adapter);
 if (unregisterAttachmentFind) onBeforeUnmount(unregisterAttachmentFind);
@@ -352,31 +367,15 @@ const docEditorInput = ref<HTMLTextAreaElement | null>(null);
 const docEditorPos = ref<{ x: number; y: number } | null>(null);
 
 function docHighlightRoot(): HTMLElement | null {
-  const host = body.value;
-  if (!host || !previewContent.value || previewContent.value.kind === "diff") return null;
-  if (raw.value || previewContent.value.kind === "text") {
-    return host.querySelector<HTMLElement>("pre.attachment-preview-text");
-  }
-  if (previewContent.value.kind === "markdown") {
-    return host.querySelector<HTMLElement>(".attachment-preview-markdown");
-  }
-  return null;
+  if (sourcePreviewRef.value || previewContent.value?.kind !== "markdown" || raw.value) return null;
+  return body.value?.querySelector<HTMLElement>(".attachment-preview-markdown") ?? null;
 }
 
 function reapplyDocHighlights() {
   const root = docHighlightRoot();
-  if (!root) return;
   const notes = currentDocNotes.value;
-  const ed = docEditor.value;
-  if (
-    notes.length === 0 &&
-    !ed &&
-    !root.querySelector(`mark[${annotationsEngine.ID_ATTR}], mark[${annotationsEngine.DRAFT_ATTR}]`)
-  ) {
-    return;
-  }
   if (notes.length > 0) {
-    const relocated = annotationsEngine.relocate(root, notes);
+    const relocated = sourcePreviewRef.value?.relocatedNotes() ?? (root ? annotationsEngine.relocate(root, notes) : []);
     for (const found of relocated) {
       const hit = notes.find((n) => n.id === found.id);
       if (hit) {
@@ -385,6 +384,15 @@ function reapplyDocHighlights() {
         hit.anchored = found.located;
       }
     }
+  }
+  if (!root) return;
+  const ed = docEditor.value;
+  if (
+    notes.length === 0 &&
+    !ed &&
+    !root.querySelector(`mark[${annotationsEngine.ID_ATTR}], mark[${annotationsEngine.DRAFT_ATTR}]`)
+  ) {
+    return;
   }
   annotationsEngine.highlight(
     root,
@@ -398,6 +406,8 @@ function reapplyDocHighlights() {
 }
 
 function docPassageAnchor(ed: DocEditorState): { left: number; top: number; bottom: number } {
+  const sourceRect = sourcePreviewRef.value?.noteAnchorRect(ed.id);
+  if (sourceRect) return sourceRect;
   const host = body.value;
   if (!host) return { left: ed.anchorLeft, top: ed.anchorTop, bottom: ed.anchorBottom };
   const hostRect = host.getBoundingClientRect();
@@ -470,7 +480,7 @@ watch(
 );
 
 watch(
-  [currentDocNotes, previewContent, raw, previewLoading],
+  [currentDocNotes, previewContent, raw, previewLoading, sourcePreviewRef],
   () => {
     void nextTick(() => reapplyDocHighlights());
   },
@@ -538,12 +548,13 @@ function refreshDocSelection() {
     return;
   }
 
-  const root = docHighlightRoot();
-  if (!root) {
-    docSelection.value = null;
+  if (sourcePreviewRef.value) {
+    const anchor = sourcePreviewRef.value.currentSelectionAnchor();
+    docSelection.value = anchor ? { ...anchor, x, y, anchorLeft, anchorTop, anchorBottom } : null;
     return;
   }
-  const anchor = annotationsEngine.currentAnchor(root);
+  const root = docHighlightRoot();
+  const anchor = root && annotationsEngine.currentAnchor(root);
   if (!anchor) {
     docSelection.value = null;
     return;
@@ -552,24 +563,9 @@ function refreshDocSelection() {
     currentDocNotes.value.filter((n) => n.anchored),
     anchor,
   );
-  let lineStart: number | undefined;
-  let lineEnd: number | undefined;
-  let heading: string | undefined;
-  if (currentDocViewMode.value === "raw") {
-    const sourceText = previewContent.value && "text" in previewContent.value ? previewContent.value.text : root.textContent ?? "";
-    const lines = computeRawLineRange(sourceText, anchor.start, anchor.end);
-    lineStart = lines.lineStart;
-    lineEnd = lines.lineEnd;
-  } else if (previewContent.value?.kind === "markdown") {
-    heading = findNearestHeading(root, range);
-  }
   docSelection.value = {
-    quote: anchor.quote,
-    start: anchor.start,
-    end: anchor.end,
-    lineStart,
-    lineEnd,
-    heading,
+    ...anchor,
+    heading: findNearestHeading(root, range),
     overlapId,
     x,
     y,
@@ -762,7 +758,10 @@ watch(
     await nextTick();
     reapplyDocHighlights();
     const root = docHighlightRoot();
-    if (root && locate.noteId !== undefined) {
+    if (sourcePreviewRef.value && locate.noteId !== undefined) {
+      // A pending file/mode scroll restore must not overwrite the explicit jump.
+      if (sourcePreviewRef.value.scrollToNote(locate.noteId, true)) restoreVersion++;
+    } else if (root && locate.noteId !== undefined) {
       annotationsEngine.scrollToNote(root, locate.noteId, true);
     } else if (content.kind === "diff" && !raw.value && locate.lineStart && body.value) {
       const targetRow = body.value.querySelector<HTMLElement>(
@@ -942,6 +941,8 @@ function onImagePreviewContextMenu(event: MouseEvent) {
         <button v-if="findSupported && !isReplyPreview && (activeBlock?.kind !== 'mermaid' || blockMode)" type="button" class="attachment-preview-find" :title="t('popup.find.attachmentShortcut')" :aria-label="t('popup.find.attachmentShortcut')" @click="openFind(true, 'attachment')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         </button>
+        <button v-if="sourceContent && currentReadingState" type="button" class="attachment-preview-wrap"
+          :aria-pressed="currentReadingState.wrap" @click="currentReadingState.wrap = !currentReadingState.wrap">{{ t('common.wideBlock.wrap') }}</button>
         <template v-if="activeBlock">
           <button v-if="activeBlock.kind !== 'table' || (activeBlock.rows !== 0 && !activeBlock.gridOnly)" type="button" class="block-mode" :aria-pressed="blockMode" @click="blockMode = !blockMode">{{ blockModeLabel }}</button>
           <button type="button" class="block-copy" @click="copyBlock">{{ blockCopyLabel || t('common.wideBlock.copy') }}</button>
@@ -1091,7 +1092,13 @@ function onImagePreviewContextMenu(event: MouseEvent) {
       @markdown-content-updated="onBodyContentUpdated"
     >
       <p v-if="previewContent?.kind === 'text' && previewContent.degraded" class="attachment-preview-notice" data-testid="attachment-degraded-notice">{{ t('popup.preview.degraded') }}</p>
-      <pre v-if="previewContent && (raw || previewContent.kind === 'text')" class="attachment-preview-text">{{ 'text' in previewContent ? previewContent.text : '' }}</pre>
+      <AttachmentSourcePreview
+        v-if="sourceContent" ref="sourcePreviewRef" :key="previewKey"
+        :text="sourceContent.text" :filename="previewName"
+        :language="sourceContent.kind === 'text' ? undefined : sourceContent.kind"
+        :viewport="body" :wrap="currentReadingState?.wrap ?? false"
+        :notes="currentDocNotes" :draft="docEditor?.id === null ? docEditor : null"
+      />
       <AttachmentMarkdownContent v-else-if="previewContent?.kind === 'markdown'" :key="previewIndex ?? 0" @click="markdownClick" @contextmenu="markdownContextMenu" :html="previewContent.html" :document-images="documentImages" :remote-document-images="remoteDocumentImages" :local-link-path="localLinkPath" />
       <template v-else-if="previewContent?.kind === 'diff'">
         <p v-if="previewContent.parsed.notice" class="attachment-preview-notice">{{ t('popup.preview.diffPlain') }}</p>

@@ -504,7 +504,7 @@ private struct AssetContent: View {
         case .markdown:
             TextFile(url: url, kind: .markdown) { text, tier in
                 if showRaw || tier == .source {
-                    SourceText(text: text, url: url)
+                    SourceText(text: text, url: url, fileName: asset.name, language: "markdown")
                 } else {
                     ScrollView {
                         WebMarkdownView(text: text, notes: markdownNotes)
@@ -517,7 +517,7 @@ private struct AssetContent: View {
         case .html:
             TextFile(url: url, kind: .html) { text, tier in
                 if showRaw || tier == .source {
-                    SourceText(text: text, url: url)
+                    SourceText(text: text, url: url, fileName: asset.name, language: "html")
                 } else {
                     HtmlAnnotationWorkspaceView(
                         source: text,
@@ -530,13 +530,15 @@ private struct AssetContent: View {
         case .diff:
             TextFile(url: url, kind: .diff) { text, tier in
                 if showRaw || tier == .source {
-                    SourceText(text: text, url: url)
+                    SourceText(text: text, url: url, fileName: asset.name, language: "diff")
                 } else {
                     DiffView(text: text)
                 }
             }
         case .text:
-            TextFile(url: url, kind: .text) { text, _ in SourceText(text: text, url: url) }
+            TextFile(url: url, kind: .text) { text, _ in
+                SourceText(text: text, url: url, fileName: asset.name)
+            }
         case .pdf:
             PDFContent(url: url)
         case .other:

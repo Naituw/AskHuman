@@ -3,110 +3,213 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The complete text of a file as plain, selectable, monospaced text.
-///
-/// SwiftUI `Text` lays out its whole string up front, which stalls on the multi-megabyte sources the
-/// app shows in full; a web view lays out lazily and scrolls natively. If the web content process is
-/// killed (a very large file on a device short of memory), the file is handed to the system viewer
-/// rather than left blank.
+/// The bundled source page draws only the visible chunks of a file. If WebContent runs out of
+/// memory, hand the original file to the system viewer.
 struct SourceText: View {
     let text: String
     let url: URL
+    var fileName: String? = nil
+    var language: String? = nil
     @State private var failed = false
 
+    private static let sourceURL: URL? = {
+        guard let directory = Bundle.main.url(forResource: "WebMarkdown", withExtension: nil) else { return nil }
+        let url = directory.appendingPathComponent("source.html")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }()
+
     var body: some View {
-        if failed {
-            QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
+        if !failed, let sourceURL = Self.sourceURL {
+            SourceTextWebView(sourceURL: sourceURL, text: text, fileName: fileName ?? url.lastPathComponent, language: language) {
+                failed = true
+            }
+            // WebKit can expose the rows directly in the accessibility tree. Keep a named container for the file.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(SourceTextWebView.identifier)
         } else {
-            SourceTextWebView(text: text) { failed = true }
+            QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
         }
     }
 }
 
 private struct SourceTextWebView: UIViewRepresentable {
+    static let identifier = "asset-source-text"
+    let sourceURL: URL
     let text: String
+    let fileName: String
+    let language: String?
     let onTerminate: () -> Void
     @Environment(\.sourceLines) private var lines
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// The search of the screen: the text is searched by the page's find (see `Find/`), which scrolls the text itself.
     @Environment(\.findSession) private var findSession
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(sourceURL: sourceURL, onTerminate: onTerminate) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        // The page is inert text, and its policy (`page`) lets no script of its own run. Turning scripts on is for the
-        // app's own find, which the policy does not bind and which lives in a world of its own.
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        let finder = WebDocumentFind(installingIn: configuration.userContentController)
+        // The page's own Find searches the full file, including rows outside the mounted DOM.
+        let coordinator = context.coordinator
+        let finder = coordinator.finder
+        finder.readiness = { [weak coordinator] in coordinator?.isRendered ?? false }
+        let controller = configuration.userContentController
+        controller.add(WebFindMessageProxy(endpoint: finder.endpoint), contentWorld: .page, name: WebFindEndpoint.handlerName)
+        controller.add(SourceMessageProxy(coordinator), contentWorld: .page, name: "source")
+
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
+        view.scrollView.bounces = false
         view.allowsLinkPreview = false
-        view.navigationDelegate = context.coordinator
-        view.accessibilityIdentifier = "asset-source-text"
+        view.navigationDelegate = coordinator
+        view.accessibilityIdentifier = Self.identifier
         #if DEBUG
         view.isInspectable = true
         #endif
-        finder.attach(view)
-        context.coordinator.finder = finder
+        finder.endpoint.webView = view
+        let directory = sourceURL.deletingLastPathComponent()
+        view.loadFileURL(sourceURL, allowingReadAccessTo: directory)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         coordinator.onTerminate = onTerminate
-        coordinator.finder?.join(findSession)
-        // The size follows Dynamic Type; reading the environment value above reruns this when it changes.
+        coordinator.finder.join(findSession)
+        // Reading the environment subscribes the view to Dynamic Type changes.
         _ = dynamicTypeSize
         let size = UIFont.preferredFont(forTextStyle: .footnote).pointSize
-        // Compared by value: the very string that was loaded compares equal at no cost.
-        guard coordinator.loadedText != text || coordinator.loadedSize != size || coordinator.loadedLines != lines else { return }
-        coordinator.loadedText = text
-        coordinator.loadedSize = size
-        coordinator.loadedLines = lines
-        view.loadHTMLString(Self.page(text, fontSize: size, lines: lines), baseURL: nil)
+        coordinator.update(Document(text: text, filename: fileName, language: language, lines: lines), fontSize: size)
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.finder?.detach(from: view.configuration.userContentController)
-        coordinator.finder = nil
+        coordinator.finder.leave()
+        coordinator.finder.endpoint.webView = nil
+        let controller = view.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: WebFindEndpoint.handlerName, contentWorld: .page)
+        controller.removeScriptMessageHandler(forName: "source", contentWorld: .page)
+        view.navigationDelegate = nil
     }
 
-    static func page(_ text: String, fontSize: CGFloat, lines: LineRange?) -> String {
-        """
-        <!doctype html><html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="color-scheme" content="light dark">
-        <style>
-        html{-webkit-text-size-adjust:none;background:transparent}
-        body{margin:0;padding:16px;background:transparent;color:CanvasText}
-        pre{margin:0;font:\(fontSize)px/1.45 ui-monospace,Menlo,monospace;white-space:pre;tab-size:4;-webkit-user-select:text;user-select:text}
-        mark{scroll-margin-inline-start:16px;color:inherit;background:rgba(255,190,40,.32)}
-        </style></head><body><pre>\(PreviewText.escapedForPre(text, highlighting: lines))</pre></body></html>
-        """
+    struct Document: Equatable {
+        let text: String
+        let filename: String
+        let language: String?
+        let lines: LineRange?
+
+        @MainActor
+        func renderScript(fontSize: CGFloat) -> String {
+            struct Options: Encodable {
+                let filename: String
+                let language: String?
+                let lines: [String: Int]?
+                let fontSize: CGFloat
+            }
+            let options = Options(
+                filename: filename, language: language,
+                lines: lines.map { ["start": $0.start, "end": $0.end] }, fontSize: fontSize
+            )
+            return "AHSource.render(\(WebStrings.literal(text)), \(WebStrings.jsonLiteral(options, fallback: "{}")))"
+        }
+    }
+
+    @MainActor
+    final class SourceMessageProxy: NSObject, WKScriptMessageHandler {
+        private weak var coordinator: Coordinator?
+
+        init(_ coordinator: Coordinator) {
+            self.coordinator = coordinator
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any], body["type"] as? String == "ready" else { return }
+            coordinator?.pageDidLoad()
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
-        var onTerminate: () -> Void = {}
-        var loadedText: String?
-        var loadedSize: CGFloat?
-        var loadedLines: LineRange?
-        var finder: WebDocumentFind?
+        let finder = WebFindParticipant(endpoint: WebFindEndpoint(world: .page))
+        var onTerminate: () -> Void
+        private var initialURL: URL?
+        private var pageReady = false
+        private(set) var isRendered = false
+        private var document: Document?
+        private var fontSize: CGFloat = 0
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            onTerminate()
+        init(sourceURL: URL, onTerminate: @escaping () -> Void) {
+            initialURL = sourceURL
+            self.onTerminate = onTerminate
+        }
+
+        func update(_ document: Document, fontSize: CGFloat) {
+            let changed = self.document != document
+            let resized = self.fontSize != fontSize
+            self.document = document
+            self.fontSize = fontSize
+            if changed {
+                render()
+            } else if resized, isRendered {
+                resize()
+            }
+        }
+
+        func pageDidLoad() {
+            guard !pageReady else { return }
+            pageReady = true
+            render()
+        }
+
+        private func render() {
+            guard pageReady, let document, let view = finder.endpoint.webView else { return }
+            isRendered = false
+            let size = fontSize
+            view.__evaluateJavaScript(document.renderScript(fontSize: size), inFrame: nil, in: .page) { [weak self] value, error in
+                guard let self, self.document == document else { return }
+                guard error == nil, (value as? NSNumber)?.intValue == 1 else {
+                    self.onTerminate()
+                    return
+                }
+                self.isRendered = true
+                if self.fontSize != size { self.resize() }
+                self.finder.pageIsReady()
+            }
+        }
+
+        // Reflow the mounted rows in place so the reader keeps their position and current Find hit.
+        private func resize() {
+            finder.endpoint.webView?.__evaluateJavaScript("AHSource.setFontSize(\(fontSize))", inFrame: nil, in: .page) { _, _ in }
+        }
+
+        func webView(
+            _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let initialURL, action.targetFrame?.isMainFrame == true,
+                  action.request.url?.standardizedFileURL == initialURL.standardizedFileURL else {
+                decisionHandler(.cancel)
+                return
+            }
+            self.initialURL = nil
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if loadedLines != nil {
-                webView.evaluateJavaScript("document.querySelector('mark')?.scrollIntoView({block:'center',inline:'start'})", completionHandler: nil)
-            }
-            finder?.documentDidLoad()
+            pageDidLoad()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onTerminate()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            onTerminate()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            onTerminate()
         }
     }
 }

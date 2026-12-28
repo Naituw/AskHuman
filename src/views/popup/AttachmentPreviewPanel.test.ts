@@ -1,11 +1,14 @@
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { ref, shallowRef } from "vue";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { computed, nextTick, ref, shallowRef } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
 import { openPath, popupRemoteDocumentImage } from "../../lib/ipc";
+import { ensureCodeHighlightReady } from "../../lib/markdown";
 import { desktopPlatform } from "../../lib/platform";
 import type { FileAttachment } from "../../lib/types";
 import { AttachmentPanelKey, type AttachmentPanelContext } from "./attachmentPanelContext";
+import type { AttachmentFindAdapter } from "./attachmentFind";
+import { useAttachmentAnnotations } from "./useAttachmentAnnotations";
 import { newReadingState } from "./useAttachmentContent";
 import { workspaceKey } from "./inboxWorkspace";
 import AttachmentPreviewPanel from "./AttachmentPreviewPanel.vue";
@@ -32,8 +35,7 @@ vi.mock("../../lib/ipc", () => ({
     sandboxDocs.delete(token);
   }),
 }));
-// The native view and in-page find talk to the backend; this suite is about what the panel does with links. What the panel hands
-// the native hook is kept, to see when it tells the view to step aside.
+// Keep what the panel hands the native hook, to see when it tells the view to step aside.
 const native = vi.hoisted(() => ({ deps: undefined as undefined | { blocked: { value: boolean }; corner?: { value: HTMLElement | null } } }));
 vi.mock("./useNativeAttachmentPreview", async () => {
   const { ref } = await import("vue");
@@ -43,10 +45,6 @@ vi.mock("./useNativeAttachmentPreview", async () => {
       return { nativeFailed: ref(false), syncNativePreview: vi.fn(async () => {}) };
     },
   };
-});
-vi.mock("./useAttachmentFind", async () => {
-  const { ref } = await import("vue");
-  return { useAttachmentFind: () => ({ adapter: {}, diffQuery: ref(""), diffCaseSensitive: ref(false), diffCurrent: ref(null) }) };
 });
 
 enableAutoUnmount(afterEach);
@@ -67,7 +65,7 @@ function setup(overrides: Record<string, unknown> = {}, extras: { props?: Record
     activateLink: vi.fn(), showLinkMenu: vi.fn(), goBack: vi.fn(), showPreview: vi.fn(), stopPreview: vi.fn(),
   };
   const context = {
-    activeBlock: ref(null), blockMode: ref(false), isInlineBlockPreview: ref(false),
+    activeBlock: ref(null), activeTodoId: ref(null), blockMode: ref(false), isInlineBlockPreview: ref(false),
     previewFile: ref<FileAttachment | null>(guide), previewIndex: ref<number | null>(2), previewName: ref("guide.md"),
     previewCount: ref(3), previewKey: ref("a:2"), isReplyPreview: ref(false),
     showPreview: calls.showPreview, stopPreview: calls.stopPreview, openFile: vi.fn(), openPreviewFile: vi.fn(),
@@ -109,7 +107,6 @@ const mouse = (type: string, init: MouseEventInit = {}) => new MouseEvent(type, 
 const anchors = (wrapper: ReturnType<typeof setup>["wrapper"]) => wrapper.findAll(".attachment-preview-markdown a");
 
 describe("AttachmentPreviewPanel and the files the text links to", () => {
-  beforeAll(async () => { await import("../../lib/markdown"); });
   beforeEach(() => {
     vi.mocked(openPath).mockClear();
     i18n.global.locale.value = "en";
@@ -327,8 +324,51 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     expect(wrapper.find("iframe.html-sandbox-frame").exists()).toBe(false);
     expect(sandboxDocs.has(token)).toBe(false);
     expect(wrapper.get(".attachment-preview-text").text()).toBe("<h1>Live Demo</h1>");
+    await ensureCodeHighlightReady();
+    expect(wrapper.find(".ah-src-code .ah-hl").exists()).toBe(true);
+    expect(wrapper.find(".ah-src-code h1").exists()).toBe(false);
 
     wrapper.unmount();
+  });
+
+  it("highlights raw Markdown and keeps Wrap confined to source mode", async () => {
+    const { wrapper } = setup({
+      previewName: ref("README"),
+      panelContent: ref({ kind: "markdown", text: "# Title", html: "<h1>Title</h1>" }),
+    });
+    expect(wrapper.find(".attachment-preview-wrap").exists()).toBe(false);
+    await wrapper.get(".attachment-preview-mode").trigger("click");
+    await ensureCodeHighlightReady();
+    expect(wrapper.get(".ah-src-code").text()).toBe("# Title");
+    expect(wrapper.find(".ah-src-code .ah-hl").exists()).toBe(true);
+    await wrapper.get(".attachment-preview-wrap").trigger("click");
+    await wrapper.get(".attachment-preview-mode").trigger("click");
+    expect(wrapper.find(".attachment-preview-wrap").exists()).toBe(false);
+    await wrapper.get(".attachment-preview-mode").trigger("click");
+    expect(wrapper.get(".ah-src-root").classes()).toContain("is-wrapped");
+  });
+
+  it("retains the toolbar Wrap setting independently for each file", async () => {
+    const states = ref([newReadingState(), newReadingState()]);
+    const previewIndex = ref(0);
+    const { wrapper } = setup({
+      previewIndex, previewKey: computed(() => String(previewIndex.value)),
+      previewName: ref("example.txt"), panelContent: ref({ kind: "text", text: "Example" }),
+      panelReadingState: computed(() => states.value[previewIndex.value]),
+    });
+    const toggle = () => wrapper.get(".attachment-preview-actions .attachment-preview-wrap");
+    expect(toggle().attributes("aria-pressed")).toBe("false");
+    await toggle().trigger("click");
+    expect(toggle().attributes("aria-pressed")).toBe("true");
+    expect(wrapper.get(".ah-src-root").classes()).toContain("is-wrapped");
+    previewIndex.value = 1;
+    await nextTick();
+    expect(toggle().attributes("aria-pressed")).toBe("false");
+    expect(wrapper.get(".ah-src-root").classes()).not.toContain("is-wrapped");
+    previewIndex.value = 0;
+    await nextTick();
+    expect(toggle().attributes("aria-pressed")).toBe("true");
+    expect(wrapper.get(".ah-src-root").classes()).toContain("is-wrapped");
   });
 
   // The expanded view of an automatic preview is the page the message shows, larger; a manual preview and an attached
@@ -501,18 +541,34 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     });
   });
 
-  it("explains why a too-large document shows as source, with the source complete and no mode toggle", async () => {
+  it("virtualizes degraded source and searches through line 30,000 without a mode toggle", async () => {
     const source = Array.from({ length: 30_000 }, (_, line) => `line ${line}`).join("\n");
+    let adapter!: AttachmentFindAdapter;
     const { wrapper } = setup({
       previewFile: ref<FileAttachment>({ path: "/project/big.md", name: "big.md", size: source.length, isImage: false }),
       previewName: ref("big.md"),
       panelContent: ref({ kind: "text", text: source, degraded: true }),
+      findActive: ref(true), registerAttachmentFind: (value: AttachmentFindAdapter) => { adapter = value; },
     });
     await flushPromises();
 
     expect(wrapper.get('[data-testid="attachment-degraded-notice"]').text()).toBe(i18n.global.t("popup.preview.degraded"));
-    expect(wrapper.get(".attachment-preview-text").element.textContent).toBe(source);
+    expect(wrapper.findAll(".ah-src-row").length).toBeLessThan(400);
+    expect(wrapper.find('.ah-src-row[data-line="30000"]').exists()).toBe(false);
     expect(wrapper.find(".attachment-preview-mode").exists()).toBe(false);
+    adapter.search("line ", false, true);
+    await flushPromises();
+    expect(adapter.state.value).toEqual({ total: 30_000, current: 0, status: "ready" });
+    await adapter.go(-1);
+    expect(adapter.state.value.current).toBe(29_999);
+    expect(wrapper.get('.ah-src-row[data-line="30000"] .popup-find-hit-current').text()).toBe("line");
+    expect(wrapper.findAll(".ah-src-row").length).toBeLessThan(400);
+    adapter.refresh();
+    await flushPromises();
+    expect(adapter.state.value.current).toBe(29_999);
+    adapter.clear();
+    await nextTick();
+    expect(wrapper.find(".popup-find-hit").exists()).toBe(false);
   });
 
   it("shows ordinary plain text without the degraded notice", async () => {
@@ -525,6 +581,42 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
 
     expect(wrapper.get(".attachment-preview-text").text()).toBe("hello");
     expect(wrapper.find('[data-testid="attachment-degraded-notice"]').exists()).toBe(false);
+  });
+
+  it("opens a relocated raw note from rendered Markdown, then saves a selection beyond the first chunk", async () => {
+    const attachmentAnnotations = useAttachmentAnnotations({ enabled: ref(true) });
+    const target = { kind: "attachment" as const, path: guide.path, index: 2 };
+    const note = attachmentAnnotations.addTextNote({ target, viewMode: "raw", quote: "passage", note: "saved" })!;
+    attachmentAnnotations.addTextNote({ target, viewMode: "raw", quote: "missing", note: "orphan" });
+    const text = "line\r\n".repeat(1_000) + "passage\r\nmore\r\ntext";
+    let adapter!: AttachmentFindAdapter;
+    const { wrapper } = setup({
+      attachmentAnnotations, panelContent: ref({ kind: "markdown", text, html: "<p>Preview</p>" }),
+      registerAttachmentFind: (value: AttachmentFindAdapter) => { adapter = value; },
+    });
+    attachmentAnnotations.locateTextNote(note.id);
+    await flushPromises();
+    expect(attachmentAnnotations.pendingLocate.value).toBeNull();
+    expect(attachmentAnnotations.textNotes.value[0]).toMatchObject({ anchored: true, start: 6000, end: 6007 });
+    expect(attachmentAnnotations.textNotes.value[1].anchored).toBe(false);
+    expect(wrapper.get('.ah-src-row[data-line="1001"] .an-flash').text()).toBe("passage");
+    const range = document.createRange();
+    range.setStart(wrapper.get('.ah-src-row[data-line="1002"] .ah-src-code').element, 0);
+    const last = wrapper.get('.ah-src-row[data-line="1003"] .ah-src-code').element;
+    range.setEnd(last, last.childNodes.length);
+    const rect = new DOMRect(45, 50, 30, 21);
+    Object.assign(range, { getClientRects: () => [rect], getBoundingClientRect: () => rect });
+    window.getSelection()!.addRange(range);
+    expect(adapter.selection()).toBe("more\r\ntext");
+    await wrapper.get(".attachment-preview-body").trigger("mouseup");
+    await wrapper.get(".doc-an-fab").trigger("click");
+    expect(wrapper.findAll(".an-draft").map(mark => mark.text()).join("")).toBe("moretext");
+    await wrapper.get(".doc-an-editor-input").setValue("new note");
+    await wrapper.get(".doc-an-btn-primary").trigger("click");
+    expect(attachmentAnnotations.textNotes.value[2]).toMatchObject({
+      start: 6009, end: 6019, lineStart: 1002, lineEnd: 1003, quote: "more text", note: "new note", viewMode: "raw",
+    });
+    expect(wrapper.find(".an-draft").exists()).toBe(false);
   });
 
   it("clears imageFailed when panelContent reloads under the same previewKey", async () => {

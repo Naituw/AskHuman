@@ -13,7 +13,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 export async function buildCodeHighlightBundle() {
   const entryRel = "src/lib/codeHighlight.ts";
   const entryAbs = path.join(repoRoot, entryRel);
-  const hash = createHash("sha256").update(readFileSync(entryAbs)).digest("hex");
+  const input = createHash("sha256").update(readFileSync(entryAbs));
+  // Keep the entry digest for the existing WebMarkdown drift check.
+  const entryHash = input.copy().digest("hex");
+  const hash = input
+    .update(readFileSync(path.join(repoRoot, "src/lib/sourceModel.ts")))
+    .digest("hex");
   const pkg = JSON.parse(readFileSync(path.join(repoRoot, "node_modules/@pierre/highlights/package.json"), "utf8"));
   const [bundle] = await build({
     root: repoRoot,
@@ -27,7 +32,7 @@ export async function buildCodeHighlightBundle() {
       lib: { entry: entryAbs, name: "AHCodeHighlight", formats: ["iife"] },
     },
   });
-  const code = `// Generated from ${entryRel} (sha256 ${hash}, @pierre/highlights ${pkg.version}) by ios/Tools/web-markdown/build-code-highlight.mjs.\n${bundle.output[0].code}`;
+  const code = `// Generated from ${entryRel} and src/lib/sourceModel.ts (sha256 ${hash}, entry ${entryHash}, @pierre/highlights ${pkg.version}) by ios/Tools/web-markdown/build-code-highlight.mjs.\n${bundle.output[0].code}`;
   return { code, hash, version: pkg.version };
 }
 

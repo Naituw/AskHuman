@@ -1,4 +1,4 @@
-// Shared Markdown code syntax highlighter for both Desktop (dynamic Vite chunk) and iOS
+// Shared Markdown and source syntax highlighter for Desktop (dynamic Vite chunk) and mobile
 // WebMarkdown (classic IIFE built by ios/Tools/web-markdown/build-code-highlight.mjs).
 //
 // Engine: @pierre/highlights (Apache-2.0, zero dependencies, single self-contained WASM).
@@ -10,11 +10,15 @@ import {
   codeToTokens,
   init,
   isSupportedLanguage,
+  LiveTokenizer,
   type Lang,
+  type ThemedToken,
 } from "@pierre/highlights/core";
 import githubDarkDefault from "@pierre/highlights/themes/github-dark-default";
 import githubLightDefault from "@pierre/highlights/themes/github-light-default";
 import highlightsWasmDataUrl from "@pierre/highlights/highlights.wasm?inline";
+import { escapeSourceHtml as escapeHtml, filenameLanguageHint, type SourceTokenRun } from "./sourceModel";
+export * from "./sourceModel";
 
 const PLAIN_LANGUAGES = new Set([
   "",
@@ -39,6 +43,10 @@ export const MAX_HIGHLIGHT_CHARS = 65_536;
 export const MAX_TOKENIZED_LINE_LENGTH = 20_000;
 export const MAX_HIGHLIGHT_SPANS = 10_000;
 export const MAX_DOCUMENT_HIGHLIGHT_SPANS = 30_000;
+export const SOURCE_HIGHLIGHT_MAX_BYTES = 2 * 1024 * 1024;
+export const SOURCE_HIGHLIGHT_MAX_LINES = 100_000;
+export const SOURCE_MAX_TOKENIZED_LINE_LENGTH = 1_000;
+const SOURCE_SHARED_MAX_CHARS = 32_768;
 const CACHE_MAX_ENTRIES = 256;
 const CACHE_MAX_CODE_LENGTH = 32_768;
 const CACHE_MAX_HTML_CHARS = 262_144;
@@ -146,14 +154,8 @@ export function normalizeHighlightLanguage(language: string | null | undefined):
   return isSupportedLanguage(normalized) ? normalized : null;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-    .replace(/\r/g, "&#13;");
+export function languageForFilename(filename: string | null | undefined): Lang | null {
+  return normalizeHighlightLanguage(filenameLanguageHint(filename));
 }
 
 function tokenStyleAttr(
@@ -176,6 +178,105 @@ function tokenStyleAttr(
   if (htmlStyle["font-weight"]) css += `font-weight:${htmlStyle["font-weight"]};`;
   memo.set(htmlStyle, css);
   return css;
+}
+
+export interface SourceLineHighlighter {
+  readonly lineCount: number;
+  ensureLine(lineIndex: number): void;
+  getLineTokens(lineIndex: number): SourceTokenRun[] | null;
+  dispose(): void;
+}
+
+function withinSourceLimits(code: string): boolean {
+  if (code.length > SOURCE_HIGHLIGHT_MAX_BYTES) return false;
+  if (code.length * 3 > SOURCE_HIGHLIGHT_MAX_BYTES &&
+      new TextEncoder().encode(code).length > SOURCE_HIGHLIGHT_MAX_BYTES) return false;
+  if (code.length >= SOURCE_HIGHLIGHT_MAX_LINES) {
+    const breaks = /\r\n?|\n/g;
+    let lines = 1;
+    while (breaks.test(code)) {
+      if (++lines > SOURCE_HIGHLIGHT_MAX_LINES) return false;
+    }
+  }
+  return true;
+}
+
+/** A read-only file. Only the live path allocates a separate lexer instance. */
+export function createSourceHighlighter(
+  code: string,
+  languageOrFilename: string | null | undefined,
+  options: { isFilename?: boolean; initialLines?: number; onDefer?: () => void } = {},
+): SourceLineHighlighter | null {
+  if (!ready || !code) return null;
+  const lang = options.isFilename
+    ? languageForFilename(languageOrFilename)
+    : normalizeHighlightLanguage(languageOrFilename);
+  if (!lang || !withinSourceLimits(code)) return null;
+
+  const config = { lang, themes: DUAL_THEMES, tokenizeMaxLineLength: SOURCE_MAX_TOKENIZED_LINE_LENGTH };
+  const styles = new Map<Record<string, string>, string>();
+  let small: ThemedToken[][] | undefined;
+  let live: LiveTokenizer | undefined;
+  let notify = options.onDefer;
+  let queued = false;
+  function deliver() {
+    queued = false;
+    notify?.();
+  }
+  function onDeferTokenize() {
+    // flush() can deliver many batches in one call, even during construction.
+    if (!notify || queued) return;
+    queued = true;
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(deliver);
+    else queueMicrotask(deliver);
+  }
+  try {
+    if (code.length <= SOURCE_SHARED_MAX_CHARS) {
+      // codeToTokens only splits on LF/CRLF. Columns below are local to each line.
+      small = codeToTokens(code.replace(/\r\n?/g, "\n"), config).tokens;
+    } else {
+      live = new LiveTokenizer({
+        ...config, code, renderRange: [0, options.initialLines ?? 160],
+        onDeferTokenize: notify ? onDeferTokenize : undefined,
+      });
+    }
+  } catch {
+    return null;
+  }
+  const lineCount = live ? live.lineCount : small!.length;
+  return {
+    lineCount,
+    ensureLine(i) {
+      if (!live?.pendingTokenization || i < 0 || i >= lineCount || live.getLineRecords(i).data.length) return;
+      // Distant jumps rely on LiveTokenizer's built-in 1ms time-sliced scheduler so jumping
+      // near line 100,000 never freezes the UI thread; nearby lines flush synchronously in a few ms.
+      if (!notify || i < 8_000) {
+        live.flush(Math.min(lineCount, i + 120));
+      }
+    },
+    getLineTokens(i) {
+      if (i < 0 || i >= lineCount) return null;
+      if (live) {
+        if (live.getLineLength(i) >= SOURCE_MAX_TOKENIZED_LINE_LENGTH) return null;
+        if (live.pendingTokenization && !live.getLineRecords(i).data.length) return null;
+      }
+      const tokens = small?.[i] ?? live?.getLineTokens(i).tokens;
+      if (!tokens?.length || tokens[0].content.length >= SOURCE_MAX_TOKENIZED_LINE_LENGTH) return null;
+      let end = 0;
+      return tokens.map(token => {
+        const start = end;
+        end += token.content.length;
+        return { start, end, style: tokenStyleAttr(token.htmlStyle, styles) };
+      });
+    },
+    dispose() {
+      notify = undefined;
+      live?.dispose();
+      live = undefined;
+      small = undefined;
+      styles.clear();
+    },
+  };
 }
 
 /**

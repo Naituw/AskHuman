@@ -3,7 +3,8 @@ import type Token from "markdown-it/lib/token.mjs";
 import { decorateFileInlines, fileIcon, inlineSpacing } from "./markdownInline";
 import { installNotes } from "./markdownNotes";
 import { install as installMarkdownHtml } from "./markdownHtml";
-import { shallowRef } from "vue";
+import { ref, shallowRef } from "vue";
+import { filenameLanguageHint } from "./sourceModel";
 import { isFileLinkLabel, localFileTarget, resolveMarkdownLink } from "./markdownLinks";
 import { normalizeInlineHref } from "./inlineRef";
 import type { InlineAssetRef } from "./types";
@@ -43,6 +44,7 @@ function markFileLinkCodeLabel(
 // without highlighted code pay zero fetch or WASM compilation cost at startup.
 type CodeHighlightModule = typeof import("./codeHighlight");
 const mdRef = shallowRef<MarkdownIt | null>(null);
+export const codeHighlightReady = ref(false);
 let codeHighlightMod: CodeHighlightModule | null = null;
 let codeHighlightSettled = false;
 let codeHighlightPromise: Promise<CodeHighlightModule | null> | null = null;
@@ -76,6 +78,7 @@ function requestCodeHighlight(): Promise<CodeHighlightModule | null> {
     .then((mod) => {
       codeHighlightMod = mod;
       codeHighlightSettled = true;
+      codeHighlightReady.value = mod !== null;
       const waiters = Array.from(codeHighlightWaiters);
       codeHighlightWaiters.clear();
       for (const waiter of waiters) {
@@ -94,6 +97,19 @@ function requestCodeHighlight(): Promise<CodeHighlightModule | null> {
 export async function ensureCodeHighlightReady(): Promise<boolean> {
   return (await requestCodeHighlight()) !== null;
 }
+
+export const languageForFilename: CodeHighlightModule["languageForFilename"] = filename => {
+  if (!codeHighlightSettled && filenameLanguageHint(filename)) void requestCodeHighlight();
+  return codeHighlightMod?.languageForFilename(filename) ?? null;
+};
+
+export const createSourceHighlighter: CodeHighlightModule["createSourceHighlighter"] = (code, language, options) => {
+  if (!codeHighlightSettled && code) {
+    const eligible = options?.isFilename ? filenameLanguageHint(language) : isEligibleHighlightLanguage(language);
+    if (eligible) void requestCodeHighlight();
+  }
+  return codeHighlightMod?.createSourceHighlighter(code, language, options) ?? null;
+};
 
 /** Resolves when the Markdown renderer itself is ready (independent of syntax highlighting). */
 export const markdownReady: Promise<void> = Promise.all([

@@ -12,11 +12,12 @@ export type PreviewContent = { kind: "markdown"; text: string; html: string }
   | { kind: "unavailable"; reason: string };
 export interface ReadingState {
   raw: boolean;
+  wrap: boolean;
   scroll: { preview: { top: number; left: number }; raw: { top: number; left: number } };
   image: { zoom: "fit" | number; top: number; left: number };
 }
 export function newReadingState(): ReadingState {
-  return { raw: false, scroll: { preview: { top: 0, left: 0 }, raw: { top: 0, left: 0 } }, image: { zoom: "fit", top: 0, left: 0 } };
+  return { raw: false, wrap: false, scroll: { preview: { top: 0, left: 0 }, raw: { top: 0, left: 0 } }, image: { zoom: "fit", top: 0, left: 0 } };
 }
 interface Loaded { requestId: string; index: number; generation: number; content: PreviewContent }
 const CACHE_BYTES = 64 * 1024 * 1024;

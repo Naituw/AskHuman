@@ -266,6 +266,29 @@ final class AskHumanFindUITests: XCTestCase {
         closeAttachment()
     }
 
+    /// The 135,000-line log keeps the first and last hits in separate groups of mounted rows.
+    func testSourceFindMovesBetweenUnmountedLines() {
+        launch(web: false)
+        openAttachment("asset-find-huge")
+        requireElement("asset-source-text")
+        expectCount("1 / 3", timeout: 60)
+        let first = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "worker-0100")).firstMatch
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "worker-end")).firstMatch
+        waitFor("Find did not reveal the first hit") { first.exists && first.isHittable }
+        XCTAssertFalse(last.exists)
+
+        requireElement("find-previous").tap()
+        expectCount("3 / 3")
+        waitFor("Find did not reveal the last hit") { last.exists && last.isHittable }
+        XCTAssertFalse(first.exists)
+        shot("source-last-hit")
+
+        requireElement("find-next").tap()
+        expectCount("1 / 3")
+        waitFor("Find did not return to the first hit") { first.exists && first.isHittable }
+        closeAttachment()
+    }
+
     func testHtmlAttachmentIsSearchedAsPreviewAndAsSource() {
         launch(web: false)
         openAttachment("asset-find-html")
