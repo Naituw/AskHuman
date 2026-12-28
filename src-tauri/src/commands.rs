@@ -7222,17 +7222,13 @@ pub async fn agent_lifecycle_uninstall(app: AppHandle, agent: String) -> Result<
     .await
 }
 
-/// Focus an Agent's registered terminal surface. macOS resolves an exact TTY from `pid`; Windows
-/// resolves the exact AskHuman-created Windows Terminal window from `launch_id`.
+/// Focus an Agent's terminal, restoring hidden Rex children before activating their block.
 #[tauri::command]
 pub async fn focus_agent_terminal(
     pid: Option<u32>,
     launch_id: Option<String>,
 ) -> Result<(), String> {
-    blocking_command(move || {
-        crate::integrations::terminal_focus::focus_agent_terminal(pid, launch_id.as_deref())
-    })
-    .await
+    crate::integrations::terminal_focus::focus_agent_terminal(pid, launch_id).await
 }
 
 /// Mark an agent idle after a missed hook. The daemon publishes the updated snapshot.

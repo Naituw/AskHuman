@@ -30,6 +30,7 @@ pub enum AgentsAction {
     Detach,
     Close,
     History,
+    Dock,
     Help,
 }
 
@@ -37,7 +38,7 @@ impl AgentsAction {
     fn is_write(self) -> bool {
         use AgentsAction::*;
         match self {
-            Send | Spawn | Reply | Adopt | Detach | Close => true,
+            Send | Spawn | Reply | Adopt | Detach | Close | Dock => true,
             List | Read | Wait | Inbox | History | Help => false,
         }
     }
@@ -138,6 +139,7 @@ const HELP: &[(&str, &str)] = &[
     ("detach", "Release supervision of target and return pending requests to the human."),
     ("close", "Close a spawned child by target. Use force:true only after confirmation. Eligible Rex children auto-close by default 10 minutes after completing a turn approved with approveEnd:true (--approve-end). Reuse idle children with send and idleOnly:true (send --idle-only)."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
+    ("dock", "Reopen the child-session dock in this Rex tab."),
 ];
 
 fn help(topic: Option<&str>) -> Result<String, McpError> {
@@ -303,6 +305,7 @@ impl AgentsParams {
                 session: self.session,
                 limit,
             },
+            AgentsAction::Dock => CollabAction::Dock,
             AgentsAction::Help => unreachable!(),
         })
     }
@@ -460,9 +463,10 @@ mod tests {
                 .into_action()
                 .unwrap()
         };
-        for topic in ["inbox", "reply", "adopt", "detach", "close"] {
+        for topic in ["inbox", "reply", "adopt", "detach", "close", "dock"] {
             assert!(help(Some(topic)).unwrap().contains(topic));
         }
+        assert_eq!(action(json!({"action":"dock"})), CollabAction::Dock);
         assert_eq!(
             action(json!({"action":"inbox","requestId":"r","full":true})),
             CollabAction::Inbox {

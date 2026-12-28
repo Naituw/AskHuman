@@ -33,6 +33,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
         "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human.", "解除监督，将待答请求转交人类。"),
         "close" => ("<target> [--force] [--json]", "Close a spawned child session. Use --force only after confirmation.", "关闭协作创建的子会话。请仅在确认后使用 --force。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
+        "dock" => ("[--json]", "Reopen the child-session dock in this Rex tab.", "在当前 Rex 标签页中重新打开子会话列表。"),
         _ => unreachable!(),
     };
     let mut help = format!(
@@ -221,6 +222,7 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
     let has = |s| flags.contains(&s);
     let stdin = has("--stdin");
     let action = match (sub, positional.as_slice()) {
+        ("dock", []) => CollabAction::Dock,
         ("list", []) => CollabAction::List {
             all: has("--all"),
             tree: has("--tree"),
@@ -315,7 +317,8 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
 }
 
 pub(crate) fn valid_usage(sub: &str, args: &[String]) -> bool {
-    parse(sub, args).is_ok()
+    (sub == "dock" && matches!(args, [arg] if matches!(arg.as_str(), "-h" | "--help")))
+        || parse(sub, args).is_ok()
 }
 
 pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> {
@@ -362,11 +365,11 @@ pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> 
             std::process::exit(1);
         }
     } else if result["ok"] == false {
-        if sub == "close" {
+        if matches!(sub, "close" | "dock") {
             return Err(render_receipt(sub, &result));
         }
         return Err(render(&result, lang));
-    } else if matches!(sub, "reply" | "adopt" | "detach" | "close") {
+    } else if matches!(sub, "reply" | "adopt" | "detach" | "close" | "dock") {
         super::print_line(&render_receipt(sub, &result));
     } else {
         super::print_line(&render(&result, lang));
@@ -528,6 +531,17 @@ fn render_request(item: &Value, lang: Lang) -> String {
 }
 
 fn render_receipt(sub: &str, result: &Value) -> String {
+    if sub == "dock" && result["ok"] == true {
+        let detail = if result["detailOpen"] == true {
+            "open"
+        } else {
+            "closed"
+        };
+        return format!(
+            "dock  ok  children={}  detail={detail}",
+            result["liveChildren"]
+        );
+    }
     let outcome = if result["ok"] == false {
         "failed"
     } else {
@@ -1041,6 +1055,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn dock_takes_only_json_or_help() {
+        for args in [&[][..], &["--json"]] {
+            let cmd = command("dock", args);
+            assert_eq!(cmd.action, CollabAction::Dock);
+            assert_eq!(cmd.json, !args.is_empty());
+        }
+        for flag in ["-h", "--help"] {
+            assert!(valid_usage("dock", &[flag.into()]));
+        }
+        assert!(!valid_usage("dock", &["other-tab".into()]));
+        assert!(!valid_usage("dock", &["--json".into(), "--json".into()]));
+        assert_eq!(
+            render_receipt(
+                "dock",
+                &serde_json::json!({"ok":true, "liveChildren":3, "detailOpen":true})
+            ),
+            "dock  ok  children=3  detail=open"
+        );
     }
 
     #[test]

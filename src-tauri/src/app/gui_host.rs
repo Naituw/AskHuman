@@ -2180,11 +2180,8 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
         });
         if let Some((pid, launch_id)) = focus {
             let handle = app.clone();
-            std::thread::spawn(move || {
-                if let Err(err) = crate::integrations::terminal_focus::focus_agent_terminal(
-                    pid,
-                    launch_id.as_deref(),
-                ) {
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = crate::commands::focus_agent_terminal(pid, launch_id).await {
                     if err
                         .contains(crate::integrations::terminal_focus::REX_REMOTE_CONTROL_REQUIRED)
                     {

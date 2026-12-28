@@ -188,6 +188,8 @@ pub enum CollabAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Reopen and reconcile the Rex child-session dock for the caller's Rex window.
+    Dock,
 }
 
 /// Use the same visible edges when budgeting a limited list and rendering it.

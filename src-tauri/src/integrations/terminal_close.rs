@@ -136,14 +136,42 @@ mod pane {
         Ok(false)
     }
 
-    pub(super) fn focus(
+    // Called only after owned_window has ruled out the parent and checked the session.
+    fn owned_session_block<'a>(
         meta: &OwnedRexBlock,
-        view: &Value,
-        clients: &Value,
+        list: &'a Value,
         local_host: &str,
+    ) -> Result<Option<&'a Value>> {
+        let blocks = list["blocks"]
+            .as_array()
+            .context("missing session blocks")?;
+        let Some(block) = blocks
+            .iter()
+            .find(|block| block["block_id"] == meta.block_id)
+        else {
+            return Ok(None);
+        };
+        ensure!(
+            !local_host.is_empty() && block["host_id"] == local_host,
+            "remote Rex block"
+        );
+        Ok(Some(block))
+    }
+
+    pub(super) fn probe_with(
+        meta: &OwnedRexBlock,
+        host: &str,
+        mut read: impl FnMut(&str) -> Result<Value>,
     ) -> Result<ProbeVerdict> {
-        let Some(window) = owned_window(meta, view, local_host)? else {
-            return Ok(ProbeVerdict::AlreadyGone);
+        let view = read("session.view")?;
+        let Some(window) = owned_window(meta, &view, host)? else {
+            let list = read("session.list_blocks")?;
+            return Ok(match owned_session_block(meta, &list, host)? {
+                None => ProbeVerdict::AlreadyGone,
+                Some(block) if block["placement"] == "detached" => ProbeVerdict::Ready,
+                // The earlier view cannot tell us whether this newly placed block is focused.
+                Some(_) => ProbeVerdict::Defer("layoutChanged"),
+            });
         };
         let focused = window["focused_block_id"]
             .as_str()
@@ -151,7 +179,7 @@ mod pane {
             == meta.block_id;
         if focused
             && (!meta.dedicated_window
-                || (has_attached_app(clients, &meta.session_id)?
+                || (has_attached_app(&read("session.list_clients")?, &meta.session_id)?
                     && view["active_window_id"]
                         .as_str()
                         .context("missing active window")?
@@ -198,42 +226,43 @@ mod pane {
 
     #[cfg(target_os = "macos")]
     pub(super) fn probe(meta: &OwnedRexBlock) -> Result<ProbeVerdict> {
-        let host = local_host()?;
-        let view = session_rpc(meta, "session.view")?;
-        let clients = session_rpc(meta, "session.list_clients")?;
-        focus(meta, &view, &clients, &host)
+        probe_with(meta, &local_host()?, |method| session_rpc(meta, method))
     }
 
     #[cfg(target_os = "macos")]
     pub(super) fn close(meta: &OwnedRexBlock) -> Result<CloseStage> {
-        let host = local_host()?;
-        close_with(meta, &host, session_rpc(meta, "session.view"), |payload| {
-            rex::run_rex_bounded(
-                meta.server.as_deref(),
-                &["api", "call", "block.close", &payload.to_string()],
-                RPC_TIMEOUT,
-            )
-            .map(|_| ())
-        })
+        close_with(
+            meta,
+            &local_host()?,
+            |method| session_rpc(meta, method),
+            |args| rex::run_rex_bounded(meta.server.as_deref(), args, RPC_TIMEOUT).map(|_| ()),
+        )
     }
 
     pub(super) fn close_with(
         meta: &OwnedRexBlock,
         host: &str,
-        view: Result<Value>,
-        send: impl FnOnce(Value) -> Result<()>,
+        mut read: impl FnMut(&str) -> Result<Value>,
+        send: impl FnOnce(&[&str]) -> Result<()>,
     ) -> Result<CloseStage> {
-        let view = match view {
-            Err(e) if e.to_string().contains("not_found") => return Ok(CloseStage::AlreadyExited),
-            other => other?,
+        let close = || -> Result<CloseStage> {
+            let view = read("session.view")?;
+            if owned_window(meta, &view, host)?.is_none()
+                && owned_session_block(meta, &read("session.list_blocks")?, host)?.is_none()
+            {
+                return Ok(CloseStage::AlreadyExited);
+            }
+            send(&[
+                "api",
+                "call",
+                "block.close",
+                &close_payload(meta).to_string(),
+            ])?;
+            Ok(CloseStage::RexBlockClose)
         };
-        if owned_window(meta, &view, host)?.is_none() {
-            return Ok(CloseStage::AlreadyExited);
-        }
-        match send(close_payload(meta)) {
-            Ok(_) => Ok(CloseStage::RexBlockClose),
+        match close() {
             Err(e) if e.to_string().contains("not_found") => Ok(CloseStage::AlreadyExited),
-            Err(e) => Err(e),
+            other => other,
         }
     }
 }
@@ -463,15 +492,29 @@ mod tests {
         ]})
     }
 
+    fn focus(
+        meta: &OwnedRexBlock,
+        view: &Value,
+        clients: &Value,
+        host: &str,
+    ) -> anyhow::Result<ProbeVerdict> {
+        pane::probe_with(meta, host, |method| match method {
+            "session.view" => Ok(view.clone()),
+            "session.list_clients" => Ok(clients.clone()),
+            "session.list_blocks" => Ok(json!({"blocks":[]})),
+            _ => panic!("unexpected call {method}"),
+        })
+    }
+
     #[test]
     fn same_window_focus_protects_the_child_even_without_app_clients() {
         let clients = json!({"clients":[]});
         assert_eq!(
-            pane::focus(&meta(false), &view("child"), &clients, "local").unwrap(),
+            focus(&meta(false), &view("child"), &clients, "local").unwrap(),
             ProbeVerdict::Defer("humanFocused")
         );
         assert_eq!(
-            pane::focus(&meta(false), &view("parent"), &clients, "local").unwrap(),
+            focus(&meta(false), &view("parent"), &clients, "local").unwrap(),
             ProbeVerdict::Ready
         );
     }
@@ -484,8 +527,7 @@ mod tests {
             {"connection_state":"connected","info":{"kind":"app"},"session_ids":["other"]},
             {"connection_state":"connected","info":{"kind":"cli"}}
         ]});
-        let check =
-            |v: &Value, clients: &Value| pane::focus(&meta(true), v, clients, "local").unwrap();
+        let check = |v: &Value, clients: &Value| focus(&meta(true), v, clients, "local").unwrap();
         assert_eq!(
             check(&view("child"), &attached),
             ProbeVerdict::Defer("humanFocused")
@@ -506,7 +548,7 @@ mod tests {
         let mut gone = view("parent");
         gone["windows"][0]["layers"][1]["blocks"] = json!([]);
         assert_eq!(
-            pane::focus(&meta(false), &gone, &json!({}), "local").unwrap(),
+            focus(&meta(false), &gone, &json!({}), "local").unwrap(),
             ProbeVerdict::AlreadyGone
         );
         assert!(pane::owned_window(&meta(false), &json!({}), "local").is_err());
@@ -514,7 +556,7 @@ mod tests {
         let mut parent = meta(false);
         parent.block_id = "parent".into();
         assert!(pane::owned_window(&parent, &view("child"), "local").is_err());
-        assert!(pane::focus(&meta(true), &view("child"), &json!({}), "local").is_err());
+        assert!(focus(&meta(true), &view("child"), &json!({}), "local").is_err());
     }
 
     #[test]
@@ -531,18 +573,102 @@ mod tests {
 
     #[test]
     fn native_cleanup_and_missing_sessions_skip_block_close() {
-        for result in [
-            Ok(json!({"windows":[]})),
-            Err(anyhow::anyhow!("session not_found")),
-        ] {
-            let stage = pane::close_with(&meta(true), "local", result, |_| panic!()).unwrap();
+        for missing_session in [false, true] {
+            let stage = pane::close_with(
+                &meta(true),
+                "local",
+                |method| match method {
+                    "session.view" if missing_session => anyhow::bail!("session not_found"),
+                    "session.view" => Ok(json!({"windows":[]})),
+                    "session.list_blocks" => Ok(json!({"blocks":[]})),
+                    _ => panic!("unexpected call {method}"),
+                },
+                |_| panic!(),
+            )
+            .unwrap();
             assert_eq!(stage, CloseStage::AlreadyExited);
         }
-        let stage = pane::close_with(&meta(false), "local", Ok(view("parent")), |payload| {
-            assert_eq!(payload["block_id"], "child");
+        let stage = pane::close_with(
+            &meta(false),
+            "local",
+            |method| {
+                assert_eq!(method, "session.view");
+                Ok(view("parent"))
+            },
+            |args| {
+                assert_eq!(serde_json::from_str::<Value>(args[3])?["block_id"], "child");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(stage, CloseStage::RexBlockClose);
+    }
+
+    fn outside_window(method: &str, host: &str, placement: &str) -> anyhow::Result<Value> {
+        Ok(match method {
+            "session.view" => json!({"session_id":"s","windows":[{"window_id":"w","layers":[]}]}),
+            "session.list_blocks" => json!({"blocks":[
+                {"block_id":"other","host_id":"local","placement":"detached"},
+                {"block_id":"child","host_id":host,"placement":placement}
+            ]}),
+            _ => panic!("unexpected call {method}"),
+        })
+    }
+
+    #[test]
+    fn detached_local_child_is_unfocused_and_can_be_closed_at_stage_two() {
+        let read = |method: &str| outside_window(method, "local", "detached");
+        let child = meta(false);
+        assert_eq!(
+            pane::probe_with(&child, "local", read).unwrap(),
+            ProbeVerdict::Ready
+        );
+        let mut dispatched = false;
+        let stage = pane::close_with(&child, "local", read, |args| {
+            dispatched = true;
+            assert_eq!(&args[..3], ["api", "call", "block.close"]);
+            assert_eq!(
+                serde_json::from_str::<Value>(args[3])?,
+                pane::close_payload(&child)
+            );
             Ok(())
         })
         .unwrap();
+        assert!(dispatched);
+        assert_eq!(stage, CloseStage::RexBlockClose);
+    }
+
+    #[test]
+    fn session_lookup_rejects_remote_blocks_and_parents_in_either_placement() {
+        for placement in ["placed", "detached"] {
+            let remote = |method: &str| outside_window(method, "remote", placement);
+            assert!(pane::probe_with(&meta(false), "local", remote).is_err());
+            assert!(pane::close_with(&meta(false), "local", remote, |_| panic!()).is_err());
+
+            let mut parent = meta(false);
+            parent.parent_block_id = Some(parent.block_id.clone());
+            let local = |method: &str| outside_window(method, "local", placement);
+            assert!(pane::probe_with(&parent, "local", local).is_err());
+            assert!(pane::close_with(&parent, "local", local, |_| panic!()).is_err());
+        }
+    }
+
+    #[test]
+    fn placement_between_view_and_list_defers_probe_but_allows_stage_two_close() {
+        let read = |method: &str| outside_window(method, "local", "placed");
+        let child = meta(false);
+        assert_eq!(
+            pane::probe_with(&child, "local", read).unwrap(),
+            ProbeVerdict::Defer("layoutChanged")
+        );
+        let mut sent = None;
+        let stage = pane::close_with(&child, "local", read, |args| {
+            assert_eq!(&args[..3], ["api", "call", "block.close"]);
+            sent = Some(serde_json::from_str::<Value>(args[3])?);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sent, Some(pane::close_payload(&child)));
         assert_eq!(stage, CloseStage::RexBlockClose);
     }
 

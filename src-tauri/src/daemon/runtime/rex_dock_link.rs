@@ -1,0 +1,1232 @@
+//! Resident Rex child docks. Only layout operations talk to Rex. Lifecycle broadcasts just
+//! wake the connected pane, which can coalesce several changes into one in-memory snapshot.
+use super::*;
+use crate::agents::registry::{AgentRecord, AgentState, OwnedRexBlock};
+use crate::agents::result::TurnOutcome;
+use crate::integrations::rex_dock::{DockCheckIn, DockItem, DockSnapshot, DockStatus, Down};
+use crate::integrations::terminal_placement::{ParentRexWindow, RexWindowKey};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, Notify};
+
+#[cfg(target_os = "macos")]
+use super::task_launch::WindowPlacement;
+#[cfg(target_os = "macos")]
+use crate::integrations::{
+    rex,
+    rex_dock::{layout, Up},
+    terminal_focus,
+    terminal_placement::{self, DiscoveredRexBlock, RexDockSpawnUpdate},
+};
+
+pub(super) type TrackedWindowChild = DockItem;
+
+#[derive(Default)]
+pub(in crate::daemon) struct RexDockManager {
+    windows: Mutex<HashMap<RexWindowKey, Window>>,
+    connected: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Window {
+    master_block_id: String,
+    dock_block_id: Option<String>,
+    disconnected_dock_id: Option<String>,
+    dock_instance_id: Option<String>,
+    dock_tx: Option<mpsc::UnboundedSender<Down>>,
+    active_block_id: Option<String>,
+    detail_open: bool,
+    closing_intentionally: bool,
+    child_blocks: Vec<TrackedWindowChild>,
+    events_abort: Option<tokio::task::AbortHandle>,
+    changed: Arc<Notify>,
+    toast: Option<String>,
+    // A pending launch or a late hook must not resurrect a block Rex already removed.
+    live_blocks: Option<Vec<String>>,
+}
+
+fn block_key(block: &OwnedRexBlock) -> RexWindowKey {
+    (
+        block.server.clone(),
+        block.session_id.clone(),
+        block.window_id.clone(),
+    )
+}
+
+fn parent_window(key: &RexWindowKey, master: &str) -> ParentRexWindow {
+    ParentRexWindow {
+        server: key.0.clone(),
+        session_id: key.1.clone(),
+        window_id: key.2.clone(),
+        parent_block_id: master.into(),
+    }
+}
+
+impl Window {
+    // Check-in and EOF can both arrive while a Rex command is in flight.
+    #[cfg(any(target_os = "macos", test))]
+    fn record_dock(&mut self, id: Option<&str>) {
+        let Some(id) = id else { return };
+        if self.dock_tx.is_none() && self.disconnected_dock_id.as_deref() != Some(id) {
+            self.dock_block_id = Some(id.into());
+            self.closing_intentionally = false;
+        }
+    }
+
+    fn retain_live(&mut self, children: Vec<String>) {
+        self.child_blocks
+            .retain(|item| children.contains(&item.block_id));
+        self.live_blocks = Some(children);
+    }
+
+    fn stop_events(&mut self) {
+        if let Some(handle) = self.events_abort.take() {
+            handle.abort();
+        }
+    }
+
+    fn merge(&mut self, item: DockItem, registered: bool) {
+        if item.block_id == self.master_block_id
+            || self.dock_block_id.as_ref() == Some(&item.block_id)
+            || self
+                .live_blocks
+                .as_ref()
+                .is_some_and(|live| !live.contains(&item.block_id))
+        {
+            return;
+        }
+        if let Some(existing) = self
+            .child_blocks
+            .iter_mut()
+            .find(|i| i.block_id == item.block_id)
+        {
+            if registered {
+                *existing = item;
+            } else if existing.session_id.is_none() {
+                existing.session_id = item.session_id;
+            }
+        } else {
+            self.child_blocks.push(item);
+        }
+    }
+}
+
+impl RexDockManager {
+    fn register(
+        &self,
+        key: &RexWindowKey,
+        info: &DockCheckIn,
+        tx: mpsc::UnboundedSender<Down>,
+    ) -> Option<Arc<Notify>> {
+        let mut windows = self.windows.lock().unwrap();
+        let w = windows.entry(key.clone()).or_default();
+        if w.dock_block_id
+            .as_ref()
+            .is_some_and(|id| id != &info.dock_block_id)
+            && !w.dock_tx.as_ref().is_some_and(|tx| tx.is_closed())
+        {
+            return None;
+        }
+        w.stop_events();
+        if w.dock_tx.replace(tx).is_none() {
+            self.connected.fetch_add(1, Ordering::Relaxed);
+        }
+        w.dock_instance_id = Some(info.instance_id.clone());
+        w.master_block_id.clone_from(&info.master_block_id);
+        w.dock_block_id = Some(info.dock_block_id.clone());
+        w.closing_intentionally = false;
+        w.changed = Arc::default();
+        Some(w.changed.clone())
+    }
+
+    fn unregister(&self, key: &RexWindowKey, instance: &str) -> bool {
+        let mut windows = self.windows.lock().unwrap();
+        let Some(w) = windows
+            .get_mut(key)
+            .filter(|w| w.dock_instance_id.as_deref() == Some(instance))
+        else {
+            return false;
+        };
+        w.stop_events();
+        w.dock_instance_id = None;
+        w.dock_tx = None;
+        w.disconnected_dock_id = w.dock_block_id.take();
+        self.connected.fetch_sub(1, Ordering::Relaxed);
+        !w.closing_intentionally
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shutdown_windows(&self) -> Vec<ParentRexWindow> {
+        self.windows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .filter(|(_, w)| !w.child_blocks.is_empty() || w.dock_tx.is_some())
+            .map(|(key, w)| {
+                w.closing_intentionally = true;
+                w.stop_events();
+                if let Some(tx) = &w.dock_tx {
+                    let _ = tx.send(Down::Close);
+                }
+                parent_window(key, &w.master_block_id)
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn window(&self, key: &RexWindowKey) -> Option<ParentRexWindow> {
+        self.windows
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|w| parent_window(key, &w.master_block_id))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn child_window(&self, block: &DiscoveredRexBlock) -> Option<ParentRexWindow> {
+        let windows = self.windows.lock().unwrap();
+        let (key, w) = windows.iter().find(|(key, w)| {
+            block.server == key.0
+                && block.session_id == key.1
+                && (block.detached || block.window_id.as_ref() == Some(&key.2))
+                && w.child_blocks.iter().any(|c| c.block_id == block.block_id)
+        })?;
+        Some(parent_window(key, &w.master_block_id))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn bind_session(&self, block: &OwnedRexBlock, sid: &str) {
+        let mut windows = self.windows.lock().unwrap();
+        if let Some(w) = windows.get_mut(&block_key(block)) {
+            if let Some(item) = w
+                .child_blocks
+                .iter_mut()
+                .find(|i| i.block_id == block.block_id)
+            {
+                item.session_id = Some(sid.into());
+                w.changed.notify_one();
+            }
+        }
+    }
+}
+
+pub(super) fn push_all_docks(state: &ServerState) {
+    if state.rex_docks.connected.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    for w in state.rex_docks.windows.lock().unwrap().values() {
+        if w.dock_tx.is_some() {
+            w.changed.notify_one();
+        }
+    }
+}
+
+pub(super) fn status(state: &ServerState, record: &AgentRecord) -> DockStatus {
+    let id = &record.session_id;
+    if !state
+        .registry
+        .supervised_for_child(record.kind, id)
+        .is_empty()
+    {
+        DockStatus::WaitingSupervisor
+    } else if state.registry.waiting_for_session(id) {
+        DockStatus::WaitingHuman
+    } else if record.state == AgentState::Working {
+        DockStatus::Working
+    } else {
+        settled(
+            record.last_turn_result.as_ref().map(|r| r.outcome),
+            record.approved_end.is_some(),
+        )
+    }
+}
+
+fn settled(result: Option<TurnOutcome>, approved: bool) -> DockStatus {
+    if result.is_some_and(TurnOutcome::needs_attention) {
+        DockStatus::Error
+    } else if approved || result == Some(TurnOutcome::Completed) {
+        DockStatus::Done
+    } else {
+        DockStatus::Idle
+    }
+}
+
+fn refresh_children(state: &ServerState, key: &RexWindowKey) {
+    let pending = state.pending_spawns.lock().unwrap().rex_children(key);
+    let owned = state
+        .agents
+        .owned_rex_blocks_in_window(key.0.as_deref(), &key.1, &key.2);
+    let mut active = Vec::new();
+    for (kind, id, block) in owned {
+        if block.dedicated_window {
+            continue;
+        }
+        let Some(r) = state.agents.active_record(kind, &id) else {
+            continue;
+        };
+        let status = status(state, &r);
+        active.push(DockItem {
+            block_id: block.block_id,
+            session_id: Some(id),
+            launch_id: Some(block.launch_id),
+            parent_block_id: block.parent_block_id,
+            parent_session_id: r.parent_session_id,
+            agent: kind.as_str().into(),
+            label: r
+                .explicit_title
+                .or(r.title)
+                .or(r.spawn_label)
+                .unwrap_or_else(|| kind.as_str().into()),
+            status,
+            detached_supervision: r.supervisor_session_id.is_none(),
+            depth: r.spawn_depth.unwrap_or(1).saturating_sub(1),
+        });
+    }
+    let mut windows = state.rex_docks.windows.lock().unwrap();
+    let Some(w) = windows.get_mut(key) else {
+        return;
+    };
+    for child in pending {
+        w.merge(child, false);
+    }
+    for child in active {
+        w.merge(child, true);
+    }
+}
+
+fn build_snapshot(state: &ServerState, key: &RexWindowKey) -> DockSnapshot {
+    refresh_children(state, key);
+    let mut snapshot = {
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        let Some(w) = windows.get_mut(key) else {
+            return DockSnapshot::default();
+        };
+        DockSnapshot {
+            items: w.child_blocks.clone(),
+            active_block_id: w.active_block_id.clone(),
+            detail_open: w.detail_open,
+            toast: w.toast.take(),
+        }
+    };
+    let parents: HashMap<_, _> = snapshot
+        .items
+        .iter()
+        .filter_map(|i| Some((i.session_id.clone()?, (i.block_id.clone(), i.depth))))
+        .collect();
+    for item in &mut snapshot.items {
+        if let Some((block, depth)) = item
+            .parent_session_id
+            .as_ref()
+            .and_then(|id| parents.get(id))
+        {
+            item.parent_block_id = Some(block.clone());
+            item.depth = depth + 1;
+        }
+        // A failed launch may have left its interactive shell in Rex after SessionEnd.
+        if let (Some(kind), Some(id)) = (AgentKind::parse(&item.agent), &item.session_id) {
+            if !state.agents.has_active_session(kind, id) {
+                let result = state.agents.last_turn_result(kind, id);
+                item.status = settled(
+                    result.map(|r| r.outcome),
+                    state.agents.is_approved_end(kind, id),
+                );
+            }
+        }
+    }
+    snapshot
+}
+
+pub(super) async fn handle_dock(
+    reader: Reader,
+    mut writer: Writer,
+    state: &Arc<ServerState>,
+    info: DockCheckIn,
+) {
+    let key = (
+        info.server.clone(),
+        info.session_id.clone(),
+        info.window_id.clone(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let Some(changed) = state.rex_docks.register(&key, &info, tx) else {
+        let _ = ipc::write_msg(&mut writer, &ServerMsg::RexDock { frame: Down::Close }).await;
+        return;
+    };
+    state.active.fetch_sub(1, Ordering::SeqCst);
+    let mut reader = ipc::MessageReader::new(reader);
+    if ipc::write_msg(
+        &mut writer,
+        &ServerMsg::RexDock {
+            frame: Down::Welcome,
+        },
+    )
+    .await
+    .is_ok()
+    {
+        #[cfg(target_os = "macos")]
+        {
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            if let Some(w) = windows
+                .get_mut(&key)
+                .filter(|w| w.dock_instance_id.as_ref() == Some(&info.instance_id))
+            {
+                w.events_abort =
+                    Some(tokio::spawn(watch_events(state.clone(), key.clone())).abort_handle());
+            }
+        }
+        changed.notify_one();
+        loop {
+            let frame = tokio::select! {
+                frame = rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                _ = changed.notified() => Down::State(build_snapshot(state, &key)),
+                incoming = reader.read::<ClientMsg>() => {
+                    match incoming {
+                        Ok(Some(ClientMsg::RexDock { frame })) => {
+                            #[cfg(target_os = "macos")]
+                            dispatch(state, &key, &info.instance_id, frame);
+                            #[cfg(not(target_os = "macos"))]
+                            let _ = frame;
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(_) => break,
+                    }
+                    continue;
+                }
+            };
+            let close = matches!(frame, Down::Close);
+            if ipc::write_msg(&mut writer, &ServerMsg::RexDock { frame })
+                .await
+                .is_err()
+                || close
+            {
+                break;
+            }
+        }
+    }
+    if state.rex_docks.unregister(&key, &info.instance_id) {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = state.rex_docks.window(&key) {
+            tokio::spawn(recover(state.clone(), window, false));
+        }
+    }
+    state.active.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(target_os = "macos")]
+async fn watch_events(state: Arc<ServerState>, key: RexWindowKey) {
+    use std::process::Stdio;
+    use tokio::io::AsyncBufReadExt;
+    let Some(binary) = rex::resolve_binary() else {
+        return;
+    };
+    let command = terminal_focus::rex_command(&binary, key.0.as_deref());
+    let mut child = match tokio::process::Command::from(command)
+        .args(["events", "-s", &key.1, "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => return log(&format!("Cannot subscribe to Rex events: {e}")),
+    };
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Coalesce events received during a layout change, including those caused by Rex itself.
+    let dirty = Notify::new();
+    dirty.notify_one();
+    tokio::select! {
+        _ = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if layout_event(&line) {
+                    dirty.notify_one();
+                }
+            }
+        } => {}
+        _ = async {
+            loop {
+                dirty.notified().await;
+                reconcile_window(&state, &key).await;
+            }
+        } => {}
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn layout_event(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|event| {
+        matches!(
+            event["type"].as_str(),
+            Some("session_view_changed" | "block_closed" | "window_closed")
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn owned_window(state: &ServerState, record: &AgentRecord) -> Option<ParentRexWindow> {
+    let block = record.owned_rex_block.as_ref()?;
+    let key = block_key(block);
+    if let Some(root) = state.rex_docks.window(&key) {
+        return Some(root);
+    }
+    if block.dedicated_window {
+        return Some(parent_window(&key, &block.block_id));
+    }
+    // Restored records can point to the immediate spawner rather than the tab's master.
+    let mut master = block.parent_block_id.clone();
+    let mut next = record.parent_kind.zip(record.parent_session_id.clone());
+    for _ in 0..AgentRegistry::MAX_GRAPH_DEPTH {
+        let Some((kind, id)) = next else { break };
+        let Some(parent) = state.agents.active_record(kind, &id) else {
+            break;
+        };
+        let Some(owner) = parent.owned_rex_block else {
+            break;
+        };
+        if block_key(&owner) != key {
+            break;
+        }
+        if owner.dedicated_window {
+            master = Some(owner.block_id);
+            break;
+        }
+        master = owner.parent_block_id;
+        next = parent.parent_kind.zip(parent.parent_session_id);
+    }
+    master.map(|id| parent_window(&key, &id))
+}
+
+/// Share the fallback launcher's window lock through placement and commit.
+#[cfg(target_os = "macos")]
+pub(super) async fn begin_window(state: &ServerState, window: ParentRexWindow) -> WindowPlacement {
+    let key = window.key();
+    let guard = terminal_placement::rex_window_lock(&key).lock_owned().await;
+    {
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        windows.entry(key.clone()).or_insert_with(|| Window {
+            master_block_id: window.parent_block_id.clone(),
+            ..Default::default()
+        });
+    }
+    refresh_children(state, &key);
+    let windows = state.rex_docks.windows.lock().unwrap();
+    let w = &windows[&key];
+    WindowPlacement {
+        window: parent_window(&key, &w.master_block_id),
+        persisted: w.child_blocks.iter().map(|i| i.block_id.clone()).collect(),
+        dock_block_id: w.dock_block_id.clone(),
+        active_detail_block_id: w.active_block_id.clone(),
+        detail_open: w.detail_open,
+        _guard: guard,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn record_spawn_outcome(
+    state: &ServerState,
+    window: &ParentRexWindow,
+    child: TrackedWindowChild,
+    update: Option<&RexDockSpawnUpdate>,
+) {
+    {
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        let w = windows.entry(window.key()).or_default();
+        w.master_block_id.clone_from(&window.parent_block_id);
+        if let Some(live) = &mut w.live_blocks {
+            live.push(child.block_id.clone());
+        }
+        w.merge(child, false);
+        if let Some(update) = update {
+            w.record_dock(update.dock_block_id.as_deref());
+            w.active_block_id.clone_from(&update.active_block_id);
+            w.detail_open = update.detail_open;
+        }
+    }
+    push_all_docks(state);
+}
+
+#[cfg(target_os = "macos")]
+async fn run_layout<T: Send + 'static>(
+    state: &Arc<ServerState>,
+    window: ParentRexWindow,
+    work: impl FnOnce(&ServerState, &WindowPlacement) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let context = begin_window(state, window).await;
+    let state = state.clone();
+    // Keep the window guard in the worker even if the IPC reader disconnects.
+    tokio::task::spawn_blocking(move || work(&state, &context))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn invalidate_child_probe(state: &ServerState, key: &RexWindowKey, block_id: &str) {
+    let tracked = {
+        let windows = state.rex_docks.windows.lock().unwrap();
+        windows
+            .get(key)
+            .and_then(|w| w.child_blocks.iter().find(|item| item.block_id == block_id))
+            .and_then(|item| Some((AgentKind::parse(&item.agent)?, item.session_id.clone()?)))
+    };
+    if let Some((kind, sid)) = tracked.or_else(|| {
+        state
+            .agents
+            .owned_rex_blocks_in_window(key.0.as_deref(), &key.1, &key.2)
+            .into_iter()
+            .find(|(_, _, block)| !block.dedicated_window && block.block_id == block_id)
+            .map(|(kind, sid, _)| (kind, sid))
+    }) {
+        state.close_coord.invalidate_probe(kind, &sid);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dispatch(state: &Arc<ServerState>, key: &RexWindowKey, instance: &str, frame: Up) {
+    let (window, shown) = {
+        let windows = state.rex_docks.windows.lock().unwrap();
+        let Some(w) = windows
+            .get(key)
+            .filter(|w| w.dock_instance_id.as_deref() == Some(instance))
+        else {
+            return;
+        };
+        (
+            parent_window(key, &w.master_block_id),
+            w.active_block_id.clone().filter(|_| w.detail_open),
+        )
+    };
+    // A layout pressure probe can itself be holding the window lock.
+    if let Up::Select { block_id } = &frame {
+        if shown.as_ref() != Some(block_id) {
+            invalidate_child_probe(state, key, block_id);
+        }
+    }
+    let state = state.clone();
+    let key = key.clone();
+    let instance = instance.to_owned();
+    tokio::spawn(async move {
+        let Up::Select { block_id } = frame else {
+            if matches!(frame, Up::Reconcile) {
+                reconcile_window(&state, &key).await;
+            }
+            return;
+        };
+        let result = run_layout(&state, window, move |state, c| {
+            let w = &c.window;
+            let Some(dock) = c.dock_block_id.as_deref() else {
+                return Ok(());
+            };
+            if state.rex_docks.windows.lock().unwrap()[&w.key()]
+                .dock_instance_id
+                .as_ref()
+                != Some(&instance)
+            {
+                return Ok(());
+            }
+            let selection = layout::toggle_or_select_child(
+                w.server.as_deref(),
+                &w.session_id,
+                &w.window_id,
+                &w.parent_block_id,
+                dock,
+                c.active_detail_block_id.as_deref(),
+                c.detail_open,
+                &block_id,
+                &c.persisted,
+            )?;
+            // Another probe may have started during the Rex calls.
+            if selection.detail_open {
+                invalidate_child_probe(state, &w.key(), &block_id);
+            }
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            let entry = windows.get_mut(&w.key()).unwrap();
+            entry.active_block_id = selection.active_block_id;
+            entry.detail_open = selection.detail_open;
+            entry.changed.notify_one();
+            Ok(())
+        })
+        .await;
+        if let Err(e) = result {
+            log(&format!("Cannot select Rex child: {e}"));
+            reconcile_window(&state, &key).await;
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+async fn recover(state: Arc<ServerState>, window: ParentRexWindow, shutdown: bool) {
+    let result = run_layout(&state, window, move |state, c| {
+        let w = &c.window;
+        if !shutdown
+            && state.rex_docks.windows.lock().unwrap()[&w.key()]
+                .dock_tx
+                .as_ref()
+                .is_some_and(|tx| !tx.is_closed())
+        {
+            return Ok(());
+        }
+        layout::recover_on_dock_disconnect(
+            w.server.as_deref(),
+            &w.session_id,
+            &w.window_id,
+            &w.parent_block_id,
+            &c.persisted,
+        )?;
+        Ok(())
+    })
+    .await;
+    if let Err(e) = result {
+        log(&format!("Cannot recover detached Rex children: {e}"));
+    }
+}
+
+pub(super) async fn recover_all_on_shutdown(state: &Arc<ServerState>) {
+    #[cfg(not(target_os = "macos"))]
+    let _ = state;
+    #[cfg(target_os = "macos")]
+    {
+        let recovery = async {
+            let mut jobs = tokio::task::JoinSet::new();
+            for window in state.rex_docks.shutdown_windows() {
+                jobs.spawn(recover(state.clone(), window, true));
+            }
+            while jobs.join_next().await.is_some() {}
+        };
+        if tokio::time::timeout(Duration::from_secs(4), recovery)
+            .await
+            .is_err()
+        {
+            log("Timed out recovering detached Rex children on shutdown");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn close_dock(state: &ServerState, window: &ParentRexWindow, dock: &str) -> anyhow::Result<()> {
+    {
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        let w = windows.get_mut(&window.key()).unwrap();
+        if w.dock_block_id.as_deref() != Some(dock) || w.closing_intentionally {
+            return Ok(());
+        }
+        w.closing_intentionally = true;
+        if w.dock_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(Down::Close).is_ok())
+        {
+            return Ok(());
+        }
+        w.disconnected_dock_id = w.dock_block_id.take();
+    }
+    let payload = json!({"session_id":window.session_id, "block_id":dock, "keep_last":true});
+    rex::run_rex_bounded(
+        window.server.as_deref(),
+        &["api", "call", "block.close", &payload.to_string()],
+        Duration::from_secs(5),
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn reconcile_window(state: &Arc<ServerState>, key: &RexWindowKey) {
+    let Some(window) = state.rex_docks.window(key) else {
+        return;
+    };
+    let result = run_layout(state, window, |state, c| {
+        let w = &c.window;
+        let dock = c.dock_block_id.as_deref();
+        let server = w.server.as_deref();
+        let outcome = layout::reconcile_after_child_exit(
+            server,
+            &w.session_id,
+            &w.window_id,
+            &w.parent_block_id,
+            dock,
+            c.active_detail_block_id.as_deref(),
+            c.detail_open,
+            &c.persisted,
+        )?;
+        {
+            let mut windows = state.rex_docks.windows.lock().unwrap();
+            let entry = windows.get_mut(&w.key()).unwrap();
+            entry.retain_live(outcome.live_children);
+            entry.active_block_id = outcome.active_block_id;
+            entry.detail_open = outcome.detail_open;
+            if outcome.toast.is_some() {
+                entry.toast = outcome.toast;
+            }
+            entry.changed.notify_one();
+        }
+        if let Some(dock) = dock.filter(|_| outcome.close_dock) {
+            close_dock(state, w, dock)?;
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(e) = result {
+        log(&format!("Cannot reconcile Rex dock: {e}"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn child_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str) {
+    let key = state
+        .rex_docks
+        .windows
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(key, w)| {
+            w.child_blocks
+                .iter()
+                .any(|item| item.agent == kind.as_str() && item.session_id.as_deref() == Some(id))
+                .then(|| key.clone())
+        });
+    if let Some(key) = key {
+        let state = state.clone();
+        tokio::spawn(async move { reconcile_window(&state, &key).await });
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn ensure_dock_for_window(
+    state: &Arc<ServerState>,
+    window: ParentRexWindow,
+    target: Option<String>,
+) -> Result<Value, String> {
+    run_layout(state, window, move |state, c| {
+        let w = &c.window;
+        let server = w.server.as_deref();
+        let spec = layout::dock_launch_spec(
+            &state.exe_path,
+            server,
+            &w.session_id,
+            &w.window_id,
+            &w.parent_block_id,
+            "/",
+        );
+        let outcome = layout::ensure_dock_open(
+            server,
+            &w.session_id,
+            &w.window_id,
+            &w.parent_block_id,
+            c.dock_block_id.as_deref(),
+            c.active_detail_block_id.as_deref(),
+            c.detail_open,
+            target.as_deref(),
+            &c.persisted,
+            &spec,
+        )?;
+        if let Some(target) = target.as_deref() {
+            invalidate_child_probe(state, &w.key(), target);
+        }
+        if let Some(old) = c
+            .dock_block_id
+            .as_deref()
+            .filter(|_| outcome.dock_block_id.is_none())
+        {
+            close_dock(state, w, old)?;
+        }
+        let mut windows = state.rex_docks.windows.lock().unwrap();
+        let entry = windows.get_mut(&w.key()).unwrap();
+        entry.record_dock(outcome.dock_block_id.as_deref());
+        entry.active_block_id.clone_from(&outcome.active_block_id);
+        entry.detail_open = outcome.detail_open;
+        entry.changed.notify_one();
+        Ok(json!({
+            "ok":true, "windowId":w.window_id, "dockBlockId":outcome.dock_block_id,
+            "activeBlockId":outcome.active_block_id, "detailOpen":outcome.detail_open,
+            "liveChildren":outcome.live_children,
+        }))
+    })
+    .await
+}
+
+#[cfg(target_os = "macos")]
+struct FocusTarget {
+    server: Option<String>,
+    block_id: String,
+    window: Option<ParentRexWindow>,
+}
+
+#[cfg(target_os = "macos")]
+fn focus_by_launch(state: &ServerState, id: &str) -> Option<FocusTarget> {
+    if let Some(block) = state.pending_spawns.lock().unwrap().rex_by_launch(id) {
+        let key = block_key(&block);
+        let window = if block.dedicated_window {
+            None
+        } else {
+            state.rex_docks.window(&key).or_else(|| {
+                block
+                    .parent_block_id
+                    .as_deref()
+                    .map(|master| parent_window(&key, master))
+            })
+        };
+        return Some(FocusTarget {
+            server: block.server,
+            block_id: block.block_id,
+            window,
+        });
+    }
+    for (kind, sid) in state.agents.listed_sessions() {
+        let Some(record) = state.agents.active_record(kind, &sid) else {
+            continue;
+        };
+        let Some(block) = &record.owned_rex_block else {
+            continue;
+        };
+        if block.launch_id == id || record.launch_id.as_deref() == Some(id) {
+            return Some(FocusTarget {
+                server: block.server.clone(),
+                block_id: block.block_id.clone(),
+                window: if block.dedicated_window {
+                    None
+                } else {
+                    owned_window(state, &record)
+                },
+            });
+        }
+    }
+    let windows = state.rex_docks.windows.lock().unwrap();
+    windows.iter().find_map(|(key, w)| {
+        let item = w
+            .child_blocks
+            .iter()
+            .find(|c| c.launch_id.as_deref() == Some(id))?;
+        Some(FocusTarget {
+            server: key.0.clone(),
+            block_id: item.block_id.clone(),
+            window: Some(parent_window(key, &w.master_block_id)),
+        })
+    })
+}
+
+pub(super) async fn prepare_rex_focus(
+    state: &Arc<ServerState>,
+    pid: Option<u32>,
+    launch_id: Option<&str>,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, pid, launch_id);
+    #[cfg(target_os = "macos")]
+    {
+        let owner = pid
+            .filter(|pid| crate::agents::detect::pid_alive(*pid))
+            .and_then(|pid| state.agents.active_session_by_pid(None, pid))
+            .and_then(|(kind, id)| state.agents.active_record(kind, &id));
+        let (window, target) = if let Some(record) = owner.filter(|r| r.owned_rex_block.is_some()) {
+            let block = record.owned_rex_block.as_ref().unwrap();
+            if block.dedicated_window {
+                return Ok(());
+            }
+            (owned_window(state, &record), block.block_id.clone())
+        } else if let Some(target) = launch_id.and_then(|id| focus_by_launch(state, id)) {
+            (target.window, target.block_id)
+        } else if let Some(pid) = pid {
+            if state.rex_docks.windows.lock().unwrap().is_empty() {
+                return Ok(());
+            }
+            let Ok(Ok(block)) = tokio::task::spawn_blocking(move || {
+                terminal_placement::discover_parent_rex_block(pid)
+            })
+            .await
+            else {
+                return Ok(());
+            };
+            (state.rex_docks.child_window(&block), block.block_id)
+        } else {
+            return Ok(());
+        };
+        if let Some(window) = window {
+            invalidate_child_probe(state, &window.key(), &target);
+            ensure_dock_for_window(state, window, Some(target)).await?;
+        }
+    }
+    Ok(())
+}
+
+// A retained shell or a launch awaiting its first hook has no Agent PID to inspect.
+pub(super) fn focus_receipt(
+    state: &ServerState,
+    pid: Option<u32>,
+    launch_id: Option<&str>,
+) -> Value {
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, pid, launch_id);
+    #[cfg(target_os = "macos")]
+    if pid.is_none() {
+        if let Some(target) = launch_id.and_then(|id| focus_by_launch(state, id)) {
+            return json!({"ok":true, "blockId":target.block_id, "server":target.server});
+        }
+    }
+    json!({"ok":true})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_in(instance: &str) -> DockCheckIn {
+        DockCheckIn {
+            server: None,
+            session_id: "rex".into(),
+            window_id: "tab".into(),
+            dock_block_id: "dock".into(),
+            master_block_id: "master".into(),
+            instance_id: instance.into(),
+            pid: 1,
+        }
+    }
+
+    #[test]
+    fn only_layout_events_trigger_reconciliation() {
+        for name in ["session_view_changed", "block_closed", "window_closed"] {
+            assert!(layout_event(&json!({"type":name}).to_string()));
+        }
+        assert!(!layout_event(
+            r#"{"type":"block_output","text":"block_closed"}"#
+        ));
+    }
+
+    #[test]
+    fn a_stale_disconnect_cannot_unregister_a_new_dock_or_request_recovery() {
+        let manager = RexDockManager::default();
+        let key = (None, "rex".into(), "tab".into());
+        let (old, old_rx) = mpsc::unbounded_channel();
+        manager.register(&key, &check_in("old"), old).unwrap();
+        let (new, _new_rx) = mpsc::unbounded_channel();
+        manager.register(&key, &check_in("new"), new).unwrap();
+        assert!(old_rx.is_closed());
+        assert!(!manager.unregister(&key, "old"));
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 1);
+        assert!(manager.unregister(&key, "new"));
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 0);
+        let mut windows = manager.windows.lock().unwrap();
+        let w = windows.get_mut(&key).unwrap();
+        w.record_dock(Some("dock"));
+        assert!(w.dock_block_id.is_none());
+        w.record_dock(Some("replacement"));
+        assert_eq!(w.dock_block_id.as_deref(), Some("replacement"));
+    }
+
+    #[test]
+    fn check_in_must_match_the_expected_or_connected_block_until_it_dies() {
+        let manager = RexDockManager::default();
+        let key = (None, "rex".into(), "tab".into());
+        let mut window = Window::default();
+        window.record_dock(Some("dock"));
+        manager.windows.lock().unwrap().insert(key.clone(), window);
+        let mut other = check_in("other");
+        other.dock_block_id = "other".into();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(manager.register(&key, &other, tx.clone()).is_none());
+        let (live, live_rx) = mpsc::unbounded_channel();
+        manager.register(&key, &check_in("live"), live).unwrap();
+        assert!(manager.register(&key, &other, tx.clone()).is_none());
+        assert!(!live_rx.is_closed());
+        drop(live_rx);
+        manager.register(&key, &other, tx).unwrap();
+        assert!(!manager.unregister(&key, "live"));
+        assert!(manager.unregister(&key, "other"));
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn dock_handshake_and_local_focus_boundary() {
+        use crate::agents::session_edit::Op;
+        use tokio::io::{duplex, split, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let (mut client, daemon) = duplex(4096);
+        let (read, write) = split(daemon);
+        let mut reader: Reader = Box::new(BufReader::new(read));
+        let mut writer: Writer = Box::new(write);
+        let focus = Op::PrepareRexFocus {
+            pid: None,
+            launch_id: Some("launch".into()),
+        };
+        for op in [
+            focus.clone(),
+            Op::OnMac {
+                host_id: "remote".into(),
+                edit: Box::new(focus),
+            },
+        ] {
+            ipc::write_msg(&mut client, &ClientMsg::SessionEdit { op })
+                .await
+                .unwrap();
+        }
+        ipc::write_msg(
+            &mut client,
+            &ClientMsg::RexDock {
+                frame: crate::integrations::rex_dock::Up::CheckIn(check_in("live")),
+            },
+        )
+        .await
+        .unwrap();
+        client.shutdown().await.unwrap();
+        assert!(matches!(
+            control_loop(&mut reader, &mut writer, &state).await,
+            Control::Closed
+        ));
+        let mut replies = BufReader::new(client);
+        for expected in ["unauthenticatedCaller", "remoteRexFocusUnsupported"] {
+            assert!(matches!(ipc::read_msg(&mut replies).await.unwrap(),
+                Some(ServerMsg::SessionEdit { result: Err(error) }) if error == expected));
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn dock_requires_the_socket_pid_and_daemon_executable() {
+        use tokio::io::{duplex, split};
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_state(dir.path());
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let pid = std::process::id();
+        for (claimed, path, accepted) in [
+            (pid, "different", false),
+            (pid + 1, exe.as_str(), false),
+            (pid, exe.as_str(), true),
+        ] {
+            Arc::get_mut(&mut state).unwrap().exe_path = path.into();
+            let mut info = check_in("live");
+            info.pid = claimed;
+            let (mut client, daemon) = duplex(4096);
+            let (read, write) = split(daemon);
+            let mut reader: Reader = Box::new(BufReader::new(read));
+            let mut writer: Writer = Box::new(write);
+            ipc::write_msg(
+                &mut client,
+                &ClientMsg::RexDock {
+                    frame: crate::integrations::rex_dock::Up::CheckIn(info),
+                },
+            )
+            .await
+            .unwrap();
+            let control = control_loop_from(&mut reader, &mut writer, &state, Ok(pid)).await;
+            assert_eq!(matches!(control, Control::RexDock(_)), accepted);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(start_paused = true)]
+    async fn placement_blocks_recovery_but_shutdown_has_one_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut held = Vec::new();
+        for tab in ["one", "two"] {
+            let key = (None, "rex".into(), tab.into());
+            let placement = begin_window(&state, parent_window(&key, "master")).await;
+            assert!(terminal_placement::rex_window_lock(&key)
+                .try_lock_owned()
+                .is_err());
+            let (tx, rx) = mpsc::unbounded_channel();
+            let mut info = check_in("live");
+            info.window_id = tab.into();
+            state.rex_docks.register(&key, &info, tx).unwrap();
+            held.push((key, placement, rx));
+        }
+        let start = tokio::time::Instant::now();
+        recover_all_on_shutdown(&state).await;
+        assert_eq!(start.elapsed().as_secs(), 4);
+        for (key, _placement, mut rx) in held {
+            assert_eq!(rx.try_recv().unwrap(), Down::Close);
+            assert!(!state.rex_docks.unregister(&key, "live"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn nested_rows_use_the_birth_parent_but_layout_uses_the_master() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let agents = &state.agents;
+        let kind = AgentKind::Pi;
+        agents.upsert_working(kind, "root", None, None);
+        for (id, parent, anchor, depth) in [("p", "root", "master", 1), ("c", "p", "block-p", 2)] {
+            agents.upsert_working(kind, id, None, None);
+            assert!(agents.bind_collab_spawn(
+                kind,
+                id,
+                None,
+                Some((kind, parent.into())),
+                Some(id.into()),
+                depth,
+                None,
+                None,
+                false,
+                crate::agents::collab::SpawnPermission::AgentDefault,
+                None,
+                Some(OwnedRexBlock {
+                    server: None,
+                    session_id: "rex".into(),
+                    window_id: "tab".into(),
+                    block_id: format!("block-{id}"),
+                    parent_window_id: Some("tab".into()),
+                    parent_block_id: Some(anchor.into()),
+                    dedicated_window: false,
+                    launch_id: format!("launch-{id}"),
+                })
+            ));
+        }
+        let root = owned_window(&state, &agents.active_record(kind, "c").unwrap()).unwrap();
+        assert_eq!(root.parent_block_id, "master");
+        let key = root.key();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let changed = state
+            .rex_docks
+            .register(&key, &check_in("live"), tx)
+            .unwrap();
+        let snapshot = build_snapshot(&state, &key);
+        assert_eq!(snapshot.items.len(), 2);
+        let child = &snapshot.items[1];
+        assert_eq!(child.parent_block_id.as_deref(), Some("block-p"));
+        assert_eq!(child.depth, 1);
+        assert!(child.detached_supervision);
+        assert_eq!(child.status, DockStatus::Working);
+        let probe = state
+            .close_coord
+            .begin_probe(
+                (kind, "c".into()),
+                1,
+                crate::agents::collab::close_coord::CloseTrigger::AutoGrace,
+            )
+            .unwrap();
+        invalidate_child_probe(&state, &key, "block-c");
+        assert!(!probe.is_valid());
+        assert_eq!(
+            focus_receipt(&state, None, Some("launch-c"))["blockId"],
+            "block-c"
+        );
+        agents.force_idle("c");
+        agents.set_supervisor(kind, "c", kind, "root").unwrap();
+        agents.set_explicit_title(kind, "c", Some("Review"), None);
+        push_all_docks(&state);
+        changed.notified().await;
+        let updated = build_snapshot(&state, &key);
+        assert_eq!(updated.items[1].status, DockStatus::Idle);
+        assert_eq!(updated.items[1].label, "Review");
+        assert!(!updated.items[1].detached_supervision);
+        assert_eq!(updated.items[1].parent_session_id.as_deref(), Some("p"));
+        // The native close can arrive before the session-end hook.
+        state
+            .rex_docks
+            .windows
+            .lock()
+            .unwrap()
+            .get_mut(&key)
+            .unwrap()
+            .retain_live(vec!["block-p".into()]);
+        assert_eq!(build_snapshot(&state, &key).items.len(), 1);
+        close_dock(&state, &root, "dock").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Down::Close);
+        assert!(!state.rex_docks.unregister(&key, "live"));
+    }
+}

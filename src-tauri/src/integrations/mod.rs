@@ -26,6 +26,7 @@ pub mod mcp_config;
 pub mod mutation_lock;
 pub mod pi_extension;
 pub mod rex;
+pub mod rex_dock;
 pub(crate) mod rex_terminal;
 pub mod terminal_close;
 pub mod terminal_focus;

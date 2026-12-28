@@ -673,7 +673,7 @@ const SELF_CALL_TITLE_FLAGS: &[&str] = &[
 /// a general exemption to the integration management commands under the same prefix.
 fn collaboration_usage_allowed(sub: &str, args: &[String]) -> bool {
     match sub {
-        "list" | "read" | "wait" | "send" | "history" => {
+        "list" | "read" | "wait" | "send" | "history" | "dock" => {
             return matches!(args, [a] if matches!(a.as_str(), "-h" | "--help"))
                 || crate::cli::agents_collab_cmd::valid_usage(sub, args)
         }
@@ -868,6 +868,7 @@ fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
                     | "wait"
                     | "send"
                     | "history"
+                    | "dock"
                     | "spawn"
                     | "inbox"
                     | "reply"
@@ -2387,6 +2388,9 @@ mod tests {
             "send abc -f sample.txt --no-wake --dry-run -- hello",
             "send --history --session abc",
             "history --limit 3",
+            "dock",
+            "dock --json",
+            "dock --help",
             "spawn codex --permission read-only --placement tab --stdin",
             "inbox --req abc --full",
             "reply abc -o 1",
@@ -2409,6 +2413,8 @@ mod tests {
             "wait abc --any",
             "send --history --dry-run",
             "history --tree",
+            "dock other-tab",
+            "dock --force",
             "reply abc --permission yolo",
             "spawn codex --bogus task",
             "adopt abc --cwd x",
@@ -2433,7 +2439,7 @@ mod tests {
         ));
         for action in [
             "list", "read", "wait", "send", "history", "help", "spawn", "inbox", "reply", "adopt",
-            "detach", "close",
+            "detach", "close", "dock",
         ] {
             assert!(is_askhuman_self_tool(
                 "mcp__askhuman__agents",

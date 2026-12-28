@@ -4,7 +4,7 @@
 //!
 //! Terminal updates are independent. Antigravity confirms the name before local publication.
 //!
-//! - **terminal**: the outer container, first match wins: Rex window, tmux window, Zellij tab,
+//! - **terminal**: the outer container, first match wins: Rex block or window, tmux window, Zellij tab,
 //!   then an OSC 2 write to the outermost controlling terminal of the process tree.
 //! - **antigravity**: the Antigravity language server's `GetConversation` and `UpdateConversation`.
 //! - **askhuman**: the daemon's per-session title (the caller supplies this layer).
@@ -167,7 +167,7 @@ fn kill_process(pid: u32) {
 }
 
 /// Run `program` with `args`, never longer than `timeout`; a program still running then is
-/// killed. Output is whatever it printed (standard error first, like a person reading a failure).
+/// killed. Read stdout on success and prefer stderr for failure messages.
 fn run_with_timeout(
     program: &Path,
     args: &[&OsStr],
@@ -205,7 +205,11 @@ fn run_with_timeout(
             let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
             Ok(Finished {
                 code: output.status.code(),
-                output: if stderr.is_empty() { stdout } else { stderr },
+                output: if output.status.success() || stderr.is_empty() {
+                    stdout
+                } else {
+                    stderr
+                },
             })
         }
         Ok(Err(error)) => Err(RunError::Spawn(error.to_string())),
@@ -378,22 +382,91 @@ fn run_container(
     done: String,
     envs: Option<&[(OsString, OsString)]>,
 ) -> Layer {
-    let seconds = timeout.as_secs_f64();
-    match run_with_timeout(program, args, timeout, envs) {
-        Ok(finished) if finished.code == Some(0) => Layer::done("terminal", done),
-        Ok(finished) => Layer::failed(
-            "terminal",
-            if finished.output.is_empty() {
-                format!("{label}: exit {}", finished.code.unwrap_or(-1))
-            } else {
-                format!("{label}: {}", finished.output)
-            },
-        ),
-        Err(RunError::TimedOut) => {
-            Layer::failed("terminal", format!("{label}: timed out after {seconds} s"))
-        }
-        Err(RunError::Spawn(error)) => Layer::failed("terminal", format!("{label}: {error}")),
+    match container_output(program, args, timeout, label, envs) {
+        Ok(_) => Layer::done("terminal", done),
+        Err(error) => error,
     }
+}
+
+fn container_output(
+    program: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+    label: &str,
+    envs: Option<&[(OsString, OsString)]>,
+) -> Result<String, Layer> {
+    let detail = match run_with_timeout(program, args, timeout, envs) {
+        Ok(finished) if finished.code == Some(0) => return Ok(finished.output),
+        Ok(finished) if finished.output.is_empty() => {
+            format!("exit {}", finished.code.unwrap_or(-1))
+        }
+        Ok(finished) => finished.output,
+        Err(RunError::TimedOut) => format!("timed out after {} s", timeout.as_secs_f64()),
+        Err(RunError::Spawn(error)) => error,
+    };
+    Err(Layer::failed("terminal", format!("{label}: {detail}")))
+}
+
+fn rex_title_target(env: &ContainerEnv, rex: &Path) -> Result<&'static str, Layer> {
+    use serde_json::{json, Value};
+
+    let block = env
+        .child_env
+        .as_deref()
+        .and_then(|vars| vars.iter().find(|(key, _)| key == "REX_BLOCK"))
+        .and_then(|(_, value)| value.to_str().map(str::to_owned))
+        .or_else(|| std::env::var("REX_BLOCK").ok());
+    let Some(block) = block else {
+        return Ok("window");
+    };
+    let block = crate::integrations::terminal_focus::validate_rex_arg(&block, "REX_BLOCK")
+        .map_err(|error| Layer::failed("terminal", error))?;
+    let query = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(OsStr::new).collect();
+        container_output(rex, &args, REX_TIMEOUT, "rex", env.child_env.as_deref())
+    };
+    let raw = query(&[
+        "--autostart=false",
+        "block",
+        "inspect",
+        "-s",
+        block,
+        block,
+        "--json",
+    ])?;
+    let Ok(inspect) = serde_json::from_str::<Value>(&raw) else {
+        // Some Rex shims accept inspect but return no JSON.
+        return Ok("window");
+    };
+    if inspect["block"]["placement"] == "detached" {
+        return Ok("block");
+    }
+    let missing = || Layer::failed("terminal", "rex: cannot locate block in its window");
+    let session = inspect["session_id"].as_str().ok_or_else(missing)?;
+    let window = inspect["block"]["window_id"].as_str().ok_or_else(missing)?;
+    let payload = json!({"session_id": session}).to_string();
+    let raw = query(&["--autostart=false", "api", "call", "session.view", &payload])?;
+    let view: Value = serde_json::from_str(&raw).map_err(|_| missing())?;
+    let layers = view["windows"]
+        .as_array()
+        .and_then(|windows| windows.iter().find(|w| w["window_id"] == window))
+        .and_then(|w| w["layers"].as_array())
+        .ok_or_else(missing)?;
+    let mut blocks = layers.iter().flat_map(|layer| {
+        layer["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(move |entry| (layer, entry))
+    });
+    let (layer, first) = blocks.next().ok_or_else(missing)?;
+    if blocks.next().is_some() || layer["kind"] != "tiled" {
+        return Ok("block");
+    }
+    if first["block_id"] != block {
+        return Err(missing());
+    }
+    Ok("window")
 }
 
 /// Rename the container the Agent runs in. Rex, tmux and Zellij are exclusive, in that order;
@@ -409,10 +482,18 @@ pub fn set_terminal_title(
         let Some(rex) = env.rex_binary() else {
             return Layer::failed("terminal", "rex binary not found");
         };
+        let target = if dry_run {
+            "window"
+        } else {
+            match rex_title_target(env, &rex) {
+                Ok(target) => target,
+                Err(error) => return error,
+            }
+        };
         // `--` ends option parsing, so a title that starts with a dash stays a title.
         let args = [
             os("--autostart=false"),
-            os("window"),
+            os(target),
             os("rename"),
             os("--"),
             os(title),
@@ -429,7 +510,7 @@ pub fn set_terminal_title(
             &refs,
             REX_TIMEOUT,
             "rex",
-            "renamed Rex window".into(),
+            format!("renamed Rex {target}"),
             env.child_env.as_deref(),
         );
     }
@@ -1317,6 +1398,7 @@ mod tests {
         script(dir.path(), "tmux", "exit 9");
         let env = ContainerEnv {
             rex_block: true,
+            child_env: Some(vec![("REX_BLOCK".into(), "block:child".into())]),
             rex_bin_dir: Some(dir.path().to_path_buf()),
             tmux_pane: Some("%1".into()),
             ..env_with_path(dir.path())
@@ -1328,6 +1410,105 @@ mod tests {
             std::fs::read_to_string(&log).unwrap(),
             "--autostart=false|window|rename|--|标题 one|"
         );
+    }
+
+    #[cfg(unix)]
+    fn check_rex_rename(layers: Option<serde_json::Value>, title: &str, target: &str) {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let block = if layers.is_some() {
+            json!({"block_id":"block:child","placement":"placed","window_id":"window:1"})
+        } else {
+            json!({"block_id":"block:child","placement":"detached"})
+        };
+        let inspect = json!({"session_id":"session:1","block":block});
+        let view = json!({"windows":[
+            {"window_id":"window:other","layers":[{"kind":"tiled","blocks":[{"block_id":"other"}]}]},
+            {"window_id":"window:1","layers":layers}
+        ]});
+        script(
+            dir.path(),
+            "rex",
+            &format!(
+                r#"
+[ "$REX_BLOCK" = block:child ] && [ "$1" = --autostart=false ] || exit 1
+case "$2 $3" in
+    "block inspect")
+        [ "$4 $5 $6 $7" = "-s block:child block:child --json" ] || exit 2
+        echo '{inspect}' ;;
+    "api call")
+        [ "$4" = session.view ] && [ "$5" = '{{"session_id":"session:1"}}' ] || exit 3
+        echo '{view}' ;;
+    "block rename"|"window rename")
+        printf '%s|' "$@" > '{}' ;;
+    *) exit 4 ;;
+esac
+"#,
+                log.display()
+            ),
+        );
+        let env = ContainerEnv {
+            rex_block: true,
+            rex_bin_dir: Some(dir.path().to_path_buf()),
+            child_env: Some(vec![("REX_BLOCK".into(), "block:child".into())]),
+            ..ContainerEnv::default()
+        };
+        let layer = set_terminal_title(&env, title, &no_tty, false);
+        assert_eq!(
+            layer,
+            Layer::done("terminal", format!("renamed Rex {target}"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            format!("--autostart=false|{target}|rename|--|{title}|")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rex_dedicated_tiled_block_renames_its_window() {
+        check_rex_rename(
+            Some(serde_json::json!([
+                {"kind":"tiled","blocks":[{"block_id":"block:child"}]}
+            ])),
+            "Review",
+            "window",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rex_shared_window_renames_only_the_block_even_for_a_leading_dash() {
+        for layers in [
+            serde_json::json!([{"kind":"tiled","blocks":[{"block_id":"block:child"},{"block_id":"block:other"}]}]),
+            serde_json::json!([
+                {"kind":"tiled","blocks":[{"block_id":"block:child"}]},
+                {"kind":"floating","blocks":[{"block_id":"block:other"}]}
+            ]),
+        ] {
+            check_rex_rename(Some(layers), "-review changes", "block");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rex_floating_block_keeps_the_window_title_even_when_alone() {
+        check_rex_rename(
+            Some(serde_json::json!([
+                {"kind":"tiled","blocks":null},
+                {"kind":"floating","blocks":[{"block_id":"block:child"}]}
+            ])),
+            "Review",
+            "block",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rex_detached_block_needs_no_window_to_rename() {
+        check_rex_rename(None, "Review", "block");
     }
 
     #[cfg(unix)]

@@ -1102,7 +1102,7 @@ export default {
       autoClose10m: "10m",
       autoCloseCustom: "{secs}s",
       rexOptimizeTitle: "Optimize Rex tab layout",
-      rexOptimizeTip: "When on, child sessions in Rex split in place and switch to floating panes once more than two are active. When off, each child session opens in a new Rex tab.",
+      rexOptimizeTip: "When on, child sessions stay in the parent Rex tab (one splits on the right; two or more open an interactive child list with a single detail slot and no overlapping floats). When off, each child session opens in a new Rex tab.",
       agentCallTitle: "Called by other Agents",
       agentCallTip: "Policy when another Agent starts or wakes this Agent. Default currently inherits \"{policy}\" from Labs.",
     },

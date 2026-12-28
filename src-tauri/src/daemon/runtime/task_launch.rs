@@ -384,6 +384,8 @@ pub(super) struct SpawnStarted {
     pub keep_open: bool,
     pub process_ownership: Option<crate::agents::registry::LaunchProcessOwnership>,
     pub rex: Option<crate::agents::registry::OwnedRexBlock>,
+    #[cfg(target_os = "macos")]
+    pub dock_update: Option<crate::integrations::terminal_placement::RexDockSpawnUpdate>,
 }
 
 pub(super) struct PreparedSpawn {
@@ -396,6 +398,13 @@ pub(super) struct WindowPlacement {
     pub window: crate::integrations::terminal_placement::ParentRexWindow,
     #[cfg(target_os = "macos")]
     pub persisted: Vec<String>,
+    #[cfg(target_os = "macos")]
+    pub dock_block_id: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub active_detail_block_id: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub detail_open: bool,
+    #[cfg(target_os = "macos")]
     pub _guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -520,6 +529,8 @@ pub(super) async fn start_collab_spawn(
             keep_open,
             process_ownership: None,
             rex: None,
+            #[cfg(target_os = "macos")]
+            dock_update: None,
         });
     };
     if let Some(id) = parent_id {
@@ -543,15 +554,22 @@ pub(super) async fn start_collab_spawn(
             ctrl_socket_path: record.ctrl_socket_path.clone().filter(|_| has_wrapper),
         });
     #[cfg(target_os = "macos")]
-    let window = window.map(|locked| (locked.window.clone(), locked.persisted.clone()));
+    let window = window.map(|locked| {
+        let dock = crate::integrations::terminal_placement::RexAutoContext {
+            dock_block_id: locked.dock_block_id.clone(),
+            active_detail_block_id: locked.active_detail_block_id.clone(),
+            detail_open: locked.detail_open,
+        };
+        (locked.window.clone(), locked.persisted.clone(), dock)
+    });
     #[cfg(not(target_os = "macos"))]
     let _ = window;
     let placed = tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         let placement = match window {
-            Some((window, persisted)) => {
-                crate::integrations::terminal_placement::open_spawn_terminal_with_window(
-                    &record, &request, &window, &persisted,
+            Some((window, persisted, dock)) => {
+                crate::integrations::terminal_placement::open_spawn_terminal_with_dock(
+                    &record, &request, &window, &persisted, &dock,
                 )
             }
             None => open_spawn_terminal(&record, &request),
@@ -580,6 +598,8 @@ pub(super) async fn start_collab_spawn(
         keep_open,
         process_ownership,
         rex: placement.rex,
+        #[cfg(target_os = "macos")]
+        dock_update: placement.dock_update,
     })
 }
 

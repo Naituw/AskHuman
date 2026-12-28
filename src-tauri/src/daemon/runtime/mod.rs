@@ -64,6 +64,7 @@ mod live_update;
 mod macos_gui;
 pub(super) mod notes;
 mod pi_link;
+mod rex_dock_link;
 mod select;
 mod session_edit;
 mod subs;
@@ -86,6 +87,11 @@ use watch::*;
 
 type Reader = Box<dyn tokio::io::AsyncBufRead + Unpin + Send>;
 type Writer = Box<dyn tokio::io::AsyncWrite + Unpin + Send>;
+
+fn broadcast_agents_state(state: &Arc<ServerState>) {
+    subs::broadcast_agents_state(state);
+    rex_dock_link::push_all_docks(state);
+}
 
 /// 无活动且无连接持续此时长后自动退出。可用 `ASKHUMAN_DAEMON_IDLE_SECS` 覆盖（便于测试）。
 const DEFAULT_IDLE_SECS: u64 = 300;
@@ -436,6 +442,7 @@ pub(super) struct ServerState {
     pub(super) trust_roots: Option<crate::integrations::workspace_trust::TrustRoots>,
     pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
     pending_spawns: Mutex<collab::PendingSpawns>,
+    pub(super) rex_docks: Arc<rex_dock_link::RexDockManager>,
     pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
     pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
@@ -625,6 +632,7 @@ fn test_state_with_native(
         collab_supervision: Default::default(),
         close_coord: Default::default(),
         pending_spawns: Mutex::default(),
+        rex_docks: Arc::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
         failure_confirmations: failure_confirmation::Cards::default(),
@@ -1411,6 +1419,7 @@ async fn serve(
         collab_supervision: Default::default(),
         close_coord: Default::default(),
         pending_spawns: Mutex::default(),
+        rex_docks: Arc::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
         startup_fp,
@@ -1971,6 +1980,7 @@ async fn serve(
     state.fs_router.invalidate();
     state.tg_router.invalidate();
     state.sl_router.invalidate();
+    rex_dock_link::recover_all_on_shutdown(&state).await;
     for connection in &connections {
         connection.abort();
     }
@@ -2105,6 +2115,7 @@ enum Control {
     /// its commands and results (not a keepalive).
     DshHost(crate::dsh_host::CheckIn),
     PiHost(crate::pi_host::CheckIn),
+    RexDock(crate::integrations::rex_dock::DockCheckIn),
     LegacyComposer,
     StopGateHold(tokio::sync::oneshot::Receiver<antigravity_tree::StopGateOutcome>),
     PassiveClosed,
@@ -2420,6 +2431,7 @@ async fn handle_conn(stream: Stream, state: Arc<ServerState>) {
         }
         Control::DshHost(check_in) => dsh_link::handle_host(reader, w, &state, check_in).await,
         Control::PiHost(check_in) => pi_link::handle_host(reader, w, &state, check_in).await,
+        Control::RexDock(info) => rex_dock_link::handle_dock(reader, w, &state, info).await,
         Control::LegacyComposer => handle_interject_composer(reader, w, &state).await,
         Control::StopGateHold(rx) => handle_stop_gate_hold(reader, w, &state, rx).await,
         Control::Closed | Control::PassiveClosed => {}
@@ -2560,12 +2572,33 @@ async fn control_loop_from(
                 frame: crate::pi_host::Up::CheckIn(check_in),
             } => return Control::PiHost(check_in),
             ClientMsg::PiHost { .. } => {}
+            ClientMsg::RexDock {
+                frame: crate::integrations::rex_dock::Up::CheckIn(info),
+            } => {
+                if peer_pid.as_ref().ok() != Some(&info.pid) {
+                    return Control::Closed;
+                }
+                let shared = state.clone();
+                let pid = info.pid;
+                if !tokio::task::spawn_blocking(move || {
+                    collab::authenticated_dock_peer(&shared, pid)
+                })
+                .await
+                .unwrap_or(false)
+                {
+                    return Control::Closed;
+                }
+                return Control::RexDock(info);
+            }
+            ClientMsg::RexDock { .. } => {}
             ClientMsg::AgentMessage { message } => {
                 let result = agent_control::send_from_console(state, message).await;
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
             ClientMsg::SessionEdit { op } => match op {
-                op @ (Op::CloseSession { .. } | Op::AdoptSession { .. }) => {
+                op @ (Op::CloseSession { .. }
+                | Op::AdoptSession { .. }
+                | Op::PrepareRexFocus { .. }) => {
                     let is_adopt = matches!(op, Op::AdoptSession { .. });
                     let authenticated = if let Ok(pid) = &peer_pid {
                         let pid = *pid;
@@ -2583,6 +2616,19 @@ async fn control_loop_from(
                         false
                     };
                     let result = match op {
+                        Op::PrepareRexFocus { .. } if !authenticated => {
+                            Err("unauthenticatedCaller".into())
+                        }
+                        Op::PrepareRexFocus { pid, launch_id } => Ok(
+                            match rex_dock_link::prepare_rex_focus(state, pid, launch_id.as_deref())
+                                .await
+                            {
+                                Ok(()) => {
+                                    rex_dock_link::focus_receipt(state, pid, launch_id.as_deref())
+                                }
+                                Err(error) => serde_json::json!({"ok":false, "error":error}),
+                            },
+                        ),
                         Op::AdoptSession { .. } if !authenticated => Ok(serde_json::json!({
                             "ok": false,
                             "code": "unauthenticatedCaller",
@@ -2604,6 +2650,10 @@ async fn control_loop_from(
                         .await),
                         other => session_edit::handle(state, other).await,
                     };
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+                Op::OnMac { edit, .. } if matches!(*edit, Op::PrepareRexFocus { .. }) => {
+                    let result = Err("remoteRexFocusUnsupported".into());
                     let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
                 }
                 Op::Collab { mut request } => {

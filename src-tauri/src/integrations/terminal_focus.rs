@@ -28,29 +28,60 @@ pub fn windows_terminal_identity(launch_id: &str) -> Result<(String, String), St
     Ok((format!("askhuman-{id}"), format!("AskHuman Agent [{id}]")))
 }
 
-/// Focus the registered terminal. macOS requires an Agent pid; Windows requires the inherited
-/// launch UUID recorded by the daemon when the AskHuman-created Agent first reports lifecycle.
-pub fn focus_agent_terminal(pid: Option<u32>, launch_id: Option<&str>) -> Result<(), String> {
+/// Both the tray and Console prepare a hidden child before Rex inspects its current placement.
+pub async fn focus_agent_terminal(
+    pid: Option<u32>,
+    launch_id: Option<String>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let _ = launch_id;
-        let pid = pid.ok_or_else(|| "focus terminal: agent pid is unavailable".to_string())?;
-        match crate::agents::detect::terminal_kind(pid) {
-            Some("apple-terminal") => run_focus_script(&apple_terminal_script(&tty_device(pid)?)),
-            Some("iterm2") => run_focus_script(&iterm2_script(&tty_device(pid)?)),
-            Some("rex") => focus_rex_terminal(pid),
-            other => Err(format!(
+        let terminal =
+            tokio::task::spawn_blocking(move || pid.and_then(crate::agents::detect::terminal_kind))
+                .await
+                .map_err(|e| e.to_string())?;
+        let prepared = if terminal == Some("rex") || (pid.is_none() && launch_id.is_some()) {
+            let edit = crate::agents::session_edit::Op::PrepareRexFocus { pid, launch_id };
+            let receipt = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                crate::client::session_edit(edit),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
+            if let Some(failure) = receipt.as_ref().filter(|v| v["ok"] == false) {
+                if let Some(error) = failure["error"]
+                    .as_str()
+                    .or_else(|| failure["reason"].as_str())
+                {
+                    return Err(format!("focus terminal: {error}"));
+                }
+            }
+            receipt
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || match (pid, terminal) {
+            (Some(pid), Some("apple-terminal")) => {
+                run_focus_script(&apple_terminal_script(&tty_device(pid)?))
+            }
+            (Some(pid), Some("iterm2")) => run_focus_script(&iterm2_script(&tty_device(pid)?)),
+            (None, _) | (_, Some("rex")) => focus_rex_terminal(pid, prepared.as_ref()),
+            (_, other) => Err(format!(
                 "focus terminal: unsupported terminal {}",
                 other.unwrap_or("unknown")
             )),
-        }
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(target_os = "windows")]
     {
         let _ = pid;
         let launch_id = launch_id
             .ok_or_else(|| "focus terminal: no registered Windows Terminal identity".to_string())?;
-        focus_windows_terminal(launch_id)
+        tokio::task::spawn_blocking(move || focus_windows_terminal(&launch_id))
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -881,7 +912,17 @@ pub(crate) fn focus_rex_session(
 }
 
 #[cfg(target_os = "macos")]
-fn focus_rex_terminal(pid: u32) -> Result<(), String> {
+fn focus_rex_terminal(
+    pid: Option<u32>,
+    prepared: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    let Some(pid) = pid else {
+        let target = prepared
+            .and_then(|v| v["blockId"].as_str())
+            .ok_or_else(|| "focus terminal: agent pid is unavailable".to_string())?;
+        let server = prepared.and_then(|v| v["server"].as_str());
+        return focus_rex_block(server, target);
+    };
     let env = crate::agents::detect::find_process_env_with(pid, "REX_BLOCK")
         .ok_or_else(|| format!("focus terminal: REX_BLOCK is unavailable for process {pid}"))?;
     let block_id = env
@@ -896,6 +937,11 @@ fn focus_rex_terminal(pid: u32) -> Result<(), String> {
         Some(raw) => Some(validate_rex_arg(raw, "REX_SERVER")?),
         None => None,
     };
+    focus_rex_block(server, block_id)
+}
+
+#[cfg(target_os = "macos")]
+fn focus_rex_block(server: Option<&str>, block_id: &str) -> Result<(), String> {
     let rex_bin = crate::integrations::rex::resolve_binary()
         .unwrap_or_else(|| resolve_rex_binary(dirs::home_dir().as_deref()));
 

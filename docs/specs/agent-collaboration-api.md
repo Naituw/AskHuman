@@ -20,8 +20,8 @@
 | **D7** | 嵌套深度、并发与权限防越权 | ✅ 已定 | 参照 Orca（默认深度 4）/ T3 Code / Claude Code（5 层）：**最大嵌套深度默认 `4` 层**（可配，防环硬上限 `16`）、**单父同时活跃子会话上限默认 `24` 个**（可配）；省略权限时按 `defaultSpawnPermission` 解析，Agent 请求或继承 YOLO 都须开启 `allowYoloSpawn`，支持显式降权（§2.5）；默认继承父 `cwd`（允许 `--cwd`，本期暂不自动建 git worktree） |
 | **D8** | Orca / T3 Code 风格进度观测（`list` / `read` / `wait`） | ✅ 已定 | 参考 Orca（`worker-show` / `worker-read`、`--full --json`、`clipped`）与 T3 Code（`t3_thread_list` / `t3_thread_read`、`limit`、`maxCharsPerItem`、`quiescence` 静默判定），实现三段式高信噪比进度抽象（真实静默态 + Daemon 内存实时活动轨 + 有界 Tail 消息），并同步反哺 Agents 控制台面板（详见 §2.3） |
 | **D9** | 零二次审批的语义授权门禁 | ✅ 已定 | 宿主侧对 `AskHuman agents ...` 统一免批（`SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`），**Daemon 作为唯一语义授权门禁**（绝不出现二次弹窗），按 `pairs["from->to"]` → `targets[to]` → `defaultPolicy`（统一默认 `ask`）三层匹配；命中 `ask` 时弹唯一 1 张 AskHuman 语义确认卡（`仅本次` / `总是允许 A→B` / `总是允许所有→B` / `拒绝` / `总是拒绝 A→B`）；`adopt` 默认 `ask` 防静默劫持（详见 §2.4） |
-| **D10** | 托管提示词与实验室总开关克制原则 | ✅ 已定 | 暂不写入所有会话的常驻 `<mandatory_interaction_protocol>` 系统提示词；整个 Agent 协作功能默认在 **「设置 → 实验室」** 以单一总开关 `agentCollaboration.enabled`（**默认 `false`**）收口。关闭时对 AI 与人类隐藏全部 11 个协作子命令（`--agent-help`、`--help`、`agents help` 均不提及）、从 MCP `tools/list` 完全移除 `agents`（0 token）、拒绝全部 `Op::Collab` 与控制台 `adoptSession` RPC，并隐藏控制台「托管给主 Agent」入口；被动数据驱动 UI（侧栏嵌套树、标签、iOS 芯片、`ActivityRail`）不做多余开关判断 |
-| **D11** | 上下文感知的子终端就地放置 | ✅ 已定 | 按父 Agent 所在终端上下文原生就地打开子 Agent（**零焦点抢夺、零 UI 脚本模拟按键**）：**Rex** 自适应混合（1–2 个右 40% 分屏主占左 60%，第 3+ 个自动切同 Tab Floating Layer 扑克牌叠层，支持 `--placement` 覆盖）；**Terminal.app** 原生 `do script in new tab "" next to <parentTab>`；**iTerm2** 同窗 Tab/分屏；**tmux** `new-window -a -d`；终端父会话优先就地 CLI 放置，正常退出自动关子窗格、异常保留现场（支持 `--keep-open`）（详见 §2.6） |
+| **D10** | 托管提示词与实验室总开关克制原则 | ✅ 已定 | 暂不写入所有会话的常驻 `<mandatory_interaction_protocol>` 系统提示词；整个 Agent 协作功能默认在 **「设置 → 实验室」** 以单一总开关 `agentCollaboration.enabled`（**默认 `false`**）收口。关闭时对 AI 与人类隐藏全部 12 个协作子命令（`--agent-help`、`--help`、`agents help` 均不提及）、从 MCP `tools/list` 完全移除 `agents`（0 token）、拒绝全部 `Op::Collab` 与控制台 `adoptSession` RPC，并隐藏控制台「托管给主 Agent」入口；被动数据驱动 UI（侧栏嵌套树、标签、iOS 芯片、`ActivityRail`）不做多余开关判断 |
+| **D11** | 上下文感知的子终端就地放置 | ✅ 已定 | 按父 Agent 所在终端上下文原生就地打开子 Agent（**零焦点抢夺、零 UI 脚本模拟按键**）：**Rex** 单 Tab 主从列表-详情（1 个右 46% 分屏主占左 54%；第 2+ 个起右上展开内置交互子会话列表 `AskHuman __rex-child-dock` + 右下唯一详情槽，其余子会话同 Session 后台 `detached` 运行、零浮层遮挡，嵌套孙子会话与 `--detached` 均收入同 Tab 列表；点击当前高亮行收起详情并加宽主窗格至 72%；意外关闭列表窗格时 Daemon 立即将隐藏子会话转为右对齐 `[0.54,0,0.46,1]` 原生最小化浮层兜底，经控制台聚焦 / `agents dock` / 下次 spawn 自动恢复收编；共享 Tab 内子会话改名仅执行 `rex block rename`，支持 `--placement` 覆盖）；**Terminal.app** 原生 `do script in new tab "" next to <parentTab>`；**iTerm2** 同窗 Tab/分屏；**tmux** `new-window -a -d`；终端父会话优先就地 CLI 放置，正常退出自动关子窗格、异常保留现场（支持 `--keep-open`）（详见 §2.6） |
 | **D12** | 主 Agent 接收与回复子 `AskHuman` 形态 | ✅ 已定 | **收件箱为唯一真源（`agents inbox`，复用 `ServerState.requests` + `prune_inbox`）+ 轻量摘要指针通知**：子 `ask` / `--whats-next` / `TurnEnd` 只通过 `AgentMessenger` 投递 2–4 行可合并摘要指针，主 Agent 按需调 `agents inbox` 读完整实时请求并经 `agents reply <reqId>` 答复/批准结束/打回/升级；`agents list` / `read` / `wait` 全链路透出 `waitingSupervisor` 与 `pendingRequest`；子进程退出/断连/解绑/人类抢答时与弹窗一致自动清空收件箱并撤回队列中的过时指针；子侧返回保持 100% 标准格式并顶部标注 `[answered_by: supervisor <kind>:<short_id>]`（详见 §2.7） |
 | **D13** | 控制台嵌套呈现与零 Emoji 视觉铁律 | ✅ 已定 | **侧边栏嵌套树**：① 正常派生子会话按实线导轨缩进挂在父级下（最多缩进 3 级收口，支持折叠显示子计数）；② **解绑（`detach`）后提升为顶层会话**并保留轻量「来自父树」溯源标记；③ **收编（`adopt`）的独立会话以虚线导轨挂在监督者下**并标「托管」；④ 橙色铃铛严格只留给等待**人类**，等待主 Agent 使用靛蓝气泡；⑤ **全端 UI 严禁使用任何 Emoji / 廉价符号**，Desktop 与 iOS 一律使用单色精细矢量 SVG / SF Symbols 图标对齐 AskHuman 原生质感 |
 
@@ -109,20 +109,24 @@ AskHuman agents adopt <target> [--json]
 AskHuman agents detach <target> [--json]
 AskHuman agents history [--session <id>] [--limit N] [--json]
 AskHuman agents close <target> [--force] [--json]
+AskHuman agents dock [--json]
 ```
 > 兼容别名：`AskHuman agents send --history` 等价于 `AskHuman agents history`。目标 `<target>` 支持 `<kind>:<session_id>`、`<kind>:<short_prefix>` 或唯一短前缀，歧义时 fail-closed 报错并列出候选。
 
 #### MCP（单个极轻聚合工具 `agents`）
 参照 `mcp/todo.rs` 设计，只新增 **1 个**工具 `agents`：
-- 参数：`action: "list" | "inbox" | "read" | "wait" | "send" | "spawn" | "reply" | "adopt" | "detach" | "history" | "close"` + 对应可选扁平字段；
+- 参数：`action: "list" | "inbox" | "read" | "wait" | "send" | "spawn" | "reply" | "adopt" | "detach" | "history" | "close" | "dock"` + 对应可选扁平字段；
 - `action: "help"` 按需披露子动作参数详情，使 `tools/list` 增量控制在 ~300 token 以内；
 - 当 `agentCollaboration.enabled` 为 `false` 时不注册到 `tools/list`（0 token 占用）。
+- `dock` 在当前 Rex 标签页恢复子会话列表。控制台聚焦隐藏子会话走本机 `PrepareRexFocus`，拒绝跨设备转发。
 
 #### 显式关闭（Rev 2.2）
 - 第 11 个协作动作 `close`：CLI 与 MCP `action="close"`（`target`、可选 `force`）共用 `Op::Collab`。显式关闭无需等自动关闭宽限期届满；`detach` 只解除监督。
 - Agents 控制台单独走 `session_edit::Op::CloseSession`，严格校验本机 IPC 对端的 OS 身份，拒绝 `OnMac` 转发。两条入口发送关闭请求前均须确认 `HelloAck.supports_collab_close` 为真，旧 Daemon 未声明支持时不发送。
 
 ### 2.3 Orca / T3 Code 风格进度抽象（`agents list` / `agents read` / Agents 控制台升级）
+
+`agents list --tree` 按可见父子关系保留完整路径，`depth` 表示实际显示深度。子会话使用另一 Git worktree 时仍挂在同一设备的父会话下，并显示自己的工作目录。
 
 1. **Daemon 内存实时活动轨（`ActivityTimeline`，每个活跃会话环形保留最近 20 条高信噪比事件）**：
    - 在现有 `AgentEvent`（`PreToolUse` / `PostToolUse` / `TurnStart` / `TurnEnd`）抵达 Daemon 时顺手记录：`{ seq, at, kind: "tool" | "turn" | "message" | "ask" | "error", name, target, status: "running" | "ok" | "error", durationMs, brief }`；
@@ -155,30 +159,32 @@ AskHuman agents close <target> [--force] [--json]
      "maxDepth": 4,
      "maxChildrenPerParent": 24,
      "autoCloseGraceSecs": 600,
+     "inheritWorktreeTrust": true,
      "allowYoloSpawn": false,
      "defaultSpawnPermission": "inherit"
    }
    ```
    > 全部 7 家开箱默认都是 `"ask"`：既没有任何意外计费风险，也无需对 Cursor 做任何特殊判断；用户首次遇到时点一次「总是允许」或「总是拒绝」即可按自己习惯持久化。
    - `allowYoloSpawn` 默认关闭。开启后可在**设置 → 实验室 → Agent 协作 → 高级**选择子会话默认权限。旧配置缺少 `defaultSpawnPermission` 时使用 `inherit`，选择 `agent-default` 可恢复原有的省略行为。
+   - `inheritWorktreeTrust` 默认开启。目标 Agent 已信任主检出目录或对应子目录时，关联 worktree 可继承信任。显式不信任优先，其他 Agent 的信任记录不参与判断。
    - `maxChildrenPerParent`：缺省 `24`，限幅 `1..=64`；磁盘已显式保存的 `16` 仍为 `16`。
    - `autoCloseGraceSecs`：在**设置 → 实验室 → Agent 协作 → 高级**中调整自动关闭宽限期，默认 `600` 秒（10 分钟），限幅 `0..=86400`；`0` 表示禁用自动关闭，仍可显式 `close`。
 2. **零二次审批保障**：
    - 宿主侧权限白名单（`permission_memory.rs` 的 `SELF_CALL_*` + Codex MCP `default_tools_approval_mode = "approve"`）自动放行合法格式的 `AskHuman agents ...` 调用，宿主不再弹无意义的 Shell 命令审批框；
    - Daemon 在执行 `spawn`、唤醒 `idle`/`ended` 会话（当目标策略为 `deny`/`ask` 时）或 `adopt` 前，按 **`pairs["from->to"]` → `targets[to]` → `defaultPolicy`** 顺序判定：
-     - `allow` → 0 弹窗放行；
+     - `allow` → 免去协作审批；
      - `deny` → 0 弹窗拒收；
-     - `ask` → 通过 AskHuman 现有弹窗/iOS/IM 弹出 **唯一 1 张语义确认卡**（展示来源 Agent、目标 Agent、动作、目录、权限预设与任务摘要），提供 4 个选项：
+     - `ask` → 通过 AskHuman 现有弹窗/iOS/IM 弹出 **唯一 1 张语义确认卡**（展示来源 Agent、目标 Agent、动作、目录、权限预设与任务摘要），按动作提供以下选项：
        1. `仅本次允许`
        2. `总是允许 <来源> → <目标>`（写入 `pairs`）
        3. `总是允许所有 Agent 创建 <目标>`（或「永久放行所有非当前受限 Agent」，写入 `targets`）
        4. `拒绝`（可选「总是拒绝 `<来源> → <目标>`」）
-   - 无论非 YOLO 还是 YOLO 模式，均严格做到**最多 1 次语义审批（记住后 0 次）**，彻底消灭二次审批，同时在 YOLO 下依然能拦住未授权配对！
+   - 每次创建最多显示一张确认卡。终端工作区尚未获信任时，`ask` 将信任选择合入创建卡，可授权并信任，也可仅本次启动、在终端手动确认。协作策略已放行时只询问工作区信任，仍可取消启动。YOLO 与协作授权均不自动授予工作区信任。授予 Pi 信任后，启动时传入 `--approve`。
 
 ### 2.5 全 7 家 `spawn` 启动与血缘绑定（零盲区）
 复用现有 `task_launch::start_task` 与 `agent_start::route`：
-- **Desktop / Host 同步返回 `sessionId`**（Codex App、Antigravity App、DSH Host、开启后的 Cursor Desktop）：创建成功立即落盘 `parentSessionId` + `supervisorSessionId` 并返回 `childSessionId`。
-- **终端启动路径**（Claude Code、Codex CLI、Antigravity CLI `agy`、Grok CLI、Pi、终端 DSH）：沿用 `ASKHUMAN_LAUNCH_ID` 并额外注入 `ASKHUMAN_PARENT_SESSION_ID` + `ASKHUMAN_SUB_LABEL`；Daemon 登记 30 分钟 `PendingSpawn`，子会话首个 Hook 到达即原子绑定落盘；`spawn` 事件驱动短窗等待（~8s）拿到 `childSessionId` 后返回，超时则诚实返回 `{ status: "launched", launchId, sessionId: null }`。
+- **Desktop / Host 同步返回 `sessionId`**（Codex App、Antigravity App、DSH Host、开启后的 Cursor Desktop）：创建成功立即落盘 `parentSessionId` 与适用的 `supervisorSessionId`，返回 `status: "started"`。
+- **终端启动路径**（Claude Code、Codex CLI、Antigravity CLI `agy`、Grok CLI、Pi、终端 DSH）：沿用 `ASKHUMAN_LAUNCH_ID` 并额外注入 `ASKHUMAN_PARENT_SESSION_ID` + `ASKHUMAN_SUB_LABEL`；Daemon 登记 30 分钟 `PendingSpawn`，子会话首个 Hook 到达即原子绑定落盘；`spawn` 事件驱动短窗等待（~8s）收到 `sessionId` 后返回 `started`。未注册时，若在对应 Rex 窗格识别到信任提示，返回 `status: "waitingTrust"`、`waitingTrust: true`、`trustReason` 和 `notice`，由用户在原窗格确认，保留原启动记录，勿重复创建。其余未注册情况返回 `{ status: "launched", launchId, sessionId: null }`。
 - **权限不越级**。CLI 省略 `--permission` 或 MCP 省略 `permission` 时，仅当 `defaultSpawnPermission = "inherit"`、`allowYoloSpawn = true`、父会话可确认为 YOLO 且目标支持权限预设时，子会话才继承 YOLO。其他情况均遵循子 Agent 默认权限，包括人工脚本、状态未知的父会话及无权限预设的 Pi。与 `agentTasks.permissionPrompt` 和 AskHuman 的会话免批规则相互独立。
   - 显式 `default` 跳过继承，`read-only` 保留只读提示及可用的宿主限制。Agent 显式 `yolo` 在开关关闭时返回 `yoloNotAllowed`。非 Agent 人工脚本显式 `yolo` 保留原有例外。配对授权规则不变，审批卡与历史使用实际权限并区分继承和显式请求。
   - 守护进程验证调用者后，优先使用当前进程主会话 Hook 报告的模式（Claude / Grok 的 `bypassPermissions` 或 DSH 的 `danger-full-access`），其次使用本次协作启动绑定的预设。两者仅保存在内存，进程换代即失效。没有记录时，只识别唯一绑定的活 CLI 进程精确参数，例如 `agy` / Claude 的 `--dangerously-skip-permissions`、Codex 的 `--dangerously-bypass-approvals-and-sandbox`、Cursor 的 `--yolo`、Grok 的 `--always-approve`。共享宿主参数、提示词和选项值均不作依据。宿主未报告运行中切换时，只能确认启动模式。
@@ -191,7 +197,7 @@ AskHuman agents close <target> [--force] [--json]
 
 | 父 Agent 所在宿主 | 锚点定位方式 | 子 Agent 就地放置行为 | 退化兜底 |
 | --- | --- | --- | --- |
-| **Superlogical Rex** | 父 PID 环境变量 `REX_BLOCK` + 可选 `REX_SERVER` → `rex block inspect` 获取精确 `session_id` + `window_id`（同 Tab）+ 校验本地 `host_id` | **同 Tab 放置（`--focus=false`）**：<br>• **自适应模式（推荐默认，对齐 `rex-multi-agent-orchestration.md` D10）**：1–2 个活跃子窗格用 `rex split -s <sid> -b <anchor> --split=right/below --ratio 40 --focus=false`（主窗格稳占左 60%，第 2 个在右侧列上下平分）；第 3+ 个起自动切为同 Tab **Floating Layer**（`session.new_layer`，`bounds: [0.26, 0.08, 0.72, 0.84]`，`focus: false`，并可用 `session.float_block` 将既有分屏平滑转入扑克牌浮动层防压扁）<br>• 支持 `--placement auto\|split\|float\|tab` 单次覆盖与 `agentCollaboration.rexPlacement` 全局默认 | 若块上限/缩放/远端主机导致失败，依次降级 `float` → 同 session 新 Tab（`window new`）→ 默认配置终端 |
+| **Superlogical Rex** | 父 PID 环境变量 `REX_BLOCK` + 可选 `REX_SERVER` → `rex block inspect` 获取精确 `session_id` + `window_id`（若当前处于后台 `detached`，则沿 `AgentRegistry` 血缘上溯至根窗口与根主窗格）+ 校验本地 `host_id` | **单 Tab 主从列表-详情（`--focus=false`）**：<br>• **自适应模式（推荐默认）**：1 个子会话时 `左父 54% + 右子 46%` 分屏；≥2 个子会话（含嵌套 `G→P→C` 孙子与 `--detached`）时在右栏顶部插入内置交互式子会话列表（`AskHuman __rex-child-dock`，高 28%）+ 下方唯一详情槽（72%），其余子会话同 Session `detached` 后台运行、**零浮层遮挡**；点击当前高亮行收起详情并加宽父窗格至 72%，点任意行展开/切换；剩余 ≤1 个子会话时自动解散列表回退分屏/满宽；意外关闭列表窗格或 Daemon 退出时立即将隐藏子会话转为右对齐 `[0.54, 0, 0.46, 1]` 原生最小化浮层防失联，经控制台聚焦、`AskHuman agents dock` 或下次 `spawn` 自动重开列表收编；共享 Tab 内子会话改名走 `rex block rename` 不覆写父 Tab 标题<br>• 支持 `--placement auto\|split\|float\|tab` 单次覆盖与 `agentCollaboration.rexPlacement` 全局默认（显式 `float` 亦采用右对齐 `[0.54, 0, 0.46, 1]` 不遮挡父窗格） | 若块上限/缩放/远端主机导致失败，依次降级右对齐 `float` → 同 session 新 Tab（`window new`）→ 默认配置终端 |
 | **macOS Terminal.app** | 父 PID 控制 TTY（`ps -o tty= -p <pid>`）→ AppleScript 精确匹配父 `tab` | 原生命令 `do script in new tab "" next to <parentTab>` 在**主 Tab 紧邻右侧**新建子 Tab（零 System Events / 零辅助功能权限），并保持原主 Tab 选中态不抢焦点 | 老版本 macOS 若无 `do script in new tab` 自动降级既有 `do script ""` 新窗口 |
 | **iTerm2** | 父 PID 控制 TTY → AppleScript 精确匹配父 `window` / `tab` / `session` | 默认同窗新建 Tab（`tell parentWindow to create tab with default profile`，恢复父 Tab 选中态）；`--placement split` 支持 `split vertically with default profile` 同 Tab 分屏 | 降级默认配置终端 |
 | **tmux** | 父 PID 环境变量 `TMUX` + `TMUX_PANE` | 默认 `tmux new-window -a -d -t <pane> -c <cwd> -n <label>` 在**主窗口紧邻右侧后台打开**；`--placement split` 支持 `tmux split-window -h -d -t <pane>` | 降级默认配置终端 |

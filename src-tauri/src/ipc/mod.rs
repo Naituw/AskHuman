@@ -747,6 +747,11 @@ pub enum ClientMsg {
     PiHost {
         frame: crate::pi_host::Up,
     },
+    /// The resident Rex child-session dock pane (`AskHuman __rex-child-dock`) checks in without
+    /// Hello and never keeps the daemon alive.
+    RexDock {
+        frame: crate::integrations::rex_dock::Up,
+    },
     /// The New Task window, which is not the process the DeepSeek Harness hosts are connected to,
     /// asks the daemon to create a task on a host or to list what a host offers
     /// (docs/specs/deepseek-harness-integration.md §6.8); answered with `ServerMsg::DshOperation`.
@@ -1135,6 +1140,10 @@ pub enum ServerMsg {
     /// Only the Pi bridge that checked in receives these commands and replies.
     PiHost {
         frame: crate::pi_host::Down,
+    },
+    /// Only the Rex child dock pane that checked in receives these updates.
+    RexDock {
+        frame: crate::integrations::rex_dock::Down,
     },
     /// The answer to `ClientMsg::DshOperation`: the operation's result, or the reason in the
     /// user's language.
@@ -2721,6 +2730,7 @@ mod tests {
             "AntigravitySidecar",
             "DshHost",
             "PiHost",
+            "RexDock",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",
@@ -2778,6 +2788,7 @@ mod tests {
             "AntigravitySidecar",
             "DshHost",
             "PiHost",
+            "RexDock",
             "DshOperation",
             "AgentMessage",
             "SessionEdit",

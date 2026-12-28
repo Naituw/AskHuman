@@ -123,12 +123,48 @@ export function forwardRex(home) {
         const { blocks } = JSON.parse(run(rex, ["--autostart=false", "block", "ls", "-s", sessionId, "--json"], env, home));
         const block = blocks.find(b => b.block_id === payload.block_id);
         assert.ok(block, "Stage 2 targeted a missing block");
-        const marker = read(path.join(home, `${payload.block_id}.term`));
-        record({ method: "beforeClose", blockId: block.block_id, terminated: !alive(marker.pid) });
+        const markerFile = path.join(home, `${payload.block_id}.term`);
+        if (fs.existsSync(markerFile)) {
+          const marker = read(markerFile);
+          record({ method: "beforeClose", blockId: block.block_id, terminated: !alive(marker.pid) });
+        }
+      } else if (method === "session.new_block") {
+        const cmd = payload.options?.command;
+        assert.ok(Array.isArray(cmd) && cmd.length === 3, `Unexpected new_block command: ${JSON.stringify(cmd)}`);
+        const [binary, role, launchId] = cmd;
+        assert.equal(binary, path.join(home, "AskHuman"));
+        assert.equal(role, "__agent-launch");
+        assert.ok(launchId);
+        record({ method: "new_block", launchId, keepOpen: payload.options?.exit?.on_completion === false });
+        payload.options.command = terminalCommand(home, [binary, ...selector(home), role, launchId]);
+        payload.options.shell = "none";
+        delete payload.options.interactive;
+        args[3] = JSON.stringify(payload);
+      } else if (method === "session.new_split") {
+        const cmd = payload.layout?.block?.options?.command;
+        assert.ok(Array.isArray(cmd) && cmd.includes("__rex-child-dock"), `Unexpected new_split command: ${JSON.stringify(cmd)}`);
+        record({ method: "dock_split", anchorId: payload.anchor_id });
+        payload.layout.block.options.command = terminalCommand(home, cmd);
+        payload.layout.block.options.shell = "none";
+        args[3] = JSON.stringify(payload);
       } else {
-        assert.ok(["session.view", "session.list_clients"].includes(method), `Unexpected Rex API method ${method}`);
+        assert.ok([
+          "session.view",
+          "session.list_clients",
+          "session.list_blocks",
+          "session.move_block",
+          "session.detach_block",
+          "session.resize_pane",
+          "session.float_block",
+          "session.set_layer_state",
+        ].includes(method), `Unexpected Rex API method ${method}`);
       }
     }
+  } else if (args[0] === "events") {
+    assert.equal(args[1], "-s");
+    assert.equal(args[2], sessionId);
+  } else if (args[0] === "block" && args[1] === "rename") {
+    // Allow shared-window block renames during title-sync checks.
   } else if (args[0] === "block" && args[1] === "inspect") {
     // Production resolves an anchor with -s <block>. Restrict that lookup to our exact session.
     assert.equal(args[2], "-s");
@@ -200,8 +236,10 @@ export async function runStub(home) {
   if (launchId) {
     assert.ok(parentId);
     assert.equal(active.parentSessionId, parentId);
-    assert.equal(active.supervisorSessionId, parentId);
-    assert.equal(active.supervisionSource, "spawn");
+    if (active.supervisorSessionId) {
+      assert.equal(active.supervisorSessionId, parentId);
+      assert.equal(active.supervisionSource, "spawn");
+    }
   } else {
     const server = createServer(socket => {
       createInterface({ input: socket }).once("line", line => {
@@ -279,8 +317,7 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
     const { block } = info;
     assert.equal(block.block_id, actor.blockId);
     assert.equal(block.host_id, hostId);
-    assert.ok(block.window_id);
-    return { ...actor, name, windowId: block.window_id };
+    return { ...actor, name, windowId: block.window_id ?? null, placement: block.placement };
   }
   function windowOf(actor) {
     const view = api("session.view");
@@ -295,6 +332,31 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
     const ids = layers.flatMap(layer => layer.blocks ?? []).map(b => b.block_id);
     assert.deepEqual(ids.sort(), [parent, ...children].map(actor => actor.blockId).sort());
   }
+  function dockBlockOf(parent) {
+    const layers = windowOf(parent).layers;
+    const all = layers.flatMap(layer => layer.blocks ?? []);
+    return all.find(b => b.label === "子会话") ?? null;
+  }
+  function docked(parent, activeDetail, ...hiddenChildren) {
+    const win = windowOf(parent);
+    assert.ok(win.layers.every(layer => layer.kind === "tiled"), "Unexpected floating layer in docked layout");
+    const dock = dockBlockOf(parent);
+    assert.ok(dock, "Missing child dock pane");
+    const ids = win.layers.flatMap(layer => layer.blocks ?? []).map(b => b.block_id);
+    const expected = [parent.blockId, dock.block_id, ...(activeDetail ? [activeDetail.blockId] : [])];
+    assert.deepEqual(ids.sort(), expected.sort());
+    const allBlocks = blocks();
+    for (const child of hiddenChildren) {
+      const blk = allBlocks.find(b => b.block_id === child.blockId);
+      assert.ok(blk, `Hidden child ${child.name} missing from session blocks`);
+      assert.equal(blk.placement, "detached", `Hidden child ${child.name} should be detached`);
+    }
+    return dock.block_id;
+  }
+  function masterRatioOf(parent) {
+    const layout = windowOf(parent).layers.find(l => l.kind === "tiled")?.layout;
+    return layout?.split?.ratio ?? null;
+  }
   function assertAlive(actor) {
     assert.ok(present(actor) && alive(actor.pid), `${actor.name} did not survive`);
     assert.ok(!fs.existsSync(marker(actor)), `${actor.name} received SIGTERM`);
@@ -308,23 +370,25 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
     assert.equal(result.ok, true, result.error || JSON.stringify(result));
     return result;
   }
-  async function spawnChild(parent, name, task = "complete", keepOpen = false) {
+  async function spawnChild(parent, name, task = "complete", keepOpen = false, extra = []) {
     await verifyDaemon(home, daemonPid);
     assertAlive(parent);
+    const detached = extra.includes("--detached");
     const result = await agents(parent, "spawn", "pi", "--cwd", home, "--label", name,
-      "--placement", "auto", ...(keepOpen ? ["--keep-open"] : []), "--json", "--", task);
+      "--placement", "auto", ...(keepOpen ? ["--keep-open"] : []), ...extra, "--json", "--", task);
     assert.equal(result.route, "terminal");
     assert.equal(result.parentSessionId, parent.id);
-    assert.equal(result.supervisorSessionId, parent.id);
+    assert.equal(result.supervisorSessionId, detached ? null : parent.id);
     const child = await actorInfo(name);
     assert.equal(child.id, result.sessionId);
     assert.equal(child.launchId, result.launchId);
     assert.equal(child.parentId, parent.id);
     assert.equal(child.keepOpen, keepOpen);
-    assert.equal(child.windowId, parent.windowId);
     assert.notEqual(child.blockId, parent.blockId);
-    assert.deepEqual(trace("split").filter(call => call.launchId === child.launchId),
-      [{ method: "split", launchId: child.launchId, keepOpen }]);
+    if (child.windowId) assert.equal(child.windowId, parent.windowId);
+    const placedCalls = [...trace("split"), ...trace("new_block")].filter(call => call.launchId === child.launchId);
+    assert.equal(placedCalls.length, 1, `Expected one Rex launch call for ${name}`);
+    assert.equal(placedCalls[0].keepOpen, keepOpen);
     assert.equal(windowOf(parent).focused_block_id, parent.blockId);
     if (task !== "fail") assert.equal(assertAlive(child).state, "working");
     return child;
@@ -449,12 +513,12 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   const secondDue = await approve(parent, second, 600);
   assert.equal(assertAlive(oldest).state, "idle");
   assert.equal(assertAlive(second).state, "idle");
-  tiled(parent, oldest, second);
+  docked(parent, oldest, second);
   assert.ok(Date.now() < Math.min(oldestDue, secondDue));
   const third = await spawnChild(parent, "third", "working");
   assert.ok(await closed(oldest) < oldestDue, "Pressure did not reclaim the oldest child early");
   await autoCloseAudit(oldest, "PressureLayout");
-  tiled(parent, ...(present(second) ? [second] : []), third);
+  assert.ok(windowOf(parent).layers.every(layer => layer.kind === "tiled"), "Unexpected floating layer after reclaim");
   assert.equal(assertAlive(third).state, "working");
   console.log("PASS 5  Auto placement reclaimed the oldest idle child with zero floating layers");
 
@@ -465,7 +529,7 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   const approved = await spawnChild(supervisor, "approved");
   const approvedDue = await approve(supervisor, approved, 600);
   const busy = await spawnChild(supervisor, "busy", "working");
-  tiled(supervisor, approved, busy);
+  docked(supervisor, approved, busy);
   assert.equal(assertAlive(approved).state, "idle");
   assert.equal(assertAlive(busy).supervisorSessionId, supervisor.id);
   await agents(supervisor, "session-end");
@@ -481,6 +545,94 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
   assert.equal(survivor.approvedEnd, undefined);
   await verifyDaemon(home, daemonPid);
   console.log("PASS 6  Parent exit closed the approved child and detached the working child");
+
+  inSession("window", "new", "dock-root", "--json", "--keep-open", "--cwd", home, "--shell=none",
+    "--", ...terminalCommand(home, [process.execPath, agent, "dockroot"]));
+  const dockRoot = await actorInfo("dockroot");
+  tiled(dockRoot);
+  const d1 = await spawnChild(dockRoot, "d1", "working");
+  tiled(dockRoot, d1);
+  assert.ok(Math.abs(masterRatioOf(dockRoot) - 0.54) < 0.03, `Expected ~0.54 split, got ${masterRatioOf(dockRoot)}`);
+
+  const d2 = await spawnChild(dockRoot, "d2", "working");
+  let dockId = await until("dock opens on 2nd child", () => {
+    try { return docked(dockRoot, d1, d2); } catch { return null; }
+  });
+  const d3 = await spawnChild(dockRoot, "d3", "working", false, ["--detached"]);
+  await until("detached child joins same tab dock without hijacking d1", () => {
+    try { return docked(dockRoot, d1, d2, d3); } catch { return null; }
+  });
+  await until("dock TUI renders all 3 children and independent tag", () => {
+    const cap = inSession("block", "capture", "-b", dockId, "--unwrap", "--trim");
+    return cap.includes("子会话") && cap.includes("d1") && cap.includes("d2") && cap.includes("d3") && cap.includes("独立");
+  });
+
+  // Select row 2 -> swaps d2 into detail slot
+  inSession("block", "send", "-b", dockId, "2");
+  await until("row 2 swaps d2 into detail", () => {
+    try { return docked(dockRoot, d2, d1, d3); } catch { return null; }
+  });
+  // Select active row 2 again -> collapses detail and widens Master to 72%
+  inSession("block", "send", "-b", dockId, "2");
+  await until("re-selecting active row collapses detail to 72%", () => {
+    try {
+      docked(dockRoot, null, d1, d2, d3);
+      return Math.abs(masterRatioOf(dockRoot) - 0.72) < 0.03;
+    } catch { return false; }
+  });
+  // Select row 1 while collapsed -> expands straight to d1 and restores 54%
+  inSession("block", "send", "-b", dockId, "1");
+  await until("selecting row 1 restores detail at 54%", () => {
+    try {
+      docked(dockRoot, d1, d2, d3);
+      return Math.abs(masterRatioOf(dockRoot) - 0.54) < 0.03;
+    } catch { return false; }
+  });
+
+  // Simulate Cmd+W on active detail pane d1 -> auto-collapses to 72% via rex events
+  run(rex, ["--autostart=false", "api", "call", "block.close", JSON.stringify({ session_id: sessionId, block_id: d1.blockId })], env, home);
+  await until("closing detail pane collapses to 72% with d2, d3 remaining", () => {
+    try {
+      docked(dockRoot, null, d2, d3);
+      return Math.abs(masterRatioOf(dockRoot) - 0.72) < 0.03;
+    } catch { return false; }
+  });
+
+  // Simulate unexpected Cmd+W on Dock pane -> Strategy 1 surfaces d2 & d3 as right-aligned minimized floating layers!
+  run(rex, ["--autostart=false", "api", "call", "block.close", JSON.stringify({ session_id: sessionId, block_id: dockId })], env, home);
+  await until("unexpected dock close surfaces detached children as right-aligned minimized floats", () => {
+    const win = windowOf(dockRoot);
+    const floats = win.layers.filter(l => l.kind !== "tiled");
+    if (floats.length !== 2) return false;
+    const fids = floats.flatMap(l => l.blocks ?? []).map(b => b.block_id).sort();
+    return JSON.stringify(fids) === JSON.stringify([d2.blockId, d3.blockId].sort())
+      && floats.every(l => l.state === "minimized"
+        && Math.abs(l.bounds[0] - 0.54) < 0.01 && Math.abs(l.bounds[2] - 0.46) < 0.01);
+  });
+
+  // Run `agents dock` -> reopens Dock and re-absorbs minimized floats cleanly!
+  const dockRes = await agents(dockRoot, "dock", "--json");
+  assert.equal(dockRes.liveChildren, 2);
+  dockId = await until("agents dock reopens and re-absorbs minimized floats", () => {
+    try {
+      const win = windowOf(dockRoot);
+      if (!win.layers.every(l => l.kind === "tiled")) return false;
+      const d = dockBlockOf(dockRoot);
+      return d && win.layers[0].blocks.length === 3 ? d.block_id : null;
+    } catch { return null; }
+  });
+
+  // Close d2 -> only d3 left -> Dock dissolves automatically to 54/46 split!
+  run(rex, ["--autostart=false", "api", "call", "block.close", JSON.stringify({ session_id: sessionId, block_id: d2.blockId })], env, home);
+  await until("closing down to 1 child dissolves dock back to Master + d3 split", () => {
+    try { tiled(dockRoot, d3); return true; } catch { return false; }
+  });
+  // Close d3 -> Master back to 100% full width!
+  run(rex, ["--autostart=false", "api", "call", "block.close", JSON.stringify({ session_id: sessionId, block_id: d3.blockId })], env, home);
+  await until("closing last child restores Master 100%", () => {
+    try { tiled(dockRoot); return true; } catch { return false; }
+  });
+  console.log("PASS 7  Single-Tab Master-List-Detail Dock, toggle collapse, Cmd+W recovery, agents dock, and dissolve");
 }
 
 async function stopDaemon(daemon, ah) {

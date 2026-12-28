@@ -1,4 +1,5 @@
 //! Agent collaboration actions share one identity check and one delivery gate.
+use super::rex_dock_link::{self, TrackedWindowChild};
 use super::{
     agent_control, now_ms, now_secs, AgentKind, AppConfig, Lang, RenderOutcome, RequestEntry,
     ServerState, TaskRequest,
@@ -29,6 +30,9 @@ use crate::agents::{
     transcript_full::{self, TranscriptEvent},
 };
 use crate::config::{AgentCollaborationConfig, CollabPolicy, DefaultSpawnPermission};
+use crate::integrations::terminal_placement::RexWindowKey;
+#[cfg(target_os = "macos")]
+use crate::integrations::terminal_placement::{self as placement, ParentRexWindow};
 use crate::integrations::{
     launch_ctrl,
     terminal_close::{self, CloseOutcome, ClosePlan, CloseStage, ProbeVerdict},
@@ -109,7 +113,6 @@ impl VerifiedCaller {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn same_executable(peer_exe: &str, daemon_exe: &str) -> bool {
     if crate::path_identity::equivalent(peer_exe, daemon_exe) {
         return true;
@@ -271,6 +274,13 @@ pub(super) fn authenticated_close_peer(state: &ServerState, pid: u32) -> bool {
     cfg!(any(target_os = "macos", target_os = "linux")) && authenticated_gui_peer(state, pid)
 }
 
+pub(super) fn authenticated_dock_peer(state: &ServerState, pid: u32) -> bool {
+    cfg!(unix)
+        && detect::inspect_process(pid)
+            .and_then(|p| p.executable)
+            .is_some_and(|exe| same_executable(&exe, &state.exe_path))
+}
+
 pub(super) fn unauthenticated_close() -> Value {
     json!({"ok":false,"code":"unauthenticatedCaller","reason":"CloseSession requires an authenticated local GUI or human peer"})
 }
@@ -283,6 +293,7 @@ pub(super) fn record_ask(state: &ServerState, entry: &super::RequestEntry, statu
         state
             .activity_timeline
             .ask(kind, id, &entry.request_id, status, now_ms());
+        rex_dock_link::push_all_docks(state);
     }
 }
 
@@ -1628,6 +1639,33 @@ struct PendingSpawn {
 impl PendingSpawns {
     const TTL: Duration = Duration::from_secs(1800);
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn rex_by_launch(&self, id: &str) -> Option<OwnedRexBlock> {
+        let p = self.0.get(id)?;
+        p.rex.clone().filter(|_| p.created_at.elapsed() < Self::TTL)
+    }
+
+    pub(super) fn rex_children(&self, key: &RexWindowKey) -> Vec<TrackedWindowChild> {
+        let mut children: Vec<_> = self
+            .0
+            .values()
+            .filter(|p| {
+                p.created_at.elapsed() < Self::TTL
+                    && p.rex.as_ref().is_some_and(|b| {
+                        !b.dedicated_window
+                            && b.server == key.0
+                            && b.session_id == key.1
+                            && b.window_id == key.2
+                    })
+            })
+            .collect();
+        children.sort_by_key(|p| p.created_at);
+        children
+            .into_iter()
+            .filter_map(PendingSpawn::dock_child)
+            .collect()
+    }
+
     fn prune(&mut self) {
         self.0.retain(|_, p| p.created_at.elapsed() < Self::TTL);
     }
@@ -1674,6 +1712,27 @@ impl PendingSpawns {
 }
 
 impl PendingSpawn {
+    fn dock_child(&self) -> Option<TrackedWindowChild> {
+        let block = self.rex.as_ref().filter(|b| !b.dedicated_window)?;
+        Some(TrackedWindowChild {
+            block_id: block.block_id.clone(),
+            launch_id: Some(block.launch_id.clone()),
+            session_id: self.resolved_session.as_ref().map(|(_, id, _)| id.clone()),
+            parent_session_id: self.parent_session_id.clone(),
+            parent_block_id: block.parent_block_id.clone(),
+            agent: self.agent.as_str().into(),
+            label: self
+                .title
+                .as_ref()
+                .or(self.spawn_label.as_ref())
+                .cloned()
+                .unwrap_or_else(|| self.agent.as_str().into()),
+            detached_supervision: self.supervisor.is_none(),
+            depth: self.spawn_depth.saturating_sub(1),
+            status: crate::integrations::rex_dock::DockStatus::Idle,
+        })
+    }
+
     fn bind(&self, state: &ServerState, sid: &str, generation: u64) -> bool {
         // The wrapper binds before starting its child. A hook without the socket
         // means it continued in degraded mode and must never arm a deadline.
@@ -1742,6 +1801,10 @@ pub(super) fn observe_spawn(state: &ServerState, id: &str, kind: AgentKind, sid:
         return false;
     }
     p.resolved_session = Some((kind, sid.into(), generation));
+    #[cfg(target_os = "macos")]
+    if let Some(block) = &p.rex {
+        state.rex_docks.bind_session(block, sid);
+    }
     ready
 }
 
@@ -1944,17 +2007,46 @@ fn layout_candidates(
             b.server == window.server
                 && b.session_id == window.session_id
                 && b.window_id == window.window_id
+                && !b.dedicated_window
                 && b.block_id != window.parent_block_id
                 && (layers.floating_children.contains(&b.block_id)
+                    || layers.detached_children.contains(&b.block_id)
                     || layers.tiled_children.contains(&b.block_id))
         })
     });
     candidates.sort_by_key(|r| {
-        !layers
-            .floating_children
-            .contains(&r.owned_rex_block.as_ref().unwrap().block_id)
+        let id = &r.owned_rex_block.as_ref().unwrap().block_id;
+        !(layers.detached_children.contains(id) || layers.floating_children.contains(id))
     });
     candidates
+}
+
+#[cfg(target_os = "macos")]
+async fn root_window(
+    state: &ServerState,
+    parent: Option<&Session>,
+    pid: u32,
+) -> Result<ParentRexWindow, String> {
+    // A hidden parent has no window in block.inspect. Follow birth lineage, never supervision.
+    if let Some(record) = parent.and_then(|(kind, id)| state.agents.active_record(*kind, id)) {
+        if let Some(window) = rex_dock_link::owned_window(state, &record) {
+            return Ok(window);
+        }
+    }
+    let block = tokio::task::spawn_blocking(move || placement::discover_parent_rex_block(pid))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if let Some(window) = state.rex_docks.child_window(&block) {
+        return Ok(window);
+    }
+    let window = ParentRexWindow {
+        server: block.server,
+        session_id: block.session_id,
+        window_id: block.window_id.ok_or("missing Rex window")?,
+        parent_block_id: block.block_id,
+    };
+    Ok(state.rex_docks.window(&window.key()).unwrap_or(window))
 }
 
 #[cfg(target_os = "macos")]
@@ -1963,41 +2055,28 @@ async fn prepare_window(
     parent: Option<Session>,
     prepared: &super::task_launch::PreparedSpawn,
 ) -> Option<super::task_launch::WindowPlacement> {
-    use crate::integrations::terminal_placement as placement;
     let request = &prepared.spawn.request;
-    if prepared.record.is_none()
-        || request.parent_terminal.as_deref() != Some("rex")
-        || request.mode != crate::config::RexPlacementMode::Auto
-    {
+    if prepared.record.is_none() || request.parent_terminal.as_deref() != Some("rex") {
         return None;
     }
     let parent = parent?;
-    let pid = request.parent_pid?;
-    let window = tokio::task::spawn_blocking(move || placement::discover_parent_rex_window(pid))
+    let window = root_window(state, Some(&parent), request.parent_pid?)
         .await
-        .ok()?
         .ok()?;
-    let guard = placement::rex_window_lock(&window.key()).lock_owned().await;
-    let persisted: Vec<_> = state
-        .agents
-        .owned_rex_blocks_in_window(
-            window.server.as_deref(),
-            &window.session_id,
-            &window.window_id,
-        )
-        .into_iter()
-        .map(|(_, _, b)| b.block_id)
-        .collect();
+    let context = rex_dock_link::begin_window(state, window).await;
+    if request.mode != crate::config::RexPlacementMode::Auto {
+        return Some(context);
+    }
     let inspect = || {
-        let window = window.clone();
-        let persisted = persisted.clone();
+        let window = context.window.clone();
+        let persisted = context.persisted.clone();
         tokio::task::spawn_blocking(move || placement::inspect_window_children(&window, &persisted))
     };
     let _ = tokio::time::timeout(Duration::from_secs(8), async {
         let Ok(Ok(mut layers)) = inspect().await else {
             return;
         };
-        for candidate in layout_candidates(state, &parent, &window, &layers) {
+        for candidate in layout_candidates(state, &parent, &context.window, &layers) {
             if !placement::needs_pressure_reclaim(&layers) {
                 break;
             }
@@ -2010,11 +2089,7 @@ async fn prepare_window(
         }
     })
     .await;
-    Some(super::task_launch::WindowPlacement {
-        window,
-        persisted,
-        _guard: guard,
-    })
+    Some(context)
 }
 
 async fn place_and_bind(
@@ -2030,6 +2105,8 @@ async fn place_and_bind(
         window.as_ref(),
     )
     .await?;
+    #[cfg(target_os = "macos")]
+    let child_entry;
     let bound = {
         let _routing = state.collab_supervision.routing.lock().unwrap();
         let mut pending = state.pending_spawns.lock().unwrap();
@@ -2045,6 +2122,10 @@ async fn place_and_bind(
                 .ok_or("sessionChanged")?;
             p.resolved_session = Some((p.agent, sid.clone(), generation));
         }
+        #[cfg(target_os = "macos")]
+        {
+            child_entry = p.dock_child();
+        }
         if let Some((_, sid, generation)) = &p.resolved_session {
             if !p.bind(state, sid, *generation) {
                 return Err("lineageConflict".into());
@@ -2055,6 +2136,16 @@ async fn place_and_bind(
         }
     };
     reservation.committed = started.launch_id.is_some();
+    #[cfg(target_os = "macos")]
+    if let Some(child) = child_entry {
+        let update = started.dock_update.as_ref();
+        if let Some(root) = update
+            .map(|u| &u.window)
+            .or_else(|| window.as_ref().map(|w| &w.window))
+        {
+            rex_dock_link::record_spawn_outcome(state, root, child, update);
+        }
+    }
     drop(window);
     if bound {
         state.agents.persist();
@@ -2164,6 +2255,7 @@ async fn spawn(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
     caller: &VerifiedCaller,
+    caller_pid: u32,
     action: CollabAction,
 ) -> Result<Value, String> {
     use crate::agents::{model_catalog::ModelChoice, title_sync::clean_title};
@@ -2264,9 +2356,19 @@ async fn spawn(
         return Ok(denied_error(None));
     }
     let parent_pid = parent.and_then(|(k, id)| state.agents.live_pid_of(k, id));
-    let parent_terminal = parent_pid
-        .and_then(detect::terminal_kind)
-        .map(str::to_owned);
+    // Shared Agent hosts can report a session without a PID. A bound Rex owner still
+    // identifies the tab, and the verified caller carries the Rex process context.
+    let bound_rex = cfg!(target_os = "macos")
+        && parent
+            .and_then(|(k, id)| state.agents.active_record(k, id))
+            .is_some_and(|r| r.owned_rex_block.is_some());
+    let parent_terminal = if bound_rex {
+        Some("rex".into())
+    } else {
+        parent_pid
+            .and_then(detect::terminal_kind)
+            .map(str::to_owned)
+    };
     let trust_assessment = if workspace_trust::supports_terminal_trust(agent) {
         let roots = state.workspace_trust_roots_for(agent, cfg);
         let cwd = cwd.clone();
@@ -2354,7 +2456,7 @@ async fn spawn(
 
     let supervisor = parent.filter(|_| !detached);
     let request = SpawnPlacementRequest {
-        parent_pid,
+        parent_pid: parent_pid.or(bound_rex.then_some(caller_pid)),
         parent_terminal,
         mode: placement.unwrap_or(rules.rex_placement),
         keep_open,
@@ -2507,6 +2609,7 @@ pub(super) async fn handle(
     let shared = state.clone();
     let CollabRequest { caller, action } = request;
     let mcp = caller.mcp_bound;
+    let caller_pid = caller.pid;
     let Some(caller) = tokio::task::spawn_blocking(move || verify(&shared, &caller))
         .await
         .map_err(|e| e.to_string())?
@@ -2514,6 +2617,29 @@ pub(super) async fn handle(
         return Ok(error("unidentifiedCaller"));
     };
     match action {
+        CollabAction::Dock => {
+            #[cfg(target_os = "macos")]
+            {
+                let parent = caller.session();
+                let pid = parent
+                    .as_ref()
+                    .and_then(|(kind, id)| state.agents.live_pid_of(*kind, id))
+                    .unwrap_or(caller_pid);
+                let window = match root_window(state, parent.as_ref(), pid).await {
+                    Ok(window) => window,
+                    Err(reason) => {
+                        return Ok(json!({"ok":false, "code":"noRexWindow", "reason":reason}))
+                    }
+                };
+                Ok(rex_dock_link::ensure_dock_for_window(state, window, None)
+                    .await
+                    .unwrap_or_else(
+                        |reason| json!({"ok":false, "code":"rexDockFailed", "reason":reason}),
+                    ))
+            }
+            #[cfg(not(target_os = "macos"))]
+            Ok(error("unsupportedPlatform"))
+        }
         CollabAction::Inbox { request_id, full } => {
             Ok(inbox(state, &caller, request_id.as_deref(), full, mcp))
         }
@@ -2530,7 +2656,7 @@ pub(super) async fn handle(
             any,
             timeout_secs,
         } => wait(state, &caller, target, any, timeout_secs.unwrap_or(60)).await,
-        CollabAction::Spawn { .. } => spawn(state, &cfg, &caller, action).await,
+        CollabAction::Spawn { .. } => spawn(state, &cfg, &caller, caller_pid, action).await,
         _ => {
             let snapshot = state.agents.snapshot();
             let rows = snapshot.as_array().unwrap();
@@ -4232,6 +4358,8 @@ fn converge_ended_session(
     if let Some(launch) = launch {
         launch_ctrl::remove_token(&launch);
     }
+    #[cfg(target_os = "macos")]
+    rex_dock_link::child_ended(state, kind, id);
     finish_cleanup(state, cleanup);
     true
 }
@@ -4488,6 +4616,8 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
     if let Some(launch) = launch {
         launch_ctrl::remove_token(&launch);
     }
+    #[cfg(target_os = "macos")]
+    rex_dock_link::child_ended(state, kind, id);
     finish_cleanup(state, cleanup);
 }
 
@@ -5343,6 +5473,36 @@ mod tests {
     }
 
     #[test]
+    fn dock_tracks_pending_children_in_their_own_shared_tab() {
+        let mut pending = PendingSpawns::default();
+        for (block, window, dedicated) in [
+            ("child", "tab", false),
+            ("other", "other-tab", false),
+            ("dedicated", "tab", true),
+        ] {
+            let mut entry = pending_child();
+            entry.supervisor = None;
+            entry.rex = Some(OwnedRexBlock {
+                server: None,
+                session_id: "rex".into(),
+                window_id: window.into(),
+                block_id: block.into(),
+                parent_window_id: Some("tab".into()),
+                parent_block_id: Some("master".into()),
+                dedicated_window: dedicated,
+                launch_id: block.into(),
+            });
+            pending.reserve(block.into(), entry).unwrap();
+        }
+        let items = pending.rex_children(&(None, "rex".into(), "tab".into()));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].block_id, "child");
+        assert_eq!(items[0].session_id, None);
+        assert_eq!(items[0].label, "review");
+        assert!(items[0].detached_supervision);
+    }
+
+    #[test]
     fn pending_capacity_preserves_unresolved_children_until_expiry() {
         let mut pending = PendingSpawns::default();
         for i in 0..128 {
@@ -5719,9 +5879,15 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            spawn(&state, &cfg, &caller, request("yolo", false))
-                .await
-                .unwrap()["code"],
+            spawn(
+                &state,
+                &cfg,
+                &caller,
+                std::process::id(),
+                request("yolo", false)
+            )
+            .await
+            .unwrap()["code"],
             "yoloNotAllowed"
         );
         for (allow, source, requested, omitted, summary) in [
@@ -5752,9 +5918,15 @@ mod tests {
             (true, &caller, "yolo", false, "yolo (explicit request)"),
         ] {
             cfg.agent_collaboration.allow_yolo_spawn = allow;
-            let result = spawn(&state, &cfg, source, request(requested, omitted))
-                .await
-                .unwrap();
+            let result = spawn(
+                &state,
+                &cfg,
+                source,
+                std::process::id(),
+                request(requested, omitted),
+            )
+            .await
+            .unwrap();
             assert_eq!(result["code"], "policyDenied");
             let entries = state.collab_audit.query(None, 1).unwrap();
             assert!(
@@ -5844,6 +6016,8 @@ mod tests {
             placement_label: String::new(),
             keep_open: false,
             process_ownership: None,
+            #[cfg(target_os = "macos")]
+            dock_update: None,
             rex: Some(OwnedRexBlock {
                 server: None,
                 session_id: "rex".into(),
@@ -5918,7 +6092,9 @@ mod tests {
             keep_open: false,
             detached: false,
         };
-        let result = spawn(&state, &cfg, &caller, action).await.unwrap();
+        let result = spawn(&state, &cfg, &caller, std::process::id(), action)
+            .await
+            .unwrap();
         assert_eq!(result["ok"], false);
         assert_eq!(result["code"], "workspaceTrustDeclined");
         assert!(!config.exists());
@@ -5954,7 +6130,9 @@ mod tests {
                 detached: false,
             };
             assert_eq!(
-                spawn(&state, &cfg, &caller, action).await.unwrap()["code"],
+                spawn(&state, &cfg, &caller, std::process::id(), action)
+                    .await
+                    .unwrap()["code"],
                 "policyDenied"
             );
         }
@@ -6298,6 +6476,23 @@ mod supervision_tests {
             0,
         ));
         session_ended(state, kind, id, abnormal);
+    }
+
+    #[tokio::test]
+    async fn dock_status_tracks_request_routing_before_working_state() {
+        use crate::integrations::rex_dock::DockStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let status =
+            || rex_dock_link::status(&state, &state.agents.active_record(CHILD, "first").unwrap());
+        assert_eq!(status(), DockStatus::Working);
+        let (entry, _rx, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+        assert_eq!(status(), DockStatus::WaitingSupervisor);
+        *entry.supervised_by.lock().unwrap() = None;
+        assert_eq!(status(), DockStatus::WaitingHuman);
+        state.registry.remove(&entry.request_id);
+        assert_eq!(status(), DockStatus::Working);
     }
 
     #[tokio::test]
@@ -9241,7 +9436,9 @@ mod supervision_tests {
             )
             .unwrap();
             assert_eq!(
-                spawn(&state, &cfg, &caller(), action).await.unwrap()["code"],
+                spawn(&state, &cfg, &caller(), std::process::id(), action)
+                    .await
+                    .unwrap()["code"],
                 "policyDenied"
             );
             assert_eq!(state.agents.active_children_count(SID), 24);
@@ -9303,7 +9500,13 @@ mod supervision_tests {
             let dir = tempfile::tempdir().unwrap();
             let state = fixture(dir.path());
             state.agents.upsert_working(PARENT, "other", None, None);
-            for (id, parent) in [("a", SID), ("b", "other"), ("c", SID), ("d", SID)] {
+            for (id, parent) in [
+                ("a", SID),
+                ("b", "other"),
+                ("c", SID),
+                ("d", SID),
+                ("e", SID),
+            ] {
                 completed(&state, id, parent);
             }
             let window = ParentRexWindow {
@@ -9315,6 +9518,7 @@ mod supervision_tests {
             let layers = WindowLayerSnapshot {
                 tiled_children: vec!["a".into(), "c".into()],
                 floating_children: vec!["d".into(), "b".into()],
+                detached_children: vec!["e".into()],
             };
             let barrier = Arc::new(Barrier::new(2));
             let select = |parent: &'static str| {
@@ -9336,7 +9540,7 @@ mod supervision_tests {
             };
             let a = select(SID);
             let b = select("other");
-            assert_eq!(a.await.unwrap(), ["d", "a", "c"]);
+            assert_eq!(a.await.unwrap(), ["d", "e", "a", "c"]);
             assert_eq!(b.await.unwrap(), ["b"]);
         }
 

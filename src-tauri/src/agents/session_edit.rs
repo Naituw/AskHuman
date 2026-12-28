@@ -78,6 +78,16 @@ pub enum Op {
         agent: AgentKind,
         session_id: String,
     },
+    /// Prepare a Rex child session for focusing from the Desktop Console: if it is detached or
+    /// minimized inside a managed Rex window, place/swap it into the detail slot (reopening the
+    /// dock if needed) before the caller invokes `terminal_focus`.
+    #[serde(rename_all = "camelCase")]
+    PrepareRexFocus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch_id: Option<String>,
+    },
 }
 
 /// Where a title went.

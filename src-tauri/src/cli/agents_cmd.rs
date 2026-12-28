@@ -47,6 +47,7 @@ fn is_collaboration_command(sub: &str) -> bool {
             | "detach"
             | "close"
             | "history"
+            | "dock"
     )
 }
 
@@ -1522,12 +1523,12 @@ fn help(lang: Lang) -> String {
 
 fn help_with_collab(lang: Lang, collab: bool) -> String {
     let collab_line_en = if collab {
-        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history  Inspect sessions, wait for progress, send messages, spawn, supervise or close children, or review delivery. See agents <command> --help.\n"
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock  Inspect sessions, wait for progress, send messages, spawn, supervise or close children, review delivery, or reopen the Rex dock. See agents <command> --help.\n"
     } else {
         ""
     };
     let collab_line_zh = if collab {
-        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history  查看会话、等待进展、发送消息、创建、监督或关闭子会话，或查阅投递记录。用 agents <命令> --help 查看用法。\n"
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history|dock  查看会话、等待进展、发送消息、创建、监督或关闭子会话、查阅投递记录或恢复 Rex 子会话列表。用 agents <命令> --help 查看用法。\n"
     } else {
         ""
     };
