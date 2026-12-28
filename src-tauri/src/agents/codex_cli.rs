@@ -243,7 +243,12 @@ pub(crate) fn socket_available(home: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-pub(crate) async fn probe_send(_: &Path, _: &str, _: bool) -> Result<(), &'static str> {
+pub(crate) async fn probe_send(
+    _: &Path,
+    _: &str,
+    _: bool,
+    _: Option<&str>,
+) -> Result<(), &'static str> {
     Err("nativeUnavailable")
 }
 
@@ -261,19 +266,35 @@ pub(crate) async fn probe_send(
     home: &Path,
     thread_id: &str,
     steer: bool,
+    expected_turn_id: Option<&str>,
 ) -> Result<(), &'static str> {
-    probe_send_on(connect_sender(home).await?, thread_id, steer).await
+    probe_send_on(
+        connect_sender(home).await?,
+        thread_id,
+        steer,
+        expected_turn_id,
+    )
+    .await
 }
 
 #[cfg(unix)]
-async fn probe_send_on(io: UnixStream, thread_id: &str, steer: bool) -> Result<(), &'static str> {
-    let (sender, _) = Sender::prepare(io, thread_id, steer).await?;
+async fn probe_send_on(
+    io: UnixStream,
+    thread_id: &str,
+    steer: bool,
+    expected_turn_id: Option<&str>,
+) -> Result<(), &'static str> {
+    let (sender, _) = Sender::prepare(io, thread_id, steer, expected_turn_id).await?;
     sender.close().await;
     Ok(())
 }
 
 #[cfg(unix)]
-fn check_turn(turn: &Value, steer: bool) -> Result<Option<String>, &'static str> {
+fn check_turn(
+    turn: &Value,
+    steer: bool,
+    expected_turn_id: Option<&str>,
+) -> Result<Option<String>, &'static str> {
     let active = matches!(turn["status"].as_str(), Some("inProgress" | "in_progress"));
     if active != steer || (!turn.is_null() && !turn["status"].is_string()) {
         return Err("stateChanged");
@@ -285,6 +306,9 @@ fn check_turn(turn: &Value, steer: bool) -> Result<Option<String>, &'static str>
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("stateChanged")?;
+    if expected_turn_id.is_some_and(|expected| id != expected) {
+        return Err("stateChanged");
+    }
     Ok(Some(id.to_owned()))
 }
 
@@ -294,8 +318,18 @@ pub(crate) async fn steer_working(
     operation_id: &str,
     text: &str,
     files: &[FileAttachment],
+    expected_turn_id: Option<&str>,
 ) -> CodexCliSend {
-    send(home, thread_id, operation_id, text, files, true).await
+    send(
+        home,
+        thread_id,
+        operation_id,
+        text,
+        files,
+        true,
+        expected_turn_id,
+    )
+    .await
 }
 
 pub(crate) async fn send_idle(
@@ -305,11 +339,19 @@ pub(crate) async fn send_idle(
     text: &str,
     files: &[FileAttachment],
 ) -> CodexCliSend {
-    send(home, thread_id, operation_id, text, files, false).await
+    send(home, thread_id, operation_id, text, files, false, None).await
 }
 
 #[cfg(not(unix))]
-async fn send(_: &Path, _: &str, _: &str, _: &str, _: &[FileAttachment], _: bool) -> CodexCliSend {
+async fn send(
+    _: &Path,
+    _: &str,
+    _: &str,
+    _: &str,
+    _: &[FileAttachment],
+    _: bool,
+    _: Option<&str>,
+) -> CodexCliSend {
     CodexCliSend::NotSent("nativeUnavailable")
 }
 
@@ -335,6 +377,7 @@ impl Sender {
         io: UnixStream,
         thread: &str,
         steer: bool,
+        expected_turn_id: Option<&str>,
     ) -> Result<(Self, Option<String>), &'static str> {
         use tokio::time::{timeout_at, Instant};
         let deadline = Instant::now() + REQUEST_TIMEOUT;
@@ -350,7 +393,12 @@ impl Sender {
             stream,
             peer_closed: false,
         };
-        let reason = match timeout_at(deadline, sender.prepare_turn(thread, steer)).await {
+        let reason = match timeout_at(
+            deadline,
+            sender.prepare_turn(thread, steer, expected_turn_id),
+        )
+        .await
+        {
             Ok(Ok(turn_id)) => return Ok((sender, turn_id)),
             Ok(Err(reason)) => reason,
             Err(_) => {
@@ -366,6 +414,7 @@ impl Sender {
         &mut self,
         thread: &str,
         steer: bool,
+        expected_turn_id: Option<&str>,
     ) -> Result<Option<String>, &'static str> {
         self.read_result(
             1,
@@ -409,7 +458,11 @@ impl Sender {
             )
             .await?;
         let turns = result["data"].as_array().ok_or("nativeUnavailable")?;
-        check_turn(turns.first().unwrap_or(&Value::Null), steer)
+        check_turn(
+            turns.first().unwrap_or(&Value::Null),
+            steer,
+            expected_turn_id,
+        )
     }
 
     async fn read_result(
@@ -491,11 +544,12 @@ async fn send(
     text: &str,
     files: &[FileAttachment],
     steer: bool,
+    expected_turn_id: Option<&str>,
 ) -> CodexCliSend {
     let Ok(io) = connect_sender(home).await else {
         return CodexCliSend::NotSent("nativeUnavailable");
     };
-    send_on(io, thread, operation, text, files, steer).await
+    send_on(io, thread, operation, text, files, steer, expected_turn_id).await
 }
 
 #[cfg(unix)]
@@ -506,10 +560,11 @@ async fn send_on(
     text: &str,
     files: &[FileAttachment],
     steer: bool,
+    expected_turn_id: Option<&str>,
 ) -> CodexCliSend {
     use tokio::time::timeout;
     use CodexCliSend::*;
-    let (mut sender, turn_id) = match Sender::prepare(io, thread, steer).await {
+    let (mut sender, turn_id) = match Sender::prepare(io, thread, steer, expected_turn_id).await {
         Ok(prepared) => prepared,
         Err(reason) => return NotSent(reason),
     };
@@ -820,6 +875,7 @@ mod sender_tests {
 
     async fn check_probe_and_send(
         steer: bool,
+        expected_turn_id: Option<&str>,
         read: Value,
         turns: Option<Value>,
         expected: CodexCliSend,
@@ -827,13 +883,13 @@ mod sender_tests {
         let (probe, write) = expected_route(&expected);
         let (client, io) = UnixStream::pair().unwrap();
         let (result, ()) = tokio::join!(
-            probe_send_on(client, "s", steer),
+            probe_send_on(client, "s", steer, expected_turn_id),
             expect_close(io, read.clone(), turns.clone(), None)
         );
         assert_eq!(result, probe);
         let (client, io) = UnixStream::pair().unwrap();
         let (sent, ()) = tokio::join!(
-            send_on(client, "s", "op", "hello", &[], steer),
+            send_on(client, "s", "op", "hello", &[], steer, expected_turn_id),
             expect_close(io, read, turns, write)
         );
         assert_eq!(sent, expected);
@@ -851,7 +907,7 @@ mod sender_tests {
             assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
         });
         assert_eq!(
-            probe_send_on(client, "s", true).await,
+            probe_send_on(client, "s", true, None).await,
             Err("nativeUnavailable")
         );
         server.await.unwrap();
@@ -866,6 +922,7 @@ mod sender_tests {
             let reply = json!({"id":3,"result":{"data":[turn]}});
             check_probe_and_send(
                 true,
+                None,
                 thread_reply("active"),
                 Some(reply),
                 NotSent("stateChanged"),
@@ -876,11 +933,17 @@ mod sender_tests {
 
     #[tokio::test]
     async fn sender_sends_websocket_close_frame_on_prepare_error_and_after_send() {
-        for (status, expected) in [
-            (None, NotSent("nativeUnavailable")),
-            (Some("completed"), NotSent("stateChanged")),
+        for (status, expected_turn_id, expected) in [
+            (None, None, NotSent("nativeUnavailable")),
+            (Some("completed"), None, NotSent("stateChanged")),
+            (
+                Some("in_progress"),
+                Some("previous"),
+                NotSent("stateChanged"),
+            ),
             (
                 Some("inProgress"),
+                Some("t"),
                 Delivered {
                     turn_id: "t".into(),
                 },
@@ -888,6 +951,7 @@ mod sender_tests {
         ] {
             check_probe_and_send(
                 true,
+                expected_turn_id,
                 thread_reply("active"),
                 Some(turns_reply(status)),
                 expected,
@@ -900,7 +964,7 @@ mod sender_tests {
     async fn probe_send_reports_ok_state_changed_and_native_unavailable() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         assert_eq!(
-            probe_send(home.path(), "s", true).await,
+            probe_send(home.path(), "s", true, None).await,
             Err("nativeUnavailable")
         );
         let dir = home.path().join("app-server-control");
@@ -908,26 +972,41 @@ mod sender_tests {
         let listener = tokio::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap();
         let active = Some(turns_reply(Some("inProgress")));
         let completed = Some(turns_reply(Some("completed")));
-        let delivered = Delivered {
+        let delivered = || Delivered {
             turn_id: "t".into(),
         };
         let queued = NativeQueued {
             queue_id: "q".into(),
         };
-        for (steer, status, turns, expected) in [
-            (true, "active", active, delivered),
-            (true, "active", completed.clone(), NotSent("stateChanged")),
+        for (steer, expected_turn_id, status, turns, expected) in [
+            (true, None, "active", active.clone(), delivered()),
+            (true, Some("t"), "active", active.clone(), delivered()),
             (
                 true,
+                Some("previous"),
+                "active",
+                active,
+                NotSent("stateChanged"),
+            ),
+            (
+                true,
+                None,
+                "active",
+                completed.clone(),
+                NotSent("stateChanged"),
+            ),
+            (
+                true,
+                None,
                 "active",
                 Some(turns_reply(None)),
                 NotSent("nativeUnavailable"),
             ),
-            (true, "notLoaded", None, NotSent("nativeUnavailable")),
-            (true, "idle", None, NotSent("stateChanged")),
-            (true, "systemError", None, NotSent("stateChanged")),
-            (false, "notLoaded", completed, queued),
-            (false, "active", None, NotSent("stateChanged")),
+            (true, None, "notLoaded", None, NotSent("nativeUnavailable")),
+            (true, None, "idle", None, NotSent("stateChanged")),
+            (true, None, "systemError", None, NotSent("stateChanged")),
+            (false, None, "notLoaded", completed, queued),
+            (false, None, "active", None, NotSent("stateChanged")),
         ] {
             let (probe, write) = expected_route(&expected);
             let server = async {
@@ -937,9 +1016,12 @@ mod sender_tests {
                 }
             };
             let client = async {
-                assert_eq!(probe_send(home.path(), "s", steer).await, probe);
+                assert_eq!(
+                    probe_send(home.path(), "s", steer, expected_turn_id).await,
+                    probe
+                );
                 let sent = if steer {
-                    steer_working(home.path(), "s", "op", "hello", &[]).await
+                    steer_working(home.path(), "s", "op", "hello", &[], expected_turn_id).await
                 } else {
                     send_idle(home.path(), "s", "op", "hello", &[]).await
                 };
@@ -957,7 +1039,7 @@ mod sender_tests {
             ("idle", "stateChanged"),
             ("systemError", "stateChanged"),
         ] {
-            check_probe_and_send(true, thread_reply(status), None, NotSent(reason)).await;
+            check_probe_and_send(true, None, thread_reply(status), None, NotSent(reason)).await;
         }
     }
 
@@ -971,17 +1053,32 @@ mod sender_tests {
             thread_reply("unknown"),
         ] {
             for steer in [true, false] {
-                check_probe_and_send(steer, read.clone(), None, NotSent("nativeUnavailable")).await;
+                check_probe_and_send(
+                    steer,
+                    None,
+                    read.clone(),
+                    None,
+                    NotSent("nativeUnavailable"),
+                )
+                .await;
             }
         }
     }
 
     #[tokio::test]
     async fn idle_queue_accepts_unloaded_threads_but_rejects_active_threads() {
-        check_probe_and_send(false, thread_reply("active"), None, NotSent("stateChanged")).await;
+        check_probe_and_send(
+            false,
+            None,
+            thread_reply("active"),
+            None,
+            NotSent("stateChanged"),
+        )
+        .await;
         for status in ["notLoaded", "idle", "systemError"] {
             check_probe_and_send(
                 false,
+                None,
                 thread_reply(status),
                 Some(turns_reply(Some("completed"))),
                 NativeQueued {
@@ -1026,6 +1123,7 @@ mod sender_tests {
             "hello",
             if steer { &files } else { &[] },
             steer,
+            None,
         )
         .await;
         (outcome, server.await.unwrap())
@@ -1061,7 +1159,7 @@ mod sender_tests {
         let home = tempfile::tempdir_in("/tmp").unwrap();
         assert!(!socket_available(home.path()));
         assert_eq!(
-            steer_working(home.path(), "s", "op", "hello", &[]).await,
+            steer_working(home.path(), "s", "op", "hello", &[], None).await,
             NotSent("nativeUnavailable")
         );
         assert_eq!(

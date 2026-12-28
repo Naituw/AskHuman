@@ -154,6 +154,12 @@ struct Inner {
     retired: HashSet<(String, String)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FallbackReservation {
+    Reserved,
+    Busy,
+}
+
 pub struct ControlStore {
     root: PathBuf,
     inner: Mutex<Inner>,
@@ -232,7 +238,19 @@ impl ControlStore {
         self.existing_locked(&mut self.inner.lock().unwrap(), id)
     }
 
-    pub fn begin(&self, mut operation: Operation) -> Result<Operation> {
+    pub fn begin(&self, operation: Operation) -> Result<Operation> {
+        self.begin_if_available(operation)?
+            .ok_or_else(|| anyhow::anyhow!("another message is waiting to start"))
+    }
+
+    pub(crate) fn try_begin(&self, operation: Operation) -> Result<FallbackReservation> {
+        Ok(match self.begin_if_available(operation)? {
+            Some(_) => FallbackReservation::Reserved,
+            None => FallbackReservation::Busy,
+        })
+    }
+
+    fn begin_if_available(&self, mut operation: Operation) -> Result<Option<Operation>> {
         let mut inner = self.inner.lock().unwrap();
         if let Some(previous) = self.existing_locked(&mut inner, &operation.id)? {
             if previous.kind != operation.kind
@@ -244,7 +262,7 @@ impl ControlStore {
             {
                 bail!("control operation conflicts with its receipt");
             }
-            return Ok(previous);
+            return Ok(Some(previous));
         }
         if !matches!(operation.status.as_str(), "hookPending" | "hookQueued") {
             if inner.operations.values().any(|other| {
@@ -252,7 +270,7 @@ impl ControlStore {
                     && other.session_id == operation.session_id
                     && other.pending()
             }) {
-                bail!("another message is waiting to start");
+                return Ok(None);
             }
             // A steer belongs to a running turn. Only idle submissions can be cancelled by a new turn.
             if operation.status != "steering" {
@@ -263,11 +281,16 @@ impl ControlStore {
         inner
             .operations
             .insert(operation.id.clone(), operation.clone());
-        Ok(operation)
+        Ok(Some(operation))
     }
 
     /// Continue the same operation only after a transport proved it did not submit.
-    pub(crate) fn fallback(&self, id: &str, transport: Transport, status: &str) -> Result<()> {
+    pub(crate) fn fallback(
+        &self,
+        id: &str,
+        transport: Transport,
+        status: &str,
+    ) -> Result<FallbackReservation> {
         let mut inner = self.inner.lock().unwrap();
         let (kind, session_id) = {
             let operation = inner
@@ -289,7 +312,7 @@ impl ControlStore {
                     && other.pending()
             })
         {
-            bail!("another message is waiting to start");
+            return Ok(FallbackReservation::Busy);
         }
         let operation = inner
             .operations
@@ -302,7 +325,7 @@ impl ControlStore {
         next.turn_id = None;
         self.persist(&next)?;
         *operation = next;
-        Ok(())
+        Ok(FallbackReservation::Reserved)
     }
 
     /// A native acknowledgement for the existing turn never manufactures a TurnStart.
@@ -1092,7 +1115,10 @@ mod tests {
         store3.begin(operation(first.clone(), "g")).unwrap();
         store3.reject(&first, "nativeUnavailable").unwrap();
         store3.begin(operation(second.clone(), "g")).unwrap();
-        assert!(store3.fallback(&first, Transport::Rex, "queued").is_err());
+        assert_eq!(
+            store3.fallback(&first, Transport::Rex, "queued").unwrap(),
+            FallbackReservation::Busy
+        );
         assert_eq!(store3.existing(&first).unwrap().unwrap().status, "rejected");
 
         // `reject_if_queued` leaves an already-dispatched operation untouched.

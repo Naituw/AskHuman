@@ -1,6 +1,6 @@
 //! One-shot messages, native delivery receipts and proof of a new turn.
 use super::*;
-use crate::agents::control::{ConsoleMessage, Operation};
+use crate::agents::control::{ConsoleMessage, FallbackReservation, Operation};
 use crate::agents::messenger::{
     AdapterResult, AgentMessenger, DeliveryAdapter, DeliveryOutcome, EffectiveState,
     MessageRequest, NativeDelivery, QueueMode, Sender, Transport,
@@ -223,7 +223,12 @@ pub(super) trait NativeChat {
     fn codex_cli_available(&self, _sid: &str) -> bool {
         false
     }
-    async fn probe_codex_cli(&self, _sid: &str, _steer: bool) -> Result<(), &'static str> {
+    async fn probe_codex_cli(
+        &self,
+        _sid: &str,
+        _steer: bool,
+        _expected_turn_id: Option<&str>,
+    ) -> Result<(), &'static str> {
         Ok(())
     }
     async fn send_codex_cli(
@@ -231,6 +236,7 @@ pub(super) trait NativeChat {
         _request: &MessageRequest,
         _text: &str,
         _state: EffectiveState,
+        _expected_turn_id: Option<&str>,
     ) -> codex_cli::CodexCliSend {
         codex_cli::CodexCliSend::NotSent("nativeUnavailable")
     }
@@ -397,13 +403,21 @@ impl NativeChat for LiveChats {
         codex_home(sid).is_some_and(|home| codex_cli::socket_available(&home))
     }
 
-    async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
+    async fn probe_codex_cli(
+        &self,
+        sid: &str,
+        steer: bool,
+        expected_turn_id: Option<&str>,
+    ) -> Result<(), &'static str> {
         let home = codex_home(sid).ok_or("nativeUnavailable")?;
         // Let the bounded probe close its socket even if the caller cancels the dry run.
         let sid = sid.to_owned();
-        tokio::spawn(async move { codex_cli::probe_send(&home, &sid, steer).await })
-            .await
-            .unwrap_or(Err("nativeUnavailable"))
+        let expected_turn_id = expected_turn_id.map(str::to_owned);
+        tokio::spawn(async move {
+            codex_cli::probe_send(&home, &sid, steer, expected_turn_id.as_deref()).await
+        })
+        .await
+        .unwrap_or(Err("nativeUnavailable"))
     }
 
     async fn send_codex_cli(
@@ -411,6 +425,7 @@ impl NativeChat for LiveChats {
         request: &MessageRequest,
         text: &str,
         state: EffectiveState,
+        expected_turn_id: Option<&str>,
     ) -> codex_cli::CodexCliSend {
         let sid = &request.session_id;
         let Some(home) = codex_home(sid) else {
@@ -418,7 +433,8 @@ impl NativeChat for LiveChats {
         };
         let id = &request.operation_id;
         if state == EffectiveState::Working {
-            codex_cli::steer_working(&home, sid, id, text, &request.attachments).await
+            codex_cli::steer_working(&home, sid, id, text, &request.attachments, expected_turn_id)
+                .await
         } else {
             codex_cli::send_idle(&home, sid, id, text, &request.attachments).await
         }
@@ -612,18 +628,26 @@ pub(super) fn messenger_for(
     resolve_messenger(state, rec, chats, &|kind, sid| chats.available(kind, sid))
 }
 
+pub(super) fn native_active_turn_id(rec: &Value) -> Option<&str> {
+    (!rec["syntheticTurnId"].as_bool().unwrap_or(false))
+        .then(|| rec["activeTurnId"].as_str())
+        .flatten()
+}
+
 pub(super) async fn plan_send_dry_run(
     messenger: &AgentMessenger,
     sender: &Sender,
     sid: &str,
+    expected_turn_id: Option<&str>,
 ) -> Result<Transport, &'static str> {
-    plan_send_dry_run_with(messenger, sender, sid, &LiveChats).await
+    plan_send_dry_run_with(messenger, sender, sid, expected_turn_id, &LiveChats).await
 }
 
 pub(super) async fn plan_send_dry_run_with(
     messenger: &AgentMessenger,
     sender: &Sender,
     sid: &str,
+    expected_turn_id: Option<&str>,
     chats: &impl NativeChat,
 ) -> Result<Transport, &'static str> {
     let mut reason = None;
@@ -631,8 +655,9 @@ pub(super) async fn plan_send_dry_run_with(
         if adapter != Transport::CodexCli {
             return Ok(adapter);
         }
+        let steer = messenger.state == EffectiveState::Working;
         match chats
-            .probe_codex_cli(sid, messenger.state == EffectiveState::Working)
+            .probe_codex_cli(sid, steer, steer.then_some(expected_turn_id).flatten())
             .await
         {
             Ok(()) => return Ok(adapter),
@@ -916,13 +941,33 @@ fn operation_text(request: &MessageRequest) -> String {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ExpectedTurn<'a> {
+    pub(super) id: Option<&'a str>,
+    pub(super) gen: Option<u64>,
+}
+
+impl<'a> ExpectedTurn<'a> {
+    fn from_record(rec: &'a Value) -> Self {
+        Self {
+            id: rec["activeTurnId"].as_str(),
+            gen: rec["turnGen"].as_u64(),
+        }
+    }
+
+    fn matches(self, live: Self) -> bool {
+        self.id.is_none_or(|id| live.id == Some(id))
+            && self.gen.is_none_or(|gen| live.gen == Some(gen))
+    }
+}
+
 pub(super) async fn deliver(
     state: &Arc<ServerState>,
     request: &MessageRequest,
     chats: &impl NativeChat,
 ) -> DeliveryOutcome {
     let gate = state.agent_controls.send_gate.lock().await;
-    deliver_checked(state, request, chats, None, gate).await
+    deliver_checked(state, request, chats, None, ExpectedTurn::default(), gate).await
 }
 
 /// Keep a collaboration decision bound to the state observed before authorization,
@@ -931,9 +976,18 @@ pub(super) async fn deliver_agent_message(
     state: &Arc<ServerState>,
     request: &MessageRequest,
     expected: EffectiveState,
+    expected_turn: ExpectedTurn<'_>,
     gate: tokio::sync::MutexGuard<'_, ()>,
 ) -> DeliveryOutcome {
-    deliver_checked(state, request, &LiveChats, Some(expected), gate).await
+    deliver_checked(
+        state,
+        request,
+        &LiveChats,
+        Some(expected),
+        expected_turn,
+        gate,
+    )
+    .await
 }
 
 fn session_record<'a>(snapshot: &'a Value, kind: AgentKind, sid: &str) -> Option<&'a Value> {
@@ -948,25 +1002,31 @@ fn wake_still_eligible(state: &ServerState, kind: AgentKind, sid: &str) -> bool 
         .is_some_and(|rec| effective_state(state, rec).wakes())
 }
 
+fn request_receipt(
+    state: &ServerState,
+    request: &MessageRequest,
+    op: &Operation,
+) -> DeliveryOutcome {
+    match saved_outcome(state, op) {
+        DeliveryOutcome::Rejected { reason } if !request.allow_wake && reason == "stateChanged" => {
+            DeliveryOutcome::rejected("notWorking")
+        }
+        outcome => outcome,
+    }
+}
+
 async fn deliver_checked(
     state: &Arc<ServerState>,
     request: &MessageRequest,
     chats: &impl NativeChat,
     expected_state: Option<EffectiveState>,
+    expected_turn: ExpectedTurn<'_>,
     gate: tokio::sync::MutexGuard<'_, ()>,
 ) -> DeliveryOutcome {
-    let mut reserved = false;
-    let mut guard = Some((gate, &mut reserved));
     let store = &state.agent_controls;
     let id = &request.operation_id;
     let sid = &request.session_id;
     let kind = request.kind;
-    let receipt = |op: &Operation| match saved_outcome(state, op) {
-        DeliveryOutcome::Rejected { reason } if !request.allow_wake && reason == "stateChanged" => {
-            DeliveryOutcome::rejected("notWorking")
-        }
-        outcome => outcome,
-    };
     match store.existing(id) {
         Ok(Some(previous)) => {
             if previous.kind != kind
@@ -978,7 +1038,7 @@ async fn deliver_checked(
             {
                 return DeliveryOutcome::rejected("conflict");
             }
-            return receipt(&previous);
+            return request_receipt(state, request, &previous);
         }
         Err(error) => {
             log(&format!("cannot read delivery receipt: {error:#}"));
@@ -1001,6 +1061,13 @@ async fn deliver_checked(
     if expected_state.is_some_and(|expected| expected != target.state) {
         return DeliveryOutcome::rejected("stateChanged");
     }
+    if !expected_turn.matches(ExpectedTurn::from_record(rec)) {
+        return DeliveryOutcome::rejected(if request.allow_wake {
+            "stateChanged"
+        } else {
+            "notWorking"
+        });
+    }
     if let Some(expected) = request.expected_result_id.as_deref() {
         if !target.state.wakes() {
             return DeliveryOutcome::rejected("stateChanged");
@@ -1009,6 +1076,23 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("resultChanged");
         }
     }
+    deliver_planned(state, request, chats, &target, rec, gate).await
+}
+
+async fn deliver_planned(
+    state: &Arc<ServerState>,
+    request: &MessageRequest,
+    chats: &impl NativeChat,
+    target: &AgentMessenger,
+    rec: &Value,
+    gate: tokio::sync::MutexGuard<'_, ()>,
+) -> DeliveryOutcome {
+    let store = &state.agent_controls;
+    let id = &request.operation_id;
+    let sid = &request.session_id;
+    let kind = request.kind;
+    let mut guard = Some(gate);
+    let reserved = AtomicBool::new(false);
     let operation = |adapter, status: &str, wakes| Operation {
         wakes,
         transport: Some(adapter),
@@ -1025,9 +1109,10 @@ async fn deliver_checked(
         turn_id: None,
     };
     // Reserve the receipt before a hook can consume the append.
-    let pure_hook = request.allow_hook
+    let journal_hook = request.allow_hook
         && request.queue_mode == QueueMode::Append
-        && matches!(request.sender, Sender::Human { .. } | Sender::Agent { .. })
+        && matches!(request.sender, Sender::Human { .. } | Sender::Agent { .. });
+    let pure_hook = journal_hook
         && matches!(
             target.can_send(&request.sender),
             Ok(Transport::Lossless | Transport::Deny)
@@ -1038,7 +1123,7 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("controlUnknown");
         }
     }
-    let initial_turn_id = rec["activeTurnId"].as_str().map(str::to_owned);
+    let initial_turn = ExpectedTurn::from_record(rec);
     let hook_reserved = AtomicBool::new(pure_hook);
     let hook_guard = || {
         if pure_hook {
@@ -1048,17 +1133,9 @@ async fn deliver_checked(
         let eligible = request.allow_wake
             || session_record(&state.agents.snapshot(), kind, sid).is_some_and(|live| {
                 !effective_state(state, live).wakes()
-                    && initial_turn_id
-                        .as_deref()
-                        .is_none_or(|id| live["activeTurnId"].as_str() == Some(id))
+                    && initial_turn.matches(ExpectedTurn::from_record(live))
             });
-        let has_receipt = store
-            .existing(id)
-            .map_err(|error| {
-                log(&format!("cannot read hook receipt: {error:#}"));
-                "controlUnknown"
-            })?
-            .is_some();
+        let has_receipt = reserved.load(Ordering::Relaxed);
         if !eligible {
             if has_receipt {
                 store.reject(id, "notWorking").map_err(|error| {
@@ -1068,56 +1145,80 @@ async fn deliver_checked(
             }
             return Err("notWorking");
         }
-        if has_receipt {
-            store
-                .fallback(id, Transport::hook(kind), "hookPending")
-                .map_err(|error| {
+        if has_receipt || journal_hook {
+            let reservation = if has_receipt {
+                store.fallback(id, Transport::hook(kind), "hookPending")
+            } else {
+                store.try_begin(operation(Transport::hook(kind), "hookPending", false))
+            };
+            match reservation {
+                Ok(FallbackReservation::Reserved) => hook_reserved.store(true, Ordering::Relaxed),
+                Ok(FallbackReservation::Busy) => unreachable!("hooks bypass pending sends"),
+                Err(error) => {
                     log(&format!("cannot reserve hook fallback: {error:#}"));
-                    "controlUnknown"
-                })?;
-            hook_reserved.store(true, Ordering::Relaxed);
+                    return Err("controlUnknown");
+                }
+            }
         }
         Ok(())
     };
+    let mut busy = false;
+    let mut reserve = |adapter| {
+        if busy {
+            return Err(AdapterResult::NotSent("controlStarting".into()));
+        }
+        if target.state.wakes() && !wake_still_eligible(state, kind, sid) {
+            if guard.is_some() {
+                drop(guard.take());
+            } else if let Err(error) = store.reject(id, "stateChanged") {
+                log(&format!("cannot reject stale wake: {error:#}"));
+                return Err(AdapterResult::Final(DeliveryOutcome::rejected(
+                    "controlUnknown",
+                )));
+            }
+            return Err(AdapterResult::Final(DeliveryOutcome::rejected(
+                "stateChanged",
+            )));
+        }
+        let status = if target.state == EffectiveState::Working
+            || (target.state == EffectiveState::Parked && adapter != Transport::Rex)
+        {
+            "steering"
+        } else {
+            "queued"
+        };
+        let reservation = if guard.is_some() {
+            let mut operation = operation(adapter, status, target.state.wakes());
+            if kind == AgentKind::Pi && !target.pi_host {
+                operation.generation = store.pi_generation(sid);
+            }
+            store.try_begin(operation)
+        } else {
+            store.fallback(id, adapter, status)
+        };
+        match reservation {
+            Ok(FallbackReservation::Reserved) => {
+                reserved.store(true, Ordering::Relaxed);
+                // Keep same-ID retries behind the gate until a receipt exists.
+                drop(guard.take());
+                Ok(())
+            }
+            Ok(FallbackReservation::Busy) => {
+                busy = true;
+                Err(AdapterResult::NotSent("controlStarting".into()))
+            }
+            Err(error) => {
+                log(&format!("cannot reserve delivery: {error:#}"));
+                Err(AdapterResult::Unknown)
+            }
+        }
+    };
     let mut outcome = target
         .send_with_hook_guard(request, &state.interject, hook_guard, |adapter| {
-            let target = &target;
-            let initial_guard = guard.take();
+            let reservation = reserve(adapter);
             async move {
-                if target.state.wakes() && !wake_still_eligible(state, kind, sid) {
-                    if initial_guard.is_none() {
-                        if let Err(error) = store.reject(id, "stateChanged") {
-                            log(&format!("cannot reject stale wake: {error:#}"));
-                            return AdapterResult::Final(DeliveryOutcome::rejected(
-                                "controlUnknown",
-                            ));
-                        }
-                    }
-                    drop(initial_guard);
-                    return AdapterResult::Final(DeliveryOutcome::rejected("stateChanged"));
-                }
-                let status = if target.state == EffectiveState::Working
-                    || (target.state == EffectiveState::Parked && adapter != Transport::Rex)
-                {
-                    "steering"
-                } else {
-                    "queued"
-                };
-                let reservation = if let Some((guard, reserved)) = initial_guard {
-                    let mut operation = operation(adapter, status, target.state.wakes());
-                    if kind == AgentKind::Pi && !target.pi_host {
-                        operation.generation = store.pi_generation(sid);
-                    }
-                    let result = store.begin(operation).map(|_| ());
-                    *reserved = result.is_ok();
-                    drop(guard);
-                    result
-                } else {
-                    store.fallback(id, adapter, status)
-                };
-                if let Err(error) = reservation {
-                    log(&format!("cannot reserve delivery: {error:#}"));
-                    return AdapterResult::Unknown;
+                if let Err(result) = reservation {
+                    return result;
                 }
                 // Re-verify wake eligibility after reservation closes the window where a
                 // competing TurnStart ran before the operation became cancellable (`queued`),
@@ -1139,7 +1240,7 @@ async fn deliver_checked(
                     }
                 }
                 match deliver_immediate(state, request, chats, adapter, target, rec).await {
-                    Ok(op) => match receipt(&op) {
+                    Ok(op) => match request_receipt(state, request, &op) {
                         DeliveryOutcome::Rejected { reason } if reason == "terminalLeftover" => {
                             AdapterResult::Leftover
                         }
@@ -1166,6 +1267,7 @@ async fn deliver_checked(
             }
         })
         .await;
+    let reserved = reserved.into_inner();
     let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
     if hook_reserved.load(Ordering::Relaxed) {
         if hook_queued {
@@ -1182,6 +1284,13 @@ async fn deliver_checked(
                 log(&format!("cannot reject hook receipt: {error:#}"));
                 outcome = DeliveryOutcome::rejected("controlUnknown");
             }
+        }
+    } else if reserved
+        && matches!(&outcome, DeliveryOutcome::Rejected { reason } if reason == "controlStarting")
+    {
+        if let Err(error) = store.reject(id, "controlStarting") {
+            log(&format!("cannot save busy fallback receipt: {error:#}"));
+            outcome = DeliveryOutcome::rejected("controlUnknown");
         }
     }
     drop(guard);
@@ -1328,12 +1437,8 @@ async fn deliver_immediate(
                     unreachable!("Rex is unavailable")
                 }
             };
-            let expected_turn_id = if mode == DeliveryMode::WorkingSteerNoWake {
-                rec["activeTurnId"].as_str()
-            } else {
-                None
-            };
-            match terminal_owner(state, chats, request, mode, expected_turn_id) {
+            let expected_turn = ExpectedTurn::from_record(rec);
+            match terminal_owner(state, chats, request, mode, expected_turn) {
                 Ok(pid) => {
                     return send_to_terminal(
                         state,
@@ -1342,7 +1447,7 @@ async fn deliver_immediate(
                         pid,
                         &text,
                         mode,
-                        expected_turn_id,
+                        expected_turn,
                     )
                     .await;
                 }
@@ -1383,7 +1488,13 @@ async fn deliver_immediate(
         }
         Transport::CodexCli => {
             use codex_cli::CodexCliSend;
-            let result = match chats.send_codex_cli(request, &text, effective).await {
+            let expected_turn_id = (mid_turn && !request.allow_wake)
+                .then(|| native_active_turn_id(rec))
+                .flatten();
+            let result = match chats
+                .send_codex_cli(request, &text, effective, expected_turn_id)
+                .await
+            {
                 CodexCliSend::Delivered { .. } => NativeDelivery::Delivered,
                 CodexCliSend::NativeQueued { .. } => NativeDelivery::Accepted,
                 CodexCliSend::NotSent(reason) => NativeDelivery::NotSent(reason),
@@ -1524,7 +1635,7 @@ fn terminal_owner(
     chats: &impl NativeChat,
     request: &MessageRequest,
     mode: DeliveryMode,
-    expected_turn_id: Option<&str>,
+    expected_turn: ExpectedTurn<'_>,
 ) -> Result<u32, &'static str> {
     let kind = request.kind;
     let sid = &request.session_id;
@@ -1561,8 +1672,10 @@ fn terminal_owner(
         DeliveryMode::WorkingSteer | DeliveryMode::WorkingSteerNoWake => {
             if mode == DeliveryMode::WorkingSteerNoWake
                 && (owner.state != AgentState::Working
-                    || expected_turn_id
-                        .is_some_and(|id| owner.active_turn_id.as_deref() != Some(id)))
+                    || !expected_turn.matches(ExpectedTurn {
+                        id: owner.active_turn_id.as_deref(),
+                        gen: Some(owner.turn_gen),
+                    }))
             {
                 return Err("notWorking");
             }
@@ -1592,7 +1705,7 @@ async fn send_to_terminal(
     pid: u32,
     text: &str,
     mode: DeliveryMode,
-    expected_turn_id: Option<&str>,
+    expected_turn: ExpectedTurn<'_>,
 ) -> anyhow::Result<Operation> {
     use rex_terminal::Outcome;
     use sha2::{Digest, Sha256};
@@ -1605,7 +1718,7 @@ async fn send_to_terminal(
     let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
     let mut owner_error: Option<&'static str> = None;
     let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
-        let owner = terminal_owner(state, chats, request, mode, expected_turn_id);
+        let owner = terminal_owner(state, chats, request, mode, expected_turn);
         if owner != Ok(pid) {
             owner_error = owner
                 .err()
@@ -1692,6 +1805,7 @@ pub(super) fn claim_turn_start(
         observation.control_operation_id = Some(operation.id);
         if kind == AgentKind::Antigravity || observation.turn_id.is_none() {
             observation.turn_id = operation.turn_id;
+            observation.synthetic_turn_id = true;
         }
     }
 }
@@ -2117,8 +2231,8 @@ mod tests {
         DshSteer,
         Pi(PiSendMode),
         Antigravity(DeliveryStrategy, SurfaceHint, Option<u32>),
-        Codex(EffectiveState),
-        CodexProbe(bool),
+        Codex(EffectiveState, Option<String>),
+        CodexProbe(bool, Option<String>),
         Grok(EffectiveState),
     }
 
@@ -2231,8 +2345,16 @@ mod tests {
         fn codex_cli_available(&self, _: &str) -> bool {
             self.native.is_some()
         }
-        async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
-            match self.record(Call::CodexProbe(steer), sid) {
+        async fn probe_codex_cli(
+            &self,
+            sid: &str,
+            steer: bool,
+            expected_turn_id: Option<&str>,
+        ) -> Result<(), &'static str> {
+            match self.record(
+                Call::CodexProbe(steer, expected_turn_id.map(str::to_owned)),
+                sid,
+            ) {
                 NativeDelivery::NotSent(reason) => Err(reason),
                 NativeDelivery::Delivered => Ok(()),
                 _ => panic!("unexpected probe response"),
@@ -2243,12 +2365,16 @@ mod tests {
             _: &MessageRequest,
             text: &str,
             state: EffectiveState,
+            expected_turn_id: Option<&str>,
         ) -> codex_cli::CodexCliSend {
             use codex_cli::CodexCliSend;
             if let Some(pause) = &self.pause_codex {
                 pause.notified().await;
             }
-            match self.record(Call::Codex(state), text) {
+            match self.record(
+                Call::Codex(state, expected_turn_id.map(str::to_owned)),
+                text,
+            ) {
                 NativeDelivery::Delivered => CodexCliSend::Delivered {
                     turn_id: "active".into(),
                 },
@@ -2358,7 +2484,7 @@ mod tests {
             .upsert_working(AgentKind::Codex, sid, None, None);
         let messenger = messenger_for(&state, &record(&state, sid), chat).unwrap();
         assert_eq!(messenger.state, EffectiveState::Working);
-        plan_send_dry_run_with(&messenger, &Sender::human("preview"), sid, chat).await
+        plan_send_dry_run_with(&messenger, &Sender::human("preview"), sid, None, chat).await
     }
 
     #[tokio::test]
@@ -2381,7 +2507,7 @@ mod tests {
         request.allow_wake = false;
         let target = messenger_for(&state, &record(&state, "s"), &chat).unwrap();
         assert_eq!(
-            plan_send_dry_run_with(&target, &request.sender, "s", &chat).await,
+            plan_send_dry_run_with(&target, &request.sender, "s", None, &chat).await,
             Ok(Transport::Lossless)
         );
         for _ in 0..2 {
@@ -2403,10 +2529,43 @@ mod tests {
         assert_eq!(
             *chat.calls.lock().unwrap(),
             [
-                (Call::CodexProbe(true), "s".into()),
-                (Call::Codex(EffectiveState::Working), "hi".into())
+                (Call::CodexProbe(true, None), "s".into()),
+                (Call::Codex(EffectiveState::Working, None), "hi".into())
             ]
         );
+    }
+
+    async fn contend_after_codex_rejection(
+        state: &Arc<ServerState>,
+        request: &MessageRequest,
+        expected: DeliveryOutcome,
+    ) -> Operation {
+        let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        chat.pause_codex = Some(tokio::sync::Notify::new());
+        let mut send = Box::pin(deliver(state, request, &chat));
+        assert!(futures_util::poll!(&mut send).is_pending());
+
+        // A second send reserves the session between native rejection and fallback.
+        let store = &state.agent_controls;
+        store
+            .reject(&request.operation_id, "nativeUnavailable")
+            .unwrap();
+        store
+            .begin(Operation {
+                kind: request.kind,
+                session_id: request.session_id.clone(),
+                status: "steering".into(),
+                wakes: false,
+                transport: Some(Transport::CodexCli),
+                ..queued_operation()
+            })
+            .unwrap();
+        chat.pause_codex.as_ref().unwrap().notify_one();
+        assert_eq!(send.await, expected);
+        assert!(store.pending(request.kind, &request.session_id));
+        assert_eq!(deliver(state, request, &chat).await, expected);
+        assert_eq!(chat.calls.lock().unwrap().len(), 1);
+        store.existing(&request.operation_id).unwrap().unwrap()
     }
 
     #[tokio::test]
@@ -2417,36 +2576,17 @@ mod tests {
         let kind = AgentKind::Codex;
         turn_starts(&state, kind, "s", Some("active"));
         let request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
-        let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
-        chat.pause_codex = Some(tokio::sync::Notify::new());
-        let mut send = Box::pin(deliver(&state, &request, &chat));
-        assert!(futures_util::poll!(&mut send).is_pending());
-
-        // A second send reserves the session between native rejection and hook fallback.
-        let store = &state.agent_controls;
-        let id = &request.operation_id;
-        store.reject(id, "nativeUnavailable").unwrap();
-        store
-            .begin(Operation {
-                kind,
-                session_id: "s".into(),
-                status: "steering".into(),
-                wakes: false,
-                transport: Some(Transport::CodexCli),
-                ..queued_operation()
-            })
-            .unwrap();
-        chat.pause_codex.as_ref().unwrap().notify_one();
-        let queued = DeliveryOutcome::HookQueued {
-            tier: LosslessHook,
-            pending: 1,
-        };
-        assert_eq!(send.await, queued);
-        assert!(store.pending(kind, "s"));
-        let receipt = store.existing(id).unwrap().unwrap();
+        let receipt = contend_after_codex_rejection(
+            &state,
+            &request,
+            DeliveryOutcome::HookQueued {
+                tier: LosslessHook,
+                pending: 1,
+            },
+        )
+        .await;
         assert_eq!(receipt.status, "hookQueued");
         assert_eq!(receipt.transport, Some(Transport::Lossless));
-        assert_eq!(deliver(&state, &request, &chat).await, queued);
         assert_eq!(state.interject.pending_count("s"), 1);
     }
 
@@ -2473,11 +2613,12 @@ mod tests {
 
     #[tokio::test]
     async fn no_wake_codex_hook_fallback_rejects_a_finished_or_replaced_turn() {
-        for initial in [None, Some("first")] {
+        for (initial, replace) in [(None, false), (None, true), (Some("first"), true)] {
             let dir = tempfile::tempdir().unwrap();
             let state = state(dir.path());
             let kind = AgentKind::Codex;
             turn_starts(&state, kind, "s", initial);
+            assert_eq!(record(&state, "s")["turnGen"], 1);
             let mut request =
                 MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
             request.allow_wake = false;
@@ -2490,9 +2631,12 @@ mod tests {
             state
                 .agents
                 .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
-            if initial.is_some() {
-                turn_starts(&state, kind, "s", Some("second"));
-                assert_eq!(record(&state, "s")["activeTurnId"], "second");
+            if replace {
+                let next = initial.map(|_| "second");
+                turn_starts(&state, kind, "s", next);
+                let live = record(&state, "s");
+                assert_eq!(live["activeTurnId"].as_str(), next);
+                assert_eq!(live["turnGen"], 2);
             } else {
                 assert_eq!(record(&state, "s")["state"], "idle");
             }
@@ -2516,7 +2660,7 @@ mod tests {
         assert_eq!(route.name(), "codexCli");
         assert_eq!(
             *chat.calls.lock().unwrap(),
-            [(Call::CodexProbe(true), "session".into())]
+            [(Call::CodexProbe(true, None), "session".into())]
         );
     }
 
@@ -2657,7 +2801,7 @@ mod tests {
                     Some(4242),
                 ),
             ),
-            (Codex, Working, "codexCli", Call::Codex(Working)),
+            (Codex, Working, "codexCli", Call::Codex(Working, None)),
             (Grok, Working, "grokRpc", Call::Grok(Working)),
         ] {
             for answer in [Delivered, Accepted, NotSent("nativeUnavailable"), Unknown] {
@@ -2832,6 +2976,7 @@ mod tests {
             &wake,
             &delivered_chat,
             Some(EffectiveState::Parked),
+            ExpectedTurn::default(),
             gate,
         )
         .await;
@@ -2861,6 +3006,7 @@ mod tests {
             &unavailable_wake,
             &unavailable_chat,
             Some(EffectiveState::Parked),
+            ExpectedTurn::default(),
             gate,
         )
         .await;
@@ -2925,7 +3071,7 @@ mod tests {
                 Antigravity,
                 Call::Antigravity(DeliveryStrategy::WhenIdle, SurfaceHint::App, None),
             ),
-            (Codex, Call::Codex(EffectiveState::Idle)),
+            (Codex, Call::Codex(EffectiveState::Idle, None)),
             (Grok, Call::Grok(EffectiveState::Idle)),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -4708,6 +4854,218 @@ mod tests {
             }
         }
 
+        #[tokio::test]
+        async fn hosted_codex_only_pins_no_wake_steers_to_the_observed_turn() {
+            for allow_wake in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let mut request = working_request(&state, AgentKind::Codex);
+                request.allow_wake = allow_wake;
+                let rex = fake::install(None);
+                let chat = Chat::native(if allow_wake {
+                    NativeDelivery::Delivered
+                } else {
+                    NativeDelivery::NotSent("stateChanged")
+                });
+                let rec = record(&state, "s");
+                let target = messenger_for(&state, &rec, &chat).unwrap();
+                let expected = if allow_wake { None } else { Some("active") };
+                let plan =
+                    plan_send_dry_run_with(&target, &request.sender, "s", expected, &chat).await;
+                let outcome = deliver(&state, &request, &chat).await;
+                if allow_wake {
+                    assert_eq!(plan, Ok(Transport::CodexCli));
+                    assert!(matches!(
+                        outcome,
+                        DeliveryOutcome::Delivered {
+                            transport: "codexCli",
+                            ..
+                        }
+                    ));
+                } else {
+                    assert_eq!(plan, Err("stateChanged"));
+                    assert_eq!(outcome, DeliveryOutcome::rejected("notWorking"));
+                }
+                let calls = chat.calls.lock().unwrap();
+                assert_eq!(
+                    calls[0].0,
+                    Call::CodexProbe(true, expected.map(str::to_owned))
+                );
+                assert_eq!(
+                    calls[1].0,
+                    Call::Codex(EffectiveState::Working, expected.map(str::to_owned))
+                );
+                assert!(rex.typed().is_empty());
+                assert_eq!(state.interject.pending_count("s"), 0);
+            }
+        }
+
+        #[tokio::test]
+        async fn codex_steer_skips_the_synthetic_turn_id_of_a_rex_wake() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Codex;
+            in_rex(&state, kind, "s", REX_PID);
+            let rex = fake::install(Some(Script::new(submitted()).on_enter({
+                let state = state.clone();
+                move || turn_starts(&state, kind, "s", None)
+            })));
+            let wake = send_with(
+                &state,
+                terminal_message(kind, "wake", "s", "go"),
+                &no_app_chat(),
+            )
+            .await;
+            let rec = record(&state, "s");
+            assert_eq!(rec["activeTurnId"], wake.started_control.unwrap().turn_id);
+            assert_eq!(rec["syntheticTurnId"], true);
+            assert_eq!(native_active_turn_id(&rec), None);
+
+            let mut request =
+                MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+            request.allow_wake = false;
+            let chat = Chat::native(NativeDelivery::Delivered);
+            assert!(matches!(
+                deliver(&state, &request, &chat).await,
+                DeliveryOutcome::Delivered {
+                    transport: "codexCli",
+                    ..
+                }
+            ));
+            assert_eq!(
+                chat.calls.lock().unwrap()[0].0,
+                Call::Codex(EffectiveState::Working, None)
+            );
+            assert_eq!(rex.typed().len(), 1);
+            apply(
+                &state,
+                kind,
+                "s",
+                LifecycleEvent::TurnEnd,
+                completed(),
+                None,
+            );
+            assert!(record(&state, "s").get("syntheticTurnId").is_none());
+        }
+
+        #[tokio::test]
+        async fn busy_initial_reservation_skips_native_and_rex_and_respects_hook_policy() {
+            use std::future::Future;
+            use std::task::{Context, Wake, Waker};
+
+            // Observe the receipt when the gate wakes the retry, before the executor polls it again.
+            struct RetryWake {
+                state: Arc<ServerState>,
+                id: String,
+                status: StdMutex<Option<String>>,
+            }
+            impl Wake for RetryWake {
+                fn wake(self: Arc<Self>) {
+                    let receipt = self.state.agent_controls.existing(&self.id).unwrap();
+                    *self.status.lock().unwrap() = receipt.map(|op| op.status);
+                }
+            }
+
+            for allow_hook in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let kind = AgentKind::Codex;
+                let mut request = working_request(&state, kind);
+                request.allow_wake = false;
+                request.allow_hook = allow_hook;
+                let rex = fake::install(None);
+                let chat = Chat::native(NativeDelivery::Delivered);
+                let rec = record(&state, "s");
+                let store = &state.agent_controls;
+                let other = store
+                    .begin(Operation {
+                        kind,
+                        session_id: "s".into(),
+                        wakes: false,
+                        status: "steering".into(),
+                        transport: Some(Transport::CodexCli),
+                        ..queued_operation()
+                    })
+                    .unwrap();
+                store.reject(&other.id, "nativeUnavailable").unwrap();
+
+                // A previously rejected send reclaims the session after planning.
+                let gate = store.send_gate.lock().await;
+                let target = messenger_for(&state, &rec, &chat).unwrap();
+                assert_eq!(
+                    store
+                        .fallback(&other.id, Transport::Rex, "steering")
+                        .unwrap(),
+                    FallbackReservation::Reserved
+                );
+
+                let first = deliver_planned(&state, &request, &chat, &target, &rec, gate);
+                if allow_hook {
+                    let observer = Arc::new(RetryWake {
+                        state: state.clone(),
+                        id: request.operation_id.clone(),
+                        status: StdMutex::new(None),
+                    });
+                    let waker = Waker::from(observer.clone());
+                    let mut retry = Box::pin(deliver(&state, &request, &chat));
+                    assert!(retry
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending());
+                    let outcome = first.await;
+                    assert_eq!(
+                        observer.status.lock().unwrap().as_deref(),
+                        Some("hookQueued")
+                    );
+                    assert_eq!(
+                        outcome,
+                        DeliveryOutcome::HookQueued {
+                            tier: LosslessHook,
+                            pending: 1
+                        }
+                    );
+                    assert_eq!(retry.await, outcome);
+                } else {
+                    assert_eq!(first.await, DeliveryOutcome::rejected("controlStarting"));
+                    assert!(store.existing(&request.operation_id).unwrap().is_none());
+                }
+                assert!(store.pending(kind, "s"));
+                assert!(chat.calls.lock().unwrap().is_empty());
+                assert!(rex.typed().is_empty());
+                assert_eq!(state.interject.pending_count("s"), usize::from(allow_hook));
+            }
+        }
+
+        #[tokio::test]
+        async fn busy_rex_fallback_after_codex_rejection_replays_the_hook_or_control_starting() {
+            for allow_hook in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let mut request = working_request(&state, AgentKind::Codex);
+                request.allow_wake = false;
+                request.allow_hook = allow_hook;
+                let rex = fake::install(None);
+                let expected = if allow_hook {
+                    DeliveryOutcome::HookQueued {
+                        tier: LosslessHook,
+                        pending: 1,
+                    }
+                } else {
+                    DeliveryOutcome::rejected("controlStarting")
+                };
+                let receipt = contend_after_codex_rejection(&state, &request, expected).await;
+                assert!(rex.typed().is_empty());
+                assert_eq!(state.interject.pending_count("s"), usize::from(allow_hook));
+                if allow_hook {
+                    assert_eq!(receipt.status, "hookQueued");
+                    assert_eq!(receipt.transport, Some(Transport::Lossless));
+                } else {
+                    assert_eq!(receipt.status, "rejected");
+                    assert_eq!(receipt.reason.as_deref(), Some("controlStarting"));
+                }
+            }
+        }
+
         #[tokio::test(start_paused = true)]
         async fn standalone_codex_tries_no_wake_rex_before_the_lossless_hook() {
             for answer in [submitted(), Outcome::NotSent(Reason::Draft)] {
@@ -4719,7 +5077,8 @@ mod tests {
                 let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
                 let target = messenger_for(&state, &record(&state, "s"), &chat).unwrap();
                 assert_eq!(
-                    plan_send_dry_run_with(&target, &request.sender, "s", &chat).await,
+                    plan_send_dry_run_with(&target, &request.sender, "s", Some("active"), &chat)
+                        .await,
                     Ok(Transport::Rex)
                 );
                 let outcome = deliver(&state, &request, &chat).await;
@@ -4750,11 +5109,20 @@ mod tests {
 
         #[tokio::test]
         async fn no_wake_rex_fallback_rejects_a_turn_replaced_before_typing_or_enter() {
+            check_rex_turn_replaced(Some("active"), Some("replacement")).await;
+            check_rex_turn_replaced(None, None).await;
+        }
+
+        async fn check_rex_turn_replaced(first: Option<&str>, second: Option<&'static str>) {
             for while_typing in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
                 let state = state(dir.path());
                 let kind = AgentKind::Codex;
-                let mut request = working_request(&state, kind);
+                in_rex(&state, kind, "s", REX_PID);
+                turn_starts(&state, kind, "s", first);
+                assert_eq!(record(&state, "s")["turnGen"], 1);
+                let mut request =
+                    MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
                 request.allow_wake = false;
                 let rex = fake::install(None);
                 let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
@@ -4767,7 +5135,7 @@ mod tests {
                         state
                             .agents
                             .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
-                        turn_starts(&state, kind, "s", Some("replacement"));
+                        turn_starts(&state, kind, "s", second);
                     }
                 };
                 let script = Script::new(submitted());
@@ -4779,7 +5147,9 @@ mod tests {
                 }
                 chat.pause_codex.as_ref().unwrap().notify_one();
                 assert_eq!(send.await, DeliveryOutcome::rejected("notWorking"));
-                assert_eq!(record(&state, "s")["activeTurnId"], "replacement");
+                let live = record(&state, "s");
+                assert_eq!(live["activeTurnId"].as_str(), second);
+                assert_eq!(live["turnGen"], 2);
                 assert_eq!(rex.typed().len(), usize::from(while_typing));
                 assert!(rex.typed().iter().all(|call| !call.entered));
                 assert_eq!(state.interject.pending_count("s"), 0);

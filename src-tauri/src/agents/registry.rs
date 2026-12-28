@@ -212,6 +212,8 @@ pub struct AgentRecord {
     pub turn_started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic_turn_id: bool,
     #[serde(default)]
     pub turn_gen: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +281,7 @@ impl AgentRecord {
             turn_steps: 0,
             turn_started_at: None,
             active_turn_id: None,
+            synthetic_turn_id: false,
             turn_gen: 0,
             approved_end: None,
             last_turn_result: None,
@@ -368,6 +371,7 @@ impl AgentRecord {
 pub struct TerminalOwnerSnapshot {
     pub state: AgentState,
     pub active_turn_id: Option<String>,
+    pub turn_gen: u64,
     pub pid: Option<u32>,
     pub shares_process: bool,
     pub valid_failure_result: bool,
@@ -1379,7 +1383,9 @@ impl AgentRegistry {
         match (event, observation) {
             (LifecycleEvent::TurnStart, obs) => {
                 record.open_turn();
-                record.active_turn_id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
+                let id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
+                record.synthetic_turn_id = id.is_some() && obs.is_some_and(|o| o.synthetic_turn_id);
+                record.active_turn_id = id;
                 changed = true;
             }
             (LifecycleEvent::Activity, obs) => {
@@ -1397,6 +1403,8 @@ impl AgentRegistry {
                             record.open_turn();
                             changed = true;
                         }
+                        record.synthetic_turn_id =
+                            id.is_some() && obs.is_some_and(|o| o.synthetic_turn_id);
                         record.active_turn_id = id.cloned().or_else(new_local_id);
                         changed |= record.active_turn_id.is_some();
                     }
@@ -1405,6 +1413,7 @@ impl AgentRegistry {
             (LifecycleEvent::TurnEnd, None) => {
                 changed |= record.pending_turn_result.take().is_some();
                 changed |= record.active_turn_id.take().is_some();
+                record.synthetic_turn_id = false;
             }
             (LifecycleEvent::TurnEnd, Some(observation)) => {
                 if observation.provisional {
@@ -1460,6 +1469,7 @@ impl AgentRegistry {
                     record.last_turn_result = Some(result);
                 }
                 record.active_turn_id = None;
+                record.synthetic_turn_id = false;
             }
             _ => {}
         }
@@ -1499,6 +1509,7 @@ impl AgentRegistry {
                     tag(&r)
                 ));
                 r.pending_turn_result = None;
+                r.synthetic_turn_id = false;
                 if let Some(turn_id) = r.active_turn_id.take() {
                     if r.last_turn_result.is_none() {
                         r.last_turn_result = Some(TurnResult {
@@ -2059,6 +2070,7 @@ impl AgentRegistry {
         Some(TerminalOwnerSnapshot {
             state: rec.state,
             active_turn_id: rec.active_turn_id.clone(),
+            turn_gen: rec.turn_gen,
             pid: rec.pid,
             shares_process,
             valid_failure_result,
@@ -5858,6 +5870,7 @@ mod tests {
             turn_steps: 0,
             turn_started_at: None,
             active_turn_id: None,
+            synthetic_turn_id: false,
             turn_gen: 0,
             approved_end: None,
             last_turn_result: None,

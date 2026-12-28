@@ -62,6 +62,8 @@ pub struct Observation {
     pub consumer_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synthetic_turn_id: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<TurnResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

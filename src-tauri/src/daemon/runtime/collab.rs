@@ -1304,6 +1304,17 @@ fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'s
     }
 }
 
+fn send_turn_id(r: &Value, wake: bool, dry_run: bool) -> Option<&str> {
+    if wake {
+        None
+    } else if dry_run {
+        agent_control::native_active_turn_id(r)
+    } else {
+        // The gate compares registry identities, including a turn assigned by Rex.
+        r["activeTurnId"].as_str()
+    }
+}
+
 async fn send(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
@@ -1344,8 +1355,10 @@ async fn send(
         return Ok(error("waitingHuman"));
     }
     let target = format!("{}:{id}", kind.as_str());
+    let expected_turn_id = send_turn_id(r, wake, dry_run);
     if dry_run {
-        let plan = agent_control::plan_send_dry_run(&messenger, &sender, id).await;
+        let plan =
+            agent_control::plan_send_dry_run(&messenger, &sender, id, expected_turn_id).await;
         let can_deliver = plan.is_ok();
         return Ok(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
@@ -1438,11 +1451,22 @@ async fn send(
         }
     }
     // Approval remains cancellable. Once authorized, finish the receipt and audit even on EOF.
+    let expected_turn_id = expected_turn_id.map(str::to_owned);
+    let expected_turn_gen = (!wake).then(|| r["turnGen"].as_u64()).flatten();
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let gate = state.agent_controls.send_gate.lock().await;
-        let outcome =
-            agent_control::deliver_agent_message(&state, &request, messenger.state, gate).await;
+        let outcome = agent_control::deliver_agent_message(
+            &state,
+            &request,
+            messenger.state,
+            agent_control::ExpectedTurn {
+                id: expected_turn_id.as_deref(),
+                gen: expected_turn_gen,
+            },
+            gate,
+        )
+        .await;
         let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
         let mut result = agent_control::console_receipt(outcome, lang);
         let accepted = result["status"] == "accepted";
@@ -2887,8 +2911,14 @@ async fn deliver_idle_wake(
     // Leave the pointer revocable while another send owns the gate.
     let gate = state.agent_controls.send_gate.lock().await;
     let wake = take_wake(state, sup)?;
-    let outcome =
-        agent_control::deliver_agent_message(state, &wake.request, wake.expected, gate).await;
+    let outcome = agent_control::deliver_agent_message(
+        state,
+        &wake.request,
+        wake.expected,
+        agent_control::ExpectedTurn::default(),
+        gate,
+    )
+    .await;
     Some((wake, outcome))
 }
 
@@ -4899,6 +4929,81 @@ mod tests {
             tail,
             vec![json!({"role":"assistant","text":"完成","at":5,"clipped":true})]
         );
+    }
+
+    #[test]
+    fn default_working_codex_send_and_dry_run_pin_the_same_native_turn() {
+        let mut row = json!({"kind":"codex","state":"working","activeTurnId":"turn-A"});
+        let wake = check_send(Quiescence::Working, false, false).unwrap();
+        assert_eq!(send_turn_id(&row, wake, true), Some("turn-A"));
+        assert_eq!(send_turn_id(&row, wake, false), Some("turn-A"));
+        row["syntheticTurnId"] = json!(true);
+        assert_eq!(send_turn_id(&row, wake, true), None);
+        assert_eq!(send_turn_id(&row, wake, false), Some("turn-A"));
+    }
+
+    #[tokio::test]
+    async fn a_working_send_cannot_steer_a_turn_replaced_while_waiting_for_the_gate() {
+        check_turn_replaced_at_gate(Some("turn-A"), Some("turn-B")).await;
+        check_turn_replaced_at_gate(None, None).await;
+    }
+
+    async fn check_turn_replaced_at_gate(first: Option<&str>, second: Option<&str>) {
+        use crate::agents::result::Observation;
+        use crate::integrations::rex_terminal::fake;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let start = |id: Option<&str>| {
+            state.agents.apply_observed(
+                AgentKind::Codex,
+                LifecycleEvent::TurnStart,
+                "s",
+                Some(4242),
+                None,
+                0,
+                Some(&Observation {
+                    turn_id: id.map(str::to_owned),
+                    ..Observation::default()
+                }),
+            );
+        };
+        start(first);
+        state.agents.set_terminal_for_test("s", "rex");
+        let rex = fake::install(None);
+        let cfg = AppConfig::default();
+        let snapshot = state.agents.snapshot();
+        assert_eq!(snapshot[0]["activeTurnId"].as_str(), first);
+        assert_eq!(snapshot[0]["turnGen"], 1);
+        let action = CollabAction::Send {
+            target: "s".into(),
+            message: "hello".into(),
+            attachments: vec![],
+            no_wake: false,
+            idle_only: false,
+            dry_run: false,
+        };
+        let gate = state.agent_controls.send_gate.lock().await;
+        let mut sending = Box::pin(send(
+            &state,
+            &cfg,
+            &VerifiedCaller::HumanScript,
+            &snapshot[0],
+            action,
+        ));
+        assert!(futures_util::poll!(&mut sending).is_pending());
+        start(second);
+        let live = state.agents.snapshot();
+        assert_eq!(live[0]["activeTurnId"].as_str(), second);
+        assert_eq!(live[0]["turnGen"], 2);
+        drop(gate);
+
+        let result = sending.await.unwrap();
+        assert_eq!(result["code"], "notWorking");
+        let id = result["operationId"].as_str().unwrap();
+        assert!(state.agent_controls.existing(id).unwrap().is_none());
+        assert!(rex.typed().is_empty());
+        assert_eq!(state.interject.pending_count("s"), 0);
     }
 
     #[test]
