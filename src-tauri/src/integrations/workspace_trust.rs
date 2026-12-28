@@ -53,45 +53,70 @@ impl TrustRoots {
 
     pub fn live_for(kind: AgentKind, cfg: &crate::config::AppConfig) -> Self {
         let mut roots = Self::live();
+        if crate::development::session::directory_for(kind).is_some() {
+            return roots;
+        }
         let Some(raw) = cfg.agent_tasks.launch_command(kind) else {
             return roots;
         };
-        let Ok(Some(resolved)) = crate::integrations::launch_command::resolve_custom_command(raw)
-        else {
-            return roots;
+        roots.apply_launch_home(
+            kind,
+            raw,
+            crate::integrations::launch_command::CommandPlatform::current(),
+        );
+        roots
+    }
+
+    fn apply_launch_home(
+        &mut self,
+        kind: AgentKind,
+        raw: &str,
+        platform: crate::integrations::launch_command::CommandPlatform,
+    ) {
+        use crate::integrations::launch_command::{parse_launch_command, CommandPlatform};
+        let Ok(Some(parsed)) = parse_launch_command(raw, platform, &paths::home()) else {
+            return;
         };
         let home = |key: &str| {
-            resolved
+            parsed
                 .env
-                .get(key)
-                .map(Path::new)
+                .iter()
+                .find(|(name, _)| {
+                    *name == key
+                        || (platform == CommandPlatform::Windows && name.eq_ignore_ascii_case(key))
+                })
+                .map(|(_, value)| Path::new(value))
                 .filter(|p| p.is_absolute())
         };
         match kind {
+            AgentKind::Antigravity => {
+                if let Some(dir) = home("GEMINI_HOME") {
+                    self.agy_settings_json = dir.join("antigravity-cli/settings.json");
+                }
+            }
             AgentKind::Codex => {
                 if let Some(dir) = home("CODEX_HOME") {
-                    roots.codex_config_toml = dir.join("config.toml");
+                    self.codex_config_toml = dir.join("config.toml");
                 }
             }
             AgentKind::Claude => {
                 if let Some(dir) = home("CLAUDE_CONFIG_DIR") {
-                    roots.claude_json = dir.join(".claude.json");
+                    self.claude_json = dir.join(".claude.json");
                 }
             }
             AgentKind::Grok => {
                 if let Some(dir) = home("GROK_HOME") {
-                    roots.grok_trusted_folders_toml = dir.join("trusted_folders.toml");
+                    self.grok_trusted_folders_toml = dir.join("trusted_folders.toml");
                 }
             }
             AgentKind::Pi => {
                 if let Some(dir) = home("PI_CODING_AGENT_DIR") {
-                    roots.pi_trust_json = dir.join("trust.json");
-                    roots.pi_settings_json = dir.join("settings.json");
+                    self.pi_trust_json = dir.join("trust.json");
+                    self.pi_settings_json = dir.join("settings.json");
                 }
             }
             _ => {}
         }
-        roots
     }
 
     #[cfg(test)]
@@ -424,6 +449,23 @@ fn explicit_trust_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots)
     }
 }
 
+// A custom launch home or a file symlink can lie outside the default
+// integration directories checked by IntegrationMutationLock.
+fn require_private_destination(path: &Path, root: &Path) -> Result<()> {
+    let ancestor = path
+        .ancestors()
+        .find(|p| p.exists())
+        .context("missing config ancestor")?;
+    ensure!(
+        !path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+            && ancestor.canonicalize()?.starts_with(root.canonicalize()?),
+        "Trust settings escape the private account or profile"
+    );
+    Ok(())
+}
+
 fn config_target(path: &Path) -> Result<PathBuf> {
     match fs::canonicalize(path) {
         Ok(resolved) => Ok(resolved),
@@ -550,6 +592,13 @@ fn grant_unlocked(
         cwd.display()
     );
     let destination = config_target(path)?;
+    if let Some(profile) = crate::development::session::active().map_err(anyhow::Error::msg)? {
+        require_private_destination(&destination, &profile.directory)?;
+    } else if let Some(fixture) =
+        crate::development::routing::fixture().map_err(anyhow::Error::msg)?
+    {
+        require_private_destination(&destination, &fixture.account_home)?;
+    }
     let original = read_config(&destination)?;
     // Re-read both sides of inheritance under the writer lock. A manual grant can
     // override a refusal only when that refusal was disclosed on the card.
@@ -863,6 +912,48 @@ mod tests {
             pi_settings_json: dir.join("pi.json"),
             lock_dir: dir.join("locks"),
         }
+    }
+
+    #[test]
+    fn private_trust_destinations_include_the_actual_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("profile");
+        fs::create_dir(&root).unwrap();
+        require_private_destination(&root.join(".codex/config.toml"), &root).unwrap();
+        assert!(
+            require_private_destination(&dir.path().join("outside/config.toml"), &root).is_err()
+        );
+        #[cfg(unix)]
+        {
+            let other = dir.path().join("other.toml");
+            fs::write(&other, "").unwrap();
+            let path = root.join("config.toml");
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            assert!(require_private_destination(&config_target(&path).unwrap(), &root).is_err());
+        }
+    }
+
+    #[test]
+    fn custom_trust_homes_follow_the_launchers_environment_even_before_binary_resolution() {
+        use crate::integrations::launch_command::CommandPlatform;
+        let dir = tempfile::tempdir().unwrap();
+        let mut roots = roots(dir.path());
+        let profile = dir.path().join("profile name");
+        let assignment = |key: &str| format!("{key}=\"{}\" sample-agent", profile.display());
+        roots.apply_launch_home(
+            Antigravity,
+            &assignment("GEMINI_HOME"),
+            CommandPlatform::current(),
+        );
+        assert_eq!(
+            roots.agy_settings_json,
+            profile.join("antigravity-cli/settings.json")
+        );
+        let default = roots.codex_config_toml.clone();
+        roots.apply_launch_home(Codex, &assignment("codex_home"), CommandPlatform::Unix);
+        assert_eq!(roots.codex_config_toml, default);
+        roots.apply_launch_home(Codex, &assignment("codex_home"), CommandPlatform::Windows);
+        assert_eq!(roots.codex_config_toml, profile.join("config.toml"));
     }
 
     fn linked(dir: &Path, relative: bool) -> LinkedWorktree {
