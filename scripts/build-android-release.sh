@@ -96,12 +96,13 @@ fi
 find_build_tool() {
   local tool="$1"
   if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
-    local latest
-    latest="$(ls -1 "$SDK_ROOT/build-tools" | sort -V | tail -n 1)"
-    if [ -n "$latest" ] && [ -x "$SDK_ROOT/build-tools/$latest/$tool" ]; then
-      printf '%s\n' "$SDK_ROOT/build-tools/$latest/$tool"
-      return 0
-    fi
+    local ver
+    while IFS= read -r ver; do
+      if [ -n "$ver" ] && [ -x "$SDK_ROOT/build-tools/$ver/$tool" ]; then
+        printf '%s\n' "$SDK_ROOT/build-tools/$ver/$tool"
+        return 0
+      fi
+    done < <(ls -1 "$SDK_ROOT/build-tools" | sort -Vr)
   fi
   command -v "$tool" || return 1
 }
@@ -110,12 +111,34 @@ APKSIGNER="$(find_build_tool apksigner)"
 AAPT2="$(find_build_tool aapt2)"
 
 # Keep certificate details out of public workflow logs; verify signature and pinned SHA-256 digest silently.
-SIGN_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")"
-ACTUAL_SHA256="$(printf '%s\n' "$SIGN_OUTPUT" | awk -F'SHA-256 digest: ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}' | tr -d '[:space:]')"
-if [ -z "$ACTUAL_SHA256" ]; then
+SIGN_OUTPUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC" 2>&1)"
+ACTUAL_SHA256="$(SIGN_OUTPUT="$SIGN_OUTPUT" python3 - <<'PY'
+import os, re, sys
+
+text = os.environ.get("SIGN_OUTPUT", "")
+patterns = [
+    r"Signer\s+#1\s+certificate\s+SHA-?256\s+digest:\s*([0-9a-fA-F]{64})",
+    r"Signer\s*\([^)]*\)\s+certificate\s+SHA-?256\s+digest:\s*([0-9a-fA-F]{64})",
+    r"certificate\s+SHA-?256\s+digest:\s*([0-9a-fA-F]{64})",
+]
+for pat in patterns:
+    m = re.search(pat, text, re.IGNORECASE)
+    if m:
+        print(m.group(1).lower())
+        sys.exit(0)
+
+sanitized = []
+for line in text.splitlines():
+    line = re.sub(r"(DN:).*", r"\1 <REDACTED>", line)
+    line = re.sub(r"[0-9a-fA-F]{16,}", "<HEX>", line)
+    sanitized.append(line)
+sys.stderr.write("apksigner sanitized output:\n" + "\n".join(sanitized) + "\n")
+sys.exit(1)
+PY
+)" || {
   echo "::error::failed to parse Signer #1 SHA-256 digest from apksigner output" >&2
   exit 1
-fi
+}
 
 if [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
   echo "::error::APK signing certificate SHA-256 mismatch" >&2

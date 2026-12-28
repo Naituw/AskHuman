@@ -99,13 +99,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           lfs: true # Android launcher PNGs are stored in Git LFS.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-home-cache-cleanup: true
+      - uses: gradle/actions/setup-gradle@v6
       - name: Accept Android SDK licenses
         run: |
           if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
