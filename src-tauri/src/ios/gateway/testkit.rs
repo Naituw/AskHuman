@@ -890,6 +890,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         waiting_request_id: None,
         waiting_preview: None,
         parent_session_id: None,
+        spawned_by_collab: false,
         spawn_label: None,
         supervisor_session_id: None,
         waiting_supervisor: false,

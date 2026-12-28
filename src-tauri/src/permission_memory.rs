@@ -677,6 +677,7 @@ fn collaboration_usage_allowed(sub: &str, args: &[String]) -> bool {
             return matches!(args, [a] if matches!(a.as_str(), "-h" | "--help"))
                 || crate::cli::agents_collab_cmd::valid_usage(sub, args)
         }
+        "close" => return crate::cli::agents_collab_cmd::valid_usage(sub, args),
         "help" => return args.is_empty(),
         "spawn" | "reply" | "adopt" | "detach" | "inbox" => {}
         _ => return false,
@@ -872,6 +873,7 @@ fn is_askhuman_self_tool(tool_name: &str, tool_input: Option<&Value>) -> bool {
                     | "reply"
                     | "adopt"
                     | "detach"
+                    | "close"
                     | "help"
             )
         ),
@@ -2390,6 +2392,8 @@ mod tests {
             "reply abc -o 1",
             "adopt abc",
             "detach abc",
+            "close abc",
+            "close pi:abc --force --json",
             "help",
         ] {
             assert!(allowed(args), "{args}");
@@ -2408,6 +2412,16 @@ mod tests {
             "reply abc --permission yolo",
             "spawn codex --bogus task",
             "adopt abc --cwd x",
+            "close",
+            "close --force",
+            "close --json abc",
+            "close abc def",
+            "close abc --force=true",
+            "close abc --force --force",
+            "close abc --json --json",
+            "close abc --bogus",
+            "detach abc --force",
+            "shutdown abc",
             "help --bogus",
             "list && echo x",
         ] {
@@ -2419,7 +2433,7 @@ mod tests {
         ));
         for action in [
             "list", "read", "wait", "send", "history", "help", "spawn", "inbox", "reply", "adopt",
-            "detach",
+            "detach", "close",
         ] {
             assert!(is_askhuman_self_tool(
                 "mcp__askhuman__agents",

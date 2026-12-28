@@ -377,17 +377,85 @@ pub(super) struct SpawnStarted {
     pub session_id: Option<String>,
     pub launch_id: Option<String>,
     pub placement_label: String,
+    pub keep_open: bool,
+    pub process_ownership: Option<crate::agents::registry::LaunchProcessOwnership>,
+    pub rex: Option<crate::agents::registry::OwnedRexBlock>,
+}
+
+pub(super) struct PreparedSpawn {
+    pub spawn: CollabSpawn,
+    pub record: Option<LaunchRecord>,
+}
+
+pub(super) struct WindowPlacement {
+    #[cfg(target_os = "macos")]
+    pub window: crate::integrations::terminal_placement::ParentRexWindow,
+    #[cfg(target_os = "macos")]
+    pub persisted: Vec<String>,
+    pub _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// Resolve the launch and reject deterministic errors before pressure can close a child.
+pub(super) async fn prepare_collab_spawn(spawn: CollabSpawn) -> Result<PreparedSpawn, String> {
+    tokio::task::spawn_blocking(move || {
+        let agent = spawn.agent;
+        let colocate = crate::integrations::terminal_placement::parent_supports_colocation(
+            spawn.request.parent_terminal.as_deref(),
+        );
+        let item = agent_launch::readiness(agent);
+        let target = if colocate && item.launch_supported && item.ready {
+            Some(LaunchTarget::Terminal)
+        } else {
+            agent_start::route(&item, &agent_start::LaunchStatuses::read())
+        }
+        .ok_or("agentNotReady")?;
+        let record = if target == LaunchTarget::Terminal {
+            let source = LaunchSource {
+                channel: "collab".into(),
+                target: spawn
+                    .parent_id
+                    .clone()
+                    .unwrap_or_else(|| "cli-script".into()),
+            };
+            Some(
+                agent_launch::create_spawn_record(
+                    source,
+                    std::path::Path::new(&spawn.cwd),
+                    agent,
+                    spawn.permission,
+                    &spawn.task,
+                    &spawn.choice,
+                )
+                .map_err(|e| e.to_string())?,
+            )
+        } else {
+            if agent == AgentKind::Cursor {
+                crate::cursor_desktop::plan(spawn.choice.model.as_deref(), false).map_err(|e| {
+                    match e {
+                        crate::cursor_desktop::PlanError::MaxRequired(required) => {
+                            max_required_text(&required, spawn.lang)
+                        }
+                        other => other.to_string(),
+                    }
+                })?;
+            }
+            None
+        };
+        Ok(PreparedSpawn { spawn, record })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(super) async fn start_collab_spawn(
     state: &Arc<ServerState>,
-    spawn: CollabSpawn,
+    prepared: PreparedSpawn,
     key: &mut String,
+    window: Option<&WindowPlacement>,
 ) -> Result<SpawnStarted, String> {
     use crate::agents::collab::SpawnPermission;
-    use crate::integrations::terminal_placement::{
-        open_spawn_terminal, parent_supports_colocation,
-    };
+    use crate::integrations::terminal_placement::open_spawn_terminal;
+    let PreparedSpawn { spawn, record } = prepared;
     let CollabSpawn {
         agent,
         task,
@@ -400,21 +468,10 @@ pub(super) async fn start_collab_spawn(
         request,
         lang,
     } = spawn;
-    let colocate = parent_supports_colocation(request.parent_terminal.as_deref());
-    let target = tokio::task::spawn_blocking(move || {
-        let item = agent_launch::readiness(agent);
-        if colocate && item.launch_supported && item.ready {
-            Some(LaunchTarget::Terminal)
-        } else {
-            agent_start::route(&item, &agent_start::LaunchStatuses::read())
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("agentNotReady")?;
-    let channel = "collab".to_string();
-    let source_target = parent_id.clone().unwrap_or_else(|| "cli-script".into());
-    if target == LaunchTarget::Desktop {
+    let keep_open = request.keep_open;
+    let Some(mut record) = record else {
+        let channel = "collab".to_string();
+        let source_target = parent_id.unwrap_or_else(|| "cli-script".into());
         let spec = TaskSpec {
             files: vec![],
             channel,
@@ -426,7 +483,7 @@ pub(super) async fn start_collab_spawn(
             } else {
                 LaunchPermission::AgentDefault
             },
-            target: Some(target),
+            target: Some(LaunchTarget::Desktop),
             task,
             skills: vec![],
             choice,
@@ -454,21 +511,11 @@ pub(super) async fn start_collab_spawn(
             session_id: Some(sid.into()),
             launch_id: None,
             placement_label: "Desktop / Host".into(),
+            keep_open,
+            process_ownership: None,
+            rex: None,
         });
-    }
-    let source = LaunchSource {
-        channel,
-        target: source_target,
     };
-    let mut record = agent_launch::create_spawn_record(
-        source,
-        std::path::Path::new(&cwd),
-        agent,
-        permission,
-        &task,
-        &choice,
-    )
-    .map_err(|e| e.to_string())?;
     if let Some(id) = parent_id {
         record
             .launch_env
@@ -480,17 +527,43 @@ pub(super) async fn start_collab_spawn(
     record.keep_open_on_error = !request.keep_open;
     state.pending_spawns.lock().unwrap().arm(key, &record.id)?;
     *key = record.id.clone();
-    let (record, placement) = tokio::task::spawn_blocking(move || {
+    // create_spawn_record prepares the token. write_spawn_record saves it before opening
+    // the terminal and strips it for direct exec and DSH.
+    let has_wrapper = record.keep_open_on_error && agent != AgentKind::Dsh && cfg!(unix);
+    let process_ownership =
+        (agent != AgentKind::Dsh).then(|| crate::agents::registry::LaunchProcessOwnership {
+            launch_id: record.id.clone(),
+            has_wrapper,
+            ctrl_socket_path: record.ctrl_socket_path.clone().filter(|_| has_wrapper),
+        });
+    #[cfg(target_os = "macos")]
+    let window = window.map(|locked| (locked.window.clone(), locked.persisted.clone()));
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    let placed = tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let placement = match window {
+            Some((window, persisted)) => {
+                crate::integrations::terminal_placement::open_spawn_terminal_with_window(
+                    &record, &request, &window, &persisted,
+                )
+            }
+            None => open_spawn_terminal(&record, &request),
+        };
+        #[cfg(not(target_os = "macos"))]
         let placement = open_spawn_terminal(&record, &request);
-        (record, placement)
+        placement.map(|p| (record, p)).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?;
-    let placement = placement.map_err(|e| {
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    let (record, placement) = placed.inspect_err(|_| {
+        if has_wrapper {
+            crate::integrations::launch_ctrl::remove_token(key);
+        }
         if agent == AgentKind::Dsh {
             crate::dsh_host::unstage(key);
         }
-        e.to_string()
     })?;
     after_terminal_launch(&record);
     Ok(SpawnStarted {
@@ -498,6 +571,9 @@ pub(super) async fn start_collab_spawn(
         session_id: None,
         launch_id: Some(key.clone()),
         placement_label: placement.placement_label,
+        keep_open,
+        process_ownership,
+        rex: placement.rex,
     })
 }
 

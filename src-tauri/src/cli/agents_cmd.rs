@@ -33,12 +33,8 @@ pub(super) fn aggregate_agents() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn dispatch(args: &[String], lang: Lang) {
-    // 无子命令 → 打印 help（与 channel/config 一致；不再默认开状态窗口）。
-    let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
-    let rest = &args[args.len().min(1)..];
-    let collab_enabled = crate::config::AppConfig::agent_collaboration_enabled();
-    let is_collab_sub = matches!(
+fn is_collaboration_command(sub: &str) -> bool {
+    matches!(
         sub,
         "list"
             | "read"
@@ -49,8 +45,17 @@ pub fn dispatch(args: &[String], lang: Lang) {
             | "reply"
             | "adopt"
             | "detach"
+            | "close"
             | "history"
-    );
+    )
+}
+
+pub fn dispatch(args: &[String], lang: Lang) {
+    // With no subcommand, show help like channel and config.
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("help");
+    let rest = &args[args.len().min(1)..];
+    let collab_enabled = crate::config::AppConfig::agent_collaboration_enabled();
+    let is_collab_sub = is_collaboration_command(sub);
     if is_collab_sub && !super::help::has_help_flag(rest) {
         super::guard_silent("cli_agents", sub);
     }
@@ -71,8 +76,7 @@ pub fn dispatch(args: &[String], lang: Lang) {
             print_line(&subcommand_help(sub, lang));
             Ok(())
         }
-        "list" | "read" | "wait" | "send" | "spawn" | "inbox" | "reply" | "adopt" | "detach"
-        | "history" => super::agents_collab_cmd::run(sub, rest, lang),
+        _ if is_collab_sub => super::agents_collab_cmd::run(sub, rest, lang),
         "monitor" => monitor(rest, lang),
         "title" => title_cmd(rest, lang),
         "find" => super::title_history_cmd::find_cmd(rest, lang),
@@ -108,7 +112,7 @@ fn subcommand_help(sub: &str, lang: Lang) -> String {
         "title" => return title_usage(lang),
         "find" => return super::title_history_cmd::find_usage(lang),
         "profile" | "profiles" => return profile_help(lang),
-        "list" | "read" | "wait" | "send" | "spawn" | "inbox" | "reply" | "adopt" | "detach" | "history" => return super::agents_collab_cmd::usage(sub, lang),
+        _ if is_collaboration_command(sub) => return super::agents_collab_cmd::usage(sub, lang),
         "monitor" => "monitor [--json|--text]",
         "mode" => "mode <agent> [none|cli|mcp]\n       AskHuman agents mode codex mcp [--env NAME=VALUE]...",
         "update" => "update [<agent>]",
@@ -1518,12 +1522,12 @@ fn help(lang: Lang) -> String {
 
 fn help_with_collab(lang: Lang, collab: bool) -> String {
     let collab_line_en = if collab {
-        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  Inspect sessions, wait for progress, send messages, spawn or supervise agents, or review delivery. See agents <command> --help.\n"
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history  Inspect sessions, wait for progress, send messages, spawn, supervise or close children, or review delivery. See agents <command> --help.\n"
     } else {
         ""
     };
     let collab_line_zh = if collab {
-        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history  查看会话、等待进展、发送消息、创建或监督子会话或查阅投递记录。用 agents <命令> --help 查看用法。\n"
+        "  agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history  查看会话、等待进展、发送消息、创建、监督或关闭子会话，或查阅投递记录。用 agents <命令> --help 查看用法。\n"
     } else {
         ""
     };
@@ -1593,7 +1597,9 @@ fn agents_help_hides_collaboration_commands_when_disabled() {
         let off = help_with_collab(lang, false);
         let on = help_with_collab(lang, true);
         assert!(!off.contains("agents list|read|wait|send|spawn"));
-        assert!(on.contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"));
+        assert!(
+            on.contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history")
+        );
     }
 }
 
@@ -1604,6 +1610,7 @@ fn print_line(s: &str) {
 #[test]
 fn nested_help_names_the_selected_agent_command() {
     for sub in [
+        "close",
         "monitor",
         "title",
         "find",

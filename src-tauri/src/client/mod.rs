@@ -109,7 +109,9 @@ async fn hello_status_result(limit: Duration) -> std::io::Result<Option<HelloSta
             Err(error) if diagnostics::is_not_running(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
-        hello_over(&mut reader, &mut writer).await.map(Some)
+        hello_over(&mut reader, &mut writer)
+            .await
+            .map(|ack| Some(ack.status))
     })
     .await
 }
@@ -119,14 +121,14 @@ async fn hello_status() -> Option<HelloStatus> {
     hello_status_result(HANDSHAKE_TIMEOUT).await.ok().flatten()
 }
 
-async fn hello_over<R, W>(reader: &mut R, writer: &mut W) -> std::io::Result<HelloStatus>
+async fn hello_over<R, W>(reader: &mut R, writer: &mut W) -> std::io::Result<ipc::HelloAck>
 where
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
     ipc::write_msg(writer, &ClientMsg::Hello(hello())).await?;
     match ipc::read_msg::<_, ServerMsg>(reader).await? {
-        Some(ServerMsg::HelloAck(ack)) => Ok(ack.status),
+        Some(ServerMsg::HelloAck(ack)) => Ok(ack),
         _ => Err(Error::new(
             ErrorKind::InvalidData,
             "unexpected daemon Hello response",
@@ -2392,8 +2394,7 @@ pub async fn agent_message(
     .await
 }
 
-/// Change the mark or the title of a session. The daemon owns both stores; its answer says what
-/// the change came to (for a title, how far each layer got).
+/// Send one session edit or collaboration action and return the daemon's receipt.
 pub async fn session_edit(
     op: crate::agents::session_edit::Op,
 ) -> Result<serde_json::Value, String> {
@@ -2409,12 +2410,16 @@ pub async fn collab_request(
     request: crate::agents::collab::CollabRequest,
     timeout: std::time::Duration,
 ) -> Result<serde_json::Value, String> {
+    let timeout_message = match request.action {
+        crate::agents::collab::CollabAction::Close { .. } => CLOSE_RESPONSE_LOST,
+        _ => "Collaboration request timed out. Check history before resending.",
+    };
     tokio::time::timeout(
         timeout,
         session_edit(crate::agents::session_edit::Op::Collab { request }),
     )
     .await
-    .map_err(|_| "Collaboration request timed out. Check history before resending.".to_string())?
+    .map_err(|_| timeout_message.to_string())?
 }
 
 /// Hand the daemon the mark the new-task form chose for a task that is about to start. The
@@ -2439,22 +2444,67 @@ async fn desktop_round_trip(
     answer: impl FnOnce(ServerMsg) -> Option<Result<serde_json::Value, String>>,
 ) -> Result<serde_json::Value, String> {
     let (mut reader, mut writer) = open_for_subscribe().await.map_err(|e| e.to_string())?;
-    ipc::write_msg(&mut writer, &ClientMsg::Hello(hello()))
+    desktop_exchange(&mut reader, &mut writer, &request, answer).await
+}
+
+const CLOSE_RESPONSE_LOST: &str =
+    "Session close response lost. The outcome is unknown. Check session status before retrying.";
+
+async fn desktop_exchange<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    request: &ClientMsg,
+    answer: impl FnOnce(ServerMsg) -> Option<Result<serde_json::Value, String>>,
+) -> Result<serde_json::Value, String>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use crate::agents::{collab::CollabAction, session_edit::Op};
+
+    let ack = hello_over(reader, writer)
         .await
         .map_err(|e| e.to_string())?;
-    if !matches!(ipc::read_msg::<_,ServerMsg>(&mut reader).await, Ok(Some(ServerMsg::HelloAck(ack))) if ack.status == HelloStatus::Ok)
-    {
+    let close = match request {
+        ClientMsg::SessionEdit {
+            op: Op::CloseSession { .. },
+        } => true,
+        ClientMsg::SessionEdit {
+            op: Op::Collab { request },
+        } => {
+            matches!(request.action, CollabAction::Close { .. })
+        }
+        _ => false,
+    };
+    if close && !ack.supports_collab_close {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "code": "unsupportedByDaemon",
+            "reason": "Running AskHuman daemon does not support session close. Restart or update AskHuman."
+        }));
+    }
+    if ack.status != HelloStatus::Ok {
         return Err("Daemon is restarting".into());
     }
-    ipc::write_msg(&mut writer, &request)
+
+    // Once a close may have reached the daemon, a disconnect must never trigger a replay.
+    let transport_error = |e: Error| {
+        if close {
+            CLOSE_RESPONSE_LOST.to_string()
+        } else {
+            e.to_string()
+        }
+    };
+    ipc::write_msg(writer, request)
         .await
-        .map_err(|e| e.to_string())?;
-    match ipc::read_msg::<_, ServerMsg>(&mut reader)
+        .map_err(transport_error)?;
+    match ipc::read_msg::<_, ServerMsg>(reader)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(transport_error)?
         .and_then(answer)
     {
         Some(result) => result,
+        None if close => Err(CLOSE_RESPONSE_LOST.into()),
         None => {
             Err("Desktop operation response lost. Check the original chat before retrying.".into())
         }
@@ -2464,6 +2514,7 @@ async fn desktop_round_trip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::session_edit::Op;
     use crate::ipc::InterjectAction;
     use tokio::io::BufReader;
 
@@ -2529,21 +2580,12 @@ mod tests {
         let (client, mut daemon) = tokio::io::duplex(4096);
         let (read, mut write) = tokio::io::split(client);
         let mut read = BufReader::new(read);
-        ipc::write_msg(
-            &mut daemon,
-            &ServerMsg::HelloAck(ipc::HelloAck {
-                protocol_version: ipc::PROTOCOL_VERSION,
-                daemon_version: "test".into(),
-                status: HelloStatus::Restarting,
-                agent_lifecycle_version: 1,
-                reason: None,
-            }),
-        )
-        .await
-        .unwrap();
+        ipc::write_msg(&mut daemon, &hello_ack(HelloStatus::Restarting))
+            .await
+            .unwrap();
         let started = tokio::time::Instant::now();
 
-        let status = within(
+        let ack = within(
             HANDSHAKE_TIMEOUT,
             "Hello",
             hello_over(&mut read, &mut write),
@@ -2551,7 +2593,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(status, HelloStatus::Restarting);
+        assert_eq!(ack.status, HelloStatus::Restarting);
         assert!(started.elapsed() < HANDSHAKE_TIMEOUT);
     }
 
@@ -2588,8 +2630,102 @@ mod tests {
             daemon_version: "test".into(),
             status,
             agent_lifecycle_version: 1,
+            supports_collab_close: true,
             reason: None,
         })
+    }
+
+    fn close_edits() -> [Op; 2] {
+        use crate::agents::collab::{CollabAction, CollabRequest};
+        [
+            Op::Collab {
+                request: CollabRequest {
+                    caller: Default::default(),
+                    action: CollabAction::Close {
+                        target: "pi:child".into(),
+                        force: false,
+                    },
+                },
+            },
+            Op::CloseSession {
+                agent: crate::agents::AgentKind::Pi,
+                session_id: "child".into(),
+                force: true,
+                expected_process_gen: Some(42),
+            },
+        ]
+    }
+
+    // The peer sends only HelloAck, then EOF. Capture every frame the client sends.
+    async fn edit_until_eof(
+        op: Op,
+        supports_close: bool,
+    ) -> (Result<serde_json::Value, String>, Vec<ClientMsg>) {
+        let mut ack = hello_ack(HelloStatus::Ok);
+        if let ServerMsg::HelloAck(ack) = &mut ack {
+            ack.supports_collab_close = supports_close;
+        }
+        let mut incoming = Vec::new();
+        ipc::write_msg(&mut incoming, &ack).await.unwrap();
+        let mut outgoing = Vec::new();
+        let result = desktop_exchange(
+            &mut incoming.as_slice(),
+            &mut outgoing,
+            &ClientMsg::SessionEdit { op },
+            |_| unreachable!(),
+        )
+        .await;
+        let mut sent = outgoing.as_slice();
+        let mut frames = Vec::new();
+        while let Some(frame) = ipc::read_msg(&mut sent).await.unwrap() {
+            frames.push(frame);
+        }
+        (result, frames)
+    }
+
+    #[tokio::test]
+    async fn unsupported_daemon_gets_only_hello_for_either_close() {
+        for op in close_edits() {
+            let (result, frames) = edit_until_eof(op, false).await;
+            assert!(matches!(frames.as_slice(), [ClientMsg::Hello(_)]));
+            assert_eq!(
+                result.unwrap(),
+                serde_json::json!({
+                    "ok": false,
+                    "code": "unsupportedByDaemon",
+                    "reason": "Running AskHuman daemon does not support session close. Restart or update AskHuman."
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_daemon_still_receives_other_collaboration_actions() {
+        let op = Op::Collab {
+            request: crate::agents::collab::CollabRequest {
+                caller: Default::default(),
+                action: crate::agents::collab::CollabAction::Detach {
+                    target: "pi:child".into(),
+                },
+            },
+        };
+        let (_, frames) = edit_until_eof(op.clone(), false).await;
+        assert!(matches!(
+            frames.as_slice(),
+            [ClientMsg::Hello(_), ClientMsg::SessionEdit { op: sent }] if *sent == op
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_lost_close_response_leaves_the_outcome_unknown_without_resending() {
+        for op in close_edits() {
+            let (result, frames) = edit_until_eof(op.clone(), true).await;
+            assert!(matches!(
+                frames.as_slice(),
+                [ClientMsg::Hello(_), ClientMsg::SessionEdit { op: sent }] if *sent == op
+            ));
+            assert!(result.unwrap_err().contains("outcome is unknown"));
+        }
     }
 
     /// What `ios_exchange` returns for the frames a daemon sends back, in order.

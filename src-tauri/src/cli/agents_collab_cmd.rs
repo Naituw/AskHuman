@@ -31,6 +31,7 @@ pub(super) fn usage(sub: &str, lang: Lang) -> String {
             "按序号（从 1 开始）或选项原文选择。多题用 -a '1:1,2|说明' -a '2:1' 或 --answers-json '[{\"question\":1,\"options\":[\"1\"],\"text\":\"说明\"}]'。whats_next 用 --approve-end 批准结束，或发送返工指令。单独用 --escalate 转交人类。"),
         "adopt" => ("<target> [--json]", "Supervise a session. May require human confirmation.", "接管会话监督，可能需要人类确认。"),
         "detach" => ("<target> [--json]", "Release supervision and return pending requests to the human.", "解除监督，将待答请求转交人类。"),
+        "close" => ("<target> [--force] [--json]", "Close a spawned child session. Use --force only after confirmation.", "关闭协作创建的子会话。请仅在确认后使用 --force。"),
         "history" => ("[--session <id>] [--limit N] [--json]", "Review message delivery history.", "查看消息投递记录。"),
         _ => unreachable!(),
     };
@@ -144,6 +145,9 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
             positional.push(arg);
             continue;
         }
+        if sub == "close" && positional.is_empty() {
+            return Err(arg);
+        }
         if !matches!(arg, "-f" | "-o" | "-a") && flags.contains(&arg) {
             return Err(arg);
         }
@@ -155,6 +159,7 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
         };
         match (sub, arg) {
             (_, "--json")
+            | ("close", "--force")
             | ("list", "--all" | "--tree")
             | ("read" | "inbox", "--full")
             | ("reply", "--stdin" | "--approve-end")
@@ -231,6 +236,10 @@ fn parse<'a>(sub: &str, args: &'a [String]) -> Result<Command, &'a str> {
         },
         ("detach", [target]) => CollabAction::Detach {
             target: target.to_string(),
+        },
+        ("close", [target]) => CollabAction::Close {
+            target: target.to_string(),
+            force: has("--force"),
         },
         ("reply", [id, rest @ ..]) if rest.len() <= usize::from(!stdin) => {
             let approve_end = has("--approve-end");
@@ -352,8 +361,11 @@ pub(super) fn run(sub: &str, args: &[String], lang: Lang) -> Result<(), String> 
             std::process::exit(1);
         }
     } else if result["ok"] == false {
+        if sub == "close" {
+            return Err(render_receipt(sub, &result));
+        }
         return Err(render(&result, lang));
-    } else if matches!(sub, "reply" | "adopt" | "detach") {
+    } else if matches!(sub, "reply" | "adopt" | "detach" | "close") {
         super::print_line(&render_receipt(sub, &result));
     } else {
         super::print_line(&render(&result, lang));
@@ -396,6 +408,13 @@ fn session_line(row: &Value) -> String {
 
 fn tree_lines(rows: &[Value]) -> String {
     let parent = |row: &Value| {
+        if row["state"] == "ended" && row["spawnedByCollab"] == true {
+            let sid = row["parentSessionId"].as_str()?;
+            return rows.iter().position(|r| {
+                r["sessionId"] == sid
+                    && (row["parentKind"].is_null() || r["kind"] == row["parentKind"])
+            });
+        }
         let sid = row["supervisorSessionId"].as_str()?;
         rows.iter()
             .position(|r| r["sessionId"] == sid && r["kind"] == row["supervisorKind"])
@@ -524,9 +543,22 @@ fn render_request(item: &Value, lang: Lang) -> String {
 }
 
 fn render_receipt(sub: &str, result: &Value) -> String {
-    let mut receipt = format!("{sub}  ok");
+    let outcome = if result["ok"] == false {
+        "failed"
+    } else {
+        "ok"
+    };
+    let mut receipt = format!("{sub}  {outcome}");
     if let Some(fields) = result.as_object() {
         for (key, value) in fields {
+            if sub == "close"
+                && !matches!(
+                    key.as_str(),
+                    "processClosed" | "paneClosed" | "stage" | "code" | "reason" | "confirmReason"
+                )
+            {
+                continue;
+            }
             if key != "ok" && !value.is_null() {
                 match value.as_str() {
                     Some(text) => receipt.push_str(&format!("  {key}={text}")),
@@ -969,6 +1001,54 @@ mod tests {
     }
 
     #[test]
+    fn close_requires_one_target_and_defaults_to_no_force() {
+        for (flags, force, json) in [
+            (&[][..], false, false),
+            (&["--force"], true, false),
+            (&["--json"], false, true),
+            (&["--force", "--json"], true, true),
+        ] {
+            let mut args = vec!["pi:abc"];
+            args.extend_from_slice(flags);
+            let cmd = command("close", &args);
+            assert_eq!(cmd.json, json);
+            assert_eq!(
+                cmd.action,
+                CollabAction::Close {
+                    target: "pi:abc".into(),
+                    force,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn close_receipts_show_partial_results_and_failure_codes() {
+        use serde_json::json;
+        let result = json!({"ok":true,"action":"close","processClosed":true,"paneClosed":false,"stage":"exit"});
+        let receipt = render_receipt("close", &result);
+        assert!(receipt.starts_with("close  ok"));
+        for detail in ["processClosed=true", "paneClosed=false", "stage=exit"] {
+            assert!(receipt.contains(detail), "{receipt}");
+        }
+        for code in [
+            "confirmationRequired",
+            "sessionBusy",
+            "notSpawnedByCollab",
+            "sharedHostProtected",
+            "unsupportedByDaemon",
+            "sessionChanged",
+            "deliveryInProgress",
+        ] {
+            let failure = json!({"ok":false,"code":code,"reason":"detail","processClosed":false});
+            let receipt = render_receipt("close", &failure);
+            assert!(receipt.starts_with("close  failed"));
+            assert!(receipt.contains(&format!("code={code}")), "{receipt}");
+            assert!(receipt.contains("reason=detail") && receipt.contains("processClosed=false"));
+        }
+    }
+
+    #[test]
     fn shorthand_and_json_produce_the_same_answers() {
         let shorthand = command("reply", &["r", "-a", "1:1, 2|detail: a|b", "-a", "2:|text"]);
         let json = command(
@@ -1050,6 +1130,12 @@ mod tests {
             "inbox extra",
             "adopt",
             "detach a b",
+            "close",
+            "close --force",
+            "close a b",
+            "close a --unknown",
+            "close a --force=false",
+            "close a --force --force",
             "reply",
             "reply r",
             "reply r --stdin message",
@@ -1082,6 +1168,34 @@ mod tests {
             {"kind":"codex","sessionId":"root","depth":0,"quiescence":"working"}
         ]);
         assert_eq!(tree_lines(rows.as_array().unwrap()),"codex:root  working\n`-- pi:child  working  [label=review]  [from=root]  [supervisor=root]");
+    }
+
+    #[test]
+    fn tree_mounts_only_ended_collab_children_under_their_birth_parent() {
+        let rows = serde_json::json!([
+            {"kind":"pi","sessionId":"ended","state":"ended","spawnedByCollab":true,"parentSessionId":"root","parentKind":"codex","supervisorSessionId":null},
+            {"kind":"pi","sessionId":"detached","state":"idle","spawnedByCollab":true,"parentSessionId":"root"},
+            {"kind":"pi","sessionId":"other","state":"ended","spawnedByCollab":false,"parentSessionId":"root"},
+            {"kind":"pi","sessionId":"orphan","state":"ended","spawnedByCollab":true,"parentSessionId":"absent"},
+            {"kind":"codex","sessionId":"root"},
+            {"kind":"pi","sessionId":"adopted","state":"working","spawnedByCollab":true,"parentSessionId":"root","supervisorKind":"codex","supervisorSessionId":"lead"},
+            {"kind":"codex","sessionId":"lead"}
+        ]);
+        let tree = tree_lines(rows.as_array().unwrap());
+        assert_eq!(
+            tree.lines()
+                .map(|line| line.split("  ").next().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "pi:detached",
+                "pi:other",
+                "pi:orphan",
+                "codex:root",
+                "`-- pi:ended",
+                "codex:lead",
+                "`-- pi:adopted"
+            ]
+        );
     }
 
     #[test]

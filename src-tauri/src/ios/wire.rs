@@ -1363,6 +1363,8 @@ pub struct AgentView {
     pub followed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spawned_by_collab: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

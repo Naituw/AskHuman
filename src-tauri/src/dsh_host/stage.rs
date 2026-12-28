@@ -178,6 +178,8 @@ mod tests {
             allow_max: None,
             read_only: false,
             keep_open_on_error: false,
+            control_token: None,
+            ctrl_socket_path: None,
         }
     }
 

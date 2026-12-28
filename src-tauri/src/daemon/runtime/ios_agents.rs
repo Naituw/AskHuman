@@ -196,6 +196,7 @@ fn agent_view_with(
         can_interject,
         followed: false,
         parent_session_id: optional_text("parentSessionId"),
+        spawned_by_collab: rec["spawnedByCollab"].as_bool().unwrap_or_default(),
         spawn_label: optional_text("spawnLabel"),
         supervisor_session_id: optional_text("supervisorSessionId"),
         waiting_supervisor: rec["waitingSupervisor"].as_bool().unwrap_or_default(),
@@ -547,6 +548,30 @@ mod tests {
         assert_eq!(view.pending_interject, 2);
         assert!(view.can_interject.ok);
         assert!(!view.followed && !view.last_turn_failed);
+    }
+
+    #[test]
+    fn ended_agent_views_preserve_collaboration_birth_on_the_wire() {
+        let projects = ProjectCache::default();
+        for spawned in [false, true] {
+            let mut rec = record(json!({"state":"ended", "parentSessionId":"parent"}));
+            if spawned {
+                rec["spawnedByCollab"] = json!(true);
+            }
+            let view = agent_view(&rec, 0, &projects).unwrap();
+            let wire = serde_json::to_value(&view).unwrap();
+            assert_eq!(wire["parentSessionId"], "parent");
+            assert_eq!(
+                wire.get("spawnedByCollab").cloned(),
+                spawned.then_some(json!(true))
+            );
+            assert_eq!(
+                serde_json::from_value::<AgentView>(wire)
+                    .unwrap()
+                    .spawned_by_collab,
+                spawned
+            );
+        }
     }
 
     #[test]

@@ -719,8 +719,13 @@ pub fn process_env(pid: u32) -> Option<HashMap<String, String>> {
     let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     Some(
         raw.split(|byte| *byte == 0)
-            .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .filter_map(|entry| {
+                let (key, value) = entry.split_at(entry.iter().position(|b| *b == b'=')?);
+                Some((
+                    std::str::from_utf8(key).ok()?.to_owned(),
+                    String::from_utf8_lossy(&value[1..]).into_owned(),
+                ))
+            })
             .collect(),
     )
 }
@@ -866,6 +871,16 @@ pub fn inspect_process(pid: u32) -> Option<ProcessIdentity> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        #[cfg(target_os = "linux")]
+        let (parent_pid, executable) = (
+            ps_ppid_comm(pid)?.0,
+            std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()?
+                .into_os_string()
+                .into_string()
+                .ok()?,
+        );
+        #[cfg(not(target_os = "linux"))]
         let (parent_pid, executable) = ps_ppid_comm(pid)?;
         Some(ProcessIdentity {
             pid,
@@ -2187,6 +2202,31 @@ mod tests {
         );
         assert!(!env.contains_key("PLAIN"));
         assert!(!env.contains_key("executable_path"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_peer_identity_uses_the_image_and_keeps_non_unicode_agent_markers() {
+        use std::os::unix::ffi::OsStringExt;
+        use std::process::{Command, Stdio};
+
+        let peer = inspect_process(std::process::id()).unwrap();
+        assert_eq!(
+            peer.executable.as_deref(),
+            std::fs::read_link("/proc/self/exe").unwrap().to_str()
+        );
+        let mut child = Command::new("/bin/cat")
+            .env_clear()
+            .env("PI_SESSION_ID", std::ffi::OsString::from_vec(vec![0xff]))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let env = process_env(child.id());
+        child.wait().unwrap();
+        assert_eq!(
+            detect_running_agent_from(&env.unwrap()),
+            Some(AgentKind::Pi)
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -361,7 +361,7 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
 
             if collab {
                 out.push(format!(
-                    "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"
+                    "  Agent collaboration: {prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
                 ));
             }
             out.push(String::new());
@@ -480,7 +480,7 @@ pub fn agent_help_text(lang: Lang, notes: bool, collab: bool) -> String {
 
             if collab {
                 out.push(format!(
-                    "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"
+                    "  Agent 协作：{prog} agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
                 ));
             }
             out.push(String::new());
@@ -1064,8 +1064,9 @@ mod tests {
             assert!(!agent_off.contains("agents list|read|wait|send|spawn"));
             assert!(!agent_off.contains("Agent collaboration:"));
             assert!(!agent_off.contains("Agent 协作："));
-            assert!(agent_on
-                .contains("agents list|read|wait|send|spawn|inbox|reply|adopt|detach|history"));
+            assert!(agent_on.contains(
+                "agents list|read|wait|send|spawn|inbox|reply|adopt|detach|close|history"
+            ));
 
             let help_off = help_text(lang, true, false);
             let help_on = help_text(lang, true, true);

@@ -71,6 +71,9 @@ pub struct HelloAck {
     pub status: HelloStatus,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub agent_lifecycle_version: u32,
+    /// The daemon accepts collaboration and Desktop session close requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_collab_close: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -1372,6 +1375,23 @@ pub enum ServerMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_ack_collab_close_is_optional_on_v7() {
+        use serde_json::{from_value, json, to_value};
+        let old = json!({"protocolVersion": 7, "daemonVersion": "1.0.0", "status": "ok"});
+        let mut ack: HelloAck = from_value(old.clone()).unwrap();
+        assert!(!ack.supports_collab_close);
+        assert_eq!(to_value(&ack).unwrap(), old);
+
+        ack.supports_collab_close = true;
+        let mut expected = old;
+        expected["supportsCollabClose"] = json!(true);
+        let encoded = to_value(ack).unwrap();
+        assert_eq!(encoded, expected);
+        let decoded: HelloAck = from_value(encoded).unwrap();
+        assert!(decoded.supports_collab_close);
+    }
 
     #[test]
     fn interject_revision_fields_are_optional_on_v7() {

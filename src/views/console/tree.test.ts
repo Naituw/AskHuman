@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentRecord } from "../../lib/types";
 import sidebarSource from "./Sidebar.vue?raw";
 import agentsSource from "../AgentsView.vue?raw";
-import { buildSessionTree, withAncestors } from "./tree";
+import { buildSessionTree, sessionCollaboration, withAncestors } from "./tree";
 
 function session(sessionId: string, parent?: string, patch: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -44,14 +44,40 @@ describe("console session tree", () => {
 
   it("promotes detached children and moves adopted sessions away from their birth parent", () => {
     const rows = project([
-      session("parent"), session("detached", "parent", { supervisorSessionId: null }),
-      session("adopted", "parent", { supervisorSessionId: "new" }), session("new"),
+      session("parent"), session("detached", "parent", { spawnedByCollab: true, supervisorSessionId: null }),
+      session("adopted", "parent", { spawnedByCollab: true, supervisorSessionId: "new" }), session("new"),
       session("independent", undefined, { supervisorSessionId: "new" }),
     ]);
     expect(rows[0].hasChildren).toBe(false);
     expect(rows[1]).toMatchObject({ depth: 0, isDetachedFromParent: true });
     expect(rows[2].descendantCount).toBe(2);
     for (const r of rows.slice(3)) expect(r).toMatchObject({ depth: 1, isAdoptedEdge: true, isDetachedFromParent: false });
+  });
+
+  it("mounts ended collaboration children under their birth parent without a detached or adopted tag", () => {
+    const parent = session("parent", undefined, { state: "working" });
+    const ended = session("child", "parent", { state: "ended", spawnedByCollab: true, supervisorSessionId: null });
+    const adopted = { ...ended, sessionId: "adopted", supervisorSessionId: "other" };
+    const rows = project([ended, adopted, parent, session("other")]);
+    expect(rows[0]).toMatchObject({ record: parent, descendantCount: 2, activeDescendantCount: 0 });
+    for (const row of rows.slice(1, 3)) {
+      expect(row).toMatchObject({ depth: 1, isDetachedFromParent: false, isAdoptedEdge: false });
+    }
+    expect(withAncestors([parent, ended], a => a === ended)).toEqual([parent, ended]);
+    expect(project([parent, ended], "parent")).toHaveLength(1);
+  });
+
+  it.each(["working", "ended"] as const)("links a %s child across projects only on its own host", state => {
+    const parent = session("parent", undefined, { cwd: "/work/one", title: "Coordinator" });
+    const child = session("child", "parent", {
+      cwd: "/work/two", spawnedByCollab: true, state, supervisorSessionId: state === "ended" ? null : "parent",
+    });
+    const remote = { ...parent, hostId: "remote" };
+    expect(project([child])[0]).toMatchObject({ depth: 0, isDetachedFromParent: false });
+    expect(sessionCollaboration(child, [remote, parent, child])?.links).toEqual([
+      { role: "parent", label: "Coordinator", target: parent },
+    ]);
+    expect(sessionCollaboration(child, [remote, child])?.links[0].target).toBeUndefined();
   });
 
   it("keeps cross-project supervision visible at the root", () => {

@@ -92,6 +92,8 @@ pub(crate) use live::RexBlock;
 #[cfg(target_os = "macos")]
 mod live {
     use super::*;
+    use crate::integrations::rex::{resolve_binary, rex_server_command};
+    use crate::integrations::terminal_focus::{parse_rex_block_inspect, validate_rex_arg};
     use serde_json::{json, Value};
     use std::path::PathBuf;
     use std::time::Duration;
@@ -107,13 +109,43 @@ mod live {
     }
 
     impl RexBlock {
+        fn local_target(
+            server: Option<&str>,
+            block: &str,
+        ) -> Result<(PathBuf, Option<String>, String), IoError> {
+            let block = validate_rex_arg(block, "REX_BLOCK").map_err(IoError::new)?;
+            let server = server
+                .map(|raw| validate_rex_arg(raw, "REX_SERVER"))
+                .transpose()
+                .map_err(IoError::new)?;
+            if server.is_some_and(|s| !s.starts_with("unix://")) {
+                return Err(IoError::new("the Rex server is not on this Mac"));
+            }
+            let rex = resolve_binary()
+                .ok_or_else(|| IoError::new("the rex command line is not installed"))?;
+            Ok((rex, server.map(str::to_owned), block.to_owned()))
+        }
+
+        /// Open a persisted local target without looking up the Agent's environment.
+        pub(crate) fn from_known(
+            server: Option<String>,
+            session_id: String,
+            block_id: String,
+        ) -> Result<Self, IoError> {
+            let session = validate_rex_arg(&session_id, "session_id").map_err(IoError::new)?;
+            let (rex, server, block) = Self::local_target(server.as_deref(), &block_id)?;
+            Ok(Self {
+                rex,
+                server,
+                session: session.to_owned(),
+                block,
+            })
+        }
+
         /// The block the process `pid` runs in, found from its own environment and confirmed by
         /// Rex. Only a Rex on this Mac is used: a block of a remote server is not one this
         /// machine's processes and process ids can be checked against.
         pub async fn locate(pid: u32) -> Result<RexBlock, IoError> {
-            use crate::integrations::terminal_focus::{
-                parse_rex_block_inspect, rex_command, validate_rex_arg,
-            };
             let env = tokio::task::spawn_blocking(move || {
                 crate::agents::detect::find_process_env_with(pid, "REX_BLOCK")
             })
@@ -122,26 +154,13 @@ mod live {
             .ok_or_else(|| IoError::new("the process has no REX_BLOCK"))?;
             let block = env
                 .get("REX_BLOCK")
-                .ok_or_else(|| IoError::new("the process has no REX_BLOCK"))
-                .and_then(|raw| validate_rex_arg(raw, "REX_BLOCK").map_err(IoError::new))?
-                .to_string();
-            let server = match env
+                .ok_or_else(|| IoError::new("the process has no REX_BLOCK"))?;
+            let server = env
                 .get("REX_SERVER")
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => {
-                    let raw = validate_rex_arg(raw, "REX_SERVER").map_err(IoError::new)?;
-                    if !raw.starts_with("unix://") {
-                        return Err(IoError::new("the Rex server is not on this Mac"));
-                    }
-                    Some(raw.to_string())
-                }
-                None => None,
-            };
-            let rex = crate::integrations::rex::resolve_binary()
-                .ok_or_else(|| IoError::new("the rex command line is not installed"))?;
-            let mut inspect = rex_command(&rex, server.as_deref());
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let (rex, server, block) = Self::local_target(server, block)?;
+            let mut inspect = rex_server_command(&rex, server.as_deref());
             inspect.args(["block", "inspect", "-s", &block, &block, "--json"]);
             let out = run(inspect, "block inspect").await?;
             let location = parse_rex_block_inspect(&out).map_err(IoError::new)?;
@@ -154,7 +173,7 @@ mod live {
         }
 
         fn command(&self) -> std::process::Command {
-            crate::integrations::terminal_focus::rex_command(&self.rex, self.server.as_deref())
+            rex_server_command(&self.rex, self.server.as_deref())
         }
 
         async fn call(&self, method: &str, params: Value) -> Result<Value, IoError> {
@@ -393,6 +412,28 @@ mod live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn known_targets_reject_remote_servers_and_invalid_ids_before_binary_lookup() {
+        for (server, session, block, reason) in [
+            (
+                Some("ssh://example.invalid"),
+                "session:1",
+                "block:1",
+                "not on this Mac",
+            ),
+            (Some("--bad"), "session:1", "block:1", "invalid REX_SERVER"),
+            (None, "-s", "block:1", "invalid session_id"),
+            (None, "session:1", "", "invalid REX_BLOCK"),
+        ] {
+            let error =
+                RexBlock::from_known(server.map(str::to_owned), session.into(), block.into())
+                    .err()
+                    .expect("invalid persisted target");
+            assert!(error.0.contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn a_tail_starts_at_a_line_start() {

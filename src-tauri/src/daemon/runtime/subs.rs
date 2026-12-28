@@ -68,6 +68,16 @@ pub(super) fn agents_snapshot_for_gui(state: &Arc<ServerState>) -> serde_json::V
 pub(super) fn agents_snapshot_for_console(state: &Arc<ServerState>) -> serde_json::Value {
     let mut snap = agents_snapshot_for_gui(state);
     super::agent_control::mark_messageable(state, &mut snap, &super::agent_control::cached_chat);
+    if let Some(rows) = snap.as_array_mut() {
+        for row in rows.iter_mut().filter(|r| r["state"] != "ended") {
+            if let (Some(kind), Some(id)) = (
+                row["kind"].as_str().and_then(AgentKind::parse),
+                row["sessionId"].as_str(),
+            ) {
+                row["closeCapability"] = collab::gui_close_capability(state, kind, id);
+            }
+        }
+    }
     snap
 }
 

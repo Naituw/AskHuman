@@ -15,6 +15,7 @@ import {
   awayApply,
   awayCached,
   collabAdoptSession,
+  collabCloseSession,
   collabDetachSession,
   collabPromoteSupervisedRequest,
   collabReadSupervisorInbox,
@@ -54,7 +55,7 @@ import type {
   AwaySnapshot,
   ImageAttachment,
 } from "../lib/types";
-import { treeParentId, withAncestors } from "./console/tree";
+import { sessionCollaboration, withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -64,6 +65,7 @@ import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AdoptModal from "./console/AdoptModal.vue";
+import CloseSessionModal, { type CloseTarget } from "./console/CloseSessionModal.vue";
 import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
@@ -519,22 +521,7 @@ const sel = computed<AgentRecord | null>(
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
 
-const collaboration = computed(() => {
-  const current = sel.value;
-  if (!current) return null;
-  const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
-  const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
-  const children = sessionId ? peers.filter(a => treeParentId(a) === sessionId && a.state !== "ended").length : 0;
-  if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
-  const links = [];
-  for (const role of ["parent", "supervisor"] as const) {
-    const id = role === "parent" ? parentSessionId : supervisorSessionId;
-    if (!id || (role === "supervisor" && id === parentSessionId)) continue;
-    const target = peers.find(a => a.sessionId === id);
-    links.push({ role, target, label: target?.title || id.slice(0, 8) });
-  }
-  return { links, children, placementLabel };
-});
+const collaboration = computed(() => sel.value && sessionCollaboration(sel.value, allAgents.value));
 
 const collaborationEnabled = ref(false);
 const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
@@ -542,6 +529,15 @@ const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessi
 const adopting = ref(false);
 const supervisionError = ref("");
 const supervisionBusy = ref(false);
+const closeTarget = computed<CloseTarget | null>(() => {
+  const a = sel.value;
+  if (!a || isRemoteSel.value || a.state === "ended" || !a.closeCapability?.supported) return null;
+  return { kind: a.kind, sessionId: a.sessionId, title: a.title, ...a.closeCapability };
+});
+const closeLabel = computed(() =>
+  t(closeTarget.value?.closing ? "console.supervision.closingSession" : "console.supervision.closeSession"),
+);
+const closeConfirmation = shallowRef<CloseTarget | null>(null);
 const inbox = shallowRef<SupervisorInboxItem[]>([]);
 const inboxRefresh = ref(0);
 const inboxError = ref("");
@@ -591,6 +587,45 @@ async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
 function detach() {
   return editSupervision(a => collabDetachSession(a.kind, a.sessionId));
 }
+
+function requestClose(target: CloseTarget) {
+  if (target.needsConfirmation) closeConfirmation.value = target;
+  else void closeSession(target);
+}
+
+function closeError(code?: string, reason?: string) {
+  switch (code) {
+    case "sessionChanged": return t("console.supervision.closeErrorChanged");
+    case "deliveryInProgress": return t("console.supervision.closeErrorDelivery");
+    case "sharedHostProtected": return t("console.supervision.closeErrorSharedHost");
+    case "unsupportedByDaemon": return t("console.supervision.closeErrorUnsupported");
+    default: return reason || code
+      ? t("console.supervision.closeErrorGeneric", { reason: reason || code })
+      : t("console.supervision.closeErrorUnknown");
+  }
+}
+
+async function closeSession(target: CloseTarget) {
+  closeConfirmation.value = null;
+  supervisionBusy.value = true;
+  supervisionError.value = "";
+  let failure = "";
+  try {
+    const result = await collabCloseSession(target.kind, target.sessionId, target.needsConfirmation, target.processGen);
+    if (!result.ok) failure = closeError(result.code, result.reason);
+    else if (result.partial || (target.closesPane && result.processClosed && result.paneClosed === false)) {
+      showConsoleNotice(`${target.title || target.sessionId} · ${t("console.supervision.closePartial")}`, "warn");
+    }
+  } catch (error) {
+    failure = closeError(undefined, String(error));
+  } finally {
+    supervisionBusy.value = false;
+  }
+  if (!failure) return;
+  if (selectedId.value === target.sessionId && sel.value?.kind === target.kind) supervisionError.value = failure;
+  else showConsoleNotice(`${target.title || target.sessionId} · ${failure}`, "warn");
+}
+
 function overrideRequest(id: string) {
   return editSupervision(() => collabPromoteSupervisedRequest(id));
 }
@@ -801,7 +836,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (adopting.value || paneMode.value === "newtask") return;
+  if (adopting.value || closeConfirmation.value || paneMode.value === "newtask") return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -1997,6 +2032,18 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
             </button>
             <button
+              v-if="closeTarget"
+              class="ws-icon-btn"
+              type="button"
+              :aria-label="closeLabel"
+              :title="closeLabel"
+              :disabled="closeTarget.closing || supervisionBusy"
+              data-testid="console-close-session"
+              @click="requestClose(closeTarget)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" /></svg>
+            </button>
+            <button
               class="ws-icon-btn"
               type="button"
               :aria-label="t('console.header.more')"
@@ -2017,14 +2064,17 @@ onBeforeUnmount(() => {
             type="button"
             :title="link.label"
             :disabled="!link.target"
-            @click="link.target && selectSession(recordSelectionKey(link.target))"
-          >{{ t('console.tree.' + link.role) }} {{ link.label }}</button>
+            @click="link.target && gotoAgents(link.target.hostId, link.target.sessionId)"
+          >
+            <template v-if="link.role === 'parent'">{{ t("console.supervision.parentLink", { title: link.label }) }}</template>
+            <template v-else>{{ t("console.tree.supervisor") }} {{ link.label }}</template>
+          </button>
           <span v-if="collaboration.placementLabel" class="placement" :title="collaboration.placementLabel">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
             <span>{{ collaboration.placementLabel }}</span>
           </span>
           <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
-          <button v-if="!isRemoteSel && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
+          <button v-if="!isRemoteSel && sel.state !== 'ended' && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l-3 3a4.24 4.24 0 0 0 6 6l3-3m-2-10 3-3a4.24 4.24 0 0 1 6 6l-3 3M7 3v3M3 7h3m11 11v3m1-4h3" /></svg>
             {{ t("console.supervision.detach") }}
           </button>
@@ -2190,6 +2240,8 @@ onBeforeUnmount(() => {
         <p v-else>{{ t("console.selectHint") }}</p>
       </div>
     </main>
+    <CloseSessionModal v-if="closeConfirmation" :target="closeConfirmation"
+      @confirm="closeSession" @cancel="closeConfirmation = null" />
     <Transition name="ntc-sheet-modal" :duration="{ enter: 540, leave: 260 }">
       <div
         v-if="paneMode === 'newtask'"
@@ -2404,6 +2456,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .console-toast[data-level="warn"] {
+  width: max-content;
+  max-width: calc(100% - 60px);
+  white-space: normal;
+  overflow-wrap: anywhere;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22), inset 3px 0 0 var(--accent-orange, #ff9500);
 }
 </style>

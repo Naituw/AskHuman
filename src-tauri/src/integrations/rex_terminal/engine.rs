@@ -16,9 +16,13 @@
 //! 6. The final read verifies the paste and selects the submit key. Submission is never retried.
 //! 7. A draft that was put aside is brought back.
 
-use super::adapters::{is_folded_paste, Adapter, Busy, Drafts, NotReady, Prompt, Reading};
-use super::block::{Block, IoError, Status};
+use super::adapters::{
+    adapter_for, is_folded_paste, Adapter, Busy, Drafts, NotReady, Prompt, Reading,
+};
+use super::block::{Block, IoError, ProcessInfo, Status};
 use super::screen::Screen;
+use super::CloseScreenStatus;
+use crate::agents::AgentKind;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -250,6 +254,134 @@ async fn ready_box<B: Block>(
         },
         Seen::NotReady(NotReady(why)) => Err((Reason::NotReady, why)),
     })
+}
+
+/// Resolve the effective foreground program for close inspection.
+///
+/// Default collaboration spawns run the Agent as a child of `AskHuman __agent-launch` in the same
+/// PTY process group, so Rex reports the wrapper as the foreground leader while the registry
+/// tracks the live Agent descendant.
+fn resolve_close_foreground(process: ProcessInfo, expected_pid: u32) -> Option<ProcessInfo> {
+    if process.pid == expected_pid {
+        return Some(process);
+    }
+    #[cfg(unix)]
+    {
+        let wrapper = crate::agents::detect::inspect_process(process.pid)?;
+        let is_wrapper = wrapper
+            .command_line
+            .as_deref()
+            .is_some_and(|cl| cl.split_whitespace().any(|tok| tok == "__agent-launch"));
+        if !is_wrapper || !crate::agents::detect::pid_alive(expected_pid) {
+            return None;
+        }
+        let mut cur = expected_pid;
+        let mut descendant = false;
+        for _ in 0..16 {
+            let Some(parent) = crate::agents::detect::parent_pid(cur) else {
+                break;
+            };
+            if parent == process.pid {
+                descendant = true;
+                break;
+            }
+            if parent <= 1 || parent == cur {
+                break;
+            }
+            cur = parent;
+        }
+        if !descendant {
+            return None;
+        }
+        let target = crate::agents::detect::inspect_process(expected_pid)?;
+        let path = target.executable.unwrap_or_default();
+        let argv0 = target
+            .command_line
+            .as_deref()
+            .and_then(|cl| cl.split_whitespace().next())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::path::Path::new(&argv0)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default()
+            .to_owned();
+        Some(ProcessInfo {
+            pid: expected_pid,
+            name,
+            path: path.clone(),
+            invoked_path: path,
+            argv0,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Use the same settled, idle reading as a wake, but leave even a stashable draft untouched.
+pub(super) async fn inspect_for_close_with<B: Block>(
+    kind: AgentKind,
+    pid: Option<u32>,
+    block: &B,
+) -> CloseScreenStatus {
+    use CloseScreenStatus::{Defer, NoAdapter, Ready};
+
+    let Ok(process) = block.process().await else {
+        return Defer("cannot read the foreground program");
+    };
+    let process = match pid {
+        None => process,
+        Some(expected) if expected == process.pid => process,
+        Some(expected) => {
+            let resolved =
+                tokio::task::spawn_blocking(move || resolve_close_foreground(process, expected))
+                    .await;
+            match resolved {
+                Ok(Some(resolved)) => resolved,
+                _ => return Defer("foregroundMismatch"),
+            }
+        }
+    };
+    let Some(adapter) = adapter_for(kind) else {
+        return if pid.is_some() {
+            NoAdapter
+        } else {
+            Defer("foregroundMismatch")
+        };
+    };
+    if !adapter.owns(&process) {
+        return Defer("the foreground program is not the Agent");
+    }
+    let Ok(statuses) = block.statuses().await else {
+        return Defer("cannot read the Agent status");
+    };
+    if let Some(why) = veto(&statuses, process.pid, DeliveryMode::Idle) {
+        return Defer(why);
+    }
+    let prompt = match ready_box(block, adapter, DeliveryMode::Idle, &Timing::live()).await {
+        Ok(Ok((prompt, _))) => prompt,
+        Ok(Err((_, why))) => return Defer(why),
+        Err(_) => return Defer("cannot read the terminal screen"),
+    };
+    if !prompt.complete {
+        return Defer("the input box is truncated");
+    }
+    if !prompt.is_empty() {
+        return Defer("there is a draft in the box");
+    }
+    if prompt.stashed {
+        return Defer("there is a stashed draft");
+    }
+    Ready
 }
 
 /// Stop immediately if a no-wake steer loses its active turn.
@@ -515,11 +647,9 @@ pub(crate) async fn deliver_with<B: Block>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::adapters::adapter_for;
     use super::super::block::Status;
     use super::super::testkit::{process, FakeBlock, Look, Sim};
     use super::*;
-    use crate::agents::AgentKind;
     use DeliveryMode::*;
 
     const PID: u32 = 4242;
@@ -561,6 +691,144 @@ mod tests {
     }
 
     const ALL: [Look; 4] = [Look::Agy, Look::Claude, Look::Grok, Look::Codex];
+
+    async fn inspect(kind: AgentKind, pid: Option<u32>, block: &FakeBlock) -> CloseScreenStatus {
+        let result = inspect_for_close_with(kind, pid, block).await;
+        assert!(log(block).is_empty(), "inspection typed into {kind:?}");
+        result
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_accepts_idle_and_parked_empty_captures() {
+        use super::super::adapters::fixtures::*;
+        for (look, vt) in [
+            (Look::Agy, AGY_IDLE_EMPTY),
+            (Look::Agy, AGY_16_PARKED_EMPTY),
+            (Look::Claude, CLAUDE_IDLE_EMPTY),
+            (Look::Grok, GROK_UNIFIED_IDLE_EMPTY),
+            (Look::Codex, CODEX_IDLE_EMPTY),
+        ] {
+            let block = block(look);
+            block.sim(|sim| sim.capture = Some(vt));
+            for pid in [Some(PID), None] {
+                assert_eq!(
+                    inspect(kind(look), pid, &block).await,
+                    CloseScreenStatus::Ready,
+                    "{look:?} {pid:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_leaves_drafts_stashes_busy_boxes_and_modals_untouched() {
+        use super::super::adapters::fixtures::*;
+        for (look, label, vt) in [
+            (Look::Agy, "draft", AGY_DRAFT_SINGLE),
+            (Look::Agy, "menu", AGY_POPUP_SLASH),
+            (Look::Agy, "working", AGY_16_WORKING_EMPTY),
+            (Look::Agy, "working draft", AGY_16_WORKING_DRAFT),
+            (Look::Claude, "draft", CLAUDE_DRAFT_SINGLE),
+            (Look::Claude, "stash", CLAUDE_STASHED_EMPTY),
+            (Look::Claude, "working", CLAUDE_WORKING_EMPTY),
+            (Look::Claude, "working draft", CLAUDE_WORKING_DRAFT),
+            (Look::Claude, "trust", CLAUDE_TRUST),
+            (Look::Grok, "draft", GROK_UNIFIED_DRAFT_SINGLE),
+            (Look::Grok, "stash", GROK_UNIFIED_STASHED_EMPTY),
+            (Look::Grok, "scrolled", GROK_UNIFIED_DRAFT_LONG),
+            (Look::Grok, "working", GROK_WORKING_EMPTY),
+            (Look::Grok, "working draft", GROK_WORKING_DRAFT),
+            (Look::Grok, "quit", GROK_UNIFIED_QUIT_CONFIRM),
+            (Look::Grok, "menu", GROK_UNIFIED_POPUP_SLASH),
+            (Look::Codex, "draft", CODEX_DRAFT_SINGLE),
+            (Look::Codex, "working", CODEX_WORKING_EMPTY),
+            (Look::Codex, "working draft", CODEX_WORKING_DRAFT),
+            (Look::Codex, "short capture", "only one row"),
+        ] {
+            let block = block(look);
+            block.sim(|sim| sim.capture = Some(vt));
+            let status = inspect(kind(look), Some(PID), &block).await;
+            assert!(
+                matches!(status, CloseScreenStatus::Defer(_)),
+                "{look:?} {label}: {status:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_rejects_an_empty_visible_tail_of_a_scrolled_draft() {
+        let sim = Sim::new(Look::Grok, PID).with_draft("hidden draft\n\n\n\n\n\n\n\n");
+        let block = FakeBlock::new(sim);
+        assert_eq!(
+            inspect(AgentKind::Grok, Some(PID), &block).await,
+            CloseScreenStatus::Defer("the input box is truncated")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_requires_the_agent_and_any_known_pid_in_the_foreground() {
+        for look in ALL {
+            let block = block(look);
+            assert!(matches!(
+                inspect(kind(look), Some(PID + 1), &block).await,
+                CloseScreenStatus::Defer(_)
+            ));
+            block.sim(|sim| sim.foreground = process(PID, "zsh", "/bin/zsh"));
+            for pid in [Some(PID), None] {
+                assert!(matches!(
+                    inspect(kind(look), pid, &block).await,
+                    CloseScreenStatus::Defer(_)
+                ));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_defers_on_status_vetoes_unreadable_or_unsettled_screens() {
+        for state in ["working", "blocked"] {
+            let block = block(Look::Claude);
+            block.sim(|sim| sim.statuses[0].state = state.into());
+            assert!(matches!(
+                inspect(AgentKind::Claude, None, &block).await,
+                CloseScreenStatus::Defer(_)
+            ));
+        }
+        for failure in [Some("process"), Some("statuses"), Some("dump"), None] {
+            let block = block(Look::Claude);
+            block.sim(|sim| {
+                sim.fail = failure;
+                sim.restless = failure.is_none();
+            });
+            assert!(matches!(
+                inspect(AgentKind::Claude, Some(PID), &block).await,
+                CloseScreenStatus::Defer(_)
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_inspection_requires_a_matching_foreground_pid_without_an_adapter() {
+        for kind in [AgentKind::Cursor, AgentKind::Pi] {
+            let block = block(Look::Agy);
+            block.sim(|sim| sim.foreground = process(PID, kind.as_str(), kind.as_str()));
+            assert_eq!(
+                inspect(kind, Some(PID), &block).await,
+                CloseScreenStatus::NoAdapter
+            );
+            block.sim(|sim| sim.foreground = process(PID + 1, "zsh", "/bin/zsh"));
+            for pid in [Some(PID), None] {
+                assert_eq!(
+                    inspect(kind, pid, &block).await,
+                    CloseScreenStatus::Defer("foregroundMismatch")
+                );
+            }
+            block.sim(|sim| sim.fail = Some("process"));
+            assert!(matches!(
+                inspect(kind, Some(PID), &block).await,
+                CloseScreenStatus::Defer(_)
+            ));
+        }
+    }
 
     #[test]
     fn text_is_cleaned_before_it_is_typed() {

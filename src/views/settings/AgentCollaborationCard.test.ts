@@ -23,6 +23,7 @@ function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCol
     maxDepth: 4,
     maxChildrenPerParent: 16,
     allowYoloSpawn: false,
+    autoCloseGraceSecs: 0,
     rexPlacement: "auto",
     ...overrides,
   };
@@ -113,6 +114,37 @@ it("saves default policy, folded advanced toggles, and Rex layout switch (macOS 
   const nonMac = mountCard({}, false).wrapper;
   await nonMac.get('[data-testid="advanced-toggle"]').trigger("click");
   expect(nonMac.find('[data-testid="rex-optimize"]').exists()).toBe(false);
+});
+
+it("saves each auto-close preset in seconds, including off", async () => {
+  const { wrapper, config } = mountCard();
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  const buttons = wrapper.findAll("#agent-collaboration-autoclose .seg");
+  expect(buttons.map(button => button.text())).toEqual(["Off", "1m", "5m", "10m"]);
+  for (const [index, secs] of [[1, 60], [2, 300], [3, 600], [0, 0]]) {
+    const previous = config.value.agentCollaboration;
+    await buttons[index].trigger("click");
+    expect(save).toHaveBeenLastCalledWith({ ...previous, autoCloseGraceSecs: secs }, previous);
+    expect(config.value.agentCollaboration.autoCloseGraceSecs).toBe(secs);
+    expect(buttons[index].attributes("aria-pressed")).toBe("true");
+  }
+});
+
+it.each(["en", "zh"] as const)("keeps a custom auto-close value selected across unrelated saves in %s", async locale => {
+  i18n.global.locale.value = locale;
+  const { wrapper } = mountCard({ autoCloseGraceSecs: 180 });
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  const row = wrapper.get("#agent-collaboration-autoclose");
+  expect(row.findAll(".seg")).toHaveLength(5);
+  expect(row.get('[aria-pressed="true"]').text()).toBe(locale === "en" ? "180s" : "180 秒");
+  expect(save).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="defaultPolicy-allow"]').trigger("click");
+  expect(save).toHaveBeenCalledWith(
+    makeConfig({ autoCloseGraceSecs: 180, defaultPolicy: "allow" }),
+    makeConfig({ autoCloseGraceSecs: 180 }),
+  );
+  await row.get(".seg").trigger("click");
+  expect(row.findAll(".seg")).toHaveLength(4);
 });
 
 it("shows remembered pair rules only when present and lets users inspect or clear them in a sheet", async () => {

@@ -142,6 +142,10 @@ pub struct LaunchRecord {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_open_on_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctrl_socket_path: Option<String>,
     pub executable: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_args: Vec<String>,
@@ -252,6 +256,8 @@ impl LaunchRecord {
             custom_launch: false,
             read_only: false,
             keep_open_on_error: false,
+            control_token: None,
+            ctrl_socket_path: None,
             powershell_executable: None,
             askhuman_executable: crate::development::routing::program_path()
                 .context("failed to resolve AskHuman executable")?
@@ -268,6 +274,8 @@ impl LaunchRecord {
     fn requires_v2(&self) -> bool {
         self.read_only
             || self.keep_open_on_error
+            || self.control_token.is_some()
+            || self.ctrl_socket_path.is_some()
             || self.custom_launch
             || self.powershell_executable.is_some()
             || !self.prefix_args.is_empty()
@@ -314,6 +322,19 @@ impl LaunchRecord {
                     self.read_only, self.keep_open_on_error
                 )
                 .as_bytes(),
+            )
+        } else {
+            hash
+        };
+        let hash = if self.control_token.is_some() || self.ctrl_socket_path.is_some() {
+            sha256(
+                &serde_json::to_vec(&(
+                    "control-v1",
+                    hash,
+                    &self.control_token,
+                    &self.ctrl_socket_path,
+                ))
+                .expect("control fields serialize"),
             )
         } else {
             hash
@@ -1340,11 +1361,29 @@ pub fn create_spawn_record(
     )?;
     record.read_only = permission == SpawnPermission::ReadOnly;
     record.keep_open_on_error = true;
+    #[cfg(unix)]
+    if kind != AgentKind::Dsh {
+        record.control_token = Some(super::launch_ctrl::generate_token());
+        record.ctrl_socket_path = Some(
+            paths::agent_launch_ctrl_socket_path(&record.id)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     Ok(record)
 }
 
 pub(super) fn write_spawn_record(record: &LaunchRecord) -> Result<()> {
-    persist_task_record(record.clone()).map(|_| ())
+    let mut record = record.clone();
+    // The daemon chooses keep-open after constructing the record. Direct exec has no wrapper.
+    if !record.keep_open_on_error || record.kind == AgentKind::Dsh {
+        record.control_token = None;
+        record.ctrl_socket_path = None;
+    }
+    if let Some(token) = &record.control_token {
+        super::launch_ctrl::save_token(&record.id, token)?;
+    }
+    persist_task_record(record).map(|_| ())
 }
 
 pub(crate) fn validate_task_body(body: &str, has_skills: bool) -> Result<(), String> {
@@ -1834,7 +1873,7 @@ fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
+pub(super) fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
     use crate::integrations::rex::RexLaunchFocus;
     if record.launch_mode == LaunchMode::Test {
         RexLaunchFocus::ActivateApp
@@ -1856,6 +1895,11 @@ pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
         )?;
         return Ok("Rex");
     }
+    open_apple_terminal(record)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn open_apple_terminal(record: &LaunchRecord) -> Result<&'static str> {
     // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
     // select the new tab inside Terminal.app without activating it over AskHuman.
     let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;
@@ -1976,15 +2020,14 @@ pub(crate) fn tmux_socket_name() -> Option<String> {
     })
 }
 
-/// Hidden helper entry point. Returns only on validation failure; success replaces this process
-/// with the selected Agent so it inherits the terminal's real TTY.
+/// Run the selected Agent on the terminal's real TTY, optionally retaining a failure shell.
 pub fn run_helper(args: &[String]) -> Result<()> {
     let token = args
         .first()
         .ok_or_else(|| anyhow!("missing launch token"))?;
-    let record = claim_record(token)?;
+    let mut record = claim_record(token)?;
     let result = run_claimed(
-        &record,
+        &mut record,
         token,
         #[cfg(windows)]
         args.get(1).is_some_and(|arg| arg == "--console-host"),
@@ -1999,8 +2042,43 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     result
 }
 
+#[cfg(unix)]
+fn run_wrapped(
+    record: &mut LaunchRecord,
+    mut command: Command,
+) -> std::io::Result<super::launch_ctrl::ManagedExit> {
+    use super::launch_ctrl::{self, ManagedExit};
+    let Some(secret) = record
+        .control_token
+        .as_deref()
+        .filter(|_| record.kind != AgentKind::Dsh)
+    else {
+        return command.status().map(ManagedExit::Natural);
+    };
+    let setup = || -> Result<(tokio::runtime::Runtime, launch_ctrl::BoundCtrlSocket)> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let bound = {
+            let _guard = runtime.enter();
+            launch_ctrl::bind_ctrl_socket(&record.id)?
+        };
+        Ok((runtime, bound))
+    };
+    match setup() {
+        Ok((runtime, bound)) => runtime.block_on(launch_ctrl::run_managed_child(
+            bound, command, &record.id, secret,
+        )),
+        Err(error) => {
+            record.ctrl_socket_path = None;
+            eprintln!("AskHuman: launch control unavailable: {error}");
+            command.status().map(ManagedExit::Natural)
+        }
+    }
+}
+
 fn run_claimed(
-    record: &LaunchRecord,
+    record: &mut LaunchRecord,
     token: &str,
     #[cfg(windows)] console_host: bool,
 ) -> Result<()> {
@@ -2033,9 +2111,13 @@ fn run_claimed(
     {
         use std::os::unix::process::CommandExt;
         if record.keep_open_on_error {
-            match command.status() {
-                Ok(status) if status.success() => return Ok(()),
-                Ok(status) => eprintln!("AskHuman: Agent exited with {status}"),
+            use super::launch_ctrl::ManagedExit;
+            match run_wrapped(record, command) {
+                Ok(ManagedExit::ControlledShutdown) => return Ok(()),
+                Ok(ManagedExit::Natural(status)) if status.success() => return Ok(()),
+                Ok(ManagedExit::Natural(status)) => {
+                    eprintln!("AskHuman: Agent exited with {status}")
+                }
                 Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
             }
             return Err(Command::new(login_shell()).arg("-i").exec())
@@ -2139,14 +2221,10 @@ fn write_private_record(mut record: LaunchRecord) -> Result<LaunchRecord> {
     record.payload_sha256 = record.payload_sha256();
     #[cfg(windows)]
     check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
-    let dir = paths::agent_launch_dir();
-    fs::create_dir_all(&dir)?;
-    harden(&dir, 0o700);
-    let path = record_path(&record.id);
-    let tmp = dir.join(format!(".{}.tmp", record.id));
-    fs::write(&tmp, serde_json::to_vec(&record)?)?;
-    harden(&tmp, 0o600);
-    fs::rename(tmp, path)?;
+    super::hook_edit::atomic_write_private(
+        &record_path(&record.id),
+        &serde_json::to_vec(&record)?,
+    )?;
     Ok(record)
 }
 
@@ -3548,15 +3626,6 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-#[cfg(unix)]
-fn harden(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
-fn harden(_path: &Path, _mode: u32) {}
-
 #[cfg(all(test, unix))]
 mod listing_tests;
 
@@ -4784,6 +4853,7 @@ mod tests {
             let mut record = stub_record(dir.path(), kind, &ModelChoice::default());
             let old = serde_json::to_value(&record).unwrap();
             assert!(old.get("readOnly").is_none() && old.get("keepOpenOnError").is_none());
+            assert!(old.get("controlToken").is_none() && old.get("ctrlSocketPath").is_none());
             let legacy: LaunchRecord = serde_json::from_value(old).unwrap();
             assert_eq!(legacy.payload_sha256(), record.payload_sha256);
             record.keep_open_on_error = true;
@@ -4799,6 +4869,47 @@ mod tests {
             assert!(args.starts_with(flags));
             assert_eq!(args.last().copied(), Some(record.task.as_str()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_credentials_stay_in_private_records_and_out_of_agent_commands() {
+        use crate::integrations::launch_ctrl;
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "wrapper_credentials_stay_in_private_records_and_out_of_agent_commands",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let mut record = stub_record(&home, AgentKind::Claude, &ModelChoice::default());
+        let secret = launch_ctrl::generate_token();
+        let socket = paths::agent_launch_ctrl_socket_path(&record.id)
+            .to_string_lossy()
+            .into_owned();
+        record.control_token = Some(secret.clone());
+        record.ctrl_socket_path = Some(socket.clone());
+        record.keep_open_on_error = true;
+        write_spawn_record(&record).unwrap();
+        let claimed = claim_record(&record.id).unwrap();
+        assert_eq!(claimed.payload_sha256, claimed.payload_sha256());
+        assert_eq!(launch_ctrl::load_token(&record.id), Some(secret.clone()));
+        assert_eq!(claimed.ctrl_socket_path, Some(socket.clone()));
+        let command = assemble_command(&claimed, None, None).unwrap();
+        for value in command
+            .get_args()
+            .chain(command.get_envs().filter_map(|(_, v)| v))
+        {
+            assert!(!value.to_string_lossy().contains(&secret));
+            assert!(!value.to_string_lossy().contains(&socket));
+        }
+        launch_ctrl::remove_token(&record.id);
+        record.keep_open_on_error = false;
+        write_spawn_record(&record).unwrap();
+        let claimed = claim_record(&record.id).unwrap();
+        assert!(claimed.control_token.is_none() && claimed.ctrl_socket_path.is_none());
+        assert!(launch_ctrl::load_token(&record.id).is_none());
     }
 
     /// A claimable record with a local stand-in for the Agent.
@@ -4845,6 +4956,8 @@ mod tests {
             custom_launch: false,
             read_only: false,
             keep_open_on_error: false,
+            control_token: None,
+            ctrl_socket_path: None,
             powershell_executable: None,
             executable: fs::canonicalize(&executable)
                 .unwrap()

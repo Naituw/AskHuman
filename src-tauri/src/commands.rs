@@ -7235,6 +7235,22 @@ pub async fn collab_detach_session(
 }
 
 #[tauri::command]
+pub async fn collab_close_session(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+    force: Option<bool>,
+    expected_process_gen: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::CloseSession {
+        agent,
+        session_id,
+        force: force.unwrap_or(false),
+        expected_process_gen,
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn collab_adopt_session(
     target_agent: crate::agents::AgentKind,
     target_session_id: String,
@@ -8649,6 +8665,7 @@ mod agent_event_tests {
                 daemon_version: "test".into(),
                 status: HelloStatus::Ok,
                 agent_lifecycle_version,
+                supports_collab_close: true,
                 reason: None,
             }),
         )
@@ -9402,12 +9419,15 @@ mod tests {
         }
         testutil::throwaway_home();
         let mut initial = AppConfig::default();
+        assert_eq!(initial.agent_collaboration.max_children_per_parent, 24);
+        assert_eq!(initial.agent_collaboration.auto_close_grace_secs, 600);
         initial.channels.telegram.bot_token = "test-fallback".into();
         initial.save_to(&crate::paths::config_file()).unwrap();
         let saved = save_agent_collaboration_settings_sync(
             AgentCollaborationConfig {
                 max_depth: 0,
                 max_children_per_parent: 100,
+                auto_close_grace_secs: 86_401,
                 targets: [("unknown".into(), CollabPolicy::Allow)].into(),
                 pairs: [
                     ("claude->codex".into(), CollabPolicy::Deny),
@@ -9421,6 +9441,7 @@ mod tests {
         .unwrap();
         assert_eq!(saved.max_depth, 1);
         assert_eq!(saved.max_children_per_parent, 64);
+        assert_eq!(saved.auto_close_grace_secs, 86_400);
         assert!(saved.targets.is_empty());
         assert_eq!(saved.pairs.len(), 1);
         assert_eq!(saved.pairs["claude->codex"], CollabPolicy::Deny);

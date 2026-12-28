@@ -49,6 +49,14 @@ pub struct Stream {
 }
 
 impl Stream {
+    #[cfg(unix)]
+    pub(crate) fn from_std_unix(socket: std::os::unix::net::UnixStream) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            inner: StreamInner::Unix(tokio::net::UnixStream::from_std(socket)?),
+        })
+    }
+
     /// The OS identifies the connecting process independently of the IPC payload.
     pub(crate) fn peer_pid(&self) -> io::Result<u32> {
         #[cfg(unix)]
@@ -429,6 +437,48 @@ fn current_user_sid() -> io::Result<String> {
 }
 
 #[cfg(windows)]
+pub(crate) fn role_server_pid(role: &str) -> io::Result<u32> {
+    pipe_server_pid(&windows_endpoint(role))
+}
+
+#[cfg(windows)]
+fn pipe_server_pid(endpoint: &str) -> io::Result<u32> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetNamedPipeServerProcessId(pipe: RawHandle, pid: *mut u32) -> i32;
+    }
+
+    let mut file = None;
+    for attempt in 0..40u64 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+        {
+            Ok(opened) => {
+                file = Some(opened);
+                break;
+            }
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                std::thread::sleep(std::time::Duration::from_millis(10 + attempt * 5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let file =
+        file.ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "named pipe remained busy"))?;
+    let mut pid = 0;
+    // SAFETY: the open pipe handle and output slot remain valid through the synchronous call.
+    if unsafe { GetNamedPipeServerProcessId(file.as_raw_handle(), &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
+#[cfg(windows)]
 pub(crate) fn windows_endpoint(role: &str) -> String {
     windows_endpoint_in(role, &crate::paths::config_dir())
 }
@@ -493,6 +543,17 @@ mod tests {
         assert_eq!(
             super::pipe_sddl(&sid),
             format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})")
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_pipe_server_pid_identifies_live_owner() {
+        let endpoint = super::windows_endpoint(&format!("test-server-pid-{}", std::process::id()));
+        let _server = super::create_windows_server(&endpoint, true).unwrap();
+        assert_eq!(
+            super::pipe_server_pid(&endpoint).unwrap(),
+            std::process::id()
         );
     }
 }

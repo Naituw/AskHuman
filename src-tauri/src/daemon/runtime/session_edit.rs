@@ -68,6 +68,8 @@ pub(super) async fn handle(state: &Arc<ServerState>, op: Op) -> Result<Value, St
         Op::ReadSupervisorInbox { agent, session_id } => {
             Ok(collab::gui_read_supervisor_inbox(state, agent, &session_id))
         }
+        // Only the IPC loop can authenticate a destructive local edit.
+        Op::CloseSession { .. } => Ok(collab::unauthenticated_close()),
         Op::Collab { request } => super::collab::handle(state, request).await,
     }
 }

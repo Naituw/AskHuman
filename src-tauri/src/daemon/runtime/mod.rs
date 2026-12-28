@@ -119,6 +119,12 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
     }
     state.active.load(Ordering::SeqCst) == 0
         && replacement_drain_ready(state)
+        && !{
+            let cfg = state.config.lock().unwrap();
+            let rules = &cfg.agent_collaboration;
+            rules.enabled && rules.auto_close_grace_secs > 0
+                && state.agents.has_pending_auto_close_deadline(true, rules.auto_close_grace_secs)
+        }
         && state.agents.working_count() == 0
         && !has_agent_subs(state)
         && !state
@@ -432,6 +438,7 @@ pub(super) struct ServerState {
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
     pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
     pub(super) collab_notify: Arc<tokio::sync::Notify>,
+    pub(super) close_coord: Arc<crate::agents::collab::close_coord::CloseCoordinator>,
     startup_fp: lifecycle::Fingerprint,
     instance_id: String,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
@@ -581,6 +588,7 @@ fn test_state_with_native(
         ),
         collab_notify,
         collab_supervision: Default::default(),
+        close_coord: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
@@ -1341,6 +1349,22 @@ async fn serve(
     let agents = Arc::new(AgentRegistry::load(
         &failure_confirmations.retention_snapshot(),
     ));
+    #[cfg(unix)]
+    {
+        use crate::integrations::launch_ctrl;
+        launch_ctrl::sweep_stale_ctrl_sockets();
+        let active_launch_ids = agents
+            .listed_sessions()
+            .into_iter()
+            .filter_map(|(kind, sid)| {
+                agents
+                    .active_record(kind, &sid)?
+                    .process_ownership
+                    .map(|owner| owner.launch_id)
+            })
+            .collect();
+        launch_ctrl::prune_tokens(&active_launch_ids);
+    }
     let collab_notify = Arc::new(tokio::sync::Notify::new());
     let mut state = ServerState {
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
@@ -1348,6 +1372,7 @@ async fn serve(
         ),
         collab_notify,
         collab_supervision: Default::default(),
+        close_coord: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
@@ -1666,12 +1691,16 @@ async fn serve(
                 }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
                 let mut ended = Vec::new();
-                let mut changed = state.agents.poll_liveness(&mut ended)
-                    | state.agents.ttl_sweep(&mut ended)
-                    | state.agents.working_backstop_sweep(working_backstop_secs());
+                let mut changed = {
+                    let _routing = state.collab_supervision.routing.lock().unwrap();
+                    state.agents.poll_liveness(&mut ended)
+                        | state.agents.ttl_sweep(&mut ended)
+                        | state.agents.working_backstop_sweep(working_backstop_secs())
+                };
                 for (kind, id, was_working) in ended {
                     collab::session_ended(&state, kind, &id, was_working);
                 }
+                collab::sweep_due_auto_closes(&state);
                 // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
                 let superseded = {
                     let agents = state.agents.clone();
@@ -1806,7 +1835,7 @@ async fn serve(
                         if let Some(runtime) = &state.recovery {
                             if !committed { runtime.abort_update(&state).await; }
                         }
-                        if !force && state.registry.active_count() > 0 {
+                        if !force && (state.registry.active_count() > 0 || state.close_coord.has_dispatched()) {
                             begin_drain(&state);
                             continue;
                         }
@@ -2366,6 +2395,8 @@ async fn control_loop_from(
     state: &Arc<ServerState>,
     peer_pid: std::io::Result<u32>,
 ) -> Control {
+    use crate::agents::session_edit::Op;
+
     let mut negotiated_v7 = false;
     loop {
         let msg: Option<ClientMsg> = match ipc::read_msg(reader).await {
@@ -2393,6 +2424,7 @@ async fn control_loop_from(
                         status: HelloStatus::Ok,
                         reason: None,
                         agent_lifecycle_version: 1,
+                        supports_collab_close: true,
                     }),
                 )
                 .await;
@@ -2477,7 +2509,48 @@ async fn control_loop_from(
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
             ClientMsg::SessionEdit { op } => match op {
-                crate::agents::session_edit::Op::Collab { mut request } => {
+                op @ (Op::CloseSession { .. } | Op::AdoptSession { .. }) => {
+                    let is_adopt = matches!(op, Op::AdoptSession { .. });
+                    let authenticated = if let Ok(pid) = &peer_pid {
+                        let pid = *pid;
+                        let shared = state.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if is_adopt {
+                                collab::authenticated_gui_peer(&shared, pid)
+                            } else {
+                                collab::authenticated_close_peer(&shared, pid)
+                            }
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    let result = match op {
+                        Op::AdoptSession { .. } if !authenticated => Ok(serde_json::json!({
+                            "ok": false,
+                            "code": "unauthenticatedCaller",
+                            "reason": "AdoptSession requires an authenticated local GUI or human peer"
+                        })),
+                        _ if !authenticated => Ok(collab::unauthenticated_close()),
+                        Op::CloseSession {
+                            agent,
+                            session_id,
+                            force,
+                            expected_process_gen,
+                        } => Ok(collab::gui_close_session(
+                            state,
+                            agent,
+                            &session_id,
+                            force,
+                            expected_process_gen,
+                        )
+                        .await),
+                        other => session_edit::handle(state, other).await,
+                    };
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+                Op::Collab { mut request } => {
                     if peer_pid.as_ref().ok() != Some(&request.caller.pid) {
                         if let Err(e) = &peer_pid {
                             log(&format!("Cannot identify collaboration peer: {e}"));
@@ -2505,6 +2578,7 @@ async fn control_loop_from(
                 if state.draining.load(Ordering::SeqCst) {
                     let ack = HelloAck {
                         agent_lifecycle_version: 1,
+                        supports_collab_close: true,
                         protocol_version: ipc::PROTOCOL_VERSION,
                         daemon_version: version(),
                         status: HelloStatus::Draining,
@@ -2581,6 +2655,7 @@ async fn control_loop_from(
                 let restarting = stale && auto_restart && !live_update && !draining;
                 let ack = HelloAck {
                     agent_lifecycle_version: 1,
+                    supports_collab_close: true,
                     protocol_version: ipc::PROTOCOL_VERSION,
                     daemon_version: version(),
                     status: if draining {
@@ -2955,15 +3030,22 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let applied = state.agents.apply_observed(
-                            kind,
-                            ev,
-                            &session_id,
-                            resolved_pid,
-                            cwd,
-                            ts,
-                            observation.as_deref(),
-                        );
+                        let applied = {
+                            let _routing = state.collab_supervision.routing.lock().unwrap();
+                            let applied = state.agents.apply_observed(
+                                kind,
+                                ev,
+                                &session_id,
+                                resolved_pid,
+                                cwd,
+                                ts,
+                                observation.as_deref(),
+                            );
+                            if applied.accepted {
+                                state.close_coord.invalidate_probe(kind, &session_id);
+                            }
+                            applied
+                        };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
                         }
@@ -3041,17 +3123,9 @@ async fn control_loop_from(
                                 );
                             }
                         }
-                        // The todos a conversation claimed are free again once its turn or itself is over
-                        // (a Stop that the human continues is not reported as a turn end).
-                        if matches!(ev, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+                        // Session exit releases claims under the same revival guard as supervision.
+                        if ev == LifecycleEvent::TurnEnd {
                             release_todo_claims(kind, &session_id);
-                        }
-                        if matches!(ev, LifecycleEvent::SessionEnd) {
-                            state.agents.clear_pid_cache(&session_id);
-                            if state.interject.remove_session(&session_id) {
-                                state.interject.persist();
-                            }
-                            session_ended(state, &session_id);
                         }
                         let tool_failed = failed
                             || observation
@@ -3375,7 +3449,8 @@ async fn control_loop_from(
 
 /// 进入排空状态（幂等）：首次置位时 spawn 看门狗，在途请求全部完结后触发退出。
 fn replacement_drain_ready(state: &ServerState) -> bool {
-    state.registry.active_count() == 0
+    !state.close_coord.has_dispatched()
+        && state.registry.active_count() == 0
         && !state.remote.busy(&state.registry)
         && ios_gateway(state).map_or_else(
             || {
@@ -3414,7 +3489,7 @@ fn request_stop(state: &Arc<ServerState>, force: bool, source: &str) -> bool {
         state.force_stop.store(true, Ordering::SeqCst);
         state.closing.store(true, Ordering::SeqCst);
         log(&format!("{source} requested (force)"));
-    } else if state.registry.active_count() > 0 {
+    } else if state.registry.active_count() > 0 || state.close_coord.has_dispatched() {
         log(&format!("{source} received with active requests; draining"));
         begin_drain(state);
         return false;
@@ -3451,7 +3526,8 @@ fn begin_drain(state: &Arc<ServerState>) {
             }
             if replacement_drain_ready(&state)
                 || (*state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
-                    && state.registry.active_count() == 0)
+                    && state.registry.active_count() == 0
+                    && !state.close_coord.has_dispatched())
             {
                 log(&format!(
                     "drain complete; shutting down ({} failure card(s) left to the successor; {} saved)",
@@ -3648,15 +3724,24 @@ async fn handle_submit_confirm_recoverable(
             .has_active_session(kind, &task.agent_session_id)
             .then(|| task.agent_session_id.clone())
     });
-    let created = match recovery {
-        Some(context) => {
-            state
+    let created = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let created = match recovery {
+            Some(context) => {
+                state
+                    .registry
+                    .create_confirm_recoverable(task, agent_console_session_id, context)
+            }
+            None => state
                 .registry
-                .create_confirm_recoverable(task, agent_console_session_id, context)
+                .create_confirm(task, agent_console_session_id),
+        };
+        if let Ok((entry, _)) = &created {
+            if let Some(kind) = AgentKind::parse(&entry.agent_kind) {
+                collab::revoke_approval(state, kind, &entry.agent_session_id);
+            }
         }
-        None => state
-            .registry
-            .create_confirm(task, agent_console_session_id),
+        created
     };
     let (entry, mut final_rx) = match created {
         Ok(created) => created,
@@ -3967,12 +4052,19 @@ async fn run_internal_collab_confirm(
             .has_active_session(kind, &task.agent_session_id)
             .then(|| task.agent_session_id.clone())
     });
-    let (entry, mut final_rx) = state.registry.create_collab_confirm(
-        task,
-        agent_session_title,
-        agent_console_session_id,
-        ttl,
-    )?;
+    let (entry, mut final_rx) = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let (entry, final_rx) = state.registry.create_collab_confirm(
+            task,
+            agent_session_title,
+            agent_console_session_id,
+            ttl,
+        )?;
+        if let Some(kind) = AgentKind::parse(&entry.agent_kind) {
+            collab::revoke_approval(state, kind, &entry.agent_session_id);
+        }
+        (entry, final_rx)
+    };
     drop(admission);
     let request_id = entry.request_id.clone();
     let mut guard = CollabConfirmGuard {
@@ -4160,7 +4252,10 @@ fn upsert_working_and_notify(
     pid: Option<u32>,
     cwd: Option<String>,
 ) -> bool {
-    let changed = state.agents.upsert_working(kind, sid, pid, cwd);
+    let changed = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        state.agents.upsert_working(kind, sid, pid, cwd)
+    };
     if changed {
         notify_working_resumed(state, kind, sid);
     }
@@ -7101,6 +7196,7 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
         &mut state.config.lock().unwrap().agent_collaboration,
         disk.agent_collaboration.clone(),
     );
+    collab::reconcile_schedules(state, &previous, &disk.agent_collaboration);
     if previous.enabled && !disk.agent_collaboration.enabled {
         collab::promote_all_supervised_to_human(state);
     }
@@ -7140,6 +7236,7 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
+    collab::reconcile_schedules(state, &old.agent_collaboration, &new.agent_collaboration);
     if old.agent_collaboration.enabled && !new.agent_collaboration.enabled {
         collab::promote_all_supervised_to_human(state);
     }

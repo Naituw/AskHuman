@@ -392,6 +392,7 @@ impl Runtime {
             tokio::spawn(inbox::expire_unauthenticated(state.clone(), generation));
         }
         self.restoring.store(false, Ordering::SeqCst);
+        collab::reconcile_startup_orphans(state);
         // A host that is gone before it reconnects is not waited for any longer than that.
         inbox::recover_adopted_host_when_gone(state);
         Ok(())
@@ -1298,6 +1299,9 @@ impl Runtime {
     }
 
     fn blocking_reason(&self, state: &ServerState) -> Result<Option<String>> {
+        if state.close_coord.has_dispatched() {
+            return Ok(Some("committed session close is in progress".into()));
+        }
         if self.is_restoring() {
             return Ok(Some("daemon is still restoring requests".into()));
         }
@@ -1695,6 +1699,27 @@ async fn restores_antigravity_tree_before_hooks_and_keeps_subsequent_child_stop(
     assert!(trees.parked_on_tasks("supervisor"));
     runtime.restore(&state).await.unwrap();
     assert!(trees.parked_on_tasks("supervisor"));
+}
+
+#[tokio::test]
+async fn committed_close_blocks_live_update_but_a_probe_does_not() {
+    use crate::agents::collab::close_coord::CloseTrigger;
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let runtime = Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+    runtime.restoring.store(false, Ordering::SeqCst);
+    let probe = state
+        .close_coord
+        .begin_probe((AgentKind::Pi, "child".into()), 0, CloseTrigger::AutoGrace)
+        .unwrap();
+    assert_eq!(runtime.blocking_reason(&state).unwrap(), None);
+    let guard = state.close_coord.promote_to_dispatched(probe, 0).unwrap();
+    assert_eq!(
+        runtime.blocking_reason(&state).unwrap().as_deref(),
+        Some("committed session close is in progress")
+    );
+    drop(guard);
+    assert_eq!(runtime.blocking_reason(&state).unwrap(), None);
 }
 
 #[tokio::test]

@@ -169,7 +169,7 @@ describe("desktop v7 connections", () => {
       }),
     ]);
 
-    const remoteHost: ConsoleHost = {
+    const remoteHost = {
       hostId: "mac-studio",
       hostName: "Mac Studio",
       hostIcon: "macstudio",
@@ -192,24 +192,37 @@ describe("desktop v7 connections", () => {
           turnSteps: 2,
           parentSessionId: "parent-1",
           supervisorSessionId: "parent-1",
+          spawnedByCollab: true,
           spawnLabel: "tests",
           silent: false,
           quiescence: "waitingSupervisor",
           pendingRequest: { reqId: "req-1", summary: "Keep legacy path?" },
         },
       ],
-    };
+    } satisfies ConsoleHost;
     expect(extractRemoteAgents(remoteHost)).toEqual([
       expect.objectContaining({
         sessionId: "child-1",
         hostId: "mac-studio",
         parentSessionId: "parent-1",
         supervisorSessionId: "parent-1",
+        spawnedByCollab: true,
         spawnLabel: "tests",
         silent: false,
         quiescence: "waitingSupervisor",
         pendingRequest: { reqId: "req-1", summary: "Keep legacy path?" },
       }),
     ]);
+
+    const [ended] = extractRemoteAgents({
+      ...remoteHost,
+      agents: [{ ...remoteHost.agents[0], state: "ended", supervisorSessionId: null, pendingRequest: null, quiescence: null }],
+    });
+    expect(ended).toMatchObject({
+      state: "ended",
+      parentSessionId: "parent-1",
+      supervisorSessionId: null,
+      spawnedByCollab: true,
+    });
   });
 });

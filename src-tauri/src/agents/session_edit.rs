@@ -44,6 +44,16 @@ pub enum Op {
     Collab {
         request: super::collab::CollabRequest,
     },
+    /// Human-initiated close from the local Desktop Console.
+    #[serde(rename_all = "camelCase")]
+    CloseSession {
+        agent: AgentKind,
+        session_id: String,
+        #[serde(default)]
+        force: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_process_gen: Option<u64>,
+    },
     /// Human-initiated detach from Desktop Console: clears supervision and promotes any in-flight
     /// supervised request to Human popup/iOS/IM with zero loss (D3).
     #[serde(rename_all = "camelCase")]
@@ -181,6 +191,33 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(title, Op::SetTitle { .. }));
+    }
+
+    #[test]
+    fn close_session_round_trips_camel_case_fields() {
+        let body = serde_json::json!({
+            "op": "closeSession",
+            "agent": "codex",
+            "sessionId": "s1",
+            "force": true,
+            "expectedProcessGen": 42
+        });
+        let op = Op::CloseSession {
+            agent: AgentKind::Codex,
+            session_id: "s1".into(),
+            force: true,
+            expected_process_gen: Some(42),
+        };
+        assert_eq!(serde_json::to_value(&op).unwrap(), body);
+        assert_eq!(serde_json::from_value::<Op>(body).unwrap(), op);
+    }
+
+    #[test]
+    fn close_session_defaults_to_unforced_without_a_process_generation() {
+        let mut body = serde_json::json!({"op":"closeSession","agent":"codex","sessionId":"s1"});
+        let op: Op = serde_json::from_value(body.clone()).unwrap();
+        body["force"] = serde_json::json!(false);
+        assert_eq!(serde_json::to_value(op).unwrap(), body);
     }
 
     #[test]

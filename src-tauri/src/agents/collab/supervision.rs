@@ -19,7 +19,13 @@ struct Child {
     stall_asks: u8,
     last_ask_timeline_seq: u64,
     total_asks: u8,
-    approved: bool,
+}
+
+impl Child {
+    fn reset_rework(&mut self) {
+        self.rework_rounds = 0;
+        self.rework.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -141,11 +147,23 @@ pub struct SupervisionStore {
     /// Serialize ownership changes with submission and pointer updates. Never held across await.
     pub(crate) routing: Mutex<Routing>,
     children: Mutex<HashMap<Session, Child>>,
+    request_gens: Mutex<HashMap<String, (u64, u64)>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
 }
 
 impl SupervisionStore {
+    pub fn record_request_gen(&self, request_id: &str, process_gen: u64, turn_gen: u64) {
+        self.request_gens
+            .lock()
+            .unwrap()
+            .insert(request_id.into(), (process_gen, turn_gen));
+    }
+
+    pub fn request_gen(&self, request_id: &str) -> Option<(u64, u64)> {
+        self.request_gens.lock().unwrap().get(request_id).copied()
+    }
+
     pub fn guard(
         &self,
         child: &Session,
@@ -154,7 +172,6 @@ impl SupervisionStore {
     ) -> Option<String> {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        c.approved = false;
         if next {
             return (c.rework_rounds >= MAX_REWORK_ROUNDS)
                 .then(|| with_instructions(c, REWORK_LIMIT));
@@ -217,7 +234,6 @@ impl SupervisionStore {
     pub fn rework(&self, child: &Session, instruction: &str) -> u8 {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        c.approved = false;
         c.rework_rounds += 1;
         c.rework.push(format!(
             "{}. {}",
@@ -227,35 +243,31 @@ impl SupervisionStore {
         c.rework_rounds
     }
 
+    /// Reset rework only. The registry owns end approval for the current turn.
     pub fn approve(&self, child: &Session) {
-        let mut children = self.children.lock().unwrap();
-        let c = children.entry(child.clone()).or_default();
-        c.rework_rounds = 0;
-        c.rework.clear();
-        c.approved = true;
+        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
+            c.reset_rework();
+        }
     }
 
     pub fn human_resolved(&self, child: &Session) {
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.rework_rounds = 0;
-            c.rework.clear();
+            c.reset_rework();
             c.stall_asks = 0;
         }
     }
 
     pub fn turn_started(&self, child: &Session) {
         self.routing.lock().unwrap().retries.remove(child);
-        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.approved = false;
-        }
     }
 
-    pub fn forget(&self, child: &Session) -> bool {
-        self.children
-            .lock()
-            .unwrap()
-            .remove(child)
-            .is_some_and(|c| c.approved)
+    /// The request registry supplies the child's outstanding IDs under the routing lock.
+    pub fn forget<'a>(&self, child: &Session, request_ids: impl IntoIterator<Item = &'a str>) {
+        self.children.lock().unwrap().remove(child);
+        let mut gens = self.request_gens.lock().unwrap();
+        for id in request_ids {
+            gens.remove(id);
+        }
     }
 
     pub fn push_notice(&self, supervisor: &Session, notice: ChildNotice) {
@@ -324,9 +336,28 @@ impl SupervisionStore {
         id: &str,
         keep_crash_error: Option<(&Session, ChildNotice)>,
     ) {
+        self.clear_child_notices_inner(kind, id, false, keep_crash_error);
+    }
+
+    /// An intentional close can precede the supervisor reading the completed turn.
+    pub fn clear_child_notices_preserving_turn_end(&self, kind: AgentKind, session_id: &str) {
+        self.clear_child_notices_inner(kind, session_id, true, None);
+    }
+
+    fn clear_child_notices_inner(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        preserve_turn_end: bool,
+        keep_crash_error: Option<(&Session, ChildNotice)>,
+    ) {
         let mut notices = self.notices.lock().unwrap();
         notices.retain(|_, list| {
-            list.retain(|n| n.child_kind != kind || n.child_session_id != id);
+            list.retain(|n| {
+                n.child_kind != kind
+                    || n.child_session_id != id
+                    || (preserve_turn_end && n.kind == NoticeKind::TurnEnd)
+            });
             !list.is_empty()
         });
         if let Some((supervisor, error)) = keep_crash_error {
@@ -344,6 +375,7 @@ impl SupervisionStore {
     }
 
     pub fn close(&self, id: &str, reason: ClosedReason) {
+        self.request_gens.lock().unwrap().remove(id);
         let mut closed = self.closed.lock().unwrap();
         if closed.reasons.contains_key(id) {
             return;
@@ -500,7 +532,7 @@ mod tests {
                 assert_eq!(result, None);
             }
         }
-        store.forget(&child);
+        store.forget(&child, []);
         assert_eq!(ask(), None);
     }
 
@@ -519,10 +551,65 @@ mod tests {
         }
         store.approve(&child);
         assert_eq!(store.rounds(&child), 0);
-        assert!(store.forget(&child));
-        store.rework(&child, "work");
-        assert!(!store.forget(&child));
+        assert_eq!(store.handoff_note(&child, "review"), "review");
+        assert_eq!(store.guard(&child, true, &timeline), None);
+        assert_eq!(store.rework(&child, "work"), 1);
+        store.forget(&child, []);
         assert_eq!(store.rounds(&child), 0);
+        assert_eq!(store.handoff_note(&child, "review"), "review");
+    }
+
+    #[test]
+    fn closing_or_forgetting_requests_only_drops_their_own_generations() {
+        let store = SupervisionStore::default();
+        let child = (AgentKind::Pi, "child".into());
+        store.record_request_gen("first", 1, 2);
+        store.record_request_gen("second", 3, 4);
+        store.forget(&child, ["first"]);
+        assert_eq!(store.request_gen("first"), None);
+        assert_eq!(store.request_gen("second"), Some((3, 4)));
+        store.close("second", ClosedReason::Replied);
+        assert_eq!(store.request_gen("second"), None);
+    }
+
+    #[test]
+    fn intentional_close_preserves_unread_turn_end_and_other_children() {
+        let store = SupervisionStore::default();
+        let supervisor = (AgentKind::Codex, "parent".into());
+        let notice = |child_kind, id: &str, kind| ChildNotice {
+            id: format!("{child_kind:?}-{id}-{kind:?}"),
+            at: 1,
+            child_kind,
+            child_session_id: id.into(),
+            child_title: None,
+            kind,
+            summary: "summary".into(),
+        };
+        for kind in [
+            NoticeKind::TurnEnd,
+            NoticeKind::ChildNote,
+            NoticeKind::Failed,
+        ] {
+            store.push_notice(&supervisor, notice(AgentKind::Pi, "child", kind));
+        }
+        store.push_notice(
+            &supervisor,
+            notice(AgentKind::Claude, "child", NoticeKind::Failed),
+        );
+        store.push_notice(
+            &supervisor,
+            notice(AgentKind::Pi, "other", NoticeKind::ChildNote),
+        );
+
+        store.clear_child_notices_preserving_turn_end(AgentKind::Pi, "child");
+        let pending = store.notices(&supervisor);
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0].kind, NoticeKind::TurnEnd);
+        assert_eq!(pending[1].child_kind, AgentKind::Claude);
+        assert_eq!(pending[2].child_session_id, "other");
+
+        store.clear_child_notices(AgentKind::Pi, "child", None);
+        assert_eq!(store.drain_notices(supervisor.0, &supervisor.1).len(), 2);
     }
 
     #[test]

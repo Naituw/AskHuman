@@ -1036,7 +1036,11 @@ Call after context summarization/compaction or when prior details are uncertain.
         }
     }
 
-    #[tool(name = "agents", description = AGENTS_DESCRIPTION)]
+    #[tool(
+        name = "agents",
+        description = AGENTS_DESCRIPTION,
+        input_schema = AgentsParams::input_schema()
+    )]
     async fn agents(
         &self,
         Parameters(params): Parameters<AgentsParams>,
@@ -2130,8 +2134,13 @@ mod tests {
             ("ask", "system", json!({ "message": "must not spawn" })),
             ("whats_next", "ambient_suggestions", json!({})),
             ("show_last", "system", json!({})),
-            // Whitespace is valid at schema decoding time but would fail handler validation.
-            // Receiving the blocked-thread result proves the guard ran before any todo write.
+            // Whitespace passes schema decoding but fails handler validation. The blocked-thread
+            // result proves the guard ran before validating a close or todo write.
+            (
+                "agents",
+                "system",
+                json!({ "action": "close", "target": " " }),
+            ),
             ("todo_add", "ambient_suggestions", json!({ "text": " " })),
             (
                 "todo",
@@ -2955,6 +2964,11 @@ mod tests {
         let tool = server.tool_router.get("agents").unwrap();
         let schema = serde_json::to_value(&tool.input_schema).unwrap();
         assert_eq!(schema["required"], json!(["action"]));
+        assert!(schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("close")));
+        assert_eq!(schema["properties"]["force"]["type"], "boolean");
         assert!(!schema
             .to_string()
             .contains(crate::context_binding::HIDDEN_TOKEN_FIELD));
@@ -2965,7 +2979,7 @@ mod tests {
             .any(|tool| tool.name == "agents"));
         let size = listed_tools_size(&server);
         let overhead = enabled - size;
-        assert!(overhead <= 1250, "agents adds {overhead} bytes");
+        assert!(overhead < 1250, "agents adds {overhead} bytes");
         assert!(
             size <= BUDGET,
             "tools/list is {size} bytes, budget {BUDGET}"

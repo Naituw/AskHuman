@@ -386,44 +386,28 @@ pub(crate) fn parse_session_list(raw: &[u8]) -> Result<Vec<RexSession>> {
 pub(crate) struct CreatedTarget {
     pub session_id: Option<String>,
     pub window_id: Option<String>,
+    pub block_id: Option<String>,
 }
 
 pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else {
-        return CreatedTarget {
-            session_id: None,
-            window_id: None,
-        };
+    let value = serde_json::from_slice::<serde_json::Value>(raw).unwrap_or_default();
+    let id = |path: &str| {
+        value
+            .pointer(path)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     };
-    let session_id = value
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let window_id = value
-        .get("window_id")
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            value
-                .get("initial_windows")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|w| w.get("window_id"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| {
-            value
-                .get("window")
-                .and_then(|w| w.get("window_id"))
-                .and_then(|v| v.as_str())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
     CreatedTarget {
-        session_id,
-        window_id,
+        session_id: id("/session_id"),
+        window_id: id("/window_id")
+            .or_else(|| id("/initial_windows/0/window_id"))
+            .or_else(|| id("/window/window_id")),
+        block_id: id("/block_id")
+            .or_else(|| id("/block_ids/0"))
+            .or_else(|| id("/initial_windows/0/block_ids/0"))
+            .or_else(|| id("/window/block_ids/0")),
     }
 }
 
@@ -440,6 +424,11 @@ pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>>
     let out = cmd
         .output()
         .with_context(|| format!("failed to invoke rex {action}"))?;
+    rex_stdout(out, action)
+}
+
+#[cfg(target_os = "macos")]
+fn rex_stdout(out: std::process::Output, action: &str) -> Result<Vec<u8>> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let detail = if stderr.is_empty() {
@@ -450,6 +439,59 @@ pub(crate) fn run_rex_command(mut cmd: Command, action: &str) -> Result<Vec<u8>>
         return Err(anyhow!("Rex {action} failed: {detail}"));
     }
     Ok(out.stdout)
+}
+
+/// Only the selected server may supply the block. With no selection, use the local default.
+#[cfg(target_os = "macos")]
+pub(super) fn rex_server_command(rex_bin: &Path, server: Option<&str>) -> Command {
+    let mut cmd = super::terminal_focus::rex_command(rex_bin, server);
+    crate::development::routing::scrub_external_command_env(&mut cmd);
+    cmd.env_remove("REX_SERVER");
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_rex_bounded(
+    server: Option<&str>,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>> {
+    let server = server
+        .map(|s| super::terminal_focus::validate_rex_arg(s, "REX_SERVER"))
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    let rex = resolve_binary().context("Rex CLI is unavailable")?;
+    let mut cmd = rex_server_command(&rex, server);
+    cmd.args(args);
+    run_bounded(cmd, timeout)
+}
+
+#[cfg(target_os = "macos")]
+fn run_bounded(mut cmd: Command, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to invoke rex")?;
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    // Drain both pipes while Rex runs. The waiter also reaps the child after a timeout.
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(out) => rex_stdout(out?, "command"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // SAFETY: signal only the CLI child spawned above.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            Err(anyhow!("Rex command timed out"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow!("Rex command waiter stopped")),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -603,6 +645,73 @@ impl RexLaunchFocus {
     }
 }
 
+/// A successful launch may have only a session ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedRexTerminal {
+    pub session_id: String,
+    pub window_id: Option<String>,
+    pub block_id: Option<String>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn task_terminal_args<'a>(
+    plan: &'a SessionPlan,
+    record: &'a LaunchRecord,
+    tab_label: &'a str,
+    focus: RexLaunchFocus,
+    keep_open: bool,
+) -> (&'static str, Vec<&'a str>) {
+    let (action, mut args) = match plan {
+        SessionPlan::Reuse(sid)
+        | SessionPlan::ReuseAndBind {
+            session_id: sid, ..
+        } => (
+            "window new",
+            vec!["window", "new", "-s", sid.as_str(), tab_label],
+        ),
+        SessionPlan::Create { label, .. } => {
+            ("session new", vec!["session", "new", label.as_str()])
+        }
+    };
+    args.extend(["--cwd", &record.cwd, "--interactive"]);
+    if keep_open {
+        args.push("--keep-open");
+    }
+    if matches!(plan, SessionPlan::Create { .. }) {
+        args.extend(["--window", tab_label]);
+    } else {
+        args.push(focus.window_focus_flag());
+    }
+    args.extend([
+        "--json",
+        "--",
+        &record.askhuman_executable,
+        "__agent-launch",
+        &record.id,
+    ]);
+    (action, args)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn created_task_terminal(plan: &SessionPlan, raw: &[u8]) -> Result<CreatedRexTerminal> {
+    let created = parse_created_target(raw);
+    let session_id = match plan {
+        SessionPlan::Reuse(sid)
+        | SessionPlan::ReuseAndBind {
+            session_id: sid, ..
+        } => sid.clone(),
+        SessionPlan::Create { .. } => created
+            .session_id
+            .context("Rex session new succeeded without returning session_id")?,
+    };
+    // A missing window or block ID must never trigger a second launch.
+    Ok(CreatedRexTerminal {
+        session_id,
+        window_id: created.window_id,
+        block_id: created.block_id,
+    })
+}
+
 /// Open a CLI Agent launch record in Rex.
 #[cfg(target_os = "macos")]
 pub fn open_task_terminal(
@@ -610,6 +719,17 @@ pub fn open_task_terminal(
     mode: RexSessionMode,
     focus: RexLaunchFocus,
 ) -> Result<()> {
+    open_task_terminal_with_options(record, mode, focus, true).map(|_| ())
+}
+
+/// Open a task and return the Rex identifiers available for subsequent inspection.
+#[cfg(target_os = "macos")]
+pub fn open_task_terminal_with_options(
+    record: &LaunchRecord,
+    mode: RexSessionMode,
+    focus: RexLaunchFocus,
+    keep_open: bool,
+) -> Result<CreatedRexTerminal> {
     let rex_bin = resolve_binary()
         .ok_or_else(|| anyhow!("Rex CLI is unavailable. Install or open Rex.app first."))?;
     let cwd = Path::new(&record.cwd);
@@ -630,109 +750,28 @@ pub fn open_task_terminal(
         &live,
     );
 
-    let focus_flag = focus.window_focus_flag();
-
-    let (session_id, window_id) = match plan {
-        SessionPlan::Reuse(sid) => {
-            let out = run_rex(
-                &rex_bin,
-                &[
-                    "window",
-                    "new",
-                    "-s",
-                    &sid,
-                    &tab_label,
-                    "--cwd",
-                    &record.cwd,
-                    "--interactive",
-                    "--keep-open",
-                    focus_flag,
-                    "--json",
-                    "--",
-                    &record.askhuman_executable,
-                    "__agent-launch",
-                    &record.id,
-                ],
-                "window new",
-            )?;
-            let created = parse_created_target(&out);
-            (sid, created.window_id)
-        }
-        SessionPlan::ReuseAndBind {
-            session_id: sid,
-            bind_workspace,
+    let (action, args) = task_terminal_args(&plan, record, &tab_label, focus, keep_open);
+    let out = run_rex(&rex_bin, &args, action)?;
+    let created = created_task_terminal(&plan, &out)?;
+    if let SessionPlan::ReuseAndBind {
+        bind_workspace,
+        bind_shared,
+        ..
+    }
+    | SessionPlan::Create {
+        bind_workspace,
+        bind_shared,
+        ..
+    } = plan
+    {
+        apply_binding(
+            &map_path,
+            &mut map,
+            &created.session_id,
+            bind_workspace.as_deref(),
             bind_shared,
-        } => {
-            let out = run_rex(
-                &rex_bin,
-                &[
-                    "window",
-                    "new",
-                    "-s",
-                    &sid,
-                    &tab_label,
-                    "--cwd",
-                    &record.cwd,
-                    "--interactive",
-                    "--keep-open",
-                    focus_flag,
-                    "--json",
-                    "--",
-                    &record.askhuman_executable,
-                    "__agent-launch",
-                    &record.id,
-                ],
-                "window new",
-            )?;
-            apply_binding(
-                &map_path,
-                &mut map,
-                &sid,
-                bind_workspace.as_deref(),
-                bind_shared,
-            );
-            let created = parse_created_target(&out);
-            (sid, created.window_id)
-        }
-        SessionPlan::Create {
-            label,
-            bind_workspace,
-            bind_shared,
-        } => {
-            let out = run_rex(
-                &rex_bin,
-                &[
-                    "session",
-                    "new",
-                    &label,
-                    "--cwd",
-                    &record.cwd,
-                    "--interactive",
-                    "--keep-open",
-                    "--window",
-                    &tab_label,
-                    "--json",
-                    "--",
-                    &record.askhuman_executable,
-                    "__agent-launch",
-                    &record.id,
-                ],
-                "session new",
-            )?;
-            let created = parse_created_target(&out);
-            let sid = created
-                .session_id
-                .ok_or_else(|| anyhow!("Rex session new succeeded without returning session_id"))?;
-            apply_binding(
-                &map_path,
-                &mut map,
-                &sid,
-                bind_workspace.as_deref(),
-                bind_shared,
-            );
-            (sid, created.window_id)
-        }
-    };
+        );
+    }
 
     match focus {
         RexLaunchFocus::Background => {}
@@ -740,8 +779,8 @@ pub fn open_task_terminal(
             crate::integrations::terminal_focus::select_rex_session_in_background(
                 &rex_bin,
                 None,
-                &session_id,
-                window_id.as_deref(),
+                &created.session_id,
+                created.window_id.as_deref(),
                 None,
             );
         }
@@ -749,14 +788,14 @@ pub fn open_task_terminal(
             let _ = crate::integrations::terminal_focus::focus_rex_session(
                 &rex_bin,
                 None,
-                &session_id,
-                window_id.as_deref(),
+                &created.session_id,
+                created.window_id.as_deref(),
                 None,
                 false,
             );
         }
     }
-    Ok(())
+    Ok(created)
 }
 
 /// Open a plain interactive shell tab in Rex for a project directory (used by popup "Open in
@@ -1241,23 +1280,170 @@ mod tests {
     }
 
     #[test]
-    fn parse_session_list_and_created_target_handle_rex_json_shapes() {
+    fn parse_session_list_reads_live_sessions() {
         let list = parse_session_list(
             br#"{"sessions":[{"session_id":"session:1","label":"AskHuman"},{"session_id":"session:2","label":"morning-creek"}]}"#,
         )
         .unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].label, "AskHuman");
+    }
 
-        let from_session = parse_created_target(
-            br#"{"session_id":"session:1","initial_windows":[{"window_id":"window:1","block_ids":["block:1"]}]}"#,
+    #[test]
+    fn created_target_reads_the_first_block_of_the_created_window() {
+        for raw in [
+            r#"{"window_id":"window:1","block_id":" block:1 "}"#,
+            r#"{"window_id":"window:1","block_ids":["block:1","block:2"]}"#,
+            r#"{"window":{"window_id":"window:1","block_ids":["block:1"]}}"#,
+        ] {
+            let created = parse_created_target(raw.as_bytes());
+            assert_eq!(created.session_id, None);
+            assert_eq!(created.window_id.as_deref(), Some("window:1"), "{raw}");
+            assert_eq!(created.block_id.as_deref(), Some("block:1"), "{raw}");
+        }
+        let created = parse_created_target(
+            br#"{"session_id":"session:1","initial_windows":[
+                {"window_id":"window:1","block_ids":["block:1","block:2"]},
+                {"window_id":"window:2","block_ids":["block:3"]}
+            ]}"#,
         );
-        assert_eq!(from_session.session_id.as_deref(), Some("session:1"));
-        assert_eq!(from_session.window_id.as_deref(), Some("window:1"));
+        assert_eq!(created.session_id.as_deref(), Some("session:1"));
+        assert_eq!(created.window_id.as_deref(), Some("window:1"));
+        assert_eq!(created.block_id.as_deref(), Some("block:1"));
+    }
 
-        let from_window = parse_created_target(br#"{"window_id":"window:2","block_ids":[]}"#);
-        assert_eq!(from_window.session_id, None);
-        assert_eq!(from_window.window_id.as_deref(), Some("window:2"));
+    #[test]
+    fn missing_or_empty_block_ids_leave_the_target_untracked() {
+        for raw in [
+            r#"{"window_id":"window:2"}"#,
+            r#"{"window_id":"window:2","block_ids":[]}"#,
+            r#"{"window_id":"window:2","block_id":"  "}"#,
+            r#"{"window":{"window_id":"window:2","block_ids":null}}"#,
+            r#"{"initial_windows":[{"window_id":"window:2"}]}"#,
+        ] {
+            let created = parse_created_target(raw.as_bytes());
+            assert_eq!(created.window_id.as_deref(), Some("window:2"), "{raw}");
+            assert_eq!(created.block_id, None, "{raw}");
+        }
+    }
+
+    fn task_plans() -> [SessionPlan; 3] {
+        [
+            SessionPlan::Reuse("session:1".into()),
+            SessionPlan::ReuseAndBind {
+                session_id: "session:1".into(),
+                bind_workspace: Some("/tmp/project".into()),
+                bind_shared: false,
+            },
+            SessionPlan::Create {
+                label: "project".into(),
+                bind_workspace: None,
+                bind_shared: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn successful_launches_do_not_require_window_or_block_ids() {
+        for plan in task_plans() {
+            let raw = if matches!(plan, SessionPlan::Create { .. }) {
+                r#"{"session_id":"session:1"}"#
+            } else {
+                "{}"
+            };
+            assert_eq!(
+                created_task_terminal(&plan, raw.as_bytes()).unwrap(),
+                CreatedRexTerminal {
+                    session_id: "session:1".into(),
+                    window_id: None,
+                    block_id: None,
+                },
+                "{plan:?}"
+            );
+            let created =
+                created_task_terminal(&plan, br#"{"session_id":"session:1","block_id":"block:1"}"#)
+                    .unwrap();
+            assert_eq!(created.block_id.as_deref(), Some("block:1"));
+            assert_eq!(created.window_id, None);
+        }
+    }
+
+    #[test]
+    fn every_task_plan_only_keeps_the_terminal_open_when_requested() {
+        let record = serde_json::from_value(serde_json::json!({
+            "id": "launch-1", "createdAt": 1, "expiresAt": 2,
+            "source": {"channel": "popup", "target": ""},
+            "task": "Review", "taskSha256": "hash", "cwd": "/tmp/project",
+            "kind": "claude", "permission": "agent-default",
+            "executable": "/usr/bin/claude", "askhumanExecutable": "/usr/bin/AskHuman"
+        }))
+        .unwrap();
+        for plan in task_plans() {
+            let args = |keep_open| {
+                task_terminal_args(
+                    &plan,
+                    &record,
+                    "Review",
+                    RexLaunchFocus::Background,
+                    keep_open,
+                )
+            };
+            let (action, prefix) = if matches!(plan, SessionPlan::Create { .. }) {
+                ("session new", "session new project --cwd /tmp/project --interactive --keep-open --window Review")
+            } else {
+                ("window new", "window new -s session:1 Review --cwd /tmp/project --interactive --keep-open --focus=false")
+            };
+            let mut expected: Vec<_> = prefix.split_ascii_whitespace().collect();
+            expected.extend([
+                "--json",
+                "--",
+                "/usr/bin/AskHuman",
+                "__agent-launch",
+                "launch-1",
+            ]);
+            assert_eq!(args(true), (action, expected.clone()), "{plan:?}");
+            expected.retain(|&arg| arg != "--keep-open");
+            assert_eq!(args(false), (action, expected), "{plan:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn server_commands_scrub_the_environment_and_never_autostart() {
+        for server in [None, Some("unix:///tmp/rex.sock")] {
+            let cmd = rex_server_command(Path::new("rex"), server);
+            let args: Vec<_> = cmd.get_args().collect();
+            if let Some(server) = server {
+                assert_eq!(args, ["--autostart=false", "-S", server]);
+            } else {
+                assert_eq!(args, ["--autostart=false"]);
+            }
+            assert!(cmd
+                .get_envs()
+                .any(|(key, value)| key == "REX_SERVER" && value.is_none()));
+        }
+        let err = run_rex_bounded(Some("--bad"), &[], std::time::Duration::ZERO).unwrap_err();
+        assert!(err.to_string().contains("invalid REX_SERVER"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bounded_commands_drain_output_report_failures_and_time_out() {
+        use std::time::Duration;
+        let mut large = Command::new("/usr/bin/head");
+        large.args(["-c", "131072", "/dev/zero"]);
+        assert_eq!(
+            run_bounded(large, Duration::from_secs(5)).unwrap().len(),
+            131072
+        );
+        let mut failed = Command::new("/bin/sh");
+        failed.args(["-c", "echo rejected >&2; exit 1"]);
+        let err = run_bounded(failed, Duration::from_secs(5)).unwrap_err();
+        assert!(err.to_string().contains("rejected"));
+        let mut slow = Command::new("/bin/sleep");
+        slow.arg("10");
+        let err = run_bounded(slow, Duration::from_millis(50)).unwrap_err();
+        assert!(err.to_string().contains("timed out"));
     }
 
     #[test]

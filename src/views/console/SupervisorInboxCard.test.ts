@@ -3,7 +3,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
 import zh from "../../i18n/zh";
-import type { AgentRecord, SupervisorInboxItem } from "../../lib/types";
+import type { AgentCloseCapability, AgentRecord, SupervisorInboxItem } from "../../lib/types";
 import AgentsView from "../AgentsView.vue";
 import AdoptModal from "./AdoptModal.vue";
 import SupervisorInboxCard from "./SupervisorInboxCard.vue";
@@ -150,6 +150,20 @@ describe("AgentsView supervision", () => {
     expect(w.get(".collab-strip").text()).toContain("2 children");
   });
 
+  it("reveals the parent of an ended child in a collapsed project", async () => {
+    localStorage.setItem("askhuman.console.collapsed", JSON.stringify(["/work/one"]));
+    await open(agent("child", {
+      cwd: "/work/two", parentSessionId: "lead", spawnedByCollab: true, state: "ended",
+    }), { ...lead, cwd: "/work/one" });
+    expect(w.find('[data-session-key="lead"]').exists()).toBe(false);
+    const link = w.get(".collab-strip button");
+    expect(link.text()).toBe("Parent: Team lead");
+    await link.trigger("click");
+    await flushPromises();
+    expect(w.get(".ws-head-title").text()).toBe("Team lead");
+    expect(w.get(".sess.selected").attributes("data-session-key")).toBe("lead");
+  });
+
   it("opens adoption through More without adding a strip to a standalone session", async () => {
     await open(agent("target"), lead);
     expect(w.find(".collab-strip").exists()).toBe(false);
@@ -217,5 +231,129 @@ describe("AgentsView supervision", () => {
     expect(w.find(".collab-strip").exists()).toBe(true);
     expect(w.find(".detach, .supervisor-wait, .supervisor-inbox").exists()).toBe(false);
     expect(invoke.mock.calls.some(([cmd]) => cmd.startsWith("collab_"))).toBe(false);
+  });
+});
+
+describe("AgentsView close session", () => {
+  const button = '[data-testid="console-close-session"]';
+  const capability: AgentCloseCapability = {
+    supported: true, closing: false, needsConfirmation: false, closesPane: false, processGen: 17,
+  };
+
+  it("offers close on a standalone terminal even with collaboration off and sends the captured generation directly", async () => {
+    const local = agent("terminal", { closeCapability: capability });
+    await open(local);
+    await send("agent-collaboration-updated", { enabled: false });
+    expect(w.find(".collab-strip").exists()).toBe(false);
+    expect(w.get(button).attributes("aria-label")).toBe("Close session");
+    expect(w.get(button).find("svg").exists()).toBe(true);
+    let finish!: () => void;
+    invoke.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ ok: true }); }));
+    await w.get(button).trigger("click");
+    expect(w.find("dialog").exists()).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("collab_close_session", {
+      agent: "claude", sessionId: "terminal", force: false, expectedProcessGen: 17,
+    });
+    expect(w.get<HTMLButtonElement>(button).element.disabled).toBe(true);
+    finish();
+    await flushPromises();
+    expect(w.get<HTMLButtonElement>(button).element.disabled).toBe(false);
+    await send("agents-updated", [{ ...local, closeCapability: { ...capability, closing: true } }]);
+    expect(w.get<HTMLButtonElement>(button).element.disabled).toBe(true);
+    expect(w.get(button).attributes("aria-label")).toBe("Closing…");
+  });
+
+  it.each([
+    agent("remote", { hostId: "other", closeCapability: capability }),
+    agent("ended", { state: "ended", closeCapability: capability }),
+    agent("unsupported", { closeCapability: { ...capability, supported: false } }),
+    agent("legacy"),
+  ])("hides close for $sessionId", async record => {
+    await open(record);
+    expect(w.find(button).exists()).toBe(false);
+  });
+
+  it("confirms the original session and process even after a new snapshot and selection change", async () => {
+    const original = agent("first", {
+      title: "Build app", state: "working",
+      closeCapability: { ...capability, needsConfirmation: true, confirmReason: "working", closesPane: true },
+    });
+    const other = { ...lead, closeCapability: { ...capability, processGen: 31 } };
+    await open(original, other);
+    await w.get(button).trigger("click");
+    expect(invoke).not.toHaveBeenCalledWith("collab_close_session", expect.anything());
+    await send("agents-updated", [{ ...original, closeCapability: { ...capability, processGen: 18 } }, other]);
+    await send("agents-goto", { session: other.sessionId });
+    expect(w.get(".ws-head-title").text()).toBe("Team lead");
+    const dialog = w.get("dialog[open]");
+    expect(dialog.text()).toContain("Build app");
+    expect(dialog.text()).toContain(en.console.supervision.closeConfirmWorkingPane);
+    invoke.mockResolvedValueOnce({ ok: false, code: "sessionChanged" });
+    await dialog.get('[data-testid="console-close-confirm"]').trigger("click");
+    await flushPromises();
+    expect(invoke).toHaveBeenCalledWith("collab_close_session", {
+      agent: "claude", sessionId: "first", force: true, expectedProcessGen: 17,
+    });
+    expect(w.find("dialog").exists()).toBe(false);
+    expect(w.get('[role="alert"]').text()).toContain("Build app");
+    expect(w.get('[role="alert"]').text()).toContain(en.console.supervision.closeErrorChanged);
+  });
+
+  it.each([
+    ["humanOwned", en.console.supervision.closeConfirmHumanOwned],
+    ["working", en.console.supervision.closeConfirmWorking],
+  ] as const)("explains %s closure and permits cancellation", async (confirmReason, message) => {
+    await open(agent("terminal", { closeCapability: { ...capability, needsConfirmation: true, confirmReason } }));
+    await w.get(button).trigger("click");
+    expect(w.get("dialog").text()).toContain(message);
+    await w.get("dialog button").trigger("click");
+    expect(w.find("dialog").exists()).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith("collab_close_session", expect.anything());
+  });
+
+  it.each([
+    { partial: true },
+    { processClosed: true, paneClosed: false },
+  ])("warns when pane closure is incomplete (%o)", async receipt => {
+    await open(agent("terminal", { closeCapability: { ...capability, closesPane: true } }));
+    invoke.mockResolvedValueOnce({ ok: true, ...receipt });
+    await w.get(button).trigger("click");
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toContain(en.console.supervision.closePartial);
+  });
+
+  it("allows process-only closure without a pane warning", async () => {
+    await open(agent("terminal", { closeCapability: capability }));
+    invoke.mockResolvedValueOnce({ ok: true, processClosed: true, paneClosed: false });
+    await w.get(button).trigger("click");
+    await flushPromises();
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it.each([
+    ["sessionChanged", en.console.supervision.closeErrorChanged],
+    ["deliveryInProgress", en.console.supervision.closeErrorDelivery],
+    ["sharedHostProtected", en.console.supervision.closeErrorSharedHost],
+    ["unsupportedByDaemon", en.console.supervision.closeErrorUnsupported],
+    ["other", "Failed to close session: Terminal unavailable"],
+  ])("surfaces a %s receipt as an alert", async (code, message) => {
+    await open(agent("terminal", { closeCapability: capability }));
+    invoke.mockResolvedValueOnce({ ok: false, code, reason: "Terminal unavailable" });
+    await w.get(button).trigger("click");
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toBe(message);
+    expect(w.get<HTMLButtonElement>(button).element.disabled).toBe(false);
+  });
+
+  it("reports IPC failures and clears the alert on a successful retry", async () => {
+    await open(agent("terminal", { closeCapability: capability }));
+    invoke.mockRejectedValueOnce("Daemon unavailable");
+    await w.get(button).trigger("click");
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toBe("Failed to close session: Daemon unavailable");
+    invoke.mockResolvedValueOnce({ ok: true });
+    await w.get(button).trigger("click");
+    await flushPromises();
+    expect(w.find('[role="alert"]').exists()).toBe(false);
   });
 });

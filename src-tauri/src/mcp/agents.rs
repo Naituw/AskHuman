@@ -28,8 +28,19 @@ pub enum AgentsAction {
     Reply,
     Adopt,
     Detach,
+    Close,
     History,
     Help,
+}
+
+impl AgentsAction {
+    fn is_write(self) -> bool {
+        use AgentsAction::*;
+        match self {
+            Send | Spawn | Reply | Adopt | Detach | Close => true,
+            List | Read | Wait | Inbox | History | Help => false,
+        }
+    }
 }
 
 // Optional arguments can be omitted. Avoid advertising a null alternative on every field.
@@ -99,6 +110,8 @@ pub struct AgentsParams {
     pub placement: Option<String>,
     pub keep_open: Option<bool>,
     pub detached: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
     pub request_id: Option<String>,
     pub options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +136,7 @@ const HELP: &[(&str, &str)] = &[
     ("reply", r#"Use requestId from inbox. Send message and/or files, or choose by 1-based index or label with options:["1"]. For multiple questions use {"action":"reply","requestId":"req_1","answers":[{"question":1,"options":["1","2"],"text":"details"},{"question":2,"text":"other"}]}. For whats_next set approveEnd:true to finish or send new instructions in message. To hand off to a human use escalate:"reason" alone. On requestClosed check reason and refresh inbox."#),
     ("adopt", "Supervise target. The human may be asked to confirm."),
     ("detach", "Release supervision of target and return pending requests to the human."),
+    ("close", "Close a spawned child by target. Use force:true only after confirmation. Eligible Rex children auto-close by default 10 minutes after completing a turn approved with approveEnd:true (--approve-end). Reuse idle children with send and idleOnly:true (send --idle-only)."),
     ("history", "Review deliveries with optional session and limit. Check history before repeating a send whose outcome is unknown."),
 ];
 
@@ -143,6 +157,14 @@ fn help(topic: Option<&str>) -> Result<String, McpError> {
 }
 
 impl AgentsParams {
+    pub(super) fn input_schema() -> std::sync::Arc<rmcp::model::JsonObject> {
+        let mut schema = rmcp::handler::server::common::schema_for_input::<Self>()
+            .expect("agents input is an object");
+        // MCP already defaults to JSON Schema 2020-12.
+        std::sync::Arc::make_mut(&mut schema).remove("$schema");
+        schema
+    }
+
     fn into_action(self) -> Result<CollabAction, String> {
         let target = self.target.filter(|s| !s.trim().is_empty());
         let required = || target.clone().ok_or("target is required");
@@ -232,6 +254,10 @@ impl AgentsParams {
             AgentsAction::Detach => CollabAction::Detach {
                 target: required()?,
             },
+            AgentsAction::Close => CollabAction::Close {
+                target: required()?,
+                force: self.force.unwrap_or(false),
+            },
             AgentsAction::Reply => {
                 let request_id = self
                     .request_id
@@ -283,14 +309,7 @@ impl AskServer {
         params: AgentsParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let writes = matches!(
-            params.action,
-            AgentsAction::Send
-                | AgentsAction::Spawn
-                | AgentsAction::Reply
-                | AgentsAction::Adopt
-                | AgentsAction::Detach
-        );
+        let writes = params.action.is_write();
         let guard = if writes {
             codex_thread_guard
         } else {
@@ -390,6 +409,26 @@ mod tests {
     }
 
     #[test]
+    fn close_is_a_write_and_force_is_opt_in() {
+        assert!(AgentsAction::Close.is_write());
+        assert!(!AgentsAction::Read.is_write());
+        for (input, force) in [
+            (json!({"action":"close","target":"pi:a"}), false),
+            (json!({"action":"close","target":"pi:a","force":true}), true),
+        ] {
+            let params: AgentsParams = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(todo_arguments_value(&params), input);
+            assert_eq!(
+                params.into_action().unwrap(),
+                CollabAction::Close {
+                    target: "pi:a".into(),
+                    force,
+                }
+            );
+        }
+    }
+
+    #[test]
     fn supervision_actions_use_the_shared_wire_types() {
         let action = |input| {
             serde_json::from_value::<AgentsParams>(input)
@@ -397,7 +436,7 @@ mod tests {
                 .into_action()
                 .unwrap()
         };
-        for topic in ["inbox", "reply", "adopt", "detach"] {
+        for topic in ["inbox", "reply", "adopt", "detach", "close"] {
             assert!(help(Some(topic)).unwrap().contains(topic));
         }
         assert_eq!(
@@ -464,6 +503,8 @@ mod tests {
             json!({"action":"spawn","agent":"pi","task":"review","permission":"bad"}),
             json!({"action":"adopt"}),
             json!({"action":"detach","target":" "}),
+            json!({"action":"close"}),
+            json!({"action":"close","target":" ","force":true}),
             json!({"action":"reply","message":"hello"}),
             json!({"action":"reply","requestId":"r","escalate":" "}),
             json!({"action":"reply","requestId":"r","escalate":"ask","options":["1"]}),

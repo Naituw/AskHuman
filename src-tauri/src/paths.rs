@@ -1,5 +1,7 @@
 //! 跨平台路径：配置目录、临时目录、Cursor 相关路径。
 
+#[cfg(unix)]
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub mod account;
@@ -272,6 +274,24 @@ pub fn agent_workspaces_lock() -> PathBuf {
 /// Private, one-time launch records consumed by `AskHuman __agent-launch`.
 pub fn agent_launch_dir() -> PathBuf {
     state_dir().join("agent-launches")
+}
+
+pub fn agent_launch_ctrl_tokens_path() -> PathBuf {
+    state_dir().join("agent-launch-ctrl-tokens.json")
+}
+
+/// Keep launch sockets under macOS's 104-byte sun_path limit even for long instance homes.
+#[cfg(unix)]
+pub fn agent_launch_ctrl_runtime_dir() -> PathBuf {
+    let state = crate::integrations::agent_rules::physical_root(state_dir());
+    let digest = format!("{:x}", Sha256::digest(state.as_os_str().as_encoded_bytes()));
+    PathBuf::from(format!("/tmp/ah-lc-{}", &digest[..8]))
+}
+
+#[cfg(unix)]
+pub fn agent_launch_ctrl_socket_path(launch_id: &str) -> PathBuf {
+    let digest = format!("{:x}", Sha256::digest(launch_id.as_bytes()));
+    agent_launch_ctrl_runtime_dir().join(format!("{}.sock", &digest[..12]))
 }
 
 /// Extra agent config directory registry (`~/.askhuman/agent-profiles.json`).
@@ -842,6 +862,45 @@ mod tests {
         let custom = tempfile::tempdir().unwrap();
         let _pinned = testkit::pin_isolated_target(custom.path());
         assert_eq!(config_dir(), custom.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_control_sockets_stay_short_under_long_isolated_homes() {
+        let _lock = testkit::process_env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("x".repeat(120));
+        std::fs::create_dir_all(home.join("state")).unwrap();
+        let _pinned = testkit::pin_isolated_target(&home);
+        assert_eq!(
+            agent_launch_ctrl_tokens_path(),
+            home.join("state/agent-launch-ctrl-tokens.json")
+        );
+        let id = "a".repeat(128);
+        let socket = agent_launch_ctrl_socket_path(&id);
+        assert!(socket.as_os_str().len() < 60);
+        assert_eq!(socket.parent().unwrap(), agent_launch_ctrl_runtime_dir());
+        assert_eq!(socket, agent_launch_ctrl_socket_path(&id));
+        assert_ne!(socket, agent_launch_ctrl_socket_path(&format!("{id}b")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_control_runtime_dir_follows_the_physical_state_dir() {
+        let _lock = testkit::process_env_lock();
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let alias = root.path().join("alias");
+        std::fs::create_dir_all(first.join("state")).unwrap();
+        std::fs::create_dir_all(second.join("state")).unwrap();
+        std::os::unix::fs::symlink(&first, &alias).unwrap();
+        let runtime_dir = |home: &Path| {
+            let _pinned = testkit::pin_isolated_target(home);
+            agent_launch_ctrl_runtime_dir()
+        };
+        assert_ne!(runtime_dir(&first), runtime_dir(&second));
+        assert_eq!(runtime_dir(&first), runtime_dir(&alias));
     }
 
     #[test]

@@ -181,8 +181,21 @@ impl ActivityTimelineStore {
         brief: &str,
         at: u64,
     ) {
-        self.update(kind, id, |t| {
-            t.push(at, Kind::Message, direction, Some(peer), Status::Ok, brief)
+        self.collaboration_action((kind, id), direction, peer, brief, Status::Ok, at);
+    }
+
+    /// Keep the action and peer visible even for denied or partially completed requests.
+    pub fn collaboration_action(
+        &self,
+        session: (AgentKind, &str),
+        action: &str,
+        peer: String,
+        brief: &str,
+        status: Status,
+        at: u64,
+    ) {
+        self.update(session.0, session.1, |t| {
+            t.push(at, Kind::Message, action, Some(peer), status, brief)
         });
     }
 
@@ -302,6 +315,30 @@ impl ActivityTimelineStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_receipts_keep_their_status_and_reason() {
+        let store = ActivityTimelineStore::new(Arc::default());
+        let session = (AgentKind::Codex, "parent");
+        for (at, brief, status) in [
+            (1, "denied", Status::Error),
+            (2, "deliveryInProgress", Status::Error),
+            (3, "partial", Status::Error),
+            (4, "closed", Status::Ok),
+        ] {
+            store.collaboration_action(session, "close", "pi:child".into(), brief, status, at);
+            let entries = store.recent(session.0, session.1, 1);
+            let step = &entries[0];
+            assert_eq!(step.kind, Kind::Message);
+            assert_eq!(step.name, "close");
+            assert_eq!(step.target.as_deref(), Some("pi:child"));
+            assert_eq!(step.status, status);
+            assert_eq!(step.brief, brief);
+            assert_eq!(step.at, at);
+        }
+        assert_eq!(store.recent(session.0, session.1, 20).len(), 4);
+    }
+
     #[tokio::test]
     async fn probes_fold_without_hiding_errors_and_wake_waiters() {
         let signal = Arc::new(Notify::new());

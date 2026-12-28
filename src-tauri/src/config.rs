@@ -1030,7 +1030,11 @@ fn default_collab_max_depth() -> u8 {
 }
 
 fn default_collab_max_children() -> u8 {
-    16
+    24
+}
+
+fn default_collab_auto_close_grace_secs() -> u64 {
+    600
 }
 
 /// Agent Collaboration API configuration (docs/specs/agent-collaboration-api.md D6/D7/D9/D11).
@@ -1055,9 +1059,12 @@ pub struct AgentCollaborationConfig {
     /// Maximum spawn nesting depth (default 4, clamped 1..=16).
     #[serde(default = "default_collab_max_depth")]
     pub max_depth: u8,
-    /// Maximum concurrent active children per parent (default 16, clamped 1..=64).
+    /// Maximum concurrent active children per parent (default 24, clamped 1..=64).
     #[serde(default = "default_collab_max_children")]
     pub max_children_per_parent: u8,
+    /// Grace period before automatic close, in seconds (default 600, clamped 0..=86_400).
+    #[serde(default = "default_collab_auto_close_grace_secs")]
+    pub auto_close_grace_secs: u64,
     /// Whether non-YOLO parents may spawn YOLO children without privilege match (default false).
     #[serde(default)]
     pub allow_yolo_spawn: bool,
@@ -1076,6 +1083,7 @@ impl Default for AgentCollaborationConfig {
             adopt_policy: CollabPolicy::Ask,
             max_depth: default_collab_max_depth(),
             max_children_per_parent: default_collab_max_children(),
+            auto_close_grace_secs: default_collab_auto_close_grace_secs(),
             allow_yolo_spawn: false,
             rex_placement: RexPlacementMode::Auto,
         }
@@ -1083,8 +1091,24 @@ impl Default for AgentCollaborationConfig {
 }
 
 impl AgentCollaborationConfig {
-    /// Apply only the rule edits made in Settings to the latest remembered policies.
+    /// Apply only the changes made in Settings to the latest configuration on disk.
     pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
+        macro_rules! preserve_unchanged {
+            ($field:ident) => {
+                if previous.$field == next.$field {
+                    next.$field = self.$field;
+                }
+            };
+        }
+        preserve_unchanged!(enabled);
+        preserve_unchanged!(default_policy);
+        preserve_unchanged!(adopt_policy);
+        preserve_unchanged!(max_depth);
+        preserve_unchanged!(max_children_per_parent);
+        preserve_unchanged!(auto_close_grace_secs);
+        preserve_unchanged!(allow_yolo_spawn);
+        preserve_unchanged!(rex_placement);
+
         for (disk, before, edited) in [
             (&mut self.pairs, &previous.pairs, &mut next.pairs),
             (&mut self.targets, &previous.targets, &mut next.targets),
@@ -1101,6 +1125,7 @@ impl AgentCollaborationConfig {
     pub fn sanitize(mut self) -> Self {
         self.max_depth = self.max_depth.clamp(1, 16);
         self.max_children_per_parent = self.max_children_per_parent.clamp(1, 64);
+        self.auto_close_grace_secs = self.auto_close_grace_secs.clamp(0, 86_400);
         self.targets = self
             .targets
             .into_iter()
@@ -1191,7 +1216,9 @@ impl AppConfig {
     /// while falling back to defaults on malformed JSON.
     pub fn try_load_from(path: &Path) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&text).unwrap_or_default())
+        let mut config: Self = serde_json::from_str(&text).unwrap_or_default();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
+        Ok(config)
     }
 
     /// 从指定路径读取；文件缺失或损坏时返回默认配置（容错）。
@@ -2077,6 +2104,72 @@ mod tests {
         let explicit_on: AppConfig =
             serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
         assert!(explicit_on.agent_collaboration.enabled);
+    }
+
+    #[test]
+    fn collaboration_limits_default_only_when_missing() {
+        let defaults = AgentCollaborationConfig::default();
+        assert_eq!(defaults.max_children_per_parent, 24);
+        assert_eq!(defaults.auto_close_grace_secs, 600);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"agentCollaboration":{}}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).agent_collaboration, defaults);
+        std::fs::write(
+            &path,
+            r#"{"agentCollaboration":{"maxChildrenPerParent":16}}"#,
+        )
+        .unwrap();
+        let saved = AppConfig::load_from(&path).agent_collaboration;
+        assert_eq!(saved.max_children_per_parent, 16);
+        assert_eq!(saved.auto_close_grace_secs, 600);
+    }
+
+    #[test]
+    fn collaboration_grace_is_clamped_on_sanitize_and_disk_load() {
+        let config = AgentCollaborationConfig {
+            auto_close_grace_secs: 86_401,
+            ..Default::default()
+        };
+        assert_eq!(config.sanitize().auto_close_grace_secs, 86_400);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"agentCollaboration":{"autoCloseGraceSecs":90000}}"#,
+        )
+        .unwrap();
+        let saved = AppConfig::try_load_from(&path).unwrap().agent_collaboration;
+        assert_eq!(saved.auto_close_grace_secs, 86_400);
+    }
+
+    #[test]
+    fn stale_collaboration_settings_only_replace_edited_fields() {
+        let previous = AgentCollaborationConfig::default();
+        let mut disk = AgentCollaborationConfig {
+            default_policy: CollabPolicy::Deny,
+            adopt_policy: CollabPolicy::Allow,
+            max_depth: 2,
+            max_children_per_parent: 16,
+            auto_close_grace_secs: 120,
+            allow_yolo_spawn: true,
+            rex_placement: RexPlacementMode::Tab,
+            ..Default::default()
+        };
+        let mut expected = disk.clone();
+        let mut next = previous.clone();
+        next.enabled = true;
+        disk.apply_settings(&previous, next);
+        expected.enabled = true;
+        assert_eq!(disk, expected);
+
+        let mut next = previous.clone();
+        next.auto_close_grace_secs = 0;
+        disk.apply_settings(&previous, next);
+        expected.auto_close_grace_secs = 0;
+        assert_eq!(disk, expected);
     }
 
     #[cfg(unix)]

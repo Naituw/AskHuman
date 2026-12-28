@@ -1353,6 +1353,15 @@ export interface AgentPendingRequestSummary {
   createdAt?: number | null;
 }
 
+export interface AgentCloseCapability {
+  supported: boolean;
+  closing: boolean;
+  needsConfirmation: boolean;
+  confirmReason?: "working" | "humanOwned";
+  closesPane: boolean;
+  processGen: number;
+}
+
 /** 单个被追踪 agent（一条 session）的快照记录。 */
 export interface AgentRecord {
   desktop?: {connected: boolean; canInterrupt?: boolean; error?: string};
@@ -1361,6 +1370,8 @@ export interface AgentRecord {
   kind: AgentKind;
   sessionId: string;
   pid?: number | null;
+  processGen?: number;
+  closeCapability?: AgentCloseCapability | null;
   title?: string | null;
   cwd?: string | null;
   /** Direct parent session for a branch created by AskHuman's native Fork flow. */
@@ -1369,11 +1380,14 @@ export interface AgentRecord {
   parentSessionId?: string | null;
   parentKind?: AgentKind | null;
   spawnLabel?: string | null;
+  spawnedByCollab?: boolean;
+  keepOpen?: boolean;
   silent?: boolean;
   spawnDepth?: number | null;
   /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
   supervisorSessionId?: string | null;
   supervisorKind?: AgentKind | null;
+  supervisionSource?: "spawn" | "adopt" | null;
   /** Short terminal placement hint (e.g. `Rex · split`, `Terminal.app · tab`, D11). */
   placementLabel?: string | null;
   /** Pending AskHuman request routed to a Supervisor Agent instead of the human (Phase 3). */
@@ -2026,6 +2040,7 @@ export interface AgentCollaborationConfig {
   maxDepth: number;
   maxChildrenPerParent: number;
   allowYoloSpawn: boolean;
+  autoCloseGraceSecs: number;
   rexPlacement: RexPlacementMode;
 }
 

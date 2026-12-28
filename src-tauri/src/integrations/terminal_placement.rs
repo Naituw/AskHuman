@@ -1,8 +1,55 @@
 //! Context-aware terminal placement for spawned child Agents (docs/specs/agent-collaboration-api.md D11).
 
+use crate::agents::registry::OwnedRexBlock;
 use crate::config::RexPlacementMode;
 use crate::integrations::agent_launch::LaunchRecord;
 use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+#[cfg(target_os = "macos")]
+pub use mac::{discover_parent_rex_window, inspect_window_children};
+
+pub type RexWindowKey = (Option<String>, String, String);
+
+pub fn rex_window_lock(key: &RexWindowKey) -> Arc<tokio::sync::Mutex<()>> {
+    type Locks = HashMap<RexWindowKey, Arc<tokio::sync::Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Mutex::default);
+    LOCKS
+        .lock()
+        .unwrap()
+        .entry(key.clone())
+        .or_default()
+        .clone()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentRexWindow {
+    pub server: Option<String>,
+    pub session_id: String,
+    pub window_id: String,
+    pub parent_block_id: String,
+}
+
+impl ParentRexWindow {
+    pub fn key(&self) -> RexWindowKey {
+        (
+            self.server.clone(),
+            self.session_id.clone(),
+            self.window_id.clone(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowLayerSnapshot {
+    pub tiled_children: Vec<String>,
+    pub floating_children: Vec<String>,
+}
+
+pub fn needs_pressure_reclaim(snap: &WindowLayerSnapshot) -> bool {
+    !(snap.floating_children.is_empty() && snap.tiled_children.len() <= 1)
+}
 
 /// Context describing where the parent Agent lives and how the child should be placed.
 #[derive(Debug, Clone)]
@@ -26,6 +73,7 @@ pub struct SpawnPlacementResult {
     pub placement_label: String,
     /// Host terminal family name (`Rex`, `Terminal.app`, `iTerm2`, `tmux`, etc.).
     pub terminal_name: String,
+    pub rex: Option<OwnedRexBlock>,
 }
 
 /// Open a terminal for a spawned child `LaunchRecord`, placing it beside/inside the parent's
@@ -34,21 +82,73 @@ pub fn open_spawn_terminal(
     record: &LaunchRecord,
     request: &SpawnPlacementRequest,
 ) -> Result<SpawnPlacementResult> {
+    open_spawn(record, request, None)
+}
+
+/// The caller holds the window's owned guard across reclamation and this blocking launch.
+#[cfg(target_os = "macos")]
+pub fn open_spawn_terminal_with_window(
+    record: &LaunchRecord,
+    request: &SpawnPlacementRequest,
+    window: &ParentRexWindow,
+    persisted_blocks: &[String],
+) -> Result<SpawnPlacementResult> {
+    open_spawn(record, request, Some((window, persisted_blocks)))
+}
+
+fn open_spawn(
+    record: &LaunchRecord,
+    request: &SpawnPlacementRequest,
+    locked_window: Option<(&ParentRexWindow, &[String])>,
+) -> Result<SpawnPlacementResult> {
     crate::integrations::agent_launch::write_spawn_record(record)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let (Some(pid), Some(kind)) = (request.parent_pid, request.parent_terminal.as_deref()) {
         if parent_supports_colocation(Some(kind)) {
-            if let Ok(result) = native::open(pid, kind, record, request) {
+            if let Ok(result) = native::open(pid, kind, record, request, locked_window) {
                 return Ok(result);
             }
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let _ = request;
+    let _ = (request, locked_window);
+    #[cfg(target_os = "macos")]
+    let terminal_name = {
+        use crate::integrations::{agent_launch, rex};
+        let tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+        if tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+            let created = rex::open_task_terminal_with_options(
+                record,
+                tasks.rex_session_mode,
+                agent_launch::rex_launch_focus(record),
+                request.keep_open,
+            )?;
+            return Ok(SpawnPlacementResult {
+                placement_label: "Rex".into(),
+                terminal_name: "Rex".into(),
+                rex: created
+                    .window_id
+                    .zip(created.block_id)
+                    .map(|(window_id, block_id)| OwnedRexBlock {
+                        server: None,
+                        session_id: created.session_id,
+                        window_id,
+                        block_id,
+                        parent_window_id: None,
+                        parent_block_id: None,
+                        dedicated_window: true,
+                        launch_id: record.id.clone(),
+                    }),
+            });
+        }
+        agent_launch::open_apple_terminal(record)?
+    };
+    #[cfg(not(target_os = "macos"))]
     let terminal_name = crate::integrations::agent_launch::open_terminal_named(record)?;
     Ok(SpawnPlacementResult {
         placement_label: terminal_name.to_string(),
         terminal_name: terminal_name.to_string(),
+        rex: None,
     })
 }
 
@@ -84,7 +184,10 @@ mod native {
         kind: &str,
         record: &LaunchRecord,
         request: &SpawnPlacementRequest,
+        locked_window: Option<(&ParentRexWindow, &[String])>,
     ) -> Result<SpawnPlacementResult> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = locked_window;
         let label = request
             .label
             .as_deref()
@@ -99,9 +202,12 @@ mod native {
             keep_open: request.keep_open,
         };
         let split = request.mode == RexPlacementMode::Split;
-        let (name, placement) = match kind {
+        let (name, placement, rex) = match kind {
             #[cfg(target_os = "macos")]
-            "rex" => ("Rex", open_rex(pid, &child, request.mode)?),
+            "rex" => {
+                let (placement, rex) = open_rex(pid, &child, request.mode, locked_window)?;
+                ("Rex", placement, rex)
+            }
             "tmux" => {
                 let env = detect::find_process_env_with(pid, "TMUX_PANE")
                     .context("missing tmux context")?;
@@ -117,7 +223,7 @@ mod native {
                 tmux_args(&mut cmd, &child, pane, split);
                 let out = cmd.output()?;
                 ensure!(out.status.success(), "tmux rejected launch");
-                ("tmux", if split { "split" } else { "window" })
+                ("tmux", if split { "split" } else { "window" }, None)
             }
             #[cfg(target_os = "macos")]
             "apple-terminal" | "iterm2" => {
@@ -150,13 +256,14 @@ mod native {
                     .args(["-e", &script, &dev, &command, child.label])
                     .output()?;
                 ensure!(result.status.success(), "terminal rejected launch");
-                (name, placement)
+                (name, placement, None)
             }
             _ => unreachable!(),
         };
         Ok(SpawnPlacementResult {
             placement_label: format!("{name} · {placement}"),
             terminal_name: name.into(),
+            rex,
         })
     }
 
@@ -188,18 +295,13 @@ mod native {
 #[cfg(any(target_os = "macos", test))]
 mod mac {
     use super::*;
+    use crate::integrations::rex;
     #[cfg(target_os = "macos")]
-    use crate::{
-        agents::detect,
-        integrations::{rex, terminal_focus},
-    };
+    use crate::{agents::detect, integrations::terminal_focus};
     use anyhow::{ensure, Context};
     use serde_json::{json, Value};
     #[cfg(target_os = "macos")]
-    use std::{
-        collections::HashMap,
-        sync::{Arc, LazyLock, Mutex},
-    };
+    use std::time::Duration;
 
     pub(super) const TERMINAL_SCRIPT: &str = r#"on run argv
 tell application "Terminal"
@@ -296,12 +398,12 @@ end run"#
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn open_rex(
-        pid: u32,
-        child: &Child<'_>,
-        mode: RexPlacementMode,
-    ) -> Result<&'static str> {
-        let env = detect::find_process_env_with(pid, "REX_BLOCK").context("missing Rex context")?;
+    const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[cfg(target_os = "macos")]
+    pub fn discover_parent_rex_window(parent_pid: u32) -> Result<ParentRexWindow> {
+        let env = detect::find_process_env_with(parent_pid, "REX_BLOCK")
+            .context("missing Rex context")?;
         let parent = terminal_focus::validate_rex_arg(&env["REX_BLOCK"], "REX_BLOCK")
             .map_err(anyhow::Error::msg)?;
         let server = env
@@ -310,35 +412,93 @@ end run"#
             .map(|s| terminal_focus::validate_rex_arg(s, "REX_SERVER"))
             .transpose()
             .map_err(anyhow::Error::msg)?;
-        let bin = rex::resolve_binary().context("Rex unavailable")?;
-        let run = |args: &[&str]| {
-            let mut cmd = terminal_focus::rex_command(&bin, server);
-            cmd.env_remove("REX_SERVER").args(args);
-            rex::run_rex_command(cmd, args[0])
-        };
-        let inspect = run(&["block", "inspect", "-s", parent, parent, "--json"])?;
+        let inspect = rex::run_rex_bounded(
+            server,
+            &["block", "inspect", "-s", parent, parent, "--json"],
+            RPC_TIMEOUT,
+        )?;
         // Never derive the local host identity from the parent's selected server.
-        let mut local = terminal_focus::rex_command(&bin, None);
-        local
-            .env_remove("REX_SERVER")
-            .args(["api", "call", "server.status"]);
-        let status = rex::run_rex_command(local, "server.status")?;
-        let (sid, wid) = local_target(
+        let status = rex::run_rex_bounded(None, &["api", "call", "server.status"], RPC_TIMEOUT)?;
+        let (session_id, window_id) = local_target(
             &serde_json::from_slice(&inspect)?,
             &serde_json::from_slice(&status)?,
         )?;
-        terminal_focus::validate_rex_arg(&sid, "session_id").map_err(anyhow::Error::msg)?;
-        // Serialize discovery and creation within a window without blocking other windows.
-        type Windows = HashMap<(String, String), Arc<Mutex<Vec<String>>>>;
-        static SPAWNED: LazyLock<Mutex<Windows>> = LazyLock::new(Mutex::default);
-        let window = SPAWNED
+        terminal_focus::validate_rex_arg(&session_id, "session_id").map_err(anyhow::Error::msg)?;
+        Ok(ParentRexWindow {
+            server: server.map(str::to_owned),
+            session_id,
+            window_id,
+            parent_block_id: parent.into(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    static SPAWNED: LazyLock<Mutex<HashMap<RexWindowKey, Vec<String>>>> =
+        LazyLock::new(Mutex::default);
+
+    fn merge_tracked(mut spawned: Vec<String>, persisted: &[String]) -> Vec<String> {
+        for id in persisted {
+            if !spawned.contains(id) {
+                spawned.push(id.clone());
+            }
+        }
+        spawned
+    }
+
+    #[cfg(target_os = "macos")]
+    fn tracked(window: &ParentRexWindow, persisted: &[String]) -> Vec<String> {
+        let spawned = SPAWNED
             .lock()
             .unwrap()
-            .entry((sid.clone(), wid.clone()))
-            .or_default()
-            .clone();
-        let mut spawned = window.lock().unwrap();
-        place_rex(child, mode, &sid, &wid, parent, &mut spawned, run)
+            .get(&window.key())
+            .cloned()
+            .unwrap_or_default();
+        merge_tracked(spawned, persisted)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn inspect_window_children(
+        window: &ParentRexWindow,
+        persisted_blocks: &[String],
+    ) -> Result<WindowLayerSnapshot> {
+        let payload = json!({"session_id": window.session_id}).to_string();
+        let raw = rex::run_rex_bounded(
+            window.server.as_deref(),
+            &["api", "call", "session.view", &payload],
+            RPC_TIMEOUT,
+        )?;
+        let mut spawned = tracked(window, persisted_blocks);
+        snapshot(
+            &serde_json::from_slice(&raw)?,
+            &window.window_id,
+            &window.parent_block_id,
+            &mut spawned,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_rex(
+        pid: u32,
+        child: &Child<'_>,
+        mode: RexPlacementMode,
+        locked_window: Option<(&ParentRexWindow, &[String])>,
+    ) -> Result<(&'static str, Option<OwnedRexBlock>)> {
+        let discovered;
+        let _guard;
+        let (window, persisted) = match locked_window {
+            Some(existing) => existing,
+            None => {
+                discovered = discover_parent_rex_window(pid)?;
+                _guard = rex_window_lock(&discovered.key()).blocking_lock_owned();
+                (&discovered, &[][..])
+            }
+        };
+        let mut spawned = tracked(window, persisted);
+        let placed = place_rex(child, mode, window, &mut spawned, |args| {
+            rex::run_rex_bounded(window.server.as_deref(), args, RPC_TIMEOUT)
+        })?;
+        SPAWNED.lock().unwrap().insert(window.key(), spawned);
+        Ok(placed)
     }
 
     fn local_target(inspect: &Value, status: &Value) -> Result<(String, String)> {
@@ -368,12 +528,12 @@ end run"#
         Tab,
     }
 
-    fn adaptive<'a>(
-        view: &'a Value,
+    fn snapshot(
+        view: &Value,
         wid: &str,
-        parent: &'a str,
+        parent: &str,
         spawned: &mut Vec<String>,
-    ) -> Result<Layout<'a>> {
+    ) -> Result<WindowLayerSnapshot> {
         let window = view["windows"]
             .as_array()
             .and_then(|windows| windows.iter().find(|w| w["window_id"] == wid))
@@ -397,25 +557,62 @@ end run"#
         }
         spawned.retain(|id| tiled.contains(&id.as_str()) || floating.contains(&id.as_str()));
         let tracked = |id: &&str| *id != parent && spawned.iter().any(|child| child == *id);
-        let spawned_tiled: Vec<_> = tiled.into_iter().filter(tracked).collect();
-        let spawned_floating = floating.into_iter().filter(tracked).count();
-        Ok(match (spawned_tiled.as_slice(), spawned_floating) {
-            ([], 0) => Layout::Split(parent, "right", "40"),
-            ([first], 0) => Layout::Split(first, "below", "50"),
-            _ => Layout::Float(spawned_tiled, spawned_floating),
+        Ok(WindowLayerSnapshot {
+            tiled_children: tiled
+                .into_iter()
+                .filter(tracked)
+                .map(str::to_owned)
+                .collect(),
+            floating_children: floating
+                .into_iter()
+                .filter(tracked)
+                .map(str::to_owned)
+                .collect(),
         })
     }
 
-    fn record_spawn(spawned: &mut Vec<String>, raw: &[u8]) {
-        // A successful launch must not be retried if Rex omitted its creation ID.
-        if let Ok(result) = serde_json::from_slice::<Value>(raw) {
-            if let Some(id) = result["block_id"]
-                .as_str()
-                .or_else(|| result["block_ids"][0].as_str())
-            {
-                spawned.push(id.to_owned());
-            }
+    fn adaptive<'a>(snap: &'a WindowLayerSnapshot, parent: &'a str) -> Layout<'a> {
+        if needs_pressure_reclaim(snap) {
+            Layout::Float(
+                snap.tiled_children.iter().map(String::as_str).collect(),
+                snap.floating_children.len(),
+            )
+        } else if let Some(first) = snap.tiled_children.first() {
+            Layout::Split(first, "below", "50")
+        } else {
+            Layout::Split(parent, "right", "40")
         }
+    }
+
+    fn record_spawn(
+        child: &Child<'_>,
+        window: &ParentRexWindow,
+        spawned: &mut Vec<String>,
+        placement: &'static str,
+        raw: &[u8],
+    ) -> (&'static str, Option<OwnedRexBlock>) {
+        // A successful launch must not be retried if Rex omitted its creation ID.
+        let created = rex::parse_created_target(raw);
+        let dedicated_window = placement == "tab";
+        let owned = created.block_id.and_then(|block_id| {
+            let window_id = if dedicated_window {
+                created.window_id?
+            } else {
+                spawned.push(block_id.clone());
+                window.window_id.clone()
+            };
+            Some(OwnedRexBlock {
+                server: window.server.clone(),
+                session_id: window.session_id.clone(),
+                window_id,
+                block_id,
+                parent_window_id: Some(window.window_id.clone()),
+                parent_block_id: Some(window.parent_block_id.clone()),
+                dedicated_window,
+                launch_id: child.command[2].into(),
+            })
+        });
+        (placement, owned)
     }
 
     fn bounds(index: usize) -> [f64; 4] {
@@ -457,15 +654,15 @@ end run"#
     fn place_rex(
         child: &Child<'_>,
         mode: RexPlacementMode,
-        sid: &str,
-        wid: &str,
-        parent: &str,
+        window: &ParentRexWindow,
         spawned: &mut Vec<String>,
         mut run: impl FnMut(&[&str]) -> Result<Vec<u8>>,
-    ) -> Result<&'static str> {
-        let view;
-        let auto = if mode == RexPlacementMode::Auto || !spawned.is_empty() {
-            view = run(&[
+    ) -> Result<(&'static str, Option<OwnedRexBlock>)> {
+        let sid = window.session_id.as_str();
+        let wid = window.window_id.as_str();
+        let parent = window.parent_block_id.as_str();
+        let snap = if mode == RexPlacementMode::Auto || !spawned.is_empty() {
+            run(&[
                 "api",
                 "call",
                 "session.view",
@@ -473,8 +670,7 @@ end run"#
             ])
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or(Value::Null);
-            adaptive(&view, wid, parent, spawned).ok()
+            .and_then(|view| snapshot(&view, wid, parent, spawned).ok())
         } else {
             None
         };
@@ -482,7 +678,10 @@ end run"#
             RexPlacementMode::Tab => Layout::Tab,
             RexPlacementMode::Float => Layout::Float(vec![], 0),
             RexPlacementMode::Split => Layout::Split(parent, "right", "40"),
-            RexPlacementMode::Auto => auto.unwrap_or(Layout::Float(vec![], 0)),
+            RexPlacementMode::Auto => snap
+                .as_ref()
+                .map(|s| adaptive(s, parent))
+                .unwrap_or(Layout::Float(vec![], 0)),
         };
         if let Layout::Split(anchor, direction, ratio) = layout {
             let split = format!("--split={direction}");
@@ -490,8 +689,7 @@ end run"#
                 child,
                 vec!["split", "-s", sid, "-b", anchor, &split, "--ratio", ratio],
             )) {
-                record_spawn(spawned, &raw);
-                return Ok("split");
+                return Ok(record_spawn(child, window, spawned, "split", &raw));
             }
         }
         if layout != Layout::Tab {
@@ -509,15 +707,14 @@ end run"#
             }
             let payload = new_layer(child, sid, wid, index);
             if let Ok(raw) = run(&["api", "call", "session.new_layer", &payload.to_string()]) {
-                record_spawn(spawned, &raw);
-                return Ok("float");
+                return Ok(record_spawn(child, window, spawned, "float", &raw));
             }
         }
-        run(&launch_args(
+        let raw = run(&launch_args(
             child,
             vec!["window", "new", "-s", sid, child.label],
         ))?;
-        Ok("tab")
+        Ok(record_spawn(child, window, spawned, "tab", &raw))
     }
 
     #[cfg(test)]
@@ -530,6 +727,89 @@ end run"#
                 cwd: "/project folder",
                 label: "Review changes",
                 keep_open: false,
+            }
+        }
+
+        fn window() -> ParentRexWindow {
+            ParentRexWindow {
+                server: Some("unix:///tmp/sample.sock".into()),
+                session_id: "s".into(),
+                window_id: "w".into(),
+                parent_block_id: "p".into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn locks_serialize_only_the_same_server_session_and_window() {
+            let key = window().key();
+            let _guard = rex_window_lock(&key).lock_owned().await;
+            assert!(rex_window_lock(&key).try_lock_owned().is_err());
+            assert!(rex_window_lock(&(None, "s".into(), "w".into()))
+                .try_lock_owned()
+                .is_ok());
+            assert!(rex_window_lock(&(key.0, "s".into(), "other".into()))
+                .try_lock_owned()
+                .is_ok());
+        }
+
+        #[test]
+        fn pressure_uses_live_children_across_daemon_restarts() {
+            let mut ids = merge_tracked(
+                vec!["a".into()],
+                &["p".into(), "a".into(), "b".into(), "gone".into()],
+            );
+            let snap = snapshot(
+                &view(&["p", "user", "a"], &["b", "user-layer"]),
+                "w",
+                "p",
+                &mut ids,
+            )
+            .unwrap();
+            assert_eq!(snap.tiled_children, ["a"]);
+            assert_eq!(snap.floating_children, ["b"]);
+            assert!(needs_pressure_reclaim(&snap));
+            let snap = snapshot(&view(&["p", "a", "b"], &[]), "w", "p", &mut ids).unwrap();
+            assert!(needs_pressure_reclaim(&snap));
+            let snap = snapshot(&view(&["p", "b"], &[]), "w", "p", &mut ids).unwrap();
+            assert!(!needs_pressure_reclaim(&snap));
+        }
+
+        #[test]
+        fn tab_owns_only_the_returned_window_and_block() {
+            let mut spawned = vec![];
+            let (placement, meta) = place_rex(
+                &child(),
+                RexPlacementMode::Tab,
+                &window(),
+                &mut spawned,
+                |_| Ok(br#"{"window":{"window_id":"new","block_ids":["b"]}}"#.to_vec()),
+            )
+            .unwrap();
+            assert_eq!(placement, "tab");
+            let meta = meta.unwrap();
+            assert_eq!(meta.server, window().server);
+            assert_eq!(meta.window_id, "new");
+            assert_eq!(meta.block_id, "b");
+            assert_eq!(meta.parent_window_id.as_deref(), Some("w"));
+            assert_eq!(meta.parent_block_id.as_deref(), Some("p"));
+            assert!(meta.dedicated_window && spawned.is_empty());
+        }
+
+        #[test]
+        fn missing_created_block_never_retries_a_successful_launch() {
+            for mode in [
+                RexPlacementMode::Split,
+                RexPlacementMode::Float,
+                RexPlacementMode::Tab,
+            ] {
+                let mut calls = 0;
+                let (_, owned) = place_rex(&child(), mode, &window(), &mut vec![], |_| {
+                    calls += 1;
+                    Ok(br#"{"window_id":"new"}"#.to_vec())
+                })
+                .unwrap();
+                assert_eq!(calls, 1);
+                assert_eq!(owned, None);
             }
         }
 
@@ -606,9 +886,7 @@ end run"#
                 let result = place_rex(
                     &child(),
                     RexPlacementMode::Auto,
-                    "s",
-                    "w",
-                    "p",
+                    &window(),
                     &mut spawned,
                     |args| {
                         if args[0] == "api" {
@@ -625,7 +903,12 @@ end run"#
                     },
                 )
                 .unwrap();
-                assert_eq!(result, "split");
+                assert_eq!(result.0, "split");
+                let block = result.1.unwrap();
+                assert_eq!(block.block_id, created);
+                assert_eq!(block.window_id, "w");
+                assert_eq!(block.launch_id, "launch-id");
+                assert!(!block.dedicated_window);
             }
             assert_eq!(spawned, ["a", "b"]);
         }
@@ -633,9 +916,12 @@ end run"#
         #[test]
         fn auto_prunes_closed_children_and_counts_only_tracked_layers() {
             let mut spawned = vec!["closed".into(), "a".into(), "b".into()];
-            assert!(adaptive(&view(&["p"], &[]), "missing", "p", &mut spawned).is_err());
+            assert!(snapshot(&view(&["p"], &[]), "missing", "p", &mut spawned).is_err());
             assert_eq!(
-                adaptive(&view(&["p", "a"], &["b", "user"]), "w", "p", &mut spawned).unwrap(),
+                adaptive(
+                    &snapshot(&view(&["p", "a"], &["b", "user"]), "w", "p", &mut spawned).unwrap(),
+                    "p"
+                ),
                 Layout::Float(vec!["a"], 1)
             );
             assert_eq!(spawned, ["a", "b"]);
@@ -643,7 +929,10 @@ end run"#
                 {"layer_id": "layer:tiled", "kind": "tiled", "bounds": [0, 0, 1, 1], "layout": null, "blocks": null}
             ]}]});
             assert_eq!(
-                adaptive(&empty_layers, "w", "p", &mut spawned).unwrap(),
+                adaptive(
+                    &snapshot(&empty_layers, "w", "p", &mut spawned).unwrap(),
+                    "p"
+                ),
                 Layout::Split("p", "right", "40")
             );
             assert!(spawned.is_empty());
@@ -656,9 +945,7 @@ end run"#
             let result = place_rex(
                 &child(),
                 RexPlacementMode::Auto,
-                "s",
-                "w",
-                "p",
+                &window(),
                 &mut spawned,
                 |args| {
                     let payload: Value = serde_json::from_str(args[3])?;
@@ -689,7 +976,11 @@ end run"#
             .unwrap();
             assert_eq!(spawned, ["a", "b", "c"]);
             assert_eq!(moved, [json!("a"), json!("b")]);
-            assert_eq!(result, "float");
+            assert_eq!(result.0, "float");
+            let block = result.1.unwrap();
+            assert_eq!(block.block_id, "c");
+            assert_eq!(block.parent_block_id.as_deref(), Some("p"));
+            assert!(!block.dedicated_window);
         }
 
         #[test]
@@ -723,9 +1014,7 @@ end run"#
             let result = place_rex(
                 &task,
                 RexPlacementMode::Split,
-                "s",
-                "w",
-                "p",
+                &window(),
                 &mut vec![],
                 |args| {
                     calls.push(args[0].to_string());
@@ -760,7 +1049,7 @@ end run"#
             )
             .unwrap();
             assert_eq!(calls, ["split", "api", "window"]);
-            assert_eq!(result, "tab");
+            assert_eq!(result, ("tab", None));
         }
 
         #[test]
@@ -769,9 +1058,7 @@ end run"#
             let result = place_rex(
                 &task,
                 RexPlacementMode::Float,
-                "s",
-                "w",
-                "p",
+                &window(),
                 &mut vec![],
                 |args| {
                     assert_eq!(&args[..3], ["api", "call", "session.new_layer"]);
@@ -783,13 +1070,11 @@ end run"#
                 },
             )
             .unwrap();
-            assert_eq!(result, "float");
+            assert_eq!(result, ("float", None));
             let result = place_rex(
                 &task,
                 RexPlacementMode::Tab,
-                "s",
-                "w",
-                "p",
+                &window(),
                 &mut vec![],
                 |args| {
                     assert_eq!(&args[..4], ["window", "new", "-s", "s"]);

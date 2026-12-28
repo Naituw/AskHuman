@@ -1,4 +1,4 @@
-//! Sending a message to an Agent by typing it into its Rex terminal block.
+//! Inspecting an Agent's Rex terminal block and delivering messages to it.
 //!
 //! An Agent that runs in a Rex block can take a new message or a mid-turn steer at its
 //! input box. [`engine`] checks when it is safe to type, [`adapters`] read each Agent's layout
@@ -14,6 +14,8 @@ mod screen;
 #[cfg(test)]
 mod testkit;
 
+#[cfg(target_os = "macos")]
+pub(crate) use block::RexBlock;
 #[cfg(test)]
 pub(crate) use engine::DraftFate;
 pub(crate) use engine::{sanitize, DeliveryMode, Outcome, Reason};
@@ -21,6 +23,26 @@ pub(crate) use engine::{sanitize, DeliveryMode, Outcome, Reason};
 use crate::agents::AgentKind;
 use std::collections::HashSet;
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CloseScreenStatus {
+    /// The foreground Agent has a complete, idle, empty prompt and no stashed draft.
+    Ready,
+    /// This Agent has no Rex TUI adapter. The caller still checks Rex focus.
+    NoAdapter,
+    /// The screen or its ownership could not be proven safe for closing.
+    Defer(&'static str),
+}
+
+/// Inspect an owned block without typing. The caller checks session ownership and Rex focus.
+#[cfg(target_os = "macos")]
+pub(crate) async fn inspect_for_close(
+    kind: AgentKind,
+    pid: Option<u32>,
+    block: &RexBlock,
+) -> CloseScreenStatus {
+    engine::inspect_for_close_with(kind, pid, block).await
+}
 
 /// Whether messages can be typed into the terminal of an Agent of this kind, once the terminal
 /// is known to be a Rex block.

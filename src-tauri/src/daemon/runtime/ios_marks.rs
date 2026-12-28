@@ -277,6 +277,7 @@ pub(super) async fn edit_on_mac(
             None,
             Some(title),
         ),
+        Op::CloseSession { .. } => return Err("remoteCloseUnsupported".into()),
         Op::ArmLaunchMark { .. }
         | Op::OnMac { .. }
         | Op::Collab { .. }

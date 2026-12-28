@@ -679,6 +679,21 @@ export const sessionMarksRemoteLoad = () =>
 export const collabDetachSession = (agent: AgentKind, sessionId: string) =>
   invoke<unknown>("collab_detach_session", { agent, sessionId });
 
+export const collabCloseSession = (agent: AgentId, sessionId: string, force = false, expectedProcessGen?: number) =>
+  invoke<{
+    ok: boolean;
+    action?: string;
+    code?: string;
+    reason?: string;
+    processClosed?: boolean;
+    paneClosed?: boolean;
+    partial?: boolean;
+    stage?: string;
+    processGen?: number;
+    auditError?: string;
+    confirmReason?: string;
+  }>("collab_close_session", { agent, sessionId, force, expectedProcessGen });
+
 export const collabAdoptSession = (
   targetAgent: AgentKind, targetSessionId: string, supervisorAgent: AgentKind, supervisorSessionId: string,
 ) => invoke<unknown>("collab_adopt_session", { targetAgent, targetSessionId, supervisorAgent, supervisorSessionId });

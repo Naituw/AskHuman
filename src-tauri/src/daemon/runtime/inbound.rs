@@ -510,6 +510,11 @@ pub(super) fn deliver_msg(
         .can_send(&sender)
         .map_err(|reason| agent_control::message_refusal(reason, lang))?;
     let request = MessageRequest::new(target.kind, session_id, sender, content, vec![]);
+    let _delivery = state
+        .close_coord
+        .begin_delivery((target.kind, session_id.to_owned()))
+        .map_err(|code| agent_control::message_refusal(code, lang))?;
+    super::collab::revoke_approval(state, target.kind, session_id);
     match first.send_hook(&request, &state.interject) {
         Some(sent @ DeliveryOutcome::HookQueued { .. }) => {
             broadcast_agents_state(state);

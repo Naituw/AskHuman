@@ -149,6 +149,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn close_history_preserves_outcomes_and_reasons_for_both_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PeerAuditStore::for_test(dir.path());
+        let mut expected = Vec::new();
+        for (outcome, reason) in [
+            ("denied", Some("notSupervisor")),
+            ("error", Some("deliveryInProgress")),
+            ("partial", Some("wrapperAccepted")),
+            ("closed", None),
+        ] {
+            let row: PeerAuditEntry = serde_json::from_value(serde_json::json!({
+                "id":format!("close-{outcome}"), "at":1, "fromLabel":"parent",
+                "fromKind":"codex", "fromSessionId":"parent", "toKind":"pi",
+                "toSessionId":"child", "action":"close", "summary":"Close child",
+                "outcome":outcome, "reason":reason
+            }))
+            .unwrap();
+            store.append(row.clone()).unwrap();
+            expected.insert(0, row);
+        }
+        let reopened = PeerAuditStore::for_test(dir.path());
+        for id in ["parent", "child"] {
+            assert_eq!(reopened.query(Some(id), 10).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn record_hook_consumed_backfills_before_and_after_append() {
         let dir = tempfile::tempdir().unwrap();
         let store = PeerAuditStore::for_test(dir.path());

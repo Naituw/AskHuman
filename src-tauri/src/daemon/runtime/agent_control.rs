@@ -986,6 +986,11 @@ async fn deliver_checked(
         }
         Ok(None) => {}
     }
+    let _delivery = match state.close_coord.begin_delivery((kind, sid.clone())) {
+        Ok(guard) => guard,
+        Err(reason) => return DeliveryOutcome::rejected(reason),
+    };
+    super::collab::revoke_approval(state, kind, sid);
     let snapshot = state.agents.snapshot();
     let Some(rec) = session_record(&snapshot, kind, sid) else {
         return DeliveryOutcome::rejected("notFound");
@@ -1149,6 +1154,7 @@ async fn deliver_checked(
                         {
                             AdapterResult::Final(DeliveryOutcome::Rejected { reason })
                         }
+                        // Only NotSent lets the router try another adapter, including a hook.
                         DeliveryOutcome::Rejected { reason } => AdapterResult::NotSent(reason),
                         outcome => AdapterResult::Final(outcome),
                     },
@@ -1883,9 +1889,17 @@ pub(super) fn apply(
     }
     let ended_while_working =
         event == LifecycleEvent::SessionEnd && state.agents.session_working(kind, sid);
-    let applied = state
-        .agents
-        .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
+    let applied = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let applied =
+            state
+                .agents
+                .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
+        if applied.accepted {
+            state.close_coord.invalidate_probe(kind, sid);
+        }
+        applied
+    };
     let failed = observation
         .result
         .as_ref()
@@ -1906,7 +1920,7 @@ pub(super) fn apply(
     if applied.accepted && event == LifecycleEvent::TurnStart {
         state.agent_controls.cancel_unsubmitted(kind, sid);
     }
-    if applied.accepted && matches!(event, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+    if applied.accepted && event == LifecycleEvent::TurnEnd {
         release_todo_claims(kind, sid);
     }
     if applied.accepted || event == LifecycleEvent::TurnEnd && started_control.is_some() {

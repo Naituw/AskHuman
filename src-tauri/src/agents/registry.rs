@@ -11,7 +11,7 @@
 //! 不做存活轮询**，纯由 D12 TTL + `working_backstop_sweep` 治理——与 Claude 被 PID-scrub 时**同一
 //! 条路径**。打断 / 关窗（Codex 无对应 hook，同 Claude）靠 `working_backstop_sweep` 超时兜底降级。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,7 @@ const TITLE_MISSING_TTL: Duration = Duration::from_secs(3);
 
 /// 「已结束」记录的全局保留上限（spec D11）。
 const MAX_ENDED: usize = 10;
+const MAX_ENDED_PER_ACTIVE_PARENT: usize = 64;
 /// TTL 兜底时长（spec D12）：仅对**无 pid**的活动记录生效。
 pub const TTL_SECS: u64 = 3600;
 
@@ -63,6 +64,54 @@ pub enum AgentState {
 pub struct FailureRetention {
     pub result_id: String,
     pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedRexBlock {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    pub session_id: String,
+    pub window_id: String,
+    pub block_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_window_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_block_id: Option<String>,
+    #[serde(default)]
+    pub dedicated_window: bool,
+    pub launch_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchProcessOwnership {
+    pub launch_id: String,
+    pub has_wrapper: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctrl_socket_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SupervisionSource {
+    Spawn,
+    Adopt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedEndState {
+    pub turn_gen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub approved_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_result_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<u64>,
 }
 
 /// 单个被追踪 agent（一条 session）。
@@ -100,6 +149,10 @@ pub struct AgentRecord {
     pub forked_from_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spawned_by_collab: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_open: bool,
     /// Immutable birth parent from a spawn or a silent session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -114,6 +167,8 @@ pub struct AgentRecord {
     pub supervisor_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor_kind: Option<AgentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervision_source: Option<SupervisionSource>,
     /// Short terminal placement hint for Console UI (e.g. `Rex · split`, `Terminal.app · tab`, D11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_label: Option<String>,
@@ -121,6 +176,12 @@ pub struct AgentRecord {
     /// it as the only stable terminal-focus identity; arbitrary lifecycle sessions leave it empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
+    #[serde(default)]
+    pub process_gen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_ownership: Option<LaunchProcessOwnership>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_rex_block: Option<OwnedRexBlock>,
     pub started_at: u64,
     pub last_activity: u64,
     /// Completed active intervals for this session, excluding time spent in the Idle state.
@@ -151,12 +212,156 @@ pub struct AgentRecord {
     pub turn_started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn_id: Option<String>,
+    #[serde(default)]
+    pub turn_gen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_end: Option<ApprovedEndState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_result: Option<TurnResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_turn_result: Option<TurnResult>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub closed_turn_ids: VecDeque<String>,
+}
+
+impl AgentRecord {
+    fn new(
+        kind: AgentKind,
+        session_id: &str,
+        pid: Option<u32>,
+        cwd: Option<String>,
+        seq: u64,
+        now: u64,
+    ) -> Self {
+        let explicit_entry = crate::development::session::native_binding_allowed(kind, session_id)
+            .then(|| super::session_titles::get_entry(kind, session_id))
+            .flatten();
+        let title = explicit_entry.as_ref().map(|e| clean_title(&e.title));
+        let explicit_title_baseline = explicit_entry
+            .as_ref()
+            .and_then(|e| e.baseline_native_title.clone());
+        let explicit_title = explicit_entry.map(|e| e.title);
+        Self {
+            failure_retention: None,
+            seq,
+            kind,
+            session_id: session_id.to_string(),
+            pid,
+            title,
+            explicit_title,
+            explicit_title_baseline,
+            cwd,
+            transcript_path: None,
+            forked_from_session_id: None,
+            silent: false,
+            spawned_by_collab: false,
+            keep_open: false,
+            parent_session_id: None,
+            parent_kind: None,
+            spawn_label: None,
+            spawn_depth: None,
+            supervisor_session_id: None,
+            supervisor_kind: None,
+            supervision_source: None,
+            placement_label: None,
+            launch_id: None,
+            process_gen: 0,
+            process_ownership: None,
+            owned_rex_block: None,
+            started_at: now,
+            last_activity: now,
+            active_elapsed_secs: 0,
+            active_since: None,
+            state: AgentState::Idle,
+            ended_at: None,
+            terminal: None,
+            current_tool: None,
+            turn_steps: 0,
+            turn_started_at: None,
+            active_turn_id: None,
+            turn_gen: 0,
+            approved_end: None,
+            last_turn_result: None,
+            pending_turn_result: None,
+            closed_turn_ids: VecDeque::new(),
+        }
+    }
+
+    fn open_turn(&mut self) {
+        self.turn_gen += 1;
+        self.approved_end = None;
+        self.last_turn_result = None;
+        self.pending_turn_result = None;
+    }
+
+    fn resolve_approval(&mut self, now: u64) -> bool {
+        let Some(approval) = self
+            .approved_end
+            .as_mut()
+            .filter(|a| a.turn_gen == self.turn_gen)
+        else {
+            return false;
+        };
+        let Some(result) = &self.last_turn_result else {
+            return false;
+        };
+        if result.outcome != super::result::TurnOutcome::Completed {
+            self.approved_end = None;
+        } else if approval.completed_at.is_none() {
+            approval.completed_at = Some(now);
+            approval.completed_result_id = Some(result.id.clone());
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn revoke_process(&mut self) {
+        self.process_gen += 1;
+        self.process_ownership = None;
+        self.owned_rex_block = None;
+        self.approved_end = None;
+    }
+
+    fn detach(&mut self) -> Option<(AgentKind, String)> {
+        self.supervision_source = None;
+        self.approved_end = None;
+        self.supervisor_kind
+            .take()
+            .zip(self.supervisor_session_id.take())
+    }
+
+    fn set_birth(
+        &mut self,
+        parent: Option<(AgentKind, String)>,
+        spawn_label: Option<&str>,
+        spawn_depth: u8,
+        placement_label: Option<&str>,
+    ) {
+        (self.parent_kind, self.parent_session_id) = parent.unzip();
+        self.spawn_label = spawn_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect());
+        self.spawn_depth = Some(spawn_depth.min(AgentRegistry::MAX_GRAPH_DEPTH as u8));
+        self.placement_label = placement_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    fn set_spawn_supervisor(&mut self, supervisor: Option<(AgentKind, String)>) {
+        if self.supervisor_session_id.is_some()
+            && self.supervision_source == Some(SupervisionSource::Adopt)
+        {
+            return;
+        }
+        if let Some((kind, id)) = supervisor {
+            self.supervisor_kind = Some(kind);
+            self.supervisor_session_id = Some(id);
+            self.supervision_source = Some(SupervisionSource::Spawn);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,7 +401,7 @@ struct Persisted {
 struct Inner {
     /// 活动记录（工作中 / 空闲），按 session_id 索引（保持插入顺序用 Vec 即可，量小）。
     active: Vec<AgentRecord>,
-    /// 最近结束（最多 MAX_ENDED，队尾最新）。
+    /// Oldest first, with separate budgets for failures and active parents.
     ended: VecDeque<AgentRecord>,
     /// 下一个待分配的稳定编号（`seq`）。单调递增、不复用；`Default` 起始 0，`alloc_seq` 兜底从 1 起。
     next_seq: u64,
@@ -206,6 +411,87 @@ struct Inner {
 }
 
 impl Inner {
+    fn trim_history(&mut self, now_ms: u64) {
+        trim_ended(&self.active, &mut self.ended, now_ms);
+    }
+
+    fn finish_ended_batch(&mut self, now_ms: u64) {
+        merge_ended_twins(&mut self.active, &mut self.ended);
+        self.trim_history(now_ms);
+    }
+
+    fn push_ended(&mut self, record: AgentRecord) {
+        self.ended.push_back(record);
+        self.trim_history(now_secs().saturating_mul(1000));
+    }
+
+    fn active_record(&self, kind: AgentKind, session_id: &str) -> Option<&AgentRecord> {
+        self.active
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)
+    }
+
+    fn active_record_mut(&mut self, kind: AgentKind, session_id: &str) -> Option<&mut AgentRecord> {
+        self.active
+            .iter_mut()
+            .find(|r| r.kind == kind && r.session_id == session_id)
+    }
+
+    fn record_mut(&mut self, kind: AgentKind, session_id: &str) -> Option<&mut AgentRecord> {
+        self.active
+            .iter_mut()
+            .chain(&mut self.ended)
+            .find(|r| r.kind == kind && r.session_id == session_id)
+    }
+
+    fn valid_parent(&self, session_id: &str, parent_kind: AgentKind, parent_id: &str) -> bool {
+        if session_id.trim().is_empty() || parent_id.trim().is_empty() {
+            return false;
+        }
+        let mut cursor = Some((parent_kind, parent_id));
+        for _ in 0..AgentRegistry::MAX_GRAPH_DEPTH {
+            let Some((kind, id)) = cursor else {
+                return true;
+            };
+            if id == session_id {
+                return false;
+            }
+            cursor = self
+                .active
+                .iter()
+                .chain(&self.ended)
+                .find(|r| r.kind == kind && r.session_id == id)
+                .and_then(|r| r.parent_kind.zip(r.parent_session_id.as_deref()));
+        }
+        cursor.is_none()
+    }
+
+    fn check_supervisor(
+        &self,
+        target: &str,
+        kind: AgentKind,
+        supervisor: &str,
+    ) -> Result<(), &'static str> {
+        if target == supervisor {
+            return Err("supervisionCycle");
+        }
+        if self.active_record(kind, supervisor).is_none() {
+            return Err("supervisorNotActive");
+        }
+        let mut cursor = Some((kind, supervisor));
+        let mut hops = 0;
+        while let Some((kind, id)) = cursor {
+            if id == target || hops >= AgentRegistry::MAX_GRAPH_DEPTH {
+                return Err("supervisionCycle");
+            }
+            cursor = self
+                .active_record(kind, id)
+                .and_then(|r| r.supervisor_kind.zip(r.supervisor_session_id.as_deref()));
+            hops += 1;
+        }
+        Ok(())
+    }
+
     /// 分配一个稳定编号（从 1 起、单调、不复用）。
     fn alloc_seq(&mut self) -> u64 {
         if self.next_seq < 1 {
@@ -220,6 +506,7 @@ impl Inner {
 /// daemon 内唯一的 agent 注册表（线程安全）。
 pub struct AgentRegistry {
     inner: Mutex<Inner>,
+    persist_lock: Mutex<()>,
     /// PID 缓存：(session_id, hint_pid) → 已解析的 agent PID。
     /// hook 发 ppid 来，daemon 从 ppid 向上 walk 找到 agent PID 后缓存，避免重复 walk。
     pid_cache: Mutex<std::collections::HashMap<(String, u32), Option<u32>>>,
@@ -323,8 +610,13 @@ impl PidBinding {
     fn fill_or_strip(self, record: &mut AgentRecord) -> bool {
         match self {
             Self::Keep(Some(pid)) if record.pid.is_none() => record.pid = Some(pid),
-            Self::Strip if record.pid.is_some() => {
+            Self::Strip
+                if record.pid.is_some()
+                    || record.process_ownership.is_some()
+                    || record.owned_rex_block.is_some() =>
+            {
                 record.pid = None;
+                record.revoke_process();
                 clear_process_terminal(record);
             }
             _ => return false,
@@ -353,6 +645,7 @@ fn revive_ended(
         .position(|r| r.session_id == session_id && r.kind == kind)?;
     let mut r = inner.ended.remove(pos).expect("position is valid");
     note(format_args!("{} came back: {reason}", tag(&r)));
+    r.revoke_process();
     r.state = AgentState::Idle;
     r.ended_at = None;
     r.active_since = None;
@@ -458,6 +751,7 @@ impl AgentRegistry {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner::default()),
+            persist_lock: Mutex::new(()),
             pid_cache: Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -512,7 +806,7 @@ impl AgentRegistry {
                     stop_active(&mut rec, now);
                     rec.state = AgentState::Ended;
                     rec.ended_at = Some(now);
-                    push_ended(&mut inner.ended, rec);
+                    inner.ended.push_back(rec);
                     continue;
                 }
             }
@@ -526,12 +820,10 @@ impl AgentRegistry {
         for mut rec in parsed.ended {
             let end = rec.ended_at.unwrap_or(rec.last_activity).min(now);
             stop_active(&mut rec, end);
-            push_ended(&mut inner.ended, rec);
+            inner.ended.push_back(rec);
         }
         // 「已结束孪生」并账治愈（spec agent-lifecycle-tracking 2026-07-25）。
-        let mut ended = std::mem::take(&mut inner.ended);
-        merge_ended_twins(&mut inner.active, &mut ended);
-        inner.ended = ended;
+        inner.finish_ended_batch(now.saturating_mul(1000));
         // 盘上旧 seq 一律忽略：按序（活动在前、已结束在后）重排，保证「当前 daemon 生命周期内」稳定、从 1 起。
         let mut seq = 1u64;
         for r in inner.active.iter_mut() {
@@ -1003,9 +1295,10 @@ impl AgentRegistry {
                 ));
                 stop_active(&mut r, now);
                 clear_turn_display(&mut r);
+                r.revoke_process();
                 r.state = AgentState::Ended;
                 r.ended_at = Some(now);
-                push_ended(&mut inner.ended, r);
+                inner.ended.push_back(r);
                 changed = true;
             }
         }
@@ -1018,16 +1311,17 @@ impl AgentRegistry {
         let (idx, created) = match idx {
             Some(i) => {
                 let r = &mut inner.active[i];
-                if pid.is_some() {
-                    if r.pid != pid {
-                        note(format_args!(
-                            "{} watched through process {:?} instead of {:?}",
-                            tag(r),
-                            pid,
-                            r.pid
-                        ));
-                    }
+                if pid.is_some() && r.pid.is_some() && r.pid != pid {
+                    note(format_args!(
+                        "{} watched through process {:?} instead of {:?}",
+                        tag(r),
+                        pid,
+                        r.pid
+                    ));
+                    r.revoke_process();
+                    clear_process_terminal(r);
                     r.pid = pid;
+                    changed = true;
                 } else {
                     changed |= binding.fill_or_strip(r);
                 }
@@ -1062,57 +1356,18 @@ impl AgentRegistry {
                         pid
                     ));
                     let seq = inner.alloc_seq();
-                    let explicit_entry =
-                        crate::development::session::native_binding_allowed(kind, session_id)
-                            .then(|| super::session_titles::get_entry(kind, session_id))
-                            .flatten();
-                    let title = explicit_entry.as_ref().map(|e| clean_title(&e.title));
-                    let explicit_title_baseline = explicit_entry
-                        .as_ref()
-                        .and_then(|e| e.baseline_native_title.clone());
-                    let explicit_title = explicit_entry.map(|e| e.title);
-                    inner.active.push(AgentRecord {
-                        failure_retention: None,
-                        seq,
-                        kind,
-                        session_id: session_id.to_string(),
-                        pid,
-                        title,
-                        explicit_title,
-                        explicit_title_baseline,
-                        cwd,
-                        transcript_path: None,
-                        forked_from_session_id: None,
-                        silent: false,
-                        parent_session_id: None,
-                        parent_kind: None,
-                        spawn_label: None,
-                        spawn_depth: None,
-                        supervisor_session_id: None,
-                        supervisor_kind: None,
-                        placement_label: None,
-                        launch_id: None,
-                        started_at: now,
-                        last_activity: now,
-                        active_elapsed_secs: 0,
-                        active_since: None,
-                        state: AgentState::Idle,
-                        ended_at: None,
-                        terminal: None,
-                        current_tool: None,
-                        turn_steps: 0,
-                        turn_started_at: None,
-                        active_turn_id: None,
-                        last_turn_result: None,
-                        pending_turn_result: None,
-                        closed_turn_ids: VecDeque::new(),
-                    });
+                    inner
+                        .active
+                        .push(AgentRecord::new(kind, session_id, pid, cwd, seq, now));
                     inner.active.len() - 1
                 };
                 (idx, true)
             }
         };
         changed |= created;
+        if !rotated.is_empty() && event != LifecycleEvent::SessionEnd {
+            inner.trim_history(now_secs().saturating_mul(1000));
+        }
 
         // 事件 → 状态。`changed` 决定是否持久化 + 广播：**Activity（工具心跳）在状态不变时返回
         // false**，避免长回合里每次工具调用都落盘/广播（last_activity 仍已在内存刷新，喂兜底超时；
@@ -1123,11 +1378,9 @@ impl AgentRegistry {
             || (!uses_native_turn_ids(kind)).then(|| uuid::Uuid::new_v4().to_string());
         match (event, observation) {
             (LifecycleEvent::TurnStart, obs) => {
-                changed |= record.last_turn_result.take().is_some();
-                changed |= record.pending_turn_result.take().is_some();
-                let id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
-                changed |= record.active_turn_id != id;
-                record.active_turn_id = id;
+                record.open_turn();
+                record.active_turn_id = obs.and_then(|o| o.turn_id.clone()).or_else(new_local_id);
+                changed = true;
             }
             (LifecycleEvent::Activity, obs) => {
                 if obs.is_some_and(|o| o.tool_started) {
@@ -1139,8 +1392,11 @@ impl AgentRegistry {
                         .and_then(|o| o.turn_id.as_ref());
                     // Activity can be the first sign of a turn when its start was missed.
                     if id.is_some() || obs.is_none_or(|o| !o.tool_finished) {
-                        changed |= record.last_turn_result.take().is_some();
-                        changed |= record.pending_turn_result.take().is_some();
+                        // A working round can stay anonymous through many tool and Stop polls.
+                        if prev != AgentState::Working || record.last_turn_result.is_some() {
+                            record.open_turn();
+                            changed = true;
+                        }
                         record.active_turn_id = id.cloned().or_else(new_local_id);
                         changed |= record.active_turn_id.is_some();
                     }
@@ -1227,6 +1483,8 @@ impl AgentRegistry {
                 changed |= prev != AgentState::Working;
             }
             LifecycleEvent::TurnEnd => {
+                // Only a settled result can authorize closing. A provisional Stop returned above.
+                changed |= inner.active[idx].resolve_approval(now);
                 changed |= stop_active(&mut inner.active[idx], now);
                 inner.active[idx].state = AgentState::Idle;
                 inner.active[idx].current_tool = None; // 回合结束不应残留在跑工具
@@ -1261,7 +1519,7 @@ impl AgentRegistry {
                 r.current_tool = None; // 会话结束清除
                 r.turn_steps = 0;
                 r.turn_started_at = None;
-                push_ended(&mut inner.ended, r);
+                inner.push_ended(r);
                 changed = true;
             }
         }
@@ -1295,7 +1553,11 @@ impl AgentRegistry {
         inner
             .ended
             .retain(|record| !(record.kind == kind && record.session_id == session_id));
-        inner.active.len() + inner.ended.len() != before
+        let removed = inner.active.len() + inner.ended.len() != before;
+        if removed {
+            inner.trim_history(now_secs().saturating_mul(1000));
+        }
+        removed
     }
 
     /// Whether the session is tracked, active or recently ended. Read-only: unlike an observation it
@@ -1313,11 +1575,11 @@ impl AgentRegistry {
     pub fn reconcile_failure_retention(&self, pending: &[(AgentKind, String, String, u64)]) {
         let mut inner = self.inner.lock().unwrap();
         let Inner { active, ended, .. } = &mut *inner;
+        let now_ms = now_secs().saturating_mul(1000);
         for record in active.iter_mut().chain(ended.iter_mut()) {
-            record.failure_retention =
-                retention_for(record, pending, now_secs().saturating_mul(1000));
+            record.failure_retention = retention_for(record, pending, now_ms);
         }
-        trim_ended(ended, now_secs().saturating_mul(1000));
+        trim_ended(active, ended, now_ms);
     }
 
     /// A card's lease protects its result from history eviction, never from session TTL.
@@ -1352,7 +1614,7 @@ impl AgentRegistry {
                 record.failure_retention = None;
             }
         }
-        trim_ended(ended, now_secs().saturating_mul(1000));
+        trim_ended(active, ended, now_secs().saturating_mul(1000));
     }
 
     /// Refresh activity without creating a new tracked session.
@@ -1427,8 +1689,7 @@ impl AgentRegistry {
             .find(|r| r.session_id == session_id && r.kind == kind)
         {
             if r.state != AgentState::Working && r.active_turn_id.is_none() {
-                r.last_turn_result = None;
-                r.pending_turn_result = None;
+                r.open_turn();
             }
             r.state = AgentState::Working;
             r.last_activity = now;
@@ -1510,8 +1771,7 @@ impl AgentRegistry {
             // Retiring the previous round's result lets an anonymous working turn end cleanly
             // under its real TurnEnd ID without weakening stale-terminal guards.
             if !was_working && r.active_turn_id.is_none() {
-                r.last_turn_result = None;
-                r.pending_turn_result = None;
+                r.open_turn();
             }
             let binding_changed = !revived && binding.fill_or_strip(r);
             if !revived && r.cwd.is_none() && cwd.is_some() {
@@ -1521,51 +1781,11 @@ impl AgentRegistry {
         } else {
             let pid = binding.pid();
             let seq = inner.alloc_seq();
-            let explicit_entry =
-                crate::development::session::native_binding_allowed(kind, session_id)
-                    .then(|| super::session_titles::get_entry(kind, session_id))
-                    .flatten();
-            let title = explicit_entry.as_ref().map(|e| clean_title(&e.title));
-            let explicit_title_baseline = explicit_entry
-                .as_ref()
-                .and_then(|e| e.baseline_native_title.clone());
-            let explicit_title = explicit_entry.map(|e| e.title);
-            inner.active.push(AgentRecord {
-                failure_retention: None,
-                seq,
-                kind,
-                session_id: session_id.to_string(),
-                pid,
-                title,
-                explicit_title,
-                explicit_title_baseline,
-                cwd,
-                transcript_path: None,
-                forked_from_session_id: None,
-                silent: false,
-                parent_session_id: None,
-                parent_kind: None,
-                spawn_label: None,
-                spawn_depth: None,
-                supervisor_session_id: None,
-                supervisor_kind: None,
-                placement_label: None,
-                launch_id: None,
-                started_at: now,
-                last_activity: now,
-                active_elapsed_secs: 0,
-                active_since: Some(now),
-                state: AgentState::Working,
-                ended_at: None,
-                terminal: None,
-                current_tool: None,
-                turn_steps: 0,
-                turn_started_at: None,
-                active_turn_id: None,
-                last_turn_result: None,
-                pending_turn_result: None,
-                closed_turn_ids: VecDeque::new(),
-            });
+            let mut record = AgentRecord::new(kind, session_id, pid, cwd, seq, now);
+            record.open_turn();
+            record.state = AgentState::Working;
+            start_active(&mut record, now);
+            inner.active.push(record);
             true
         }
     }
@@ -1594,7 +1814,10 @@ impl AgentRegistry {
             clear_turn_display(&mut r);
             r.state = AgentState::Ended;
             r.ended_at = Some(now);
-            push_ended(&mut inner.ended, r);
+            inner.ended.push_back(r);
+        }
+        if changed {
+            inner.finish_ended_batch(now.saturating_mul(1000));
         }
         changed
     }
@@ -1604,11 +1827,10 @@ impl AgentRegistry {
         let now = now_secs();
         let mut inner = self.inner.lock().unwrap();
         let before = inner.ended.len();
-        trim_ended(&mut inner.ended, now.saturating_mul(1000));
         let expired: Vec<AgentRecord> = drain_where(&mut inner.active, |r| {
             r.pid.is_none() && now.saturating_sub(r.last_activity) > TTL_SECS
         });
-        let changed = !expired.is_empty() || before != inner.ended.len();
+        let changed = !expired.is_empty();
         for mut r in expired {
             ended.push((r.kind, r.session_id.clone(), r.state == AgentState::Working));
             note(format_args!(
@@ -1621,9 +1843,14 @@ impl AgentRegistry {
             clear_turn_display(&mut r);
             r.state = AgentState::Ended;
             r.ended_at = Some(now);
-            push_ended(&mut inner.ended, r);
+            inner.ended.push_back(r);
         }
-        changed
+        if changed {
+            inner.finish_ended_batch(now.saturating_mul(1000));
+        } else {
+            inner.trim_history(now.saturating_mul(1000));
+        }
+        changed || before != inner.ended.len()
     }
 
     /// 在途 AskHuman 请求豁免：给「pid 命中在途请求集合」的活动记录刷新活动时间。
@@ -1864,6 +2091,255 @@ impl AgentRegistry {
     /// Maximum graph traversal hops for lineage and supervision cycle checks (D7).
     pub const MAX_GRAPH_DEPTH: usize = 16;
 
+    pub fn active_record(&self, kind: AgentKind, session_id: &str) -> Option<AgentRecord> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active_record(kind, session_id)
+            .cloned()
+    }
+
+    pub(crate) fn ended_wrapper_launch_id(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+    ) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .ended
+            .iter()
+            .find(|r| r.kind == kind && r.session_id == session_id)?
+            .process_ownership
+            .as_ref()
+            .filter(|owner| owner.has_wrapper)
+            .map(|owner| owner.launch_id.clone())
+    }
+
+    pub fn process_gen_of(&self, kind: AgentKind, session_id: &str) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active_record(kind, session_id)
+            .map(|r| r.process_gen)
+    }
+
+    pub fn owned_rex_blocks_in_window(
+        &self,
+        server: Option<&str>,
+        session_id: &str,
+        window_id: &str,
+    ) -> Vec<(AgentKind, String, OwnedRexBlock)> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .filter_map(|rec| {
+                let block = rec.owned_rex_block.as_ref()?;
+                (block.server.as_deref() == server
+                    && block.session_id == session_id
+                    && block.window_id == window_id)
+                    .then(|| (rec.kind, rec.session_id.clone(), block.clone()))
+            })
+            .collect()
+    }
+
+    pub fn approve_end(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        now: u64,
+        expected: Option<(u64, u64)>,
+    ) -> Option<ApprovedEndState> {
+        let mut inner = self.inner.lock().unwrap();
+        let rec = inner.active_record_mut(kind, session_id)?;
+        if expected.is_some_and(|gens| gens != (rec.process_gen, rec.turn_gen)) {
+            return None;
+        }
+        let approval = ApprovedEndState {
+            turn_gen: rec.turn_gen,
+            turn_id: rec.active_turn_id.clone(),
+            approved_at: now,
+            completed_at: None,
+            completed_result_id: None,
+            due_at: None,
+        };
+        rec.approved_end = Some(approval.clone());
+        Some(approval)
+    }
+
+    /// An approval can arrive just after the same turn settled.
+    pub(crate) fn resolve_idle_approval(&self, kind: AgentKind, id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(rec) = inner.active_record_mut(kind, id) {
+            if let Some(result) = rec
+                .last_turn_result
+                .as_ref()
+                .filter(|_| rec.state == AgentState::Idle)
+            {
+                rec.resolve_approval(result.at / 1000);
+            }
+        }
+    }
+
+    pub fn clear_approved_end(&self, kind: AgentKind, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .record_mut(kind, session_id)
+            .and_then(|rec| rec.approved_end.take())
+            .is_some()
+    }
+
+    pub fn is_approved_end(&self, kind: AgentKind, session_id: &str) -> bool {
+        // Exit handling reads approval after the session has moved to history.
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(&inner.ended)
+            .find(|r| r.kind == kind && r.session_id == session_id)
+            .is_some_and(|rec| {
+                rec.approved_end
+                    .as_ref()
+                    .is_some_and(|a| a.turn_gen == rec.turn_gen)
+            })
+    }
+
+    pub fn set_auto_close_due_at(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        expected_process_gen: u64,
+        due_at: Option<u64>,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(rec) = inner
+            .active_record_mut(kind, session_id)
+            .filter(|rec| rec.process_gen == expected_process_gen)
+        else {
+            return false;
+        };
+        let Some(approval) = rec.approved_end.as_mut() else {
+            return false;
+        };
+        if due_at.is_some()
+            && (approval.turn_gen != rec.turn_gen || approval.completed_at.is_none())
+        {
+            return false;
+        }
+        std::mem::replace(&mut approval.due_at, due_at) != due_at
+    }
+
+    pub fn static_auto_close_eligible(rec: &AgentRecord, enabled: bool, grace_secs: u64) -> bool {
+        enabled
+            && grace_secs > 0
+            && rec.spawned_by_collab
+            && !rec.silent
+            && !rec.keep_open
+            && rec.supervision_source == Some(SupervisionSource::Spawn)
+            && rec.supervisor_session_id.is_some()
+            && rec.kind != AgentKind::Dsh
+            && rec
+                .process_ownership
+                .as_ref()
+                .is_some_and(|o| o.has_wrapper && o.ctrl_socket_path.is_some())
+            && rec.owned_rex_block.is_some()
+    }
+
+    pub fn arm_due_at_if_eligible(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        enabled: bool,
+        grace_secs: u64,
+        now: u64,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(rec) = inner
+            .active_record_mut(kind, session_id)
+            .filter(|r| Self::static_auto_close_eligible(r, enabled, grace_secs))
+        else {
+            return false;
+        };
+        let Some(approval) = rec.approved_end.as_mut().filter(|a| {
+            a.turn_gen == rec.turn_gen && a.completed_at.is_some() && a.due_at.is_none()
+        }) else {
+            return false;
+        };
+        approval.due_at = Some(now.saturating_add(grace_secs));
+        true
+    }
+
+    pub fn reconcile_auto_close_schedules(
+        &self,
+        enabled: bool,
+        grace_secs: u64,
+        was_disabled: bool,
+        now: u64,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Inner { active, ended, .. } = &mut *inner;
+        let mut changed = false;
+        for rec in active.iter_mut().chain(ended) {
+            let eligible = rec.state != AgentState::Ended
+                && Self::static_auto_close_eligible(rec, enabled, grace_secs);
+            let Some(approval) = rec.approved_end.as_mut() else {
+                continue;
+            };
+            let due_at = approval
+                .completed_at
+                .filter(|_| eligible && approval.turn_gen == rec.turn_gen)
+                .map(|completed| {
+                    let due = completed.saturating_add(grace_secs);
+                    if was_disabled {
+                        due.max(now.saturating_add(grace_secs.min(60)))
+                    } else {
+                        due
+                    }
+                });
+            changed |= std::mem::replace(&mut approval.due_at, due_at) != due_at;
+        }
+        changed
+    }
+
+    pub fn has_pending_auto_close_deadline(&self, enabled: bool, grace_secs: u64) -> bool {
+        self.inner.lock().unwrap().active.iter().any(|rec| {
+            Self::static_auto_close_eligible(rec, enabled, grace_secs)
+                && rec
+                    .approved_end
+                    .as_ref()
+                    .is_some_and(|a| a.due_at.is_some())
+        })
+    }
+
+    pub fn due_auto_close_candidates(
+        &self,
+        enabled: bool,
+        grace_secs: u64,
+        now: u64,
+    ) -> Vec<AgentRecord> {
+        let mut due: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .filter(|rec| {
+                Self::static_auto_close_eligible(rec, enabled, grace_secs)
+                    && rec
+                        .approved_end
+                        .as_ref()
+                        .and_then(|a| a.due_at)
+                        .is_some_and(|at| at <= now)
+            })
+            .cloned()
+            .collect();
+        due.sort_by_key(|rec| rec.approved_end.as_ref().and_then(|a| a.due_at));
+        due
+    }
+
     pub fn set_silent(&self, kind: AgentKind, session_id: &str, silent: bool) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let Inner { active, ended, .. } = &mut *inner;
@@ -1939,56 +2415,75 @@ impl AgentRegistry {
         supervisor: Option<(AgentKind, &str)>,
         placement_label: Option<&str>,
     ) -> bool {
-        if session_id.trim().is_empty()
-            || parent_session_id.trim().is_empty()
-            || session_id == parent_session_id
-        {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.valid_parent(session_id, parent_kind, parent_session_id) {
             return false;
         }
-        let mut inner = self.inner.lock().unwrap();
-        let Inner { active, ended, .. } = &mut *inner;
-        // Cycle check: walking parent links from `parent_session_id` must not reach `session_id`.
-        {
-            let mut cursor = Some(parent_session_id.to_string());
-            let mut hops = 0usize;
-            while let Some(id) = cursor {
-                if id == session_id || hops >= Self::MAX_GRAPH_DEPTH {
-                    return false;
-                }
-                cursor = active
-                    .iter()
-                    .chain(ended.iter())
-                    .find(|r| r.session_id == id)
-                    .and_then(|r| r.parent_session_id.clone());
-                hops += 1;
-            }
-        }
-        let Some(record) = active
-            .iter_mut()
-            .chain(ended.iter_mut())
-            .find(|r| r.kind == kind && r.session_id == session_id)
-        else {
+        let Some(record) = inner.record_mut(kind, session_id) else {
             return false;
         };
         if record.parent_session_id.is_some() {
             return false;
         }
-        record.parent_session_id = Some(parent_session_id.to_string());
-        record.parent_kind = Some(parent_kind);
-        record.spawn_label = spawn_label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(64).collect());
-        record.spawn_depth = Some(spawn_depth.min(Self::MAX_GRAPH_DEPTH as u8));
-        if let Some((sup_kind, sup_id)) = supervisor {
-            if sup_id != session_id {
-                record.supervisor_kind = Some(sup_kind);
-                record.supervisor_session_id = Some(sup_id.to_string());
-            }
+        record.set_birth(
+            Some((parent_kind, parent_session_id.to_string())),
+            spawn_label,
+            spawn_depth,
+            placement_label,
+        );
+        record.set_spawn_supervisor(
+            supervisor
+                .filter(|(_, id)| *id != session_id)
+                .map(|(kind, id)| (kind, id.to_string())),
+        );
+        true
+    }
+
+    /// Bind the launch only to the process observed by the spawn hook. The parent may
+    /// already have exited, or the person may have assigned a different supervisor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_collab_spawn(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        expected_process_gen: Option<u64>,
+        parent: Option<(AgentKind, String)>,
+        spawn_label: Option<String>,
+        spawn_depth: u8,
+        supervisor: Option<(AgentKind, String)>,
+        placement_label: Option<String>,
+        keep_open: bool,
+        process_ownership: Option<LaunchProcessOwnership>,
+        owned_rex_block: Option<OwnedRexBlock>,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if parent
+            .as_ref()
+            .is_some_and(|(kind, id)| !inner.valid_parent(session_id, *kind, id))
+        {
+            return false;
         }
-        if let Some(label) = placement_label.map(str::trim).filter(|s| !s.is_empty()) {
-            record.placement_label = Some(label.to_string());
+        let supervisor =
+            supervisor.filter(|(kind, id)| inner.check_supervisor(session_id, *kind, id).is_ok());
+        let Some(rec) = inner.active_record_mut(kind, session_id) else {
+            return false;
+        };
+        if expected_process_gen.is_some_and(|g| rec.process_gen != g) {
+            return false;
         }
+        if rec.parent_session_id.is_none() && !rec.spawned_by_collab {
+            rec.set_birth(
+                parent,
+                spawn_label.as_deref(),
+                spawn_depth,
+                placement_label.as_deref(),
+            );
+        }
+        rec.spawned_by_collab = true;
+        rec.keep_open = keep_open;
+        rec.process_ownership = process_ownership;
+        rec.owned_rex_block = owned_rex_block;
+        rec.set_spawn_supervisor(supervisor);
         true
     }
 
@@ -2094,46 +2589,22 @@ impl AgentRegistry {
         supervisor_kind: AgentKind,
         supervisor_session_id: &str,
     ) -> Result<bool, &'static str> {
-        if target_session_id == supervisor_session_id {
-            return Err("supervisionCycle");
-        }
         let mut inner = self.inner.lock().unwrap();
-        // Verify supervisor is live and walking its supervisor chain never reaches target.
-        let sup_live = inner.active.iter().any(|r| {
-            r.kind == supervisor_kind
-                && r.session_id == supervisor_session_id
-                && r.state != AgentState::Ended
-        });
-        if !sup_live {
-            return Err("supervisorNotActive");
-        }
-        let mut cursor = Some(supervisor_session_id.to_string());
-        let mut hops = 0usize;
-        while let Some(id) = cursor {
-            if id == target_session_id || hops >= Self::MAX_GRAPH_DEPTH {
-                return Err("supervisionCycle");
-            }
-            cursor = inner
-                .active
-                .iter()
-                .find(|r| r.session_id == id)
-                .and_then(|r| r.supervisor_session_id.clone());
-            hops += 1;
-        }
-        let Some(rec) = inner
-            .active
-            .iter_mut()
-            .find(|r| r.kind == target_kind && r.session_id == target_session_id)
-        else {
-            return Err("sessionNotFound");
-        };
+        inner.check_supervisor(target_session_id, supervisor_kind, supervisor_session_id)?;
+        let rec = inner
+            .active_record_mut(target_kind, target_session_id)
+            .ok_or("sessionNotFound")?;
         if rec.supervisor_kind == Some(supervisor_kind)
             && rec.supervisor_session_id.as_deref() == Some(supervisor_session_id)
+            && rec.supervision_source == Some(SupervisionSource::Adopt)
+            && rec.approved_end.is_none()
         {
             return Ok(false);
         }
         rec.supervisor_kind = Some(supervisor_kind);
         rec.supervisor_session_id = Some(supervisor_session_id.to_string());
+        rec.supervision_source = Some(SupervisionSource::Adopt);
+        rec.approved_end = None;
         Ok(true)
     }
 
@@ -2143,33 +2614,90 @@ impl AgentRegistry {
         target_kind: AgentKind,
         target_session_id: &str,
     ) -> Option<(AgentKind, String)> {
-        let mut inner = self.inner.lock().unwrap();
-        let Inner { active, ended, .. } = &mut *inner;
-        let rec = active
-            .iter_mut()
-            .chain(ended.iter_mut())
-            .find(|r| r.kind == target_kind && r.session_id == target_session_id)?;
-        let prev = rec.supervisor_kind.zip(rec.supervisor_session_id.clone());
-        rec.supervisor_kind = None;
-        rec.supervisor_session_id = None;
-        prev
+        self.inner
+            .lock()
+            .unwrap()
+            .record_mut(target_kind, target_session_id)?
+            .detach()
     }
 
-    /// Clear supervision pointers referencing an ended supervisor; returns affected child sessions.
+    pub fn compare_and_detach(
+        &self,
+        kind: AgentKind,
+        session_id: &str,
+        expected_supervisor: &str,
+        expected_source: SupervisionSource,
+        expected_process_gen: u64,
+    ) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(rec) = inner.active_record_mut(kind, session_id) else {
+            return false;
+        };
+        if rec.supervisor_session_id.as_deref() != Some(expected_supervisor)
+            || rec.supervision_source != Some(expected_source)
+            || rec.process_gen != expected_process_gen
+        {
+            return false;
+        }
+        rec.detach();
+        true
+    }
+
+    /// Clear supervision pointers referencing an ended supervisor and return affected children.
+    #[cfg(test)]
     pub fn detach_children_of_supervisor(
         &self,
         supervisor_session_id: &str,
     ) -> Vec<(AgentKind, String)> {
+        self.detach_children_except(supervisor_session_id, &[])
+    }
+
+    pub fn detach_children_except(
+        &self,
+        supervisor_id: &str,
+        skip: &[(AgentKind, String)],
+    ) -> Vec<(AgentKind, String)> {
         let mut inner = self.inner.lock().unwrap();
         let mut detached = Vec::new();
-        for rec in inner.active.iter_mut() {
-            if rec.supervisor_session_id.as_deref() == Some(supervisor_session_id) {
-                rec.supervisor_kind = None;
-                rec.supervisor_session_id = None;
+        for rec in &mut inner.active {
+            if rec.supervisor_session_id.as_deref() == Some(supervisor_id)
+                && !skip
+                    .iter()
+                    .any(|(kind, id)| *kind == rec.kind && *id == rec.session_id)
+            {
+                rec.detach();
                 detached.push((rec.kind, rec.session_id.clone()));
             }
         }
         detached
+    }
+
+    pub fn active_children_supervised_by(&self, supervisor_id: &str) -> Vec<AgentRecord> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .iter()
+            .filter(|rec| rec.supervisor_session_id.as_deref() == Some(supervisor_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Report orphaned children for the same selective detach policy used on a live parent exit.
+    pub fn reconcile_dead_supervisors(&self) -> Vec<(AgentKind, String, String)> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .filter_map(|rec| {
+                let id = rec.supervisor_session_id.as_ref()?;
+                let live = inner.active.iter().any(|parent| {
+                    parent.session_id == *id
+                        && rec.supervisor_kind.is_none_or(|kind| parent.kind == kind)
+                });
+                (!live).then(|| (rec.kind, rec.session_id.clone(), id.clone()))
+            })
+            .collect()
     }
 
     /// Bind an inherited AskHuman launch UUID to a lifecycle session. Invalid values are ignored;
@@ -2906,6 +3434,11 @@ impl AgentRegistry {
             .map(|r| {
                 let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
                 if let Some(obj) = v.as_object_mut() {
+                    // Keep wrapper control paths and Rex ownership local to the daemon.
+                    obj.remove("processOwnership");
+                    obj.remove("ownedRexBlock");
+                    obj.insert("spawnedByCollab".into(), Value::Bool(r.spawned_by_collab));
+                    obj.insert("keepOpen".into(), Value::Bool(r.keep_open));
                     if r.terminal.as_deref() == Some("codex-app") {
                         let native = crate::codex_desktop::shared().session(&r.session_id);
                         let connected = native.as_ref().is_some_and(|s| s.connected);
@@ -2947,25 +3480,30 @@ impl AgentRegistry {
         Value::Array(arr)
     }
 
-    /// 持久化到 `~/.askhuman/agents.json`（原子写）。best-effort，失败静默。
     pub fn persist(&self) {
-        let inner = self.inner.lock().unwrap();
-        let data = Persisted {
-            active: inner.active.clone(),
-            ended: inner.ended.iter().cloned().collect(),
-        };
-        drop(inner);
-        let Ok(json) = serde_json::to_string_pretty(&data) else {
-            return;
-        };
-        let path = paths::agents_file();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Err(error) = self.persist_checked() {
+            note(format_args!("cannot persist agents.json: {error}"));
         }
-        let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
-        if std::fs::write(&tmp, json.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+    }
+
+    pub fn persist_checked(&self) -> Result<(), String> {
+        self.persist_with(|json| {
+            crate::integrations::hook_edit::atomic_write(&paths::agents_file(), json)
+        })
+    }
+
+    fn persist_with(&self, write: impl FnOnce(&[u8]) -> anyhow::Result<()>) -> Result<(), String> {
+        // Take the snapshot in writer order so an older image cannot overwrite a newer one.
+        let _writer = self.persist_lock.lock().unwrap();
+        let data = {
+            let inner = self.inner.lock().unwrap();
+            Persisted {
+                active: inner.active.clone(),
+                ended: inner.ended.iter().cloned().collect(),
+            }
+        };
+        let json = serde_json::to_vec_pretty(&data).map_err(|err| err.to_string())?;
+        write(&json).map_err(|err| err.to_string())
     }
 }
 
@@ -2975,7 +3513,6 @@ impl Default for AgentRegistry {
     }
 }
 
-/// 把记录压入「已结束」队列，超出 MAX_ENDED 则从队首淘汰。
 fn retention_for(
     record: &AgentRecord,
     pending: &[(AgentKind, String, String, u64)],
@@ -3008,32 +3545,74 @@ fn failure_retained(rec: &AgentRecord, now_ms: u64) -> bool {
     })
 }
 
-fn trim_ended(ended: &mut VecDeque<AgentRecord>, now_ms: u64) {
-    let mut ordinary = 0;
-    let mut retained = 0;
-    let keep: Vec<bool> = ended
-        .iter()
-        .rev()
-        .map(|rec| {
-            if failure_retained(rec, now_ms) {
-                retained += 1;
-                retained <= 256
-            } else {
-                ordinary += 1;
-                ordinary <= MAX_ENDED
-            }
-        })
-        .collect();
-    let mut index = keep.len();
-    ended.retain(|_| {
-        index -= 1;
-        keep[index]
-    });
-}
+fn trim_ended(active: &[AgentRecord], ended: &mut VecDeque<AgentRecord>, now_ms: u64) {
+    ended.make_contiguous().sort_by_key(|r| r.ended_at);
+    if ended.len() <= MAX_ENDED {
+        return;
+    }
 
-fn push_ended(ended: &mut VecDeque<AgentRecord>, rec: AgentRecord) {
-    ended.push_back(rec);
-    trim_ended(ended, now_secs().saturating_mul(1000));
+    let roots: HashSet<_> = active
+        .iter()
+        .map(|r| (r.kind, r.session_id.as_str()))
+        .collect();
+    let mut by_id = HashMap::new();
+    let mut keep = vec![false; ended.len()];
+    let mut failures = 0;
+    for (index, rec) in ended.iter().enumerate().rev() {
+        if failure_retained(rec, now_ms) {
+            failures += 1;
+            if failures > 256 {
+                continue;
+            }
+            keep[index] = true;
+        }
+        by_id.insert((rec.kind, rec.session_id.as_str()), index);
+    }
+
+    // Admit a descendant and its entire missing path together. Otherwise the next
+    // trim would classify it as ordinary history after losing a connecting parent.
+    let mut per_root = HashMap::new();
+    let mut ordinary = 0;
+    let mut path = Vec::with_capacity(AgentRegistry::MAX_GRAPH_DEPTH);
+    for (index, rec) in ended.iter().enumerate().rev() {
+        if keep[index] || failure_retained(rec, now_ms) {
+            continue;
+        }
+        path.clear();
+        let mut current = index;
+        let mut root = None;
+        for _ in 0..AgentRegistry::MAX_GRAPH_DEPTH {
+            if !keep[current] {
+                path.push(current);
+            }
+            let node = &ended[current];
+            let Some(parent) = node.parent_kind.zip(node.parent_session_id.as_deref()) else {
+                break;
+            };
+            if roots.contains(&parent) {
+                root = Some(parent);
+                break;
+            }
+            let Some(&next) = by_id.get(&parent) else {
+                break;
+            };
+            current = next;
+        }
+        if let Some(root) = root {
+            let count = per_root.entry(root).or_insert(0);
+            if *count + path.len() <= MAX_ENDED_PER_ACTIVE_PARENT {
+                *count += path.len();
+                for &ancestor in &path {
+                    keep[ancestor] = true;
+                }
+            }
+        } else if ordinary < MAX_ENDED {
+            ordinary += 1;
+            keep[index] = true;
+        }
+    }
+    let mut keep = keep.into_iter();
+    ended.retain(|_| keep.next().unwrap());
 }
 
 /// 从 Vec 中取出满足谓词的元素（保留其余），返回被取出的。
@@ -3073,6 +3652,306 @@ mod tests {
             }),
             ..Observation::default()
         }
+    }
+
+    fn bind_spawn(r: &AgentRegistry, kind: AgentKind, sid: &str, generation: u64) -> bool {
+        let parent = (AgentKind::Claude, "parent".to_owned());
+        r.bind_collab_spawn(
+            kind,
+            sid,
+            Some(generation),
+            Some(parent.clone()),
+            Some("worker".into()),
+            1,
+            Some(parent),
+            Some("split".into()),
+            false,
+            Some(LaunchProcessOwnership {
+                launch_id: "launch".into(),
+                has_wrapper: true,
+                ctrl_socket_path: Some("wrapper.sock".into()),
+            }),
+            Some(OwnedRexBlock {
+                server: None,
+                session_id: "rex".into(),
+                window_id: "window".into(),
+                block_id: sid.into(),
+                parent_window_id: Some("window".into()),
+                parent_block_id: Some("main".into()),
+                dedicated_window: false,
+                launch_id: "launch".into(),
+            }),
+        )
+    }
+
+    fn approved_child(kind: AgentKind) -> AgentRegistry {
+        let r = reg();
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::SessionStart,
+            "parent",
+            None,
+            None,
+            90,
+        );
+        r.apply_observed(
+            kind,
+            LifecycleEvent::TurnStart,
+            "s",
+            None,
+            None,
+            100,
+            Some(&observed("t", None)),
+        );
+        assert!(bind_spawn(&r, kind, "s", 0));
+        let approval = r.approve_end(kind, "s", 101, None).unwrap();
+        assert_eq!(approval.turn_gen, 1);
+        assert_eq!(approval.turn_id.as_deref(), Some("t"));
+        assert_eq!(approval.approved_at, 101);
+        r
+    }
+
+    #[test]
+    fn anonymous_activity_preserves_approval_until_an_actual_turn_boundary() {
+        use LifecycleEvent::*;
+        let kind = AgentKind::Codex;
+        let r = reg();
+        assert!(r.upsert_working(kind, "s", None, None));
+        let first = r.approve_end(kind, "s", 101, None).unwrap();
+        assert_eq!(first.turn_gen, 1);
+        assert!(first.turn_id.is_none());
+        for tool_finished in [false, true] {
+            let poll = Observation {
+                tool_finished,
+                ..Observation::default()
+            };
+            let applied = r.apply_observed(kind, Activity, "s", None, None, 102, Some(&poll));
+            assert!(applied.accepted && !applied.changed);
+        }
+        r.set_current_tool(kind, "s", None, "Read".into(), None);
+        assert!(!r.upsert_working(kind, "s", None, None));
+        assert_eq!(
+            r.active_record(kind, "s").unwrap().approved_end,
+            Some(first)
+        );
+        assert!(r.apply_event(kind, TurnStart, "s", None, None, 103));
+        assert!(!r.is_approved_end(kind, "s"));
+        assert_eq!(r.approve_end(kind, "s", 104, None).unwrap().turn_gen, 2);
+        for use_tool in [true, false] {
+            r.apply_event(kind, TurnEnd, "s", None, None, 105);
+            let before = r.approve_end(kind, "s", 106, None).unwrap();
+            if use_tool {
+                r.set_current_tool(kind, "s", None, "Read".into(), None);
+            } else {
+                assert!(r.upsert_working(kind, "s", None, None));
+            }
+            let rec = r.active_record(kind, "s").unwrap();
+            assert_eq!(rec.turn_gen, before.turn_gen + 1);
+            assert!(rec.approved_end.is_none());
+        }
+    }
+
+    #[test]
+    fn inferred_idle_and_non_completed_results_cannot_arm_approval() {
+        use super::super::result::TurnOutcome::*;
+        let kind = AgentKind::Codex;
+        for outcome in [Failed, Incomplete, Interrupted, Unknown] {
+            let r = approved_child(kind);
+            if outcome == Failed {
+                assert!(r.force_idle("s"));
+            } else {
+                assert!(r.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+            }
+            let approval = r.active_record(kind, "s").unwrap().approved_end.unwrap();
+            assert_eq!((approval.completed_at, approval.due_at), (None, None));
+            assert!(!r.arm_due_at_if_eligible(kind, "s", true, 30, 110));
+            assert!(!r.reconcile_auto_close_schedules(true, 30, false, 110));
+            let result = observed("t", Some(outcome));
+            assert!(
+                r.apply_observed(
+                    kind,
+                    LifecycleEvent::TurnEnd,
+                    "s",
+                    None,
+                    None,
+                    120,
+                    Some(&result)
+                )
+                .accepted
+            );
+            assert!(!r.is_approved_end(kind, "s"));
+            assert!(!r.arm_due_at_if_eligible(kind, "s", true, 30, 120));
+            assert!(!r.has_pending_auto_close_deadline(true, 30));
+        }
+    }
+
+    #[test]
+    fn enriched_completion_preserves_the_deadline_but_outcome_upgrade_revokes_it() {
+        use super::super::result::TurnOutcome;
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        let apply = |obs: &Observation, ts| {
+            assert!(
+                r.apply_observed(
+                    kind,
+                    LifecycleEvent::TurnEnd,
+                    "s",
+                    None,
+                    None,
+                    ts,
+                    Some(obs)
+                )
+                .accepted
+            );
+        };
+        let mut completed = observed("t", Some(TurnOutcome::Completed));
+        apply(&completed, 110);
+        assert!(r.arm_due_at_if_eligible(kind, "s", true, 30, 110));
+        let before = r.active_record(kind, "s").unwrap().approved_end.unwrap();
+        assert_eq!((before.completed_at, before.due_at), (Some(110), Some(140)));
+        assert_eq!(
+            before.completed_result_id,
+            Some(r.last_turn_result(kind, "s").unwrap().id)
+        );
+        completed.result.as_mut().unwrap().notify = Some(true);
+        apply(&completed, 115);
+        assert!(!r.arm_due_at_if_eligible(kind, "s", true, 30, 115));
+        assert_eq!(
+            r.active_record(kind, "s").unwrap().approved_end,
+            Some(before)
+        );
+        apply(&observed("t", Some(TurnOutcome::Interrupted)), 120);
+        assert!(!r.is_approved_end(kind, "s"));
+        assert!(!r.has_pending_auto_close_deadline(true, 30));
+    }
+
+    #[test]
+    fn scheduling_recomputes_from_completion_and_excludes_degraded_wrappers() {
+        use super::super::result::TurnOutcome;
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        let completed = observed("t", Some(TurnOutcome::Completed));
+        r.apply_observed(
+            kind,
+            LifecycleEvent::TurnEnd,
+            "s",
+            None,
+            None,
+            120,
+            Some(&completed),
+        );
+        let approval = || r.active_record(kind, "s").unwrap().approved_end.unwrap();
+        assert!(!r.arm_due_at_if_eligible(kind, "s", false, 30, 120));
+        assert!(!r.arm_due_at_if_eligible(kind, "s", true, 0, 120));
+        assert!(r.reconcile_auto_close_schedules(true, 30, false, 125));
+        assert_eq!(approval().due_at, Some(150));
+        assert!(r.has_pending_auto_close_deadline(true, 30));
+        assert!(!r.has_pending_auto_close_deadline(false, 30));
+        assert!(!r.has_pending_auto_close_deadline(true, 0));
+        assert!(r.reconcile_auto_close_schedules(false, 30, false, 130));
+        assert_eq!(approval().due_at, None);
+        assert!(r.reconcile_auto_close_schedules(true, 600, true, 1000));
+        assert_eq!(approval().due_at, Some(1060));
+        assert!(r.reconcile_auto_close_schedules(true, 0, false, 1010));
+        assert_eq!(approval().due_at, None);
+        assert!(r.reconcile_auto_close_schedules(true, 15, true, 1020));
+        assert_eq!(approval().due_at, Some(1035));
+        assert!(!r.set_auto_close_due_at(kind, "s", 1, Some(1200)));
+        assert_eq!(approval().due_at, Some(1035));
+        r.inner
+            .lock()
+            .unwrap()
+            .active_record_mut(kind, "s")
+            .unwrap()
+            .process_ownership
+            .as_mut()
+            .unwrap()
+            .ctrl_socket_path = None;
+        assert!(!r.has_pending_auto_close_deadline(true, 15));
+        assert!(r.due_auto_close_candidates(true, 15, 2000).is_empty());
+        assert!(r.reconcile_auto_close_schedules(true, 15, false, 1100));
+        assert!(!r.arm_due_at_if_eligible(kind, "s", true, 15, 1100));
+        assert_eq!(
+            (approval().completed_at, approval().due_at),
+            (Some(120), None)
+        );
+    }
+
+    #[test]
+    fn only_due_active_children_are_returned_in_deadline_order() {
+        use super::super::result::TurnOutcome;
+        let kind = AgentKind::Codex;
+        let r = reg();
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::SessionStart,
+            "parent",
+            None,
+            None,
+            90,
+        );
+        for (sid, due) in [
+            ("last", 150),
+            ("first", 130),
+            ("later", 200),
+            ("cleared", 120),
+        ] {
+            r.apply_event(kind, LifecycleEvent::TurnStart, sid, None, None, 100);
+            assert!(bind_spawn(&r, kind, sid, 0));
+            r.approve_end(kind, sid, 101, None).unwrap();
+            let end = observed("t", Some(TurnOutcome::Completed));
+            r.apply_observed(
+                kind,
+                LifecycleEvent::TurnEnd,
+                sid,
+                None,
+                None,
+                110,
+                Some(&end),
+            );
+            assert!(r.set_auto_close_due_at(kind, sid, 0, Some(due)));
+        }
+        assert!(r.clear_approved_end(kind, "cleared"));
+        assert!(!r.clear_approved_end(kind, "cleared"));
+        let due = r.due_auto_close_candidates(true, 30, 150);
+        assert_eq!(
+            due.iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert!(r.due_auto_close_candidates(false, 30, 150).is_empty());
+        r.apply_event(kind, LifecycleEvent::SessionEnd, "first", None, None, 140);
+        assert!(r.is_approved_end(kind, "first"));
+        assert!(r.due_auto_close_candidates(true, 30, 140).is_empty());
+    }
+
+    #[test]
+    fn snapshot_exposes_spawn_and_approval_but_only_persistence_carries_wrapper_paths() {
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        let snapshot = r.snapshot();
+        let child = &snapshot[1];
+        assert_eq!(child["spawnedByCollab"], true);
+        assert_eq!(child["keepOpen"], false);
+        assert_eq!(child["supervisionSource"], "spawn");
+        assert_eq!(child["processGen"], 0);
+        assert_eq!(child["approvedEnd"]["turnId"], "t");
+        assert!(child.get("processOwnership").is_none());
+        assert!(child.get("ownedRexBlock").is_none());
+        let rec = r.active_record(kind, "s").unwrap();
+        let restored: AgentRecord =
+            serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        assert_eq!(restored.process_ownership, rec.process_ownership);
+        assert_eq!(restored.owned_rex_block, rec.owned_rex_block);
+        assert_eq!(restored.approved_end, rec.approved_end);
+        assert_eq!(
+            r.owned_rex_blocks_in_window(None, "rex", "window"),
+            [(kind, "s".into(), rec.owned_rex_block.unwrap())]
+        );
+        assert!(r
+            .owned_rex_blocks_in_window(Some("other"), "rex", "window")
+            .is_empty());
     }
 
     #[test]
@@ -3193,7 +4072,13 @@ mod tests {
             r.last_turn_result(kind, "s").unwrap().outcome,
             TurnOutcome::Failed
         );
+        let previous = r.approve_end(kind, "s", 100, None).unwrap();
         apply(Activity, serde_json::json!({"invocationNum": 2}));
+        assert!(!r.is_approved_end(kind, "s"));
+        assert_eq!(
+            r.active_record(kind, "s").unwrap().turn_gen,
+            previous.turn_gen + 1
+        );
         assert!(r.last_turn_result(kind, "s").is_none());
         let id = r.inner.lock().unwrap().active[0]
             .active_turn_id
@@ -3345,6 +4230,7 @@ mod tests {
         assert!(r.is_silent(kind, "child"));
         assert!(!r.attach_silent_parent(kind, "child", "missing", None));
         assert!(r.attach_silent_parent(kind, "child", "parent", Some("job")));
+        assert!(!r.active_record(kind, "child").unwrap().spawned_by_collab);
         assert!(!r.attach_silent_parent(kind, "child", "leaf", None));
         assert!(!r.attach_silent_parent(kind, "parent", "child", None));
         assert_eq!(r.supervisor_of(kind, "child"), None);
@@ -3463,16 +4349,7 @@ mod tests {
     #[test]
     fn a_stop_candidate_does_not_finish_until_the_idle_backstop_confirms_it() {
         use super::super::result::TurnOutcome;
-        let r = reg();
-        r.apply_observed(
-            AgentKind::Grok,
-            LifecycleEvent::TurnStart,
-            "s",
-            None,
-            None,
-            100,
-            Some(&observed("t", None)),
-        );
+        let r = approved_child(AgentKind::Grok);
         let mut candidate = observed("t", Some(TurnOutcome::Completed));
         candidate.provisional = true;
         assert!(
@@ -3489,6 +4366,8 @@ mod tests {
         );
         assert_eq!(r.working_count(), 1);
         assert!(r.last_turn_result(AgentKind::Grok, "s").is_none());
+        assert!(r.is_approved_end(AgentKind::Grok, "s"));
+        assert!(!r.arm_due_at_if_eligible(AgentKind::Grok, "s", true, 30, 101));
         let input = serde_json::json!({"hook_event_name":"Notification"});
         let idle = super::super::result::observation(
             AgentKind::Grok,
@@ -3511,7 +4390,14 @@ mod tests {
             r.last_turn_result(AgentKind::Grok, "s").unwrap().outcome,
             TurnOutcome::Completed
         );
-        assert_eq!(r.idle_count(), 1);
+        let approval = r
+            .active_record(AgentKind::Grok, "s")
+            .unwrap()
+            .approved_end
+            .unwrap();
+        assert_eq!(approval.completed_at, Some(160));
+        assert!(r.arm_due_at_if_eligible(AgentKind::Grok, "s", true, 30, 160));
+        assert_eq!(r.idle_count(), 2);
     }
 
     #[test]
@@ -3913,6 +4799,10 @@ mod tests {
         .unwrap();
         assert_eq!(rec.active_elapsed_secs, 0);
         assert_eq!(rec.active_since, None);
+        assert_eq!((rec.process_gen, rec.turn_gen), (0, 0));
+        assert!(!rec.spawned_by_collab && !rec.keep_open);
+        assert!(rec.supervision_source.is_none() && rec.approved_end.is_none());
+        assert!(rec.process_ownership.is_none() && rec.owned_rex_block.is_none());
     }
 
     #[test]
@@ -4371,6 +5261,234 @@ mod tests {
     }
 
     #[test]
+    fn revival_strip_rebind_and_rotation_revoke_launch_authority() {
+        use LifecycleEvent::*;
+        let assert_revoked = |rec: &AgentRecord| {
+            assert_eq!(rec.process_gen, 1);
+            assert!(rec.process_ownership.is_none() && rec.owned_rex_block.is_none());
+            assert!(rec.approved_end.is_none());
+            assert!(rec.spawned_by_collab);
+            assert_eq!(rec.parent_session_id.as_deref(), Some("parent"));
+        };
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        r.apply_event(kind, SessionEnd, "s", None, None, 105);
+        assert!(!bind_spawn(&r, kind, "s", 0));
+        assert!(r.is_approved_end(kind, "s"));
+        r.apply_event(kind, SessionStart, "s", None, None, 110);
+        assert_revoked(&r.active_record(kind, "s").unwrap());
+        assert!(!bind_spawn(&r, kind, "s", 0));
+        assert!(r
+            .owned_rex_blocks_in_window(None, "rex", "window")
+            .is_empty());
+
+        for has_pid in [true, false] {
+            let r = approved_child(AGY);
+            if has_pid {
+                agy_start(&r, "s", 111);
+            }
+            assert_eq!(r.process_gen_of(AGY, "s"), Some(0));
+            let stripped = r.apply_observed_with_presence(
+                AGY,
+                SessionStart,
+                "s",
+                Some(222),
+                None,
+                110,
+                None,
+                |_, _| agy_other(false),
+                |_| false,
+            );
+            assert!(stripped.changed);
+            let rec = r.active_record(AGY, "s").unwrap();
+            assert_eq!(rec.pid, None);
+            assert_revoked(&rec);
+        }
+
+        let r = approved_child(kind);
+        for _ in 0..2 {
+            r.apply_event(kind, SessionStart, "s", Some(111), None, 105);
+            assert!(r.is_approved_end(kind, "s"));
+            assert_eq!(r.process_gen_of(kind, "s"), Some(0));
+        }
+        assert!(r.apply_event(kind, SessionStart, "s", Some(222), None, 110));
+        assert_revoked(&r.active_record(kind, "s").unwrap());
+
+        let r = approved_child(kind);
+        r.apply_event(kind, SessionStart, "s", Some(111), None, 105);
+        r.apply_event(kind, SessionStart, "other", Some(111), None, 110);
+        assert_revoked(r.inner.lock().unwrap().ended.back().unwrap());
+    }
+
+    #[test]
+    fn late_spawn_binding_checks_generation_supervisor_liveness_and_adoption() {
+        let r = reg();
+        let kind = AgentKind::Codex;
+        let parent = AgentKind::Claude;
+        assert!(!bind_spawn(&r, kind, "missing", 0));
+        r.apply_event(
+            kind,
+            LifecycleEvent::SessionStart,
+            "s",
+            Some(111),
+            None,
+            100,
+        );
+        let generation = r.process_gen_of(kind, "s").unwrap();
+        r.apply_event(
+            kind,
+            LifecycleEvent::SessionStart,
+            "s",
+            Some(222),
+            None,
+            105,
+        );
+        assert!(!bind_spawn(&r, kind, "s", generation));
+        let rec = r.active_record(kind, "s").unwrap();
+        assert!(rec.process_ownership.is_none() && rec.owned_rex_block.is_none());
+
+        r.apply_event(
+            parent,
+            LifecycleEvent::SessionStart,
+            "parent",
+            None,
+            None,
+            110,
+        );
+        r.apply_event(
+            parent,
+            LifecycleEvent::SessionEnd,
+            "parent",
+            None,
+            None,
+            115,
+        );
+        assert!(bind_spawn(&r, kind, "s", rec.process_gen));
+        let orphan = r.active_record(kind, "s").unwrap();
+        assert_eq!(orphan.parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(orphan.supervision_source, None);
+        assert!(r.supervisor_of(kind, "s").is_none());
+
+        r.apply_event(
+            parent,
+            LifecycleEvent::SessionStart,
+            "parent",
+            None,
+            None,
+            120,
+        );
+        r.apply_event(
+            parent,
+            LifecycleEvent::SessionStart,
+            "adopter",
+            None,
+            None,
+            120,
+        );
+        r.apply_event(
+            kind,
+            LifecycleEvent::SessionStart,
+            "adopted",
+            None,
+            None,
+            120,
+        );
+        assert_eq!(
+            r.set_supervisor(kind, "adopted", parent, "adopter"),
+            Ok(true)
+        );
+        assert!(bind_spawn(&r, kind, "adopted", 0));
+        let rec = r.active_record(kind, "adopted").unwrap();
+        assert_eq!(rec.parent_session_id.as_deref(), Some("parent"));
+        assert_eq!(rec.supervisor_session_id.as_deref(), Some("adopter"));
+        assert_eq!(rec.supervision_source, Some(SupervisionSource::Adopt));
+        assert!(!AgentRegistry::static_auto_close_eligible(&rec, true, 30));
+    }
+
+    #[test]
+    fn detach_requires_the_observed_supervisor_source_and_process() {
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        let detach = || r.compare_and_detach(kind, "s", "parent", SupervisionSource::Spawn, 0);
+        assert!(!r.compare_and_detach(kind, "s", "other", SupervisionSource::Spawn, 0));
+        assert!(!r.compare_and_detach(kind, "s", "parent", SupervisionSource::Adopt, 0));
+        assert!(r.is_approved_end(kind, "s"));
+        assert!(detach());
+        assert!(!detach());
+        let rec = r.active_record(kind, "s").unwrap();
+        assert!(rec.approved_end.is_none() && rec.supervision_source.is_none());
+        assert!(rec.supervisor_kind.is_none() && rec.supervisor_session_id.is_none());
+
+        let r = approved_child(kind);
+        let parent = AgentKind::Claude;
+        r.apply_event(
+            parent,
+            LifecycleEvent::SessionStart,
+            "other",
+            None,
+            None,
+            110,
+        );
+        assert_eq!(r.set_supervisor(kind, "s", parent, "other"), Ok(true));
+        assert!(!r.is_approved_end(kind, "s"));
+        assert!(!r.compare_and_detach(kind, "s", "parent", SupervisionSource::Spawn, 0));
+        assert_eq!(r.supervisor_of(kind, "s"), Some((parent, "other".into())));
+        r.approve_end(kind, "s", 111, None).unwrap();
+        assert_eq!(
+            r.clear_supervisor(kind, "s"),
+            Some((parent, "other".into()))
+        );
+        assert!(!r.is_approved_end(kind, "s"));
+        assert_eq!(r.active_record(kind, "s").unwrap().supervision_source, None);
+
+        let r = approved_child(kind);
+        for pid in [111, 222] {
+            r.apply_event(
+                kind,
+                LifecycleEvent::SessionStart,
+                "s",
+                Some(pid),
+                None,
+                110,
+            );
+        }
+        assert!(!r.compare_and_detach(kind, "s", "parent", SupervisionSource::Spawn, 0));
+        assert!(r.compare_and_detach(kind, "s", "parent", SupervisionSource::Spawn, 1));
+    }
+
+    #[test]
+    fn parent_exit_can_preserve_a_scheduled_child_for_startup_reconciliation() {
+        let kind = AgentKind::Codex;
+        let r = approved_child(kind);
+        r.apply_event(kind, LifecycleEvent::SessionStart, "other", None, None, 100);
+        assert!(bind_spawn(&r, kind, "other", 0));
+        assert_eq!(r.active_children_supervised_by("parent").len(), 2);
+        assert!(r.reconcile_dead_supervisors().is_empty());
+        r.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::SessionEnd,
+            "parent",
+            None,
+            None,
+            120,
+        );
+        assert_eq!(
+            r.detach_children_except("parent", &[(kind, "s".into())]),
+            [(kind, "other".into())]
+        );
+        assert_eq!(
+            r.reconcile_dead_supervisors(),
+            [(kind, "s".into(), "parent".into())]
+        );
+        assert!(r.is_approved_end(kind, "s"));
+        assert_eq!(
+            r.detach_children_of_supervisor("parent"),
+            [(kind, "s".into())]
+        );
+        assert!(!r.is_approved_end(kind, "s"));
+    }
+
+    #[test]
     fn antigravity_ghost_cannot_rotate_foreground_or_change_live_session() {
         for (ownership, live) in [
             (agy_other(true), None),
@@ -4715,14 +5833,20 @@ mod tests {
             transcript_path: None,
             forked_from_session_id: None,
             silent: false,
+            spawned_by_collab: false,
+            keep_open: false,
             parent_session_id: None,
             parent_kind: None,
             spawn_label: None,
             spawn_depth: None,
             supervisor_session_id: None,
             supervisor_kind: None,
+            supervision_source: None,
             placement_label: None,
             launch_id: None,
+            process_gen: 0,
+            process_ownership: None,
+            owned_rex_block: None,
             started_at: started,
             last_activity: ended_at,
             active_elapsed_secs: elapsed,
@@ -4734,6 +5858,8 @@ mod tests {
             turn_steps: 0,
             turn_started_at: None,
             active_turn_id: None,
+            turn_gen: 0,
+            approved_end: None,
             last_turn_result: None,
             pending_turn_result: None,
             closed_turn_ids: VecDeque::new(),
@@ -5096,6 +6222,183 @@ mod tests {
         .unwrap()
     }
 
+    fn history_child(sid: &str, parent: AgentKind, id: &str, at: u64) -> AgentRecord {
+        let mut rec = failed_record(sid);
+        rec.parent_kind = Some(parent);
+        rec.parent_session_id = Some(id.into());
+        rec.last_activity = at;
+        rec.state = AgentState::Ended;
+        rec.ended_at = Some(at);
+        rec
+    }
+
+    #[test]
+    fn restore_reserves_connecting_ancestors_per_active_identity_across_reloads() {
+        use AgentKind::{Claude, Codex, Cursor, Pi};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agents.json");
+        let mut data = Persisted::default();
+        for kind in [Claude, Codex] {
+            let mut root = failed_record("root");
+            root.kind = kind;
+            data.active.push(root);
+        }
+        // Newest leaves arrive first. The oldest record is their only link to the live root.
+        for i in (0..70).rev() {
+            data.ended.push(history_child(
+                &format!("leaf-{i}"),
+                Cursor,
+                "bridge",
+                100 + i,
+            ));
+            data.ended.push(history_child(
+                &format!("direct-{i}"),
+                Codex,
+                "root",
+                200 + i,
+            ));
+        }
+        for i in 0..15 {
+            data.ended
+                .push(history_child(&format!("ordinary-{i}"), Pi, "root", 300 + i));
+        }
+        data.ended.push(history_child("pinned", Claude, "root", 2));
+        data.ended.push(history_child("bridge", Claude, "root", 1));
+        std::fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+        let lease = (Cursor, "pinned".to_owned(), "result".to_owned(), u64::MAX);
+        let mut r = AgentRegistry::load_file(&file, &[lease]);
+        let total = 2 * MAX_ENDED_PER_ACTIVE_PARENT + MAX_ENDED;
+        assert_eq!(r.ended_session_ids().len(), total + 1);
+        assert!(r.knows_session(Cursor, "pinned"));
+        r.release_failure(Cursor, "pinned", "result");
+        assert!(!r.knows_session(Cursor, "pinned"));
+        let expected = r.ended_session_ids();
+        assert_eq!(expected.len(), total);
+        for id in ["bridge", "leaf-7", "direct-6", "ordinary-5"] {
+            assert!(r.knows_session(Cursor, id), "{id}");
+        }
+        for id in ["leaf-6", "direct-5", "ordinary-4"] {
+            assert!(!r.knows_session(Cursor, id), "{id}");
+        }
+        for _ in 0..3 {
+            r.persist_with(|json| crate::integrations::hook_edit::atomic_write(&file, json))
+                .unwrap();
+            r = AgentRegistry::load_file(&file, &[]);
+            assert_eq!(r.ended_session_ids(), expected);
+            let inner = r.inner.lock().unwrap();
+            assert!(inner.ended.iter().map(|rec| rec.ended_at).is_sorted());
+        }
+        r.apply_event(Claude, LifecycleEvent::SessionEnd, "root", None, None, 400);
+        assert_eq!(
+            r.inner.lock().unwrap().ended.len(),
+            MAX_ENDED_PER_ACTIVE_PARENT + MAX_ENDED
+        );
+        r.apply_event(Codex, LifecycleEvent::SessionEnd, "root", None, None, 401);
+        assert_eq!(r.inner.lock().unwrap().ended.len(), MAX_ENDED);
+        assert!(!r.knows_session(Cursor, "bridge"));
+    }
+
+    #[test]
+    fn batch_sweeps_wait_for_the_last_connecting_parent_before_trimming() {
+        for by_pid in [true, false] {
+            let r = reg();
+            {
+                let mut inner = r.inner.lock().unwrap();
+                let mut root = failed_record("root");
+                root.last_activity = now_secs();
+                inner.active.push(root);
+                for i in 0..20 {
+                    inner.active.push(history_child(
+                        &format!("leaf-{i}"),
+                        AgentKind::Cursor,
+                        "bridge",
+                        1,
+                    ));
+                }
+                inner
+                    .active
+                    .push(history_child("bridge", AgentKind::Cursor, "root", 1));
+                for child in &mut inner.active[1..] {
+                    child.state = AgentState::Idle;
+                    child.ended_at = None;
+                    child.pid = by_pid.then_some(0);
+                }
+            }
+            let mut ended = Vec::new();
+            if by_pid {
+                assert!(r.poll_liveness(&mut ended));
+            } else {
+                assert!(r.ttl_sweep(&mut ended));
+            }
+            assert_eq!(ended.len(), 21);
+            assert_eq!(r.ended_session_ids().len(), 21);
+            assert!(!r.ttl_sweep(&mut Vec::new()));
+        }
+    }
+
+    #[test]
+    fn retained_failures_have_an_independent_cap_and_cycles_use_ordinary_history() {
+        let mut ended = VecDeque::new();
+        for i in 0..260 {
+            let mut rec = history_child(&format!("failure-{i}"), AgentKind::Cursor, "root", i);
+            rec.failure_retention = Some(FailureRetention {
+                result_id: "result".into(),
+                expires_ms: 1000,
+            });
+            ended.push_back(rec);
+        }
+        for i in 0..15 {
+            let parent = format!("loop-{}", (i + 1) % 15);
+            ended.push_back(history_child(
+                &format!("loop-{i}"),
+                AgentKind::Cursor,
+                &parent,
+                300 + i,
+            ));
+        }
+        trim_ended(&[failed_record("root")], &mut ended, 500);
+        assert_eq!(ended.len(), 256 + MAX_ENDED);
+        assert_eq!(ended.front().unwrap().session_id, "failure-4");
+        trim_ended(&[failed_record("root")], &mut ended, 1000);
+        assert_eq!(ended.len(), MAX_ENDED_PER_ACTIVE_PARENT + MAX_ENDED);
+    }
+
+    #[test]
+    fn concurrent_persistence_orders_snapshots_and_releases_the_registry_during_io() {
+        use crate::integrations::hook_edit::atomic_write;
+        let r = reg();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("agents.json");
+        let barrier = std::sync::Barrier::new(2);
+        let kind = AgentKind::Codex;
+        r.apply_event(kind, LifecycleEvent::SessionStart, "s", None, None, 100);
+        std::thread::scope(|scope| {
+            r.persist_with(|first| {
+                assert!(r.persist_lock.try_lock().is_err());
+                assert!(r.inner.try_lock().is_ok());
+                r.apply_event(kind, LifecycleEvent::TurnStart, "s", None, None, 110);
+                scope.spawn(|| {
+                    barrier.wait();
+                    r.persist_with(|second| {
+                        let saved: Persisted = serde_json::from_slice(&std::fs::read(&file)?)?;
+                        assert_eq!(saved.active[0].turn_gen, 0);
+                        atomic_write(&file, second)
+                    })
+                    .unwrap();
+                });
+                barrier.wait();
+                atomic_write(&file, first)
+            })
+            .unwrap();
+        });
+        let saved: Persisted = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved.active[0].turn_gen, 1);
+        let error = r
+            .persist_with(|_| anyhow::bail!("write failed"))
+            .unwrap_err();
+        assert_eq!(error, "write failed");
+    }
+
     #[test]
     fn unhandled_failure_survives_ttl_history_eviction_and_persistence() {
         let registry = AgentRegistry::new();
@@ -5111,7 +6414,10 @@ mod tests {
         let mut inner = registry.inner.lock().unwrap();
         assert_eq!(inner.ended.front().unwrap().state, AgentState::Ended);
         for i in 0..30 {
-            push_ended(&mut inner.ended, failed_record(&format!("ordinary-{i}")));
+            let mut record = failed_record(&format!("ordinary-{i}"));
+            record.state = AgentState::Ended;
+            record.ended_at = Some(now_secs());
+            inner.push_ended(record);
         }
         assert_eq!(inner.ended.len(), MAX_ENDED + 1);
         let saved = serde_json::to_vec(&Persisted {

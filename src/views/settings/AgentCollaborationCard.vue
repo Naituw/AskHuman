@@ -26,6 +26,19 @@ const defaultOptions = computed(() =>
 const adoptOptions = computed(() =>
   policyChoices.map((value) => ({ value, label: label(value), testid: `adoptPolicy-${value}` })),
 );
+const autoCloseOptions = computed(() => {
+  const options = [
+    { value: 0, label: label("autoCloseOff") },
+    { value: 60, label: label("autoClose1m") },
+    { value: 300, label: label("autoClose5m") },
+    { value: 600, label: label("autoClose10m") },
+  ];
+  const secs = settings.value?.autoCloseGraceSecs;
+  if (secs !== undefined && !options.some(option => option.value === secs)) {
+    options.push({ value: secs, label: t("settings.agentCollaboration.autoCloseCustom", { secs }) });
+  }
+  return options;
+});
 
 const pairEntries = computed(() =>
   Object.entries(settings.value?.pairs ?? {}) as [string, CollabPolicy][],
@@ -115,6 +128,16 @@ function toggleRexOptimize(optimize: boolean) {
             :disabled="busy"
             testid="allowYoloSpawn"
             @change="(allowYoloSpawn: boolean) => save({ allowYoloSpawn })"
+          />
+        </SRow>
+
+        <SRow id="agent-collaboration-autoclose" :title="label('autoCloseTitle')" :tip="label('autoCloseTip')">
+          <SSeg
+            :model-value="settings.autoCloseGraceSecs"
+            :options="autoCloseOptions"
+            :label="label('autoCloseTitle')"
+            :disabled="busy"
+            @change="(autoCloseGraceSecs: number) => save({ autoCloseGraceSecs })"
           />
         </SRow>
 

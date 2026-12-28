@@ -380,6 +380,13 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     "Agent Collaboration",
     "Agent 协作",
   ]);
+  add(labs, "agent-collaboration-autoclose", t("settings.agentCollaboration.autoCloseTitle"), [
+    t("settings.agentCollaboration.autoCloseTip"),
+    "auto-close",
+    "auto close",
+    "autoclose",
+    "自动关闭",
+  ]);
 
   // ——— About ———
   const about = at("about");

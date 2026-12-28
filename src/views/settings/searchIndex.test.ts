@@ -192,6 +192,15 @@ describe("what an Agent's page offers", () => {
 });
 
 describe("wording", () => {
+  it.each(["zh", "en"] as const)("finds the child auto-close row in Labs in %s", locale => {
+    const entries = build(locale);
+    for (const query of ["auto-close", "自动关闭"]) {
+      expect(find(entries, query)).toContainEqual(expect.objectContaining({
+        route: { page: "labs", child: "" }, element: "agent-collaboration-autoclose",
+      }));
+    }
+  });
+
   it.each(["zh", "en"] as const)("finds the window design without Labs in %s", (locale) => {
     const entries = build(locale);
     const inbox = entries.filter(entry => entry.element === "persistent-inbox");
