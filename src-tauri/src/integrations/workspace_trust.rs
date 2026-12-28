@@ -362,6 +362,21 @@ enum ExplicitTrust {
     Unknown,
 }
 
+// A stale alias must not hide the decision for the actual launch path.
+// Use the same key when displaying the decision and applying a manual grant.
+fn project_key<K: AsRef<str>>(keys: impl Iterator<Item = K>, target: &str) -> Option<K> {
+    let mut alias = None;
+    for key in keys {
+        if key.as_ref() == target {
+            return Some(key);
+        }
+        if alias.is_none() && paths_match(key.as_ref(), target) {
+            alias = Some(key);
+        }
+    }
+    alias
+}
+
 fn toml_trust(
     path: &Path,
     section: &str,
@@ -371,18 +386,11 @@ fn toml_trust(
 ) -> Option<bool> {
     let doc = fs::read_to_string(path).ok()?.parse::<DocumentMut>().ok()?;
     let entries = doc.get(section)?.as_table_like()?;
-    for (key, item) in entries.iter() {
-        if paths_match(key, target) {
-            if let Some(value) = item
-                .as_table_like()
-                .and_then(|t| t.get(field))
-                .and_then(decision)
-            {
-                return Some(value);
-            }
-        }
-    }
-    None
+    let keys = entries
+        .iter()
+        .filter_map(|(k, v)| decision(v.as_table_like()?.get(field)?).map(|_| k));
+    let key = project_key(keys, target)?;
+    decision(entries.get(key)?.as_table_like()?.get(field)?)
 }
 
 #[cfg(test)]
@@ -404,11 +412,12 @@ fn explicit_trust_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots)
                 .then_some(true)
         }),
         AgentKind::Claude => read_json(&roots.claude_json).and_then(|v| {
-            v["projects"]
-                .as_object()?
+            let entries = v["projects"].as_object()?;
+            let keys = entries
                 .iter()
-                .filter(|(k, _)| paths_match(k, path))
-                .find_map(|(_, v)| v["hasTrustDialogAccepted"].as_bool())
+                .filter_map(|(k, v)| v["hasTrustDialogAccepted"].as_bool().map(|_| k));
+            let key = project_key(keys, path)?;
+            entries[key]["hasTrustDialogAccepted"].as_bool()
         }),
         AgentKind::Codex => toml_trust(
             &roots.codex_config_toml,
@@ -429,10 +438,9 @@ fn explicit_trust_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots)
                 let entries = v.as_object()?;
                 target.ancestors().find_map(|dir| {
                     let dir_str = dir.to_str()?;
-                    entries
-                        .iter()
-                        .filter(|(k, _)| paths_match(k, dir_str))
-                        .find_map(|(_, v)| v.as_bool())
+                    let keys = entries.iter().filter_map(|(k, v)| v.as_bool().map(|_| k));
+                    let key = project_key(keys, dir_str)?;
+                    entries[key].as_bool()
                 })
             })
             .or_else(|| {
@@ -676,21 +684,24 @@ fn edit_json(kind: AgentKind, source: &str, target: &str) -> Result<Option<Strin
             let projects = obj
                 .object_value_or_create("projects")
                 .context("projects must be an object")?;
-            let key = projects
-                .properties()
-                .iter()
-                .filter_map(|p| p.name()?.decoded_value().ok())
-                .find(|k| paths_match(k, target));
+            let key = project_key(
+                projects
+                    .properties()
+                    .iter()
+                    .filter_map(|p| p.name()?.decoded_value().ok()),
+                target,
+            );
             let project = projects
                 .object_value_or_create(key.as_deref().unwrap_or(target))
                 .context("project must be an object")?;
             (project, "hasTrustDialogAccepted".into())
         } else {
-            let key = obj
-                .properties()
-                .iter()
-                .filter_map(|p| p.name()?.decoded_value().ok())
-                .find(|k| paths_match(k, target));
+            let key = project_key(
+                obj.properties()
+                    .iter()
+                    .filter_map(|p| p.name()?.decoded_value().ok()),
+                target,
+            );
             (obj, key.unwrap_or_else(|| target.to_owned()))
         };
         if let Some(prop) = entry.get(&field) {
@@ -745,10 +756,7 @@ fn edit_toml(kind: AgentKind, source: &str, target: &str) -> Result<Option<Strin
     let entries = parent
         .as_table_like_mut()
         .context("expected a trust table")?;
-    let key = entries
-        .iter()
-        .find(|(key, _)| paths_match(key, target))
-        .map(|(k, _)| k.to_owned());
+    let key = project_key(entries.iter().map(|(k, _)| k), target).map(str::to_owned);
     let entry = entries
         .entry(key.as_deref().unwrap_or(target))
         .or_insert_with(|| {
@@ -1204,6 +1212,30 @@ mod tests {
                 TrustAssessment::Distrusted,
                 "{kind:?}"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trusted_alias_cannot_hide_the_main_checkouts_explicit_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let wt = linked(dir.path(), false);
+        let alias = dir.path().canonicalize().unwrap().join("alias");
+        std::os::unix::fs::symlink(&wt.main_checkout, &alias).unwrap();
+        let a = serde_json::to_string(&alias).unwrap();
+        let key = serde_json::to_string(&wt.main_checkout).unwrap();
+        for (kind, path, source) in [
+            (Codex, &roots.codex_config_toml, format!("[projects.{a}]\ntrust_level = 'trusted'\n[projects.{key}]\ntrust_level = 'untrusted'\n")),
+            (Grok, &roots.grok_trusted_folders_toml, format!("[folders.{a}]\ntrusted = true\n[folders.{key}]\ntrusted = false\n")),
+            (Claude, &roots.claude_json, format!(r#"{{"projects":{{{a}:{{"hasTrustDialogAccepted":true}},{key}:{{"hasTrustDialogAccepted":false}}}}}}"#)),
+            (Pi, &roots.pi_trust_json, format!("{{{a}:true,{key}:false}}")),
+        ] {
+            fs::write(path, source).unwrap();
+            assert_eq!(assess_with_roots(kind, &wt.main_checkout, true, &roots), TrustAssessment::Distrusted);
+            assert_eq!(assess_with_roots(kind, &wt.worktree_root, true, &roots), Untrusted);
+            assert!(grant_with_roots(kind, &wt.main_checkout, &roots).unwrap().wrote_config);
+            assert!(is_trusted_with_roots(kind, &wt.main_checkout, &roots));
         }
     }
 
