@@ -66,6 +66,8 @@ final class AskHumanLargeScreenUITests: XCTestCase {
     func testTheInboxStartsOnTheListWithNothingPicked() throws {
         try launch()
         let row = require("inbox-row-req-migration")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "inbox-row-req-migration").count, 1,
+                       "Only the row button owns the identifier, including when a drop target is installed.")
         XCTAssertTrue(row.isHittable, "the list is what there is to pick from")
         XCTAssertFalse(element("request-title").exists, "no request is open before one is picked")
         if isTiled { require("detail-placeholder") }

@@ -219,9 +219,9 @@ private struct InboxList: View {
                         let nextIsPicked = index + 1 < rows.count && picked == rows[index + 1].id
                         let showsSeparator = isSidebar && index + 1 < rows.count && !isPicked && !nextIsPicked
                         row(group, picked: isPicked, showsSeparator: showsSeparator)
+                            .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .background(InboxDropTarget(.row(group)))
                             .overlay { InboxDropFeedback(id: group.id) }
-                            .accessibilityIdentifier("inbox-row-\(group.anchor.requestId)")
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if store.canRemoveForNow(group.anchor) {
                                     Button { Task { await store.removeForNow(group) } } label: {
