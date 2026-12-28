@@ -3,7 +3,9 @@
 // inline composer at the bottom so todos can be added straight into that project.
 import { nextTick, reactive, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
+import type { TodoClaim, TodoEntry } from "../../lib/types";
 import AllProjectComposer, { type AllProjectDraft } from "./AllProjectComposer.vue";
+import TodoClaimBadge from "./TodoClaimBadge.vue";
 import type { AllGroup } from "./todoProjects";
 
 const props = defineProps<{
@@ -12,6 +14,7 @@ const props = defineProps<{
   submitWithBareEnter: boolean;
   submitKeyLabel: string;
   isCompleting: (id: string) => boolean;
+  liveClaim: (entry: TodoEntry) => TodoClaim | null;
   relativeTime: (ms: number) => string;
   fileDropActive: boolean;
   justAddedId: string | null;
@@ -138,6 +141,12 @@ defineExpose({
         >
           {{ t("todosWin.thread.waitingTag") }}
         </button>
+        <TodoClaimBadge
+          v-if="e.claim && liveClaim(e)"
+          class="td-claim"
+          :agent="e.claim.agentKind"
+          :lease-until-ms="e.claim.leaseUntilMs"
+        />
         <span class="td-all-time">{{ relativeTime(e.createdAtMs) }}</span>
       </li>
     </ul>

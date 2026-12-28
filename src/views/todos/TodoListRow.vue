@@ -283,12 +283,7 @@ function doneByLabel(h: TodoDoneEntry): string {
           <TodoClaimBadge
             class="td-claim"
             :agent="claim.agentKind"
-            :title="
-              t('todosWin.claimedTitle', {
-                agent: agentLabel(claim.agentKind) || claim.agentKind,
-                time: absoluteTimeLabel(claim.leaseUntilMs),
-              })
-            "
+            :lease-until-ms="claim.leaseUntilMs"
           />
           <button
             type="button"

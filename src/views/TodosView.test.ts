@@ -1,6 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
+import { absoluteTimeLabel } from "../lib/relativeTime";
 import TodosView from "./TodosView.vue";
 import { ALL_KEY } from "./todos/todoProjects";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -449,6 +450,36 @@ describe("TodosView sidebar", () => {
     // The aggregate uses per-project inline composers instead of a global footer or project menu.
     expect(wrapper.find(".td-footer").exists()).toBe(false);
     expect(wrapper.find(".td-menu-wrap").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("shows only live claims in All and clears the read-only badge when the lease expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const leaseUntilMs = Date.now() + 30_000;
+    const entries = [
+      { ...todo("a1", "held"), claim: { agentKind: "codex", leaseUntilMs } },
+      { ...todo("a2", "expired"), claim: { agentKind: "cursor", leaseUntilMs: Date.now() - 1 } },
+    ];
+    ipc.todosAllPending.mockResolvedValue([{ key: A, entries }]);
+    const wrapper = await open();
+    await wrapper.get(`[data-key="${ALL_KEY}"]`).trigger("click");
+    await flushPromises();
+
+    const [held, expired] = wrapper.findAll(".td-all-row");
+    const badge = held.get(".todo-claim-badge");
+    expect(badge.get("[data-badge]").attributes("data-badge")).toBe("codex");
+    expect(badge.attributes("title")).toBe(
+      i18n.global.t("todosWin.claimedTitle", {
+        agent: i18n.global.t("agents.kind.codex"),
+        time: absoluteTimeLabel(leaseUntilMs),
+      })
+    );
+    expect(held.find(".td-claim-release").exists()).toBe(false);
+    expect(expired.find(".todo-claim-badge").exists()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(held.find(".todo-claim-badge").exists()).toBe(false);
+    expect(ipc.todosAllPending).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 
