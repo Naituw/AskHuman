@@ -2063,7 +2063,6 @@ export default {
     markButton: "标记",
     skillButton: "Skill",
     addAttachment: "添加附件",
-    dropAttachments: "松手添加附件",
     attachmentsLimit: "每次任务最多可添加 {n} 个附件。",
     pastedImageTooLarge: "粘贴图片不能超过 10 MiB。",
     remoteAttachmentsUnsupported:

@@ -210,9 +210,6 @@ onBeforeUnmount(() => {
                 @remove-image="(index) => !launching && attachments.removeComposerImage(index)"
                 @remove-file="(index) => !launching && attachments.removeComposerFile(index)"
               />
-              <div v-if="isDragOver" class="ft-drop-hint" aria-hidden="true">
-                {{ t("newTask.dropAttachments") }}
-              </div>
               <div class="ft-composer-bar">
                 <button
                   type="button"
@@ -275,7 +272,6 @@ onBeforeUnmount(() => {
 .ft-input:focus { outline: none; box-shadow: none; }
 .ft-attachments { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 12px 6px; }
 .ft-attachments :deep(.reply-files) { margin-top: 0; }
-.ft-drop-hint { margin: 0 12px 4px; padding: 5px 10px; border-radius: 8px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: 11.5px; font-weight: 560; text-align: center; pointer-events: none; }
 .ft-composer-bar { display: flex; align-items: center; padding: 4px 8px 6px; }
 .ft-attach-btn { appearance: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 11.5px; font-weight: 550; cursor: pointer; }
 .ft-attach-btn:hover:not(:disabled) { background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent)); color: var(--text-primary); }

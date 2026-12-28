@@ -167,7 +167,7 @@ describe("NewTaskForm attachments", () => {
     await flushPromises();
     expect(composeLayer.classes()).toContain("is-drop-target");
     expect(composer.classes()).toContain("is-drop-target");
-    expect(wrapper.find(".ntc-drop-hint").exists()).toBe(true);
+    expect(wrapper.find(".ntc-drop-hint").exists()).toBe(false);
 
     mocks.dragHandler?.({ payload: { type: "drop", position: { x: 12, y: 12 }, paths: ["/tmp/trace.log"] } });
     await flushPromises();

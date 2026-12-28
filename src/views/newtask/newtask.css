@@ -727,18 +727,6 @@ select.nt-select:disabled { opacity: 0.55; }
 .ntc-attachments .reply-files {
   margin-top: 0;
 }
-.ntc-drop-hint {
-  margin: 0 12px 4px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 560;
-  text-align: center;
-  pointer-events: none;
-}
 .ntc-context {
   display: flex;
   flex-wrap: wrap;

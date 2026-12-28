@@ -2914,10 +2914,6 @@ onBeforeUnmount(() => {
               @remove-file="(index) => !launching && attachments.removeComposerFile(index)"
             />
 
-            <div v-if="isDragOver" class="ntc-drop-hint" aria-hidden="true">
-              {{ t("newTask.dropAttachments") }}
-            </div>
-
             <SkillPickerPopover
               v-if="pickerAnchor"
               :key="browseSkills ? 'browse' : 'inline'"

@@ -2089,7 +2089,6 @@ export default {
     markButton: "Mark",
     skillButton: "Skill",
     addAttachment: "Add attachment",
-    dropAttachments: "Drop files to attach",
     attachmentsLimit: "At most {n} attachments per task.",
     pastedImageTooLarge: "A pasted image cannot exceed 10 MiB.",
     remoteAttachmentsUnsupported:
