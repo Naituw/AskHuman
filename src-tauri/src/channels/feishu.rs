@@ -765,13 +765,9 @@ async fn message_to_answer(
                 .and_then(|t| t.as_str())
                 .unwrap_or("")
                 .trim();
-            // The IM observer handles numbered sends even while a text question is open.
-            use crate::autochannel::{classify, Command, Parsed};
+            // The IM observer owns commands, including a numbered /msg without a body.
             if text.is_empty()
-                || matches!(
-                    classify(text),
-                    Parsed::Command(Command::Msg(Some(_), Some(_)))
-                )
+                || crate::autochannel::classify(text) != crate::autochannel::Parsed::Text
             {
                 return None;
             }
@@ -1002,14 +998,27 @@ mod tests {
                 "content": serde_json::json!({"text": text}).to_string()
             }})
         };
-        let command = message("/msg 7 continue");
-        assert!(message_to_answer(&client, &command, &[], false, false)
-            .await
-            .is_none());
-        let answer = message_to_answer(&client, &message("go ahead"), &[], false, false)
-            .await
-            .unwrap();
-        assert_eq!(answer.user_input.as_deref(), Some("go ahead"));
+        for command in [
+            "/msg 7 continue",
+            "/msg 7",
+            "!插话 7",
+            "/msg-clear 7",
+            "/status",
+            "插话",
+        ] {
+            assert!(
+                message_to_answer(&client, &message(command), &[], false, false)
+                    .await
+                    .is_none(),
+                "{command}"
+            );
+        }
+        for text in ["go ahead", "!important"] {
+            let answer = message_to_answer(&client, &message(text), &[], false, false)
+                .await
+                .unwrap();
+            assert_eq!(answer.user_input.as_deref(), Some(text));
+        }
     }
 
     #[test]
