@@ -984,6 +984,18 @@ impl AwayEngine {
         true
     }
 
+    /// A hook ran out of room or disconnected. Recheck mute on the next hook.
+    pub fn restore_resume(&self, key: String, now_ms: u64) {
+        self.inner
+            .lock()
+            .unwrap()
+            .state
+            .resume_on_hook
+            .entry(key)
+            .or_insert(now_ms);
+        self.persist();
+    }
+
     /// A session ended: its override and counters go away. Returns whether anything changed.
     pub fn session_ended(&self, key: &str) -> bool {
         let changed = {

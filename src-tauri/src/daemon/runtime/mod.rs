@@ -2263,9 +2263,7 @@ async fn answer_interject_poll(
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
     use crate::prompts;
-    if !stop_drain {
-        away_ops::resume_on_hook(state, session_id);
-    }
+    let resume = !stop_drain && away_ops::resume_on_hook(state, session_id);
     let (poll, split) = if kind == AgentKind::Grok {
         let render = if stop_drain {
             prompts::stop_interjection_prompt
@@ -2283,6 +2281,16 @@ async fn answer_interject_poll(
     } else {
         (state.interject.poll(session_id), None)
     };
+    // A budgeted batch can end before the notice. Don't leave it deliverable during a later pause.
+    if resume
+        && state
+            .interject
+            .remove_tagged_notice(session_id, away_ops::RESUME_TAG)
+    {
+        state
+            .away
+            .restore_resume(crate::daemon::away::sid_key(session_id), now_ms());
+    }
     match poll {
         PollOutcome::None => {
             answer_no_interjection(w).await;
@@ -8300,6 +8308,62 @@ mod tests {
         set(GlobalMode::Off);
         assert_eq!(poll(false).await, Some(InterjectAction::Message));
         assert_eq!(poll(false).await, Some(InterjectAction::None));
+    }
+
+    #[tokio::test]
+    async fn a_budgeted_hook_defers_the_reminder_through_another_pause() {
+        use crate::daemon::away::{AwayOp, GlobalMode, SessionSetting};
+        use crate::ipc::InterjectAction;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        state
+            .agents
+            .upsert_working(AgentKind::Grok, "session", None, None);
+        for setting in [SessionSetting::Mute, SessionSetting::Follow] {
+            state.away.apply(
+                &AwayOp::Session {
+                    session_key: "sid:session".into(),
+                    setting,
+                    note: None,
+                },
+                super::now_ms(),
+            );
+        }
+        state.interject.submit(
+            "session",
+            &"a".repeat(crate::prompts::GROK_HOOK_CONTEXT_CHARS),
+            vec![],
+        );
+        let poll = || {
+            send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"grok","event":"activity","session_id":"session","interject_poll": true
+                }),
+            )
+        };
+        assert_eq!(poll().await, Some(InterjectAction::Message));
+        assert!(!state
+            .interject
+            .has_tagged_notice("session", super::away_ops::RESUME_TAG));
+        state.away.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            super::now_ms(),
+        );
+        assert_eq!(poll().await, Some(InterjectAction::Message));
+        assert_eq!(poll().await, Some(InterjectAction::None));
+        state.away.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Off,
+                note: None,
+            },
+            super::now_ms(),
+        );
+        assert_eq!(poll().await, Some(InterjectAction::Message));
+        assert_eq!(poll().await, Some(InterjectAction::None));
     }
 
     #[tokio::test]

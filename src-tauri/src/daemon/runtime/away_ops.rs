@@ -84,12 +84,16 @@ pub(super) async fn target_away(
 }
 
 /// Only a live tool hook can consume this reminder. No outgoing message or new turn.
-pub(super) fn resume_on_hook(state: &Arc<ServerState>, session_id: &str) {
-    if state.away.take_resume(&away::sid_key(session_id)) {
+pub(super) const RESUME_TAG: &str = "unmute";
+
+pub(super) fn resume_on_hook(state: &Arc<ServerState>, session_id: &str) -> bool {
+    let resume = state.away.take_resume(&away::sid_key(session_id));
+    if resume {
         state
             .interject
-            .upsert_tagged_notice(session_id, "unmute", away::UNMUTE_NOTICE);
+            .upsert_tagged_notice(session_id, RESUME_TAG, away::UNMUTE_NOTICE);
     }
+    resume
 }
 
 /// The user asked this session to ask them (tray "Ask Me Now"): its next question is delivered
@@ -579,6 +583,27 @@ mod tests {
         ));
         assert!(state.interject.pending_sessions().is_empty());
         assert_eq!(state.interject.queued_sessions(), vec!["abc".to_string()]);
+
+        let crate::agents::interject::PollOutcome::Message {
+            delivery,
+            receipt_channels,
+        } = state.interject.poll("abc")
+        else {
+            panic!()
+        };
+        collab::restore_failed_delivery(
+            &state,
+            AgentKind::Claude,
+            "abc",
+            delivery,
+            receipt_channels,
+        );
+        assert!(state.interject.queued_sessions().is_empty());
+        apply_away_op(&state, &mute("sid:abc", away::SessionSetting::Mute));
+        assert!(!resume_on_hook(&state, "abc"));
+        apply_away_op(&state, &mute("sid:abc", away::SessionSetting::Follow));
+        assert!(resume_on_hook(&state, "abc"));
+        assert!(!resume_on_hook(&state, "abc"));
     }
 
     #[test]

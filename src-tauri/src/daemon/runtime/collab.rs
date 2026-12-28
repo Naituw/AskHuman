@@ -2750,6 +2750,11 @@ pub(super) fn restore_failed_delivery(
     receipts: Vec<String>,
 ) {
     let pointer = delivery.exclude_notice(INBOX_TAG);
+    if delivery.exclude_notice(super::away_ops::RESUME_TAG) {
+        state
+            .away
+            .restore_resume(crate::daemon::away::sid_key(id), now_ms());
+    }
     state.interject.requeue_front(id, delivery, receipts);
     if pointer {
         let _routing = state.collab_supervision.routing.lock().unwrap();
