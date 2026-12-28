@@ -539,7 +539,28 @@ pub fn grant_live(
         return Ok(TrustGrantOutcome::default());
     }
     let _mutation_lock = crate::integrations::mutation_lock::IntegrationMutationLock::acquire()?;
+    // The approval can stay open while the user switches profiles or disables inheritance.
+    let current = crate::config::AppConfig::try_load_without_secrets()?;
+    check_grant_settings(kind, cfg, &current, expected)?;
     grant_unlocked(kind, cwd, &TrustRoots::live_for(kind, cfg), expected)
+}
+
+fn check_grant_settings(
+    kind: AgentKind,
+    approved: &crate::config::AppConfig,
+    current: &crate::config::AppConfig,
+    expected: &TrustAssessment,
+) -> Result<()> {
+    ensure!(
+        approved.agent_tasks.launch_command(kind) == current.agent_tasks.launch_command(kind),
+        "Agent launch command changed since approval"
+    );
+    ensure!(
+        !matches!(expected, TrustAssessment::InheritableWorktree { .. })
+            || current.agent_collaboration.inherit_worktree_trust,
+        "Worktree trust inheritance was disabled"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1090,6 +1111,26 @@ mod tests {
             assert_eq!(resolve_linked_worktree(&bare.join("objects")), None);
         }
         assert!(!declares_bare("[core]\nbare = 0"));
+    }
+
+    #[test]
+    fn a_pending_approval_cannot_outlive_a_profile_switch_or_disabled_inheritance() {
+        let cfg = crate::config::AppConfig::default();
+        let mut current = cfg.clone();
+        let inherited = TrustAssessment::InheritableWorktree {
+            worktree_root: "linked".into(),
+            main_checkout: "main".into(),
+        };
+        check_grant_settings(Codex, &cfg, &current, &inherited).unwrap();
+        current.agent_collaboration.inherit_worktree_trust = false;
+        assert!(check_grant_settings(Codex, &cfg, &current, &inherited).is_err());
+        check_grant_settings(Codex, &cfg, &current, &Untrusted).unwrap();
+        current
+            .agent_tasks
+            .launch_commands
+            .insert(Pi, "PI_CODING_AGENT_DIR=/other pi".into());
+        assert!(check_grant_settings(Pi, &cfg, &current, &Untrusted).is_err());
+        check_grant_settings(Codex, &cfg, &current, &Untrusted).unwrap();
     }
 
     #[test]
