@@ -23,15 +23,16 @@ const note = computed(() => {
   const group = ctx.pageLink?.onNotePage.value ? ctx.pageLink : null;
   const kind = group ? group.action.value : ctx.noteAction.value;
   const busy = group ? group.sending.value : ctx.submitting.value;
+  const wakeOpen = group ? group.wakeOpen.value : ctx.showWakeConfirm.value;
   const label = kind === "unavailable" ? (group ? "popup.send" : "popup.note.received")
     : group && kind === "received" ? "popup.note.receivedAll" : `popup.note.${kind}`;
   return {
     kind, busy, group,
     label: t(busy ? "popup.inbox.sending" : label),
     disabled: group ? group.busy.value : ctx.submitting.value || ctx.picturesPending.value || kind === "unavailable",
-    key: group?.keyOnFinish.value ? null : ctx.submitKeyLabel.value,
+    key: wakeOpen || group?.keyOnFinish.value ? null : ctx.submitKeyLabel.value,
     send: group ? group.sendPage : ctx.submit,
-    wakeOpen: group ? group.wakeOpen.value : ctx.showWakeConfirm.value,
+    wakeOpen,
     dismissWake: group ? group.dismissWake : ctx.dismissWakeConfirm,
     confirmWake: group ? group.confirmWake : ctx.confirmWake,
     active: ctx.popupActive.value,

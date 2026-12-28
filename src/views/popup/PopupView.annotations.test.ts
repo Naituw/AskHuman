@@ -398,6 +398,35 @@ describe("notes on the Agent's text", () => {
       })]);
     });
 
+    it.each(["cmdEnter", "enter"])("confirms a wake only on a fresh primary Enter in %s mode", async popupSubmitKey => {
+      interaction = () => agentNote("wake");
+      overrides = { popupSubmitKey };
+      const w = await mountPopup();
+      await answerBox(w).setValue("Follow up");
+      press(answerBox(w).element, { key: "Enter", ...(popupSubmitKey === "enter" ? {} : PRIMARY) });
+      await flushPromises();
+      const dialog = w.get(".note-wake-confirm");
+      const cancel = dialog.get("button").element;
+      expect(document.activeElement).toBe(cancel);
+      expect(dialog.get(".btn-primary kbd.sc").text()).toBe(desktopPlatform === "mac" ? "⌘↵" : "Ctrl+↵");
+      expect(w.find(".note-send kbd").exists()).toBe(false);
+      press(cancel, { key: "Enter" });
+      press(cancel, { key: "Enter", ...PRIMARY, repeat: true });
+      press(cancel, { key: "Enter", ...PRIMARY, isComposing: true });
+      press(cancel, { key: "Enter", ...PRIMARY, shiftKey: true });
+      expect(document.activeElement).toBe(cancel);
+      expect(calls("submit_popup")).toEqual([]);
+      await dialog.get("button").trigger("keydown", { key: "Tab" });
+      expect(document.activeElement).toBe(dialog.get(".btn-primary").element);
+      press(document.activeElement!, { key: "Escape" });
+      await flushPromises();
+      expect(w.find(".note-wake-confirm").exists()).toBe(false);
+      await w.get(".note-send").trigger("click");
+      expect(press(document.activeElement!, { key: "Enter", ...PRIMARY })).toBe(false);
+      await flushPromises();
+      expect(calls("submit_popup")).toEqual([expect.objectContaining({ wake: true })]);
+    });
+
     it("uses pushed modes and the initial AgentResolved snapshot while preserving the reply", async () => {
       interaction = () => agentNote("off", false);
       resolvedAgent = { replyMode: "interject" };

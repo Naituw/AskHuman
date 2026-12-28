@@ -3004,14 +3004,14 @@ button.todo-add:disabled {
 /* The answer-later button adds a fifth control to the multi-question footer: below this width the keyboard hints
    (redundant with the buttons) give way first, so that nothing is clipped. */
 @container (max-width: 520px) {
-  .popup-main .footer:has(.btn-later) .sc { display: none; }
+  .popup-main .footer:has(.btn-later) .sc:not(.note-wake-actions *) { display: none; }
 }
 
 @container (max-width: 400px) {
   .popup-main .footer { flex-wrap: wrap; gap: 6px; padding: 10px; }
   .popup-main .footer .spacer { display: none; }
   .popup-main .footer .btn { flex: 1 1 auto; padding-left: 8px; padding-right: 8px; }
-  .popup-main .footer .sc { display: none; }
+  .popup-main .footer .sc:not(.note-wake-actions *) { display: none; }
 }
 
 /* Scope fixed overlays to the currently visible answer/preview area, not the virtual reserve. */

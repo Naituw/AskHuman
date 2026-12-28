@@ -3134,7 +3134,12 @@ export function usePopupCore(scope?: PopupScope) {
     cmdHeld.value = onlyCmdHeld(e);
     if (!isConfirm.value && (e.isComposing || e.keyCode === 229)) return;
     if (wakeAsked.value) {
-      if (e.key === "Escape") {
+      if (e.key === "Enter" && cmdHeld.value) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (onPage) group!.confirmWake();
+        else confirmWake();
+      } else if (e.key === "Escape") {
         e.preventDefault();
         if (onPage) group!.dismissWake();
         else dismissWakeConfirm();

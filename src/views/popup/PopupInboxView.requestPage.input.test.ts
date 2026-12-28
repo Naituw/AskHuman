@@ -104,6 +104,33 @@ describe("window input on a real mixed request page", () => {
   ]);
   const dataUrl = "data:image/png;base64," + png;
 
+  it("uses Command-Enter to confirm the whole note page from Cancel in enter mode", async () => {
+    init({ popupSubmitKey: "enter" });
+    const host = holdSubmissions(rig);
+    const first = noteToSend("n1", 1);
+    form(first).replyMode = "wake";
+    await rig.mountInbox(first, noteToSend("n2", 2));
+    const page = pane("n1");
+    await page.get('[data-note-reply="n1"] [data-reply-primary]').trigger("mousedown");
+    await page.get('[data-note-reply="n1"] textarea').setValue("Continue");
+    await page.get(".note-send").trigger("click");
+    const cancel = page.get(".note-wake-confirm button").element;
+    expect(document.activeElement).toBe(cancel);
+    expect(page.get(".note-wake-confirm .btn-primary kbd.sc").text()).toBe("⌘↵");
+    press(cancel, "Enter");
+    press(cancel, "Enter", { ctrlKey: true });
+    press(cancel, "Enter", { metaKey: true, isComposing: true });
+    press(cancel, "Enter", { metaKey: true, repeat: true });
+    expect(host.ids()).toEqual([]);
+    expect(press(cancel, "Enter", { metaKey: true }).defaultPrevented).toBe(true);
+    await flushPromises();
+    expect(host.calls[0].args.wake).toBe(true);
+    await host.settle("n1");
+    expect(host.calls[1].args.wake).toBeUndefined();
+    await host.settle("n2");
+    expect(host.ids()).toEqual(["n1", "n2"]);
+  });
+
   it("pastes one picture into the focused note even when Q is strict", async () => {
     const q = ask();
     form(q).selectOnly = true;

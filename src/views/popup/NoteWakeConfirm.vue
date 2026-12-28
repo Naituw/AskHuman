@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { primaryShortcutLabel } from "../../lib/platform";
 
 const props = defineProps<{
   /** A send is under way: the wake confirmation does not hand the focus back while it is. */
@@ -13,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{ dismissWake: []; confirmWake: [] }>();
 
 const { t } = useI18n();
+const wakeShortcut = primaryShortcutLabel("↵");
 const wakeCancelButton = ref<HTMLButtonElement | null>(null);
 const wakeSendButton = ref<HTMLButtonElement | null>(null);
 let wakeReturnFocus: HTMLElement | null = null;
@@ -41,7 +43,9 @@ watch(wakeCancelButton, (button, previous) => {
       <p>{{ t("popup.note.wakeDescription") }}</p>
       <div class="note-wake-actions">
         <button ref="wakeCancelButton" class="btn" type="button" @click="emit('dismissWake')">{{ t("common.cancel") }}</button>
-        <button ref="wakeSendButton" class="btn btn-primary" type="button" @click="emit('confirmWake')">{{ t("popup.note.wakeSend") }}</button>
+        <button ref="wakeSendButton" class="btn btn-primary" type="button" @click="emit('confirmWake')">
+          {{ t("popup.note.wakeSend") }}<kbd class="sc">{{ wakeShortcut }}</kbd>
+        </button>
       </div>
     </section>
   </template>
