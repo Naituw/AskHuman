@@ -2914,11 +2914,53 @@ async fn control_loop_from(
                             None => continue,
                         }
                     }
+                    // Capture whether Antigravity was paused on a background task before
+                    // `antigravity_tree::record` clears `paused` for this wakeup.
+                    let agy_paused = kind == AgentKind::Antigravity
+                        && ev == LifecycleEvent::TurnStart
+                        && state.antigravity_trees.is_paused(&session_id);
                     // The sub-agents of an Antigravity conversation are folded into it (spec D17).
                     let folded = if kind == AgentKind::Antigravity {
                         antigravity_tree::record(state, &session_id, ev, observation.as_deref())
                     } else {
                         None
+                    };
+                    // Antigravity emits `PreInvocation(invocationNum = 0)` both for a fresh user
+                    // prompt and when waking from `Stop(fullyIdle == false)` after a background
+                    // task (such as `AskHuman --whats-next`) completes. Keep same-turn background
+                    // wakeups as `Activity` so `turn_gen` and `approved_end` survive until the
+                    // final `Stop(fullyIdle == true)`.
+                    let agy_same_turn_candidate = agy_paused
+                        && !folded.as_ref().is_some_and(|f| f.child)
+                        && !observation.as_ref().is_some_and(|o| o.subagent)
+                        && !state.agent_controls.pending(kind, &session_id)
+                        && prompt_sha256.as_deref().is_some_and(|sha| {
+                            state
+                                .agents
+                                .active_record(kind, &session_id)
+                                .is_some_and(|r| {
+                                    r.state == crate::agents::registry::AgentState::Working
+                                        && r.last_prompt_sha256.as_deref() == Some(sha)
+                                })
+                        });
+                    let ev = if agy_same_turn_candidate {
+                        let sid = session_id.clone();
+                        let path = transcript_path.clone();
+                        let user_input = tokio::task::spawn_blocking(move || {
+                            crate::agents::antigravity_hook::last_step_is_user_input(
+                                &sid,
+                                path.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or(true);
+                        if user_input {
+                            ev
+                        } else {
+                            LifecycleEvent::Activity
+                        }
+                    } else {
+                        ev
                     };
                     let codex_subagent = kind == AgentKind::Codex
                         && crate::agents::result::is_codex_subagent_identity(
@@ -3071,6 +3113,10 @@ async fn control_loop_from(
                             changed |= state.agents.set_silent(kind, &session_id, false);
                         }
                         if ev == LifecycleEvent::TurnStart {
+                            if let Some(sha) = prompt_sha256.as_deref() {
+                                changed |=
+                                    state.agents.set_last_prompt_sha256(kind, &session_id, sha);
+                            }
                             state.agent_controls.cancel_unsubmitted(kind, &session_id);
                         }
                         let started_control = (ev == LifecycleEvent::TurnStart)

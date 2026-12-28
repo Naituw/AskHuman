@@ -8529,5 +8529,177 @@ mod supervision_tests {
                 Some(0)
             ));
         }
+
+        #[tokio::test]
+        async fn antigravity_parked_background_wakeup_preserves_approved_end_while_user_input_revokes_it(
+        ) {
+            isolated!(
+                antigravity_parked_background_wakeup_preserves_approved_end_while_user_input_revokes_it
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let home = dirs::home_dir().unwrap();
+            let agy_id = "11111111-1111-4111-8111-111111111111";
+            let transcript = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(agy_id)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n{}\n",
+                    json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE"}),
+                    json!({"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE"}),
+                ),
+            )
+            .unwrap();
+            let transcript_str = transcript.display().to_string();
+
+            // 1. Spawn Antigravity child and open turn 1 with prompt hash H1.
+            add_child(&state, AgentKind::Antigravity, agy_id, SID);
+            let turn_start_h1 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-1",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, turn_start_h1).await;
+            let gen_after_start = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap()
+                .turn_gen;
+
+            // 2. Child pauses on backgrounded `AskHuman --whats-next` (`Stop(fullyIdle=false)`).
+            let pause = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "activity",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "deferredEnd": observed(TurnOutcome::Completed).result
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, pause).await;
+            assert!(state.antigravity_trees.is_paused(agy_id));
+
+            // 3. Supervisor approves end while child is parked on the backgrounded whats-next.
+            let approved = state
+                .agents
+                .approve_end(AgentKind::Antigravity, agy_id, 101, None)
+                .unwrap();
+            assert_eq!(approved.turn_gen, gen_after_start);
+
+            // 4. Child wakes up on `<SYSTEM_MESSAGE>`: Antigravity sends PreInvocation(0) ->
+            //    `turn-start` with the unchanged `prompt_sha256` and SYSTEM_MESSAGE at tail.
+            let wakeup = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-1",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, wakeup).await;
+            let mid = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(mid.turn_gen, gen_after_start);
+            assert!(mid.approved_end.is_some());
+
+            // 5. Child finishes with `Stop(fullyIdle=true)` -> `due_at` is armed.
+            let end = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-end",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "result": {"outcome": "completed", "at": 0}
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, end).await;
+            let settled = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(settled.state, AgentState::Idle);
+            let armed = settled
+                .approved_end
+                .expect("approved_end should survive background wakeup and arm due_at");
+            assert_eq!(armed.turn_gen, gen_after_start);
+            assert_eq!(armed.due_at, Some(armed.completed_at.unwrap() + 600));
+
+            // 6. A fresh USER_INPUT while paused (even repeating the exact same prompt hash)
+            //    must still start a new turn and revoke approved_end.
+            let agy_id2 = "22222222-2222-4222-8222-222222222222";
+            let transcript2 = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(agy_id2)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::create_dir_all(transcript2.parent().unwrap()).unwrap();
+            std::fs::write(
+                &transcript2,
+                format!(
+                    "{}\n",
+                    json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE"}),
+                ),
+            )
+            .unwrap();
+            let transcript2_str = transcript2.display().to_string();
+            add_child(&state, AgentKind::Antigravity, agy_id2, SID);
+            let start2 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id2,
+                "prompt_sha256": "hash-same",
+                "transcript_path": transcript2_str,
+            }))
+            .unwrap();
+            ipc_event(&state, start2).await;
+            let pause2 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "activity",
+                "session_id": agy_id2,
+                "transcript_path": transcript2_str,
+                "observation": {
+                    "deferredEnd": observed(TurnOutcome::Completed).result
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, pause2).await;
+            state
+                .agents
+                .approve_end(AgentKind::Antigravity, agy_id2, 201, None)
+                .unwrap();
+            // Same prompt hash, but transcript tail is a real USER_INPUT step.
+            let human_turn = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id2,
+                "prompt_sha256": "hash-same",
+                "transcript_path": transcript2_str,
+            }))
+            .unwrap();
+            ipc_event(&state, human_turn).await;
+            assert!(state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id2)
+                .unwrap()
+                .approved_end
+                .is_none());
+        }
     }
 }

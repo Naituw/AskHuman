@@ -249,6 +249,40 @@ fn transcript_error(report: &Report) -> Option<String> {
     None
 }
 
+/// Whether the latest recorded step in an Antigravity transcript is a fresh `USER_INPUT`.
+///
+/// Returns `true` conservatively when an existing non-empty transcript cannot be parsed at the
+/// tail (for example an oversized single line), so a real user interruption is never mistaken for
+/// a same-turn background-task wakeup.
+pub(crate) fn last_step_is_user_input(session_id: &str, transcript_path: Option<&str>) -> bool {
+    let Some(path) = transcript_path
+        .and_then(|raw| {
+            super::session_paths::validate_path(AgentKind::Antigravity, session_id, raw, None)
+        })
+        .or_else(|| super::title::transcript_path(AgentKind::Antigravity, session_id))
+    else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if meta.len() == 0 {
+        return false;
+    }
+    let lines = super::activity::read_tail(&path, 256 * 1024);
+    for line in lines.iter().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        return match serde_json::from_str::<Value>(trimmed) {
+            Ok(step) => step["type"].as_str() == Some("USER_INPUT"),
+            Err(_) => true,
+        };
+    }
+    true
+}
+
 /// The wire message for a report.
 fn message(
     report: Report,

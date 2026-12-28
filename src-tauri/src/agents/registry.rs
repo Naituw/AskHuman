@@ -224,6 +224,8 @@ pub struct AgentRecord {
     pub pending_turn_result: Option<TurnResult>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub closed_turn_ids: VecDeque<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt_sha256: Option<String>,
 }
 
 impl AgentRecord {
@@ -287,6 +289,7 @@ impl AgentRecord {
             last_turn_result: None,
             pending_turn_result: None,
             closed_turn_ids: VecDeque::new(),
+            last_prompt_sha256: None,
         }
     }
 
@@ -324,6 +327,7 @@ impl AgentRecord {
         self.process_ownership = None;
         self.owned_rex_block = None;
         self.approved_end = None;
+        self.last_prompt_sha256 = None;
     }
 
     fn detach(&mut self) -> Option<(AgentKind, String)> {
@@ -2411,6 +2415,22 @@ impl AgentRegistry {
             None,
             None,
         )
+    }
+
+    pub fn set_last_prompt_sha256(&self, kind: AgentKind, session_id: &str, sha: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(record) = inner
+            .active
+            .iter_mut()
+            .find(|r| r.kind == kind && r.session_id == session_id)
+        else {
+            return false;
+        };
+        if record.last_prompt_sha256.as_deref() == Some(sha) {
+            return false;
+        }
+        record.last_prompt_sha256 = Some(sha.to_string());
+        true
     }
 
     /// Bind immutable spawn birth lineage and optional initial supervisor to a session (D3).
@@ -5876,6 +5896,7 @@ mod tests {
             last_turn_result: None,
             pending_turn_result: None,
             closed_turn_ids: VecDeque::new(),
+            last_prompt_sha256: None,
         };
         let mut active = vec![AgentRecord {
             state: AgentState::Working,

@@ -849,6 +849,16 @@ impl Trees {
         self.parking_blocker(id).is_none()
     }
 
+    /// Whether `id`'s last report was a non-final `Stop(fullyIdle == false)` that left background
+    /// work or sub-agents running within the same logical turn.
+    pub fn is_paused(&self, id: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .paused
+            .get(id)
+            .is_some_and(|at| at.elapsed() < TASK_STALE)
+    }
+
     pub(super) fn parking_blocker(&self, id: &str) -> Option<&'static str> {
         let inner = self.lock();
         inner.parking_blocker(&inner.root_of(id))
