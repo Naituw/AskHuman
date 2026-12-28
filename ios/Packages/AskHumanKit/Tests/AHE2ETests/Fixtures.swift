@@ -207,13 +207,19 @@ final class MacInstance: @unchecked Sendable {
             ],
         ]
         try JSONSerialization.data(withJSONObject: seed).write(to: configDir.appendingPathComponent("config.json"))
-        let set = try await run(
-            environment.askHumanBinary,
-            selector + ["channel", "set", "ios", "--enable"] + settings.arguments + ["--mac-name", macName],
-            env: env, cwd: home, stdin: settings.stdin
-        )
-        guard set.status == 0 else { throw E2EError("channel set ios failed: \(set.stderr) \(set.stdout)") }
-        try await waitForBroker()
+        do {
+            let set = try await cli(["channel", "set", "ios", "--enable"] + settings.arguments + ["--mac-name", macName],
+                                    stdin: settings.stdin)
+            guard set.status == 0 else { throw E2EError("channel set ios failed: \(set.stderr) \(set.stdout)") }
+            // Configuration writes and status reads both leave a stopped daemon alone.
+            let start = try await cli(["daemon", "start"])
+            guard start.status == 0 else { throw E2EError("daemon start failed: \(start.stderr)") }
+            try await waitForBroker()
+        } catch {
+            // The test case cannot tear down an instance whose initializer never returned.
+            await stop()
+            throw error
+        }
     }
 
     /// Runs `AskHuman` with `args` in `cwd` (the instance's home by default).
