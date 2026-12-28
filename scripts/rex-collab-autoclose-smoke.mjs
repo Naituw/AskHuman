@@ -291,6 +291,8 @@ function prepare(home, source) {
   // Readiness requires Pi's managed lifecycle extension, even for a custom launch command.
   ah.cli(["agents", "mode", "pi", "cli"]);
   assert.ok(fs.existsSync(path.join(ah.env.HOME, ".pi/agent/extensions/askhuman/index.ts")));
+  // The headless fixture cannot answer a workspace prompt. Trust only its temporary checkout.
+  publish(path.join(ah.env.HOME, ".pi/agent/trust.json"), { [home]: true });
   return { ...ah, agent, configFile };
 }
 
@@ -377,6 +379,7 @@ async function scenarios(home, ah, daemonPid, rex, env, sessionId, hostId) {
     const result = await agents(parent, "spawn", "pi", "--cwd", home, "--label", name,
       "--placement", "auto", ...(keepOpen ? ["--keep-open"] : []), ...extra, "--json", "--", task);
     assert.equal(result.route, "terminal");
+    assert.equal(result.status, "started");
     assert.equal(result.parentSessionId, parent.id);
     assert.equal(result.supervisorSessionId, detached ? null : parent.id);
     const child = await actorInfo(name);
