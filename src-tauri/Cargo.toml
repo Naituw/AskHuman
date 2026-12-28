@@ -84,7 +84,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-liquid-glass = "0.1"
 # 检测系统深/浅色，用于 system 主题下给窗口设置正确底色（消除白闪）。
 # Linux 端依赖（zbus）仅在 Linux 目标编译，不影响 macOS 编译速度。
-dark-light = "2"
+dark-light = { version = "3", default-features = false }
+# The v1 API initializes Keychain, Credential Manager or Secret Service on first Entry::new.
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 futures-util = "0.3.32"
 # 飞书长连接帧为 protobuf(pbbp2)。仅用 prost 运行时 + #[derive(prost::Message)] 自定义 PbFrame，
@@ -159,8 +161,6 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Convert canonical drive paths to the form accepted by Windows Terminal and cmd.exe.
 dunce = "1"
-# Store channel secrets in the Windows Credential Manager.
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_Dns",
@@ -186,14 +186,11 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
-# Store channel secrets in the Linux Secret Service (D-Bus; needs gnome-keyring/kwallet).
-# Falls back to plaintext config when unavailable (headless servers).
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reuse Tauri's GIO runtime for desktop associations, Avahi and Mutter.
 gio = "0.18"
 # Match the GTK 3 bindings used by Tauri's Linux stack for DPI discovery.
 gtk = "0.18"
-keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 # macOS 原生 QuickLook 预览（QLPreviewPanel）经 objc2 调用；版本与 Tauri 现用一致。
 # 需 NSResponder：预览控制者作为 NSResponder 子类插入弹窗响应链，方可经 QLPreviewPanelController
@@ -201,8 +198,6 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 [target.'cfg(target_os = "macos")'.dependencies]
 # The same patched event loop Tauri uses. Background windows opt out of process activation.
 tao = { version = "=0.35.3", default-features = false }
-# Store channel secrets in the OS keychain (login keychain via Security.framework).
-keyring = { version = "3", default-features = false, features = ["apple-native"] }
 objc2 = "0.6"
 # objc2 framework crates generate one binding per header and enable all of them by default (about
 # 300 for AppKit). Keep the defaults off and list only what this crate uses: unused bindings cost
