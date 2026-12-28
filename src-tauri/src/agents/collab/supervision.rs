@@ -1,5 +1,6 @@
 //! Session-local supervision state. Pending questions live only in RequestRegistry.
 use super::{timeline::ActivityTimelineStore, ActivityKind, AgentKind};
+use crate::agents::activity;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -9,19 +10,42 @@ use std::{
 
 pub type Session = (AgentKind, String);
 pub const MAX_REWORK_ROUNDS: u8 = 3;
+pub const MAX_STALL_ASKS: u8 = 5;
+pub const STALL_LIMIT: &str =
+    "5 repeated questions without intervening tool progress. Please review.";
 pub const REWORK_LIMIT: &str = "Rework limit reached after 3 rounds.";
 pub const INBOX_TAG: &str = "supervisor-inbox";
+
+pub enum AskProgress {
+    Timeline,
+    Transcript {
+        earliest_step: u64,
+        latest_step: u64,
+        latest_non_askhuman_tool_step: Option<u64>,
+    },
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+enum ProgressMark {
+    Timeline(u64),
+    Transcript(u64),
+}
 
 #[derive(Default)]
 struct Child {
     rework_rounds: u8,
     rework: Vec<String>,
     stall_asks: u8,
-    last_ask_timeline_seq: u64,
-    total_asks: u8,
+    last_ask_mark: Option<ProgressMark>,
 }
 
 impl Child {
+    fn reset_stall(&mut self) {
+        self.stall_asks = 0;
+        self.last_ask_mark = None;
+    }
+
     fn reset_rework(&mut self) {
         self.rework_rounds = 0;
         self.rework.clear();
@@ -169,6 +193,7 @@ impl SupervisionStore {
         child: &Session,
         next: bool,
         timeline: &ActivityTimelineStore,
+        progress: AskProgress,
     ) -> Option<String> {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
@@ -176,43 +201,48 @@ impl SupervisionStore {
             return (c.rework_rounds >= MAX_REWORK_ROUNDS)
                 .then(|| with_instructions(c, REWORK_LIMIT));
         }
-        if c.total_asks > 0 {
-            let progress = timeline.recent(child.0, &child.1, 20).iter().any(|e| {
-                if e.seq <= c.last_ask_timeline_seq || e.kind != ActivityKind::Tool {
-                    return false;
-                }
-                let name = e.name.to_ascii_lowercase();
-                !name.is_empty()
-                    && !name.contains("askhuman")
-                    && !matches!(name.as_str(), "ask" | "whats_next" | "ask_user_question")
-                    && !e
-                        .target
-                        .as_deref()
-                        .and_then(|s| s.split_whitespace().next())
-                        .and_then(|cmd| cmd.rsplit(['/', '\\']).next())
-                        .is_some_and(|cmd| {
-                            cmd.eq_ignore_ascii_case("askhuman")
-                                || cmd.eq_ignore_ascii_case("askhuman.exe")
+        let (mark, progressed) = match progress {
+            AskProgress::Unavailable => return None,
+            AskProgress::Timeline => {
+                let sig = timeline.signature(child.0, &child.1);
+                let progressed = match c.last_ask_mark {
+                    Some(ProgressMark::Timeline(prev)) => {
+                        timeline.recent(child.0, &child.1, 20).iter().any(|e| {
+                            e.seq > prev
+                                && e.kind == ActivityKind::Tool
+                                && activity::is_progress_tool_name(&e.name)
+                                && e.target
+                                    .as_deref()
+                                    .is_none_or(|cmd| !activity::is_askhuman_command(cmd))
                         })
-            });
-            c.stall_asks = if progress {
-                0
-            } else {
-                c.stall_asks.saturating_add(1)
-            };
-        }
-        c.last_ask_timeline_seq = timeline.signature(child.0, &child.1);
-        c.total_asks = c.total_asks.saturating_add(1);
-        if c.total_asks >= 12 {
-            Some(format!(
-                "{} questions in this supervised session. Please review.",
-                c.total_asks
-            ))
-        } else if c.stall_asks >= 2 {
-            Some("Two repeated questions without intervening tool progress. Please review.".into())
+                    }
+                    _ => true,
+                };
+                (ProgressMark::Timeline(sig), progressed)
+            }
+            AskProgress::Transcript {
+                earliest_step,
+                latest_step,
+                latest_non_askhuman_tool_step,
+            } => {
+                let progressed = match c.last_ask_mark {
+                    Some(ProgressMark::Transcript(prev)) => {
+                        // A gap in the bounded tail can hide intervening tools.
+                        latest_non_askhuman_tool_step.is_some_and(|step| step > prev)
+                            || earliest_step > prev.saturating_add(1)
+                    }
+                    _ => true,
+                };
+                (ProgressMark::Transcript(latest_step), progressed)
+            }
+        };
+        c.last_ask_mark = Some(mark);
+        c.stall_asks = if progressed {
+            0
         } else {
-            None
-        }
+            c.stall_asks.saturating_add(1)
+        };
+        (c.stall_asks >= MAX_STALL_ASKS).then(|| STALL_LIMIT.into())
     }
 
     pub fn rounds(&self, child: &Session) -> u8 {
@@ -243,18 +273,22 @@ impl SupervisionStore {
         c.rework_rounds
     }
 
-    /// Reset rework only. The registry owns end approval for the current turn.
     pub fn approve(&self, child: &Session) {
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
             c.reset_rework();
+            c.reset_stall();
         }
     }
 
     pub fn human_resolved(&self, child: &Session) {
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
             c.reset_rework();
-            c.stall_asks = 0;
+            c.reset_stall();
         }
+    }
+
+    pub fn reset_child(&self, child: &Session) {
+        self.children.lock().unwrap().remove(child);
     }
 
     pub fn turn_started(&self, child: &Session) {
@@ -263,7 +297,7 @@ impl SupervisionStore {
 
     /// The request registry supplies the child's outstanding IDs under the routing lock.
     pub fn forget<'a>(&self, child: &Session, request_ids: impl IntoIterator<Item = &'a str>) {
-        self.children.lock().unwrap().remove(child);
+        self.reset_child(child);
         let mut gens = self.request_gens.lock().unwrap();
         for id in request_ids {
             gens.remove(id);
@@ -494,11 +528,11 @@ mod tests {
     }
 
     #[test]
-    fn asks_require_real_tool_progress_and_have_an_absolute_limit() {
+    fn asks_with_real_progress_have_no_limit_and_wrapped_questions_do_not_count() {
         let store = SupervisionStore::default();
         let timeline = ActivityTimelineStore::new(Default::default());
         let child = (AgentKind::Claude, "child".into());
-        let ask = || store.guard(&child, false, &timeline);
+        let ask = || store.guard(&child, false, &timeline, AskProgress::Timeline);
         let tool = |name: &str, object: &str| {
             for phase in [ToolPhase::Pre, ToolPhase::Post] {
                 timeline.record(
@@ -515,25 +549,79 @@ mod tests {
                 );
             }
         };
-        assert_eq!(ask(), None);
-        tool("mcp__askhuman__ask", "question");
-        assert_eq!(ask(), None);
-        tool("Shell", "AskHuman ask another");
-        assert!(ask().unwrap().contains("without intervening"));
+        for _ in 0..20 {
+            tool("Write", "main.rs");
+            assert_eq!(ask(), None);
+        }
+        for (name, target) in [
+            ("mcp__askhuman__ask", "question"),
+            ("Shell", "AskHuman ask another"),
+            ("Shell", "env FOO=1 AskHuman ask another"),
+            ("Shell", "cd x && AskHuman ask another"),
+        ] {
+            tool(name, target);
+            assert_eq!(ask(), None);
+        }
+        assert_eq!(ask().as_deref(), Some(STALL_LIMIT));
         tool("Edit", "AskHuman.rs");
         assert_eq!(ask(), None);
+        tool("Read", "main.rs");
         assert_eq!(ask(), None);
-        for i in 6..=12 {
-            tool("Write", "main.rs");
-            let result = ask();
-            if i == 12 {
-                assert!(result.unwrap().contains("12 questions"));
-            } else {
-                assert_eq!(result, None);
-            }
+        for _ in 0..4 {
+            assert_eq!(ask(), None);
         }
-        store.forget(&child, []);
+        tool("Read", "main.rs");
         assert_eq!(ask(), None);
+    }
+
+    #[test]
+    fn each_new_phase_gets_five_supervised_asks() {
+        let store = SupervisionStore::default();
+        let timeline = ActivityTimelineStore::new(Default::default());
+        let child = (AgentKind::Pi, "child".into());
+        let ask = || store.guard(&child, false, &timeline, AskProgress::Timeline);
+        let phase = || {
+            for _ in 0..5 {
+                assert_eq!(ask(), None);
+            }
+            assert_eq!(ask().as_deref(), Some(STALL_LIMIT));
+        };
+        phase();
+        store.approve(&child);
+        phase();
+        store.human_resolved(&child);
+        phase();
+        store.reset_child(&child);
+        phase();
+        store.forget(&child, []);
+        phase();
+    }
+
+    #[test]
+    fn transcript_gaps_and_source_changes_reset_stalls_but_missing_data_preserves_them() {
+        let store = SupervisionStore::default();
+        let timeline = ActivityTimelineStore::new(Default::default());
+        let child = (AgentKind::Antigravity, "child".into());
+        let ask = |progress| store.guard(&child, false, &timeline, progress);
+        let step = |index| AskProgress::Transcript {
+            earliest_step: index,
+            latest_step: index,
+            latest_non_askhuman_tool_step: None,
+        };
+        for i in 1..=5 {
+            assert_eq!(ask(step(i)), None);
+        }
+        assert_eq!(ask(AskProgress::Unavailable), None);
+        assert_eq!(ask(step(6)).as_deref(), Some(STALL_LIMIT));
+        assert_eq!(ask(step(8)), None);
+        for _ in 0..4 {
+            assert_eq!(ask(step(8)), None);
+        }
+        assert_eq!(ask(AskProgress::Timeline), None);
+        for _ in 0..4 {
+            assert_eq!(ask(AskProgress::Timeline), None);
+        }
+        assert_eq!(ask(step(8)), None);
     }
 
     #[test]
@@ -542,17 +630,24 @@ mod tests {
         let timeline = ActivityTimelineStore::new(Default::default());
         let child = (AgentKind::Pi, "child".into());
         for n in 1..=3 {
-            assert!(store.guard(&child, true, &timeline).is_none());
+            assert!(store
+                .guard(&child, true, &timeline, AskProgress::Timeline)
+                .is_none());
             assert_eq!(store.rework(&child, &format!("fix {n}")), n);
         }
-        let reason = store.guard(&child, true, &timeline).unwrap();
+        let reason = store
+            .guard(&child, true, &timeline, AskProgress::Timeline)
+            .unwrap();
         for n in 1..=3 {
             assert!(reason.contains(&format!("fix {n}")));
         }
         store.approve(&child);
         assert_eq!(store.rounds(&child), 0);
         assert_eq!(store.handoff_note(&child, "review"), "review");
-        assert_eq!(store.guard(&child, true, &timeline), None);
+        assert_eq!(
+            store.guard(&child, true, &timeline, AskProgress::Timeline),
+            None
+        );
         assert_eq!(store.rework(&child, "work"), 1);
         store.forget(&child, []);
         assert_eq!(store.rounds(&child), 0);

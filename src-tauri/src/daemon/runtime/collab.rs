@@ -5,10 +5,10 @@ use super::{
 };
 use crate::agents::collab::{
     supervision::{
-        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Routing, Session,
-        SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
+        format_inbox_pointer, AskProgress, ChildNotice, ClosedReason, NoticeKind, PointerItem,
+        Routing, Session, SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
     },
-    ReplyQuestionAnswer,
+    ActivityKind, ReplyQuestionAnswer,
 };
 use crate::agents::messenger::{DeliveryOutcome, EffectiveState, Transport};
 use crate::agents::{
@@ -2370,6 +2370,25 @@ pub(super) fn register_ask(
     restoring: bool,
 ) -> anyhow::Result<RegisteredAsk> {
     let store = &state.collab_supervision;
+    let child = task_session(&task);
+    // Antigravity hooks omit tools. Read the transcript before taking the routing lock.
+    let transcript = match &child {
+        Some((AgentKind::Antigravity, sid))
+            if !task.r#async
+                && !task.whats_next
+                && state
+                    .agents
+                    .supervisor_of(AgentKind::Antigravity, sid)
+                    .is_some() =>
+        {
+            let path = state
+                .agents
+                .active_record(AgentKind::Antigravity, sid)
+                .and_then(|r| r.transcript_path);
+            crate::agents::activity::antigravity_session_progress(sid, path.as_deref())
+        }
+        _ => None,
+    };
     let _routing = store.routing.lock().unwrap();
     let mut supervisor = if task.r#async {
         None
@@ -2391,12 +2410,30 @@ pub(super) fn register_ask(
             supervisor = None;
         }
     }
-    if let Some(child) = task_session(&task) {
+    if let Some(child) = child {
         if !task.r#async {
             revoke_approval(state, child.0, &child.1);
         }
         if let Some(sup) = &supervisor {
-            if let Some(reason) = store.guard(&child, task.whats_next, &state.activity_timeline) {
+            let timeline = &state.activity_timeline;
+            let progress = match transcript {
+                Some(p) => AskProgress::Transcript {
+                    earliest_step: p.earliest_step,
+                    latest_step: p.latest_step,
+                    latest_non_askhuman_tool_step: p.latest_non_askhuman_tool_step,
+                },
+                None if child.0 == AgentKind::Antigravity
+                    && !task.whats_next
+                    && !timeline
+                        .recent(child.0, &child.1, 20)
+                        .iter()
+                        .any(|e| e.kind == ActivityKind::Tool) =>
+                {
+                    AskProgress::Unavailable
+                }
+                None => AskProgress::Timeline,
+            };
+            if let Some(reason) = store.guard(&child, task.whats_next, timeline, progress) {
                 note = Some(format!("[AskHuman · {}] {reason}", supervisor_label(sup)));
                 supervisor = None;
             }
@@ -4215,6 +4252,7 @@ fn assign_supervisor(
         Ok(changed) => changed,
     };
     if changed {
+        state.collab_supervision.reset_child(&child);
         state.close_coord.invalidate_probe(child.0, &child.1);
         if let Some(previous) = old {
             state
@@ -5565,10 +5603,113 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn antigravity_asks_use_transcript_progress_and_fail_open_without_it() {
+        use crate::agents::collab::supervision::STALL_LIMIT;
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let kind = AgentKind::Antigravity;
+        let sid = uuid::Uuid::new_v4().to_string();
+        state.agents.upsert_working(kind, &sid, None, None);
+        state
+            .agents
+            .set_supervisor(kind, &sid, PARENT, SID)
+            .unwrap();
+        let ask = || {
+            let mut req = task(&sid, false);
+            req.agent_kind = Some(kind.as_str().into());
+            submit(&state, req)
+        };
+        for _ in 0..7 {
+            assert!(ask().2);
+        }
+
+        state.activity_timeline.record(
+            kind,
+            &sid,
+            crate::agents::LifecycleEvent::Activity,
+            Some(&crate::ipc::ToolReport {
+                phase: crate::ipc::ToolPhase::Pre,
+                name: "Read".into(),
+                object: Some("main.rs".into()),
+            }),
+            false,
+            1,
+        );
+        for _ in 0..5 {
+            assert!(ask().2);
+        }
+        assert!(!ask().2);
+
+        let path = dir
+            .path()
+            .join("antigravity-acp/brain")
+            .join(&sid)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::File::create(&path).unwrap();
+        state
+            .agents
+            .set_transcript_path(kind, &sid, path.to_string_lossy().into_owned());
+        for i in 1..=11 {
+            let call = if i == 6 {
+                json!({"name":"view_file"})
+            } else if i % 2 == 0 {
+                json!({"name":"run_command","args":{"CommandLine":"env FOO=1 AskHuman ask"}})
+            } else {
+                json!({"name":"call_mcp_tool","args":{"ServerName":"AskHuman"}})
+            };
+            let step = json!({"step_index":i,"type":"PLANNER_RESPONSE","tool_calls":[call]});
+            writeln!(file, "{step}").unwrap();
+            let (entry, _, supervised) = ask();
+            assert_eq!(supervised, i < 11, "step {i}");
+            if !supervised {
+                assert!(entry
+                    .escalation_note
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .ends_with(STALL_LIMIT));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn adoption_resets_both_guards_and_preserves_pending_request_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let child = (CHILD, "first".to_owned());
+        let store = &state.collab_supervision;
+        for _ in 0..4 {
+            assert!(submit(&state, task("first", false)).2);
+        }
+        let (entry, _rx, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+        let generation = store.request_gen(&entry.request_id).unwrap();
+        store.rework(&child, "fix");
+        assert_eq!(
+            gui_adopt_session(&state, CHILD, "first", CHILD, "second")["changed"],
+            true
+        );
+        assert_eq!(store.rounds(&child), 0);
+        assert_eq!(store.request_gen(&entry.request_id), Some(generation));
+        assert_eq!(
+            *entry.supervised_by.lock().unwrap(),
+            Some((CHILD, "second".into()))
+        );
+        for _ in 0..5 {
+            assert!(submit(&state, task("first", false)).2);
+        }
+        assert!(!submit(&state, task("first", false)).2);
+    }
+
+    #[tokio::test]
     async fn human_resolution_resets_stalled_asks_only_after_an_answer() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
-        for _ in 0..2 {
+        for _ in 0..5 {
             let (entry, _, supervised) = submit(&state, task("first", false));
             assert!(supervised);
             assert_eq!(

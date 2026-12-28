@@ -89,6 +89,7 @@ impl Timeline {
                 )
             {
                 prev.count += 1;
+                prev.seq = self.revision;
                 prev.at = at;
                 prev.status = Status::Running;
                 prev.duration_ms = None;
@@ -370,6 +371,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].duration_ms, Some(15));
         assert_eq!(entries[0].count, 2);
+        assert!(entries[0].seq > revision);
         assert_eq!(entries[0].status, Status::Error);
         assert!(store.signature(k, "a") > revision);
         store.record(k, "a", LifecycleEvent::TurnEnd, None, false, 60);

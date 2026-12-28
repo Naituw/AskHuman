@@ -125,10 +125,10 @@ Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
 1. **交卷打回计数器（`rework_rounds`）—— 硬上限 `3 轮`**：
    - 每次 Master 在 `whats_next` 处选择「打回返工」时 `+1`（若 Master 派发的是全新独立任务则显式重置）。
    - 当同一个子任务连续被打回满 **3 次** 后再次交卷或仍存在分歧（第 4 次交互）时，Daemon 拒绝继续内部打回，自动将**「主控历次打回意见 + 子 Agent 历次答复摘要」**打包升级为人类弹窗（标题标注 `[主从争议满 3 轮需裁决]`），由人类一锤定音后同时下发给主从双方。
-2. **途中请示停滞检测器（`stall_asks`）—— 连续 `2 次` 无实质进展升级（总安全阀 `12 次`）**：
-   - Daemon 记录上次 `ask` 时的会话进展指纹：`progress_seq`（期间上报的 `PreToolUse/PostToolUse` 非只读或新路径工具活动步数 + 工作区变更摘要）。
-   - 若本次 `ask` 与上次 `ask` 之间**产生了实质工具进展**，重置 `stall_asks = 0`（允许复杂大任务健康分步请示，仅以总请示次数 `12` 作为极端防跑飞上限）。
-   - 若**连续 `2 次` `ask` 之间无任何实质工具动作**（说明 Master 的回答未能帮 Sub 解锁阻塞），或 **Master 主动调用 `escalate-sub` 请求转交人类**，Daemon 立即将该 `ask` 原单（附 Master 补充背景）转交人类弹窗。
+2. **途中请示停滞检测器（`stall_asks`）—— 连续 `5 次` 无实质进展升级（不设总提问上限）**：
+   - Daemon 记录上次 `ask` 时的会话进展水位（支持工具 Hook 的 Agent 使用内存 `ActivityTimeline` 序号，Antigravity 读取 `transcript_full.jsonl` 中的非 AskHuman `PLANNER_RESPONSE` 工具调用 `step_index`，遥测不可用时 fail-open 不误判）。
+   - 若本次 `ask` 与上次 `ask` 之间**产生了实质工具进展**（或人类已介入答复、主 Agent `approve` 完工、通过 `adopt` 切换监督者），重置 `stall_asks = 0`（允许复杂大任务健康分步请示，不设总请示次数上限）。
+   - 若**连续 `5 次` 重复 `ask` 之间均无任何实质工具动作**（即前 5 条由 Master 托管、第 6 条仍无工具进展，说明 Master 的回答未能帮 Sub 解锁阻塞），或 **Master 主动调用 `escalate-sub` 请求转交人类**，Daemon 立即将该 `ask` 原单（附 Master 补充背景）转交人类弹窗。
 
 #### 3）离席托管（Away Mode）树级继承
 - 子会话自身不独立配置 Away 开关，**统一查询根 `master_id` 的有效 Away 策略**（Global Away 或 Master Session Away）。

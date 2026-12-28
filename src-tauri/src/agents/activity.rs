@@ -535,7 +535,7 @@ fn antigravity_task_description(step: &Value) -> Option<&str> {
 
 /// Whether a shell command invokes AskHuman itself (as opposed to merely mentioning "AskHuman" in
 /// arguments such as `xcodebuild -scheme AskHuman`).
-fn is_askhuman_command(command: &str) -> bool {
+pub(crate) fn is_askhuman_command(command: &str) -> bool {
     let first_line = command.lines().next().unwrap_or("").trim();
     if first_line.is_empty() {
         return false;
@@ -560,14 +560,14 @@ fn is_askhuman_command(command: &str) -> bool {
         };
         let unquoted = cmd_token.trim_matches(|c| c == '"' || c == '\'');
         let base = unquoted.rsplit(['/', '\\']).next().unwrap_or(unquoted);
-        if base == "AskHuman" || base.eq_ignore_ascii_case("askhuman.exe") {
+        if base.eq_ignore_ascii_case("askhuman") || base.eq_ignore_ascii_case("askhuman.exe") {
             return true;
         }
     }
     false
 }
 
-fn is_askhuman_tool_call(name: &str, args: Option<&Value>) -> bool {
+pub(crate) fn is_askhuman_tool_call(name: &str, args: Option<&Value>) -> bool {
     match name {
         "run_command" => args
             .and_then(|value| value.get("CommandLine"))
@@ -674,6 +674,59 @@ pub(super) fn antigravity_tool_calls(step: &Value) -> impl Iterator<Item = &Valu
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+}
+
+pub(crate) fn is_progress_tool_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !name.is_empty()
+        && !name.contains("askhuman")
+        && !matches!(name.as_str(), "ask" | "whats_next" | "ask_user_question")
+}
+
+pub(crate) struct AntigravityTranscriptProgress {
+    pub earliest_step: u64,
+    pub latest_step: u64,
+    pub latest_non_askhuman_tool_step: Option<u64>,
+}
+
+pub(crate) fn antigravity_session_progress(
+    id: &str,
+    raw: Option<&str>,
+) -> Option<AntigravityTranscriptProgress> {
+    let kind = AgentKind::Antigravity;
+    let path = raw
+        .and_then(|raw| super::session_paths::validate_path(kind, id, raw, None))
+        .or_else(|| transcript_path(kind, id))?;
+    antigravity_transcript_progress(&path)
+}
+
+pub(crate) fn antigravity_transcript_progress(
+    path: &Path,
+) -> Option<AntigravityTranscriptProgress> {
+    let mut progress = None;
+    for line in read_tail(path, MAX_TAIL_BYTES) {
+        let Ok(step) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(index) = step["step_index"].as_u64() else {
+            continue;
+        };
+        let p = progress.get_or_insert(AntigravityTranscriptProgress {
+            earliest_step: index,
+            latest_step: index,
+            latest_non_askhuman_tool_step: None,
+        });
+        p.latest_step = index;
+        if step["type"] == "PLANNER_RESPONSE"
+            && antigravity_tool_calls(&step).any(|call| {
+                let name = call["name"].as_str().unwrap_or_default();
+                is_progress_tool_name(name) && !is_askhuman_tool_call(name, call.get("args"))
+            })
+        {
+            p.latest_non_askhuman_tool_step = Some(index);
+        }
+    }
+    progress
 }
 
 /// Whether a result step (`GENERIC`) reports a failed call.
@@ -1428,6 +1481,23 @@ mod tests {
     }
 
     #[test]
+    fn transcript_progress_only_counts_indexed_non_question_planner_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steps.jsonl");
+        assert!(antigravity_transcript_progress(&path).is_none());
+        fs::write(&path, r#"{"step_index":"1"}"#).unwrap();
+        assert!(antigravity_transcript_progress(&path).is_none());
+        fs::write(&path, r#"{"step_index":1}
+{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask"},{"name":"view_file"}]}
+{"step_index":3,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"cd x && AskHuman ask"}},{"name":"call_mcp_tool","args":{"ServerName":"AskHuman"}},{"name":"Ask_User_Question"},{"name":"whats_next"},{"name":"mcp__askhuman__ask"},{"name":""}]}
+{"step_index":4,"type":"GENERIC","tool_calls":[{"name":"view_file"}]}
+{"step_index":"#).unwrap();
+        let p = antigravity_transcript_progress(&path).unwrap();
+        assert_eq!((p.earliest_step, p.latest_step), (1, 4));
+        assert_eq!(p.latest_non_askhuman_tool_step, Some(2));
+    }
+
+    #[test]
     fn antigravity_shows_the_last_finished_prose_and_no_tools_after_it() {
         let activity = analyze(AgentKind::Antigravity, &antigravity_lines(usize::MAX)).unwrap();
         assert_eq!(
@@ -1770,6 +1840,7 @@ mod tests {
 
         // Verify direct command matching rules.
         assert!(is_askhuman_command("AskHuman -q hi"));
+        assert!(is_askhuman_command("askhuman -q hi"));
         assert!(is_askhuman_command(
             "\"/Users/u/.local/bin/AskHuman\" --whats-next"
         ));
