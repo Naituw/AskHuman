@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -50,8 +51,12 @@ internal fun SessionInfoSheet(
     fun edit() {
         if (key != null) { dismiss(); onEdit(mac.macId, key, title) }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface) {
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -115,8 +120,8 @@ internal fun SessionInfoSheet(
                     }
                 }
                 if (live != null) Button(onClick = { dismiss(); onOpenAgent(AgentKey(mac.macId, key)) },
-                    modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.session_info_view_agent)) }
-                FilledTonalButton(onClick = ::edit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.inbox_edit_mark)) }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.session_info_view_agent)) }
+                FilledTonalButton(onClick = ::edit, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.inbox_edit_mark)) }
             }
         }
     }

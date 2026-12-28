@@ -45,6 +45,7 @@
     <string name="action_more">More actions</string>
     <string name="action_expand">Expand</string>
     <string name="action_collapse">Collapse</string>
+    <string name="action_choose">Choose</string>
     <string name="action_try_again">Try again</string>
 
     <!-- Status & banners -->
@@ -208,6 +209,8 @@
     <string name="new_task_none">None</string>
     <string name="new_task_model">Model</string>
     <string name="new_task_agent_default">Agent default</string>
+    <string name="new_task_fast_unavailable">Not supported by this model</string>
+    <string name="new_task_todo_unavailable">Selected todo is no longer available</string>
     <string name="new_task_permission_required">Permission mode · Required</string>
     <string name="new_task_permission_policy">Permission mode</string>
     <string name="new_task_permission_ask">Ask</string>
@@ -313,7 +316,7 @@
     <string name="delivery_fcm_desc">Overseas / Google Play services</string>
     <string name="delivery_hybrid">Hybrid</string>
     <string name="delivery_hybrid_desc">MQTT + FCM fallback</string>
-    <string name="delivery_unifiedpush">UnifiedPush (M3)</string>
+    <string name="delivery_unifiedpush">UnifiedPush</string>
     <string name="delivery_unifiedpush_desc">Use an installed distributor</string>
     <string name="delivery_foreground_only">Foreground only</string>
     <string name="delivery_foreground_only_desc">Sync while the app is open</string>

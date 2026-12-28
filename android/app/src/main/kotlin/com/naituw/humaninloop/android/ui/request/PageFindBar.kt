@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -24,15 +25,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.webview.PageFindController
 import com.naituw.humaninloop.android.webview.int
@@ -183,34 +189,89 @@ internal fun PageFindBar(search: PageSearch) {
         exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
     ) {
         val focus = remember { FocusRequester() }
+        val colors = MaterialTheme.colorScheme
         LaunchedEffect(search.visible) { if (search.visible) focus.requestFocus() }
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 12.dp, vertical = 4.dp)) {
-            TonalTextField(search.query, { search.search(it) }, Modifier.focusRequester(focus),
-                singleLine = true, placeholder = stringResource(R.string.find_placeholder), shape = CircleShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { search.step(1) }),
-                trailingIcon = {
-                    IconButton(search::close, Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+        Surface(color = colors.surfaceContainerLow, contentColor = colors.onSurface) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Surface(
+                        Modifier.weight(1f).heightIn(min = 40.dp),
+                        shape = CircleShape,
+                        color = colors.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (search.query.isEmpty()) {
+                                    Text(
+                                        stringResource(R.string.find_placeholder),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = search.query,
+                                    onValueChange = { search.search(it) },
+                                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { search.step(1) }),
+                                )
+                            }
+                            if (search.query.isNotEmpty()) {
+                                val countText = if (search.total == 0) "0/0" else "${search.current + 1}/${search.total}"
+                                val countDesc = if (search.total == 0) stringResource(R.string.find_no_matches) else countText
+                                Text(
+                                    countText,
+                                    Modifier.semantics { contentDescription = countDesc },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = if (search.total == 0) colors.error else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                IconButton(onClick = { search.search("") }, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Cancel,
+                                        stringResource(R.string.action_clear_search),
+                                        Modifier.size(16.dp),
+                                        tint = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
-                })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val count = when {
-                    search.query.isEmpty() -> ""
-                    search.total == 0 -> stringResource(R.string.find_no_matches)
-                    else -> "${search.current + 1} / ${search.total}"
+                    IconToggleButton(
+                        checked = search.matchCase,
+                        onCheckedChange = { search.search(search.query, it) },
+                        modifier = Modifier.size(40.dp),
+                        colors = IconButtonDefaults.iconToggleButtonColors(
+                            checkedContainerColor = colors.primaryContainer,
+                            checkedContentColor = colors.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.TextFields, stringResource(R.string.find_match_case), Modifier.size(20.dp))
+                    }
+                    IconButton({ search.step(-1) }, Modifier.size(40.dp), enabled = search.total > 0) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.find_previous))
+                    }
+                    IconButton({ search.step(1) }, Modifier.size(40.dp), enabled = search.total > 0) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.find_next))
+                    }
+                    IconButton(search::close, Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.action_close), Modifier.size(20.dp))
+                    }
                 }
-                Text(count, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelMedium)
-                IconToggleButton(search.matchCase, { search.search(search.query, it) }, Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.TextFields, stringResource(R.string.find_match_case))
-                }
-                IconButton({ search.step(-1) }, Modifier.size(48.dp), enabled = search.total > 0) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.find_previous))
-                }
-                IconButton({ search.step(1) }, Modifier.size(48.dp), enabled = search.total > 0) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.find_next))
-                }
+                SoftDivider()
             }
         }
     }

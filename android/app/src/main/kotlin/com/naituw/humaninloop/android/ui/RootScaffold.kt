@@ -71,6 +71,7 @@ import com.naituw.humaninloop.android.ui.agents.AgentsScreen
 import com.naituw.humaninloop.android.ui.common.AskHumanMotion
 import com.naituw.humaninloop.android.ui.common.AwayBottomStrip
 import com.naituw.humaninloop.android.ui.common.PushPopHost
+import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.history.HistoryScreen
 import com.naituw.humaninloop.android.ui.inbox.InboxScreen
 import com.naituw.humaninloop.android.ui.inbox.visibleRequests
@@ -117,6 +118,7 @@ private fun CompactBottomBar(
     val state by controller.state.collectAsState()
     val unreadInboxCount = remember(state.inbox) { state.inbox.count { !it.locallyDismissedWhileOffline } }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        SoftDivider()
         AwayBottomStrip(controller, state)
         NavigationBar(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

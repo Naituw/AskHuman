@@ -268,8 +268,10 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
     )
     val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode ?: "follow"
     var expanded by remember(mac.online) { mutableStateOf(false) }
-    Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
         Text(stringResource(R.string.agent_detail_askhuman_mode), Modifier.weight(1f))
         Box {
             TextButton(
@@ -405,7 +407,7 @@ private fun WatchRow(status: String, label: String, expanded: Boolean) {
             "inProgress", "running" -> R.string.agents_phase_working
             else -> R.string.agents_phase_waiting
         }
-        Icon(icon, stringResource(description), Modifier.size(18.dp), when (status) {
+        Icon(icon, stringResource(description), Modifier.padding(top = 2.dp).size(18.dp), when (status) {
             "failed" -> MaterialTheme.colorScheme.error
             "inProgress", "running" -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -554,7 +556,7 @@ private fun InterjectBar(
                         )
                         FilledIconButton(
                             onClick = ::send,
-                            modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp),
+                            modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp).size(48.dp),
                             enabled = enabled && agent.canInterject.ok && !busy && draft.recallId == null && !overLimit &&
                                 (trimmed.isNotEmpty() || draft.files.isNotEmpty()),
                         ) {
@@ -637,7 +639,11 @@ internal fun AttachmentPicker(
         val canPick = enabled && files.size < MAX_REPLY_ATTACHMENTS
         val pick = { picker.launch(arrayOf("*/*")) }
         if (composer != null) {
-            IconButton(enabled = canPick, onClick = pick, modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp)) {
+            IconButton(
+                enabled = canPick,
+                onClick = pick,
+                modifier = Modifier.align(Alignment.Bottom).padding(bottom = 4.dp).size(48.dp),
+            ) {
                 Icon(Icons.Outlined.AttachFile, label)
             }
             composer()

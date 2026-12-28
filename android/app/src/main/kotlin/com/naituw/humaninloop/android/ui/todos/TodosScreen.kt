@@ -487,6 +487,7 @@ private fun Projects(
             CalmEmptyState(
                 Icons.Rounded.Checklist,
                 stringResource(if (query.isEmpty()) R.string.todos_empty_projects else R.string.todos_no_matches),
+                Modifier.fillParentMaxHeight(0.7f),
             )
         }
         itemsIndexed(
@@ -714,7 +715,10 @@ private fun ProjectView(
                                     onClick = { move(index, index + 1) }) {
                                     Icon(Icons.Rounded.ArrowDownward, stringResource(R.string.todos_move_down))
                                 }
-                            } else ThreadBadge(item.thread)
+                            } else if (item.thread > 0uL) {
+                                Spacer(Modifier.width(8.dp))
+                                ThreadBadge(item.thread)
+                            }
                         }
                         DropdownMenu(menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.action_done)) }, onClick = {
@@ -878,6 +882,7 @@ private fun ThreadView(detail: TodoDetail?, enabled: Boolean, change: Change) {
                         }
                         detail.claimedBy?.let { BadgeText(stringResource(R.string.todos_claimed_by, it), MaterialTheme.colorScheme.primary) }
                     }
+                    if (project != null) SoftDivider(Modifier.padding(top = 4.dp))
                     if (!done && project != null) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(

@@ -348,6 +348,7 @@ private fun ModeOption(title: String, detail: String, selected: Boolean, select:
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RomWizard(guide: RomGuideInfo, completed: Boolean, change: (Boolean) -> Unit) {
     val context = LocalContext.current
@@ -368,12 +369,14 @@ private fun RomWizard(guide: RomGuideInfo, completed: Boolean, change: (Boolean)
             guide.steps.forEachIndexed { i, step -> Text("${i + 1}. $step") }
             Text(stringResource(R.string.delivery_rom_hint),
                 style = MaterialTheme.typography.bodySmall)
-            FilledTonalButton(onClick = { openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
-                Text(stringResource(R.string.delivery_health_battery_settings))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) {
+                    Text(stringResource(R.string.delivery_health_battery_settings))
+                }
+                FilledTonalButton(onClick = {
+                    openSettings(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                }) { Text(stringResource(R.string.delivery_rom_app_settings)) }
             }
-            FilledTonalButton(onClick = {
-                openSettings(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-            }) { Text(stringResource(R.string.delivery_rom_app_settings)) }
             PreferenceSwitch(stringResource(R.string.delivery_rom_tested), completed, change)
         }
     }

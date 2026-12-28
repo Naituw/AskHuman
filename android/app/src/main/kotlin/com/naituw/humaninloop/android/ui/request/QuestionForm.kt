@@ -21,7 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -73,7 +73,10 @@ internal fun ChoiceRow(
         Modifier.toggleable(checked, interactions, LocalIndication.current, enabled, Role.Checkbox) { choose() }
     }
     Surface(
-        modifier = Modifier.scale(scale),
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
         shape = RoundedCornerShape(14.dp),
         color = when {
             !checked -> colors.surfaceContainerLow
@@ -225,9 +228,11 @@ internal fun AnswerBar(
                     trailingIcon = { Icon(Icons.Rounded.Close, stringResource(R.string.request_remove_directive), Modifier.size(16.dp)) },
                 )
             }
-            if (reached && missing != null) TextButton(onClick = {
-                scope.launch { progress.anchors[missing].bringIntoView() }
-            }, enabled = settled) { Text(stringResource(R.string.request_choose_option_prompt, missing + 1)) }
+            if (reached && missing != null) TextButton(
+                onClick = { scope.launch { progress.anchors[missing].bringIntoView() } },
+                modifier = Modifier.padding(horizontal = 12.dp),
+                enabled = settled,
+            ) { Text(stringResource(R.string.request_choose_option_prompt, missing + 1)) }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {

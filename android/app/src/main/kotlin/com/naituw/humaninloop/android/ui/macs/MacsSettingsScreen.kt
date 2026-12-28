@@ -255,10 +255,12 @@ fun MacsSettingsScreen(
                                     GroupedListDivider(leadingInset = 64.dp)
                                 }
                                 Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { pairing = true }.padding(horizontal = 20.dp),
-                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { pairing = true }.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
+                                    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
                                     Text(stringResource(R.string.action_pair_mac), color = MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -512,16 +514,21 @@ private fun <T> SettingsChoiceRow(
     var expanded by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { expanded = true }.padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(label, Modifier.weight(1f))
         Row(
-            Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            Modifier.widthIn(max = 180.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         ) {
             if (icon != null) Icon(icon(selected), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(display(selected), Modifier.weight(1f, fill = false), textAlign = TextAlign.End,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                display(selected),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Box {
             Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -665,16 +672,18 @@ private fun AboutSection(controller: AppController, demo: Boolean, paired: Boole
         }
         if (!demo) {
             GroupedListDivider()
-            Box(Modifier.padding(horizontal = 14.dp)) {
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                 PreferenceSwitch(stringResource(R.string.macs_demo_title), false, controller::setDemoMode)
             }
         }
         if (paired) {
             GroupedListDivider()
-            Text(
-                stringResource(R.string.macs_forget_all), color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = forget).padding(14.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClick = forget).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.macs_forget_all), color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }

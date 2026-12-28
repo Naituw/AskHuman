@@ -201,16 +201,17 @@ fun InboxScreen(
                         onAction = { scope.launchUi(context) { backend.reconnect() } })
                 }
                 if (groups.isEmpty() && state.connection !is ConnectionState.Error) item("empty", contentType = "empty") {
+                    val emptyMod = Modifier.fillParentMaxHeight(0.72f).animateItem()
                     when {
                         state.syncingRequests(macId) -> SkeletonListPlaceholder(rows = 3, modifier = Modifier.animateItem())
                         state.macs.values.none { it.online && (macId == null || it.macId == macId) } ->
                             CalmEmptyState(Icons.Rounded.CloudOff, stringResource(R.string.mac_offline_banner),
-                                Modifier.animateItem(), actionLabel = stringResource(R.string.action_reconnect),
+                                emptyMod, actionLabel = stringResource(R.string.action_reconnect),
                                 onAction = { scope.launchUi(context) { backend.reconnect() } })
                         filtered -> CalmEmptyState(Icons.Rounded.FilterListOff, stringResource(R.string.history_no_matches),
-                            Modifier.animateItem(), actionLabel = stringResource(R.string.filter_clear), onAction = ::clearFilter)
+                            emptyMod, actionLabel = stringResource(R.string.filter_clear), onAction = ::clearFilter)
                         else -> CalmEmptyState(Icons.Rounded.CheckCircleOutline, stringResource(R.string.inbox_empty_title),
-                            Modifier.animateItem(), body = stringResource(R.string.inbox_empty_body))
+                            emptyMod, body = stringResource(R.string.inbox_empty_body))
                     }
                 }
                 val multiple = state.macs.size > 1

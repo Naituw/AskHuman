@@ -141,7 +141,7 @@ fun TrafficReminderBanner(reminder: TrafficReminder?, modifier: Modifier = Modif
     var closed by rememberSaveable(reminder.gigabytes) { mutableStateOf(false) }
     if (closed) return
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,

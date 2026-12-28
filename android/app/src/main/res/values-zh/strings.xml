@@ -45,6 +45,7 @@
     <string name="action_more">更多操作</string>
     <string name="action_expand">展开</string>
     <string name="action_collapse">收起</string>
+    <string name="action_choose">请选择</string>
     <string name="action_try_again">再试一次</string>
 
     <!-- Status & banners -->
@@ -208,6 +209,8 @@
     <string name="new_task_none">无</string>
     <string name="new_task_model">模型</string>
     <string name="new_task_agent_default">Agent 默认</string>
+    <string name="new_task_fast_unavailable">当前模型不支持快速模式</string>
+    <string name="new_task_todo_unavailable">所选待办已不可用</string>
     <string name="new_task_permission_required">权限模式 · 必选</string>
     <string name="new_task_permission_policy">权限模式</string>
     <string name="new_task_permission_ask">询问</string>
@@ -313,7 +316,7 @@
     <string name="delivery_fcm_desc">海外 / Google Play 服务环境</string>
     <string name="delivery_hybrid">混合模式</string>
     <string name="delivery_hybrid_desc">MQTT 长连接 + FCM 兜底</string>
-    <string name="delivery_unifiedpush">UnifiedPush (M3)</string>
+    <string name="delivery_unifiedpush">UnifiedPush</string>
     <string name="delivery_unifiedpush_desc">使用本设备已安装的分发器</string>
     <string name="delivery_foreground_only">仅前台同步</string>
     <string name="delivery_foreground_only_desc">仅在打开应用时同步消息</string>

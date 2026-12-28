@@ -93,6 +93,11 @@ internal fun NewTaskSheet(
     var macId by rememberSaveable {
         mutableStateOf(resume?.macId ?: state.macs.values.firstOrNull { it.online && it.caps.newTask }?.macId)
     }
+    LaunchedEffect(state.macs, macId) {
+        if (macId == null) {
+            state.macs.values.firstOrNull { it.online && it.caps.newTask }?.let { macId = it.macId }
+        }
+    }
     var prompt by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(resume?.task?.text.orEmpty()))
     }
@@ -165,6 +170,7 @@ internal fun NewTaskSheet(
     ModalBottomSheet(
         modifier = Modifier.statusBarsPadding(),
         onDismissRequest = ::requestDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         sheetState = rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
@@ -220,15 +226,31 @@ internal fun NewTaskSheet(
                                 selectedId = mac?.macId,
                             ) { macId = it }
                             when {
-                                mac == null -> Text(stringResource(R.string.action_connect))
-                                !mac.online -> Text(stringResource(R.string.mac_offline_banner))
-                                mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
-                                !mac.caps.newTask -> Text(stringResource(R.string.status_connection_blocked))
+                                mac == null -> Text(
+                                    stringResource(if (state.macs.isEmpty()) R.string.macs_empty_body else R.string.mac_offline_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                !mac.online -> Text(stringResource(R.string.mac_offline_banner),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                mac.syncDeferred -> Text(stringResource(R.string.status_syncing),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                !mac.caps.newTask -> Text(stringResource(R.string.status_connection_blocked),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 options == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                                !options.enabled -> Text(options.blocked ?: stringResource(R.string.status_connection_blocked))
+                                !options.enabled -> Text(options.blocked ?: stringResource(R.string.status_connection_blocked),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (online && (options == null || !options.enabled || error != null)) {
+                            var optionsTimedOut by remember(macId, online, options == null) { mutableStateOf(false) }
+                            LaunchedEffect(macId, online, options == null) {
+                                if (online && options == null) {
+                                    delay(4_000)
+                                    optionsTimedOut = true
+                                }
+                            }
+                            if (online && (error != null || options?.enabled == false || (options == null && optionsTimedOut))) {
                                 FilledTonalButton(onClick = {
+                                    optionsTimedOut = false
                                     scope.launch {
                                         error = null
                                         agentAction({ error = it }) { backend.loadTaskOptions(mac.macId) }
@@ -398,7 +420,7 @@ private fun TaskForm(
 
     TonalSectionCard(contentPadding = 16.dp) {
         PickerRow(
-            stringResource(R.string.new_task_workspace), workspace?.label ?: stringResource(R.string.request_choose_one),
+            stringResource(R.string.new_task_workspace), workspace?.label ?: stringResource(R.string.action_choose),
             options.workspaces.map { Choice(it.id, it.label, it.subtitle) },
             searchable = true,
             selectedId = workspace?.id,
@@ -408,7 +430,7 @@ private fun TaskForm(
         PickerRow(
             stringResource(R.string.new_task_agent),
             agent?.let { listOf(it.label, it.subtitle).filter(String::isNotBlank).joinToString(" · ") }
-                ?: stringResource(R.string.request_choose_one),
+                ?: stringResource(R.string.action_choose),
             choices = options.agents.map { option ->
                 val readiness = if (option.ready) "" else option.reason ?: stringResource(R.string.status_connection_blocked)
                 val detail = listOf(option.subtitle, readiness).filter(String::isNotBlank).joinToString(" · ")
@@ -424,7 +446,10 @@ private fun TaskForm(
             selectedId = agent?.kind,
         ) { kind = it }
         if (agent == null) return@TonalSectionCard
-        if (agent.markPreset == true) InitialMarkRow(mark) { mark = it }
+        if (agent.markPreset == true) {
+            SoftDivider()
+            InitialMarkRow(mark) { mark = it }
+        }
         val agentDefault = stringResource(R.string.new_task_agent_default)
         if (models.isNotEmpty()) {
             SoftDivider()
@@ -436,6 +461,7 @@ private fun TaskForm(
             ) { modelId = it }
         }
         if (efforts.isNotEmpty()) {
+            SoftDivider()
             val defaultLabel = defaultEffort?.let { "$agentDefault · $it" } ?: agentDefault
             PickerRow(
                 stringResource(R.string.session_info_reasoning), effort.takeIf { it in efforts } ?: defaultLabel,
@@ -444,13 +470,15 @@ private fun TaskForm(
             ) { effort = it }
         }
         if (speedControl) {
+            SoftDivider()
             TaskSwitch(
                 title = "${stringResource(R.string.session_info_speed)} · ${stringResource(R.string.history_speed_fast)}",
-                hint = if (fastSupported) null else stringResource(R.string.request_choose_one),
+                hint = if (fastSupported) null else stringResource(R.string.new_task_fast_unavailable),
                 checked = fast && fastSupported, enabled = fastSupported,
             ) { fast = it }
         }
         if (maxControl) {
+            SoftDivider()
             TaskSwitch(
                 title = stringResource(R.string.session_info_max_mode),
                 hint = if (maxRequired) stringResource(R.string.request_required_suffix).trim(' ', '·') else null,
@@ -503,7 +531,7 @@ private fun TaskForm(
                 }, searchable = true, selectedId = todoId,
             ) { todoId = it }
             if (todoId.isNotEmpty() && todo == null) {
-                Text(stringResource(R.string.request_choose_one), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.new_task_todo_unavailable), color = MaterialTheme.colorScheme.error)
             }
         }
         val skillReady = workspace != null && mac.caps.taskSkills
@@ -512,8 +540,17 @@ private fun TaskForm(
             if (!skillsValid) Text(stringResource(R.string.new_task_choose_skills), color = MaterialTheme.colorScheme.error)
         }
         loadError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-        if (online && workspace != null && (taskTodos == null || loadError != null || (skillReady && catalog?.status != "ok"))) {
-            FilledTonalButton(onClick = { loadError = null; reload++ }) {
+        val waitingExtras = online && workspace != null && (taskTodos == null || (skillReady && catalog == null))
+        var extrasTimedOut by remember(mac.macId, workspace?.id, agent.kind, reload, waitingExtras) { mutableStateOf(false) }
+        LaunchedEffect(mac.macId, workspace?.id, agent.kind, reload, waitingExtras) {
+            if (waitingExtras) {
+                delay(4_000)
+                extrasTimedOut = true
+            }
+        }
+        val catalogFailed = skillReady && catalog != null && catalog.status != "ok"
+        if (online && workspace != null && (loadError != null || catalogFailed || (waitingExtras && extrasTimedOut))) {
+            FilledTonalButton(onClick = { loadError = null; extrasTimedOut = false; reload++ }) {
                 Text(stringResource(R.string.action_refresh))
             }
         }
@@ -641,7 +678,7 @@ private fun PickerRow(
     val focusManager = LocalFocusManager.current
     Row(
         Modifier.fillMaxWidth().clickable(
-            enabled = choices.isNotEmpty(), role = Role.Button, onClickLabel = stringResource(R.string.request_choose_one),
+            enabled = choices.isNotEmpty(), role = Role.Button, onClickLabel = stringResource(R.string.action_choose),
         ) { focusManager.clearFocus(); expanded = true }.heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -300,17 +301,26 @@ private fun HistoryList(
             val empty = state.history.isEmpty()
             CalmEmptyState(
                 Icons.Rounded.History, stringResource(if (empty) R.string.history_empty else R.string.history_no_matches),
+                Modifier.weight(1f),
                 body = if (empty) stringResource(R.string.history_retention_notice) else null,
             )
         } else {
             LazyColumn(
-                Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp),
+                Modifier.fillMaxSize(), state = scroll,
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
             ) {
-                itemsIndexed(rows, key = { _, item -> item.entry.id }) { index, item ->
+                itemsIndexed(rows, key = { _, item -> item.entry.id }, contentType = { _, _ -> "historyRow" }) { index, item ->
                     val id = item.entry.id
-                    Column(Modifier.animateItem().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
-                        HistoryListRow(item, state, selection == id, { open(id) }, { delete(id) })
-                        if (index < rows.lastIndex) GroupedListDivider(leadingInset = 60.dp)
+                    val picked = selection == id
+                    GroupedLazyRow(
+                        index = index,
+                        count = rows.size,
+                        modifier = Modifier.animateItem(),
+                        containerColor = if (picked) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLowest,
+                        dividerLeadingInset = 60.dp,
+                    ) {
+                        HistoryListRow(item, state, picked, { open(id) }, { delete(id) })
                     }
                 }
             }
@@ -672,7 +682,7 @@ private fun HistoryDetail(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         CalmTopBar(
             title = {
                 Text(row.heading, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -782,6 +792,8 @@ private fun HistoryInfoSheet(
     }
     ModalBottomSheet(
         onDismissRequest = dismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
@@ -816,10 +828,13 @@ private fun HistoryInfoSheet(
                     }
                 }
                 CalmSectionTitle(stringResource(R.string.session_info_title_history))
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (mac?.online != true) Text(stringResource(R.string.history_offline_titles))
-                else if (!mac.caps.sessionHistory) Text(stringResource(R.string.history_update_titles))
-                if (row.changes.isEmpty()) Text(stringResource(R.string.history_no_titles))
+                error?.let { Text(it, Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                if (mac?.online != true) Text(stringResource(R.string.history_offline_titles), Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (!mac.caps.sessionHistory) Text(stringResource(R.string.history_update_titles), Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (row.changes.isEmpty()) Text(stringResource(R.string.history_no_titles), Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else GroupedListCard {
                     row.changes.asReversed().forEachIndexed { i, change ->
                         if (i > 0) GroupedListDivider()

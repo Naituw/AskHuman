@@ -174,6 +174,7 @@ fun AgentsScreen(
                     else CalmEmptyState(
                         icon = Icons.Rounded.SmartToy,
                         title = stringResource(if (paired) R.string.agents_empty_paired else R.string.agents_empty_unpaired),
+                        modifier = Modifier.fillParentMaxHeight(0.75f),
                         actionLabel = if (paired) stringResource(R.string.action_new_task) else null,
                         onAction = openTask,
                     )
@@ -289,7 +290,7 @@ private fun AgentRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        AgentBadges(agent, maxLines = 2)
+        AgentBadges(agent, maxLines = 2, modifier = Modifier.padding(start = 50.dp))
     }
 }
 
@@ -407,7 +408,7 @@ internal fun RequestChip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE) {
+internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE, modifier: Modifier = Modifier) {
     val result = agent.lastTurnResult
     val outcome = result?.outcome ?: if (agent.lastTurnFailed) "failed" else null
     if (agent.state in listOf("idle", "ended") && outcome in listOf("failed", "incomplete", "interrupted")) {
@@ -421,11 +422,13 @@ internal fun AgentBadges(agent: AgentView, maxLines: Int = Int.MAX_VALUE) {
             else -> R.string.error_action_failed
         })
         val reason = result?.reason?.takeIf { it.isNotBlank() } ?: result?.summary
-        AgentPill(if (outcome == "interrupted") Icons.Rounded.StopCircle else Icons.Rounded.ErrorOutline,
-            listOfNotNull(label, reason).joinToString(" · "), color, maxLines)
+        Box(modifier) {
+            AgentPill(if (outcome == "interrupted") Icons.Rounded.StopCircle else Icons.Rounded.ErrorOutline,
+                listOfNotNull(label, reason).joinToString(" · "), color, maxLines)
+        }
     }
     if (agent.silent || agent.waitingSupervisor || agent.supervisorSessionId != null || agent.parentSessionId != null) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when {
                 agent.silent -> AgentPill(Icons.AutoMirrored.Rounded.VolumeOff, stringResource(R.string.agents_badge_silent))
                 agent.waitingSupervisor -> AgentPill(Icons.Rounded.Schedule, stringResource(R.string.agents_badge_waiting_supervisor))
@@ -446,7 +449,8 @@ internal fun AgentPill(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     maxLines: Int = Int.MAX_VALUE,
 ) {
-    Surface(shape = MaterialTheme.shapes.medium, color = tint.copy(alpha = 0.06f), contentColor = tint) {
+    val containerAlpha = if (isSystemInDarkTheme()) 0.15f else 0.10f
+    Surface(shape = MaterialTheme.shapes.medium, color = tint.copy(alpha = containerAlpha), contentColor = tint) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))

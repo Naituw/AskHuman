@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +34,7 @@ import com.naituw.humaninloop.android.AppController
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.ui.common.SessionAvatarWithMark
 import com.naituw.humaninloop.android.ui.common.SessionMarkLabel
+import com.naituw.humaninloop.android.ui.common.SoftDivider
 import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.ui.common.markColor
 import com.naituw.humaninloop.android.ui.common.markIconResource
@@ -308,6 +310,11 @@ private fun Editor(
                         TonalTextField(
                             title, { title = it }, enabled = !busy, singleLine = true,
                             label = stringResource(R.string.mark_session_title), isError = invalidTitle,
+                            trailingIcon = if (title.isNotEmpty() && !busy) ({
+                                IconButton(onClick = { title = "" }) {
+                                    Icon(Icons.Rounded.Close, stringResource(R.string.filter_clear))
+                                }
+                            }) else null,
                             keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
                         )
                         FieldHint(if (invalidTitle) stringResource(R.string.mark_title_length, SESSION_TITLE_MAX_CHARS)
@@ -425,6 +432,7 @@ private fun Editor(
             }
             errors.values.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            SoftDivider(Modifier.padding(top = 6.dp))
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 val preview = normalized?.let { MarkEntry(agentKey, it.glyph, it.color, updatedAtMs = 0uL, label = it.label) }
                 SessionAvatarWithMark(agentKind, preview, size = 42.dp, showLabel = false)
