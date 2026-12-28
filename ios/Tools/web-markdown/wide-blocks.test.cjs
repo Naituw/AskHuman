@@ -447,12 +447,13 @@ test('fitting tables pin short columns via colgroup and clear on overflow or car
   assert.equal(table.querySelector('colgroup[data-ah-table-cols]'), null);
 
   // Widening to 900px lets the table fit: short columns pin to natural width and capped col stays auto.
+  block.querySelector('.table-scroll').getBoundingClientRect = () => ({ width: 899.75 });
   resize(900);
   assert.ok(block.matches('.is-fit-table:not(.has-bar)'));
   assert.equal(window.getComputedStyle(table).width, '100%');
   assert.equal(window.getComputedStyle(table.querySelector('td')).maxWidth, 'none');
   const cols = Array.from(table.querySelectorAll('colgroup[data-ah-table-cols] col'));
-  assert.deepEqual(cols.map(col => col.style.width), ['20%', '6.2222%', '']);
+  assert.deepEqual(cols.map(col => col.style.width), ['20.0056%', '6.224%', '']);
 
   // Expanded HTML snapshot remains free of injected colgroup markup.
   block.querySelector('[aria-label="Expand"]').click();
@@ -476,6 +477,7 @@ test('fitting tables with multiple capped columns measure uncapped widths and av
   const block = root.querySelector('.table-block');
   const table = block.querySelector('table');
 
+  block.querySelector('.table-scroll').getBoundingClientRect = () => ({ width: 613 });
   resize(613);
   assert.ok(block.matches('.is-fit-table:not(.has-bar)'));
   assert.ok(!block.classList.contains('is-measuring-uncapped'));

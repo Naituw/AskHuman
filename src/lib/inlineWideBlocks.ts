@@ -453,13 +453,15 @@ export function enhanceWideBlocks(root: HTMLElement, options: {
       read() {
         const width = scroll.clientWidth, scrollWidth = scroll.scrollWidth, left = scroll.scrollLeft;
         if (table) {
+          // Keep the integer fit budget, but resolve percentages against the full fractional width.
+          const percentBasis = scroll.getBoundingClientRect().width;
           const tableFit = enabled ? null : measureTableFit(table, width);
           const hasBar = enabled || !!tableFit?.overflow;
           const sticky = !!tableFit?.sticky;
           const edgeScrollWidth = tableFit?.overflow ? tableFit.naturalWidth : width;
           return () => {
             if (enabled) clearTableFitLayout(block, table);
-            else applyTableFitLayout(block, table, tableFit!.fitCols, tableFit!.fits, width);
+            else applyTableFitLayout(block, table, tableFit!.fitCols, tableFit!.fits, percentBasis);
             block.classList.toggle("has-sticky-col", sticky);
             if (hasBar && !bar) bar = makeBar();
             block.classList.toggle("has-bar", hasBar);

@@ -30,9 +30,9 @@ watchEffect(onCleanup => {
   };
   const measure = () => {
     prepareTableFitMeasurement(element, table);
-    const containerWidth = element.clientWidth;
-    const result = measureTableFit(table, containerWidth);
-    applyTableFitLayout(element, table, result.fitCols, result.fits, containerWidth);
+    const percentBasis = element.getBoundingClientRect().width;
+    const result = measureTableFit(table, element.clientWidth);
+    applyTableFitLayout(element, table, result.fitCols, result.fits, percentBasis);
     fit.value = result.fits;
     sticky.value = result.sticky;
     syncWidths();

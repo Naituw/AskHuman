@@ -399,6 +399,7 @@ it("applies fitting table column widths in the expanded preview panel when the w
     return this.matches("table, pre, .attachment-image-viewport") ? 700 : 332;
   });
   const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    if (this.matches(".inline-block-table")) return new DOMRect(0, 0, 799.75, 100);
     if (this.matches(".inline-block-table thead th")) {
       const idx = (this as HTMLTableCellElement).cellIndex;
       const widths = [160, 56, 240];
@@ -412,7 +413,7 @@ it("applies fitting table column widths in the expanded preview panel when the w
     expect(expanded.classes()).toContain("is-fit-table");
     expect(expanded.classes()).not.toContain("has-sticky-col");
     const cols = Array.from(expanded.element.querySelectorAll("colgroup[data-ah-table-cols] col"));
-    expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["20%", "7%", ""]);
+    expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["20.0063%", "7.0022%", ""]);
     // Toggling card mode removes the colgroup and fit class cleanly.
     await wrapper.get(".block-mode").trigger("click"); await flushPromises();
     expect(expanded.classes()).toContain("is-card");

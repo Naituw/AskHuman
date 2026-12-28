@@ -1442,7 +1442,7 @@ ${safeInlineScript(buildRuntimeClientScript())}
  * Compile (cached by SHA-256) and invoke the macOS native WKWebView runner
  * to measure real WebKit metrics and/or capture a PNG screenshot.
  */
-export function runMacWkWebViewRunner({ htmlPath, platforms, viewports, screenshotPath, screenshotPlatform, screenshotViewport }) {
+export function runMacWkWebViewRunner({ htmlPath, platforms, viewports, pageZoom, screenshotPath, screenshotPlatform, screenshotViewport }) {
   if (process.platform !== "darwin") {
     throw new Error("Real WKWebView CLI verification is only supported on macOS (darwin).");
   }
@@ -1459,6 +1459,7 @@ export function runMacWkWebViewRunner({ htmlPath, platforms, viewports, screensh
   }
 
   const args = ["--html", path.resolve(htmlPath)];
+  if (pageZoom !== undefined) args.push("--page-zoom", String(pageZoom));
   if (platforms?.length) args.push("--platforms", platforms.join(","));
   if (viewports?.length) args.push("--viewports", viewports.join(","));
   if (screenshotPath) {

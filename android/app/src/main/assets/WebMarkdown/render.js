@@ -1032,6 +1032,8 @@
       var dimensions = tables.map(function (t) {
         var card = t.block.classList.contains('is-card');
         var containerWidth = t.scroll.clientWidth;
+        // List indentation can leave a fractional width that clientWidth rounds away.
+        var percentBasis = t.scroll.getBoundingClientRect().width;
         var overflow = !card && t.scroll.scrollWidth > containerWidth + 1;
         if (!t.manual && t.toggle && t.cols >= 4 && containerWidth > 0 && overflow) {
           var bodySize = parseFloat(window.getComputedStyle(t.block).fontSize) || 17;
@@ -1067,7 +1069,7 @@
           bar: card || overflow,
           fits: fits,
           fitCols: fitCols,
-          containerWidth: containerWidth,
+          percentBasis: percentBasis,
           sticky: !card && overflow && t.cols >= 3 && cells && cells.length > 0 &&
             cells[0].getBoundingClientRect().width <= containerWidth * 0.35
         };
@@ -1084,7 +1086,7 @@
         t.block.classList.toggle('has-bar', dimensions[i].bar);
         t.block.classList.toggle('has-sticky-col', dimensions[i].sticky);
         t.block.classList.toggle('is-fit-table', dimensions[i].fits);
-        applyTableFitColgroup(t.table, dimensions[i].fits ? dimensions[i].fitCols : null, dimensions[i].containerWidth);
+        applyTableFitColgroup(t.table, dimensions[i].fits ? dimensions[i].fitCols : null, dimensions[i].percentBasis);
         t.block.measuredWidth = t.block.getBoundingClientRect().width;
         t.table.measuredWidth = t.table.getBoundingClientRect().width;
       });

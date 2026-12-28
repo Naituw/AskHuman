@@ -186,6 +186,29 @@ describe("table-layout-lab CLI & HTML generator", () => {
     assert.ok(preview.edges.every(e => e.border === 0));
   });
 
+  it("preserves fitted widths inside a fractional list indent and under 150% WebKit zoom", {
+    skip: process.platform !== "darwin" && "requires WKWebView",
+  }, (t) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "table-lab-fit-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const htmlPath = path.join(dir, "report.html");
+    const cases = ["bc1-list-fractional-width", "bc13-four-col-scaled-fit"].map(id =>
+      BUILTIN_CASES.find(c => c.id === id));
+    writeFileSync(htmlPath, buildLabHtml({ cases, variants: [loadVariantFromDirectory(REPO_ROOT)] }).html);
+
+    const [list] = runMacWkWebViewRunner({ htmlPath, platforms: ["ios"], viewports: [960] }).results;
+    // The 1.25em list indent at 17px leaves 938.75px. The label must keep its full pixel budget.
+    assert.equal(list.containerWidth, 939);
+    const allocated = Math.round(list.colWidths[0]);
+    assert.equal(list.fitCols[0], Number((allocated / 938.75 * 100).toFixed(4)) + "%");
+
+    const [, scaled] = runMacWkWebViewRunner({
+      htmlPath, platforms: ["desktop"], viewports: [720], pageZoom: 1.5,
+    }).results;
+    assert.equal(scaled.fitCols[1], "auto");
+    assert.ok(scaled.colWidths[1] > 200, `Long column was squeezed to ${scaled.colWidths[1]}px`);
+  });
+
   it("formats a concise before-vs-after WKWebView diff report", () => {
     const text = formatCheckReport({
       variants: [

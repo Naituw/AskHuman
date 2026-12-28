@@ -11,6 +11,7 @@ private struct RunnerOptions {
     // An empty list lets each report select its own supported views.
     var platforms: [String] = []
     var viewports: [Int] = [358, 560, 613, 720, 930]
+    var pageZoom: CGFloat = 1
     var screenshotPath: String?
     var screenshotPlatform = "desktop"
     var screenshotViewport = 613
@@ -46,6 +47,12 @@ private func parseArgs(_ args: [String]) throws -> RunnerOptions {
             i += 1
             guard i < args.count else { throw RunnerError.usage("Missing value for --viewports") }
             opts.viewports = args[i].split(separator: ",").compactMap { Int($0) }
+        case "--page-zoom":
+            i += 1
+            guard i < args.count, let zoom = Double(args[i]), zoom.isFinite, zoom > 0 else {
+                throw RunnerError.usage("Expected a positive number for --page-zoom")
+            }
+            opts.pageZoom = CGFloat(zoom)
         case "--screenshot":
             i += 1
             guard i < args.count else { throw RunnerError.usage("Missing value for --screenshot") }
@@ -191,6 +198,7 @@ struct TableLayoutLabRunner {
             config.websiteDataStore = .nonPersistent()
             let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1440, height: 1200), configuration: config)
             window.contentView = webView
+            webView.pageZoom = opts.pageZoom
 
             let delegate = LoaderDelegate()
             try await delegate.load(fileURL: htmlUrl, in: webView)

@@ -275,6 +275,7 @@ describe("desktop inline wide blocks", () => {
       // Widen the container so the table fits: short col (180px) is pinned while capped col (240px) stays auto.
       const headers = Array.from(table.querySelectorAll("thead th"));
       vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this.matches(".table-scroll")) return new DOMRect(0, 0, 929.75, 100);
         if (this === headers[0]) return { width: 180, height: 32 } as DOMRect;
         if (this === headers[1]) return { width: 240, height: 32 } as DOMRect;
         return { width: viewport, height: 100 } as DOMRect;
@@ -289,7 +290,7 @@ describe("desktop inline wide blocks", () => {
         expect(getComputedStyle(cell.element).maxWidth).toBe("none");
       }
       const cols = Array.from(table.querySelectorAll("colgroup[data-ah-table-cols] col"));
-      expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["19.3548%", ""]);
+      expect(cols.map(col => (col as HTMLElement).style.width)).toEqual(["19.36%", ""]);
 
       // When both columns hit the 240px cap, measure uncapped widths via .is-measuring-uncapped
       // and inject cube-root water-filling widths so the medium column is never crushed to 56px.

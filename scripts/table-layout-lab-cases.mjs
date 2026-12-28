@@ -12,6 +12,14 @@ export const PRESET_VIEWPORTS = [
   { width: 930, label: "Wide / Panel 930px", hint: "Wide desktop window or expanded right preview panel" },
 ];
 
+const SHORT_KEY_TABLE = [
+  "| 项目 | 变更与验证结果 |",
+  "| --- | --- |",
+  "| 桌面端 CSS | `src/styles/controls.css` 为 `.markdown-body table` 增加容器铺满与列宽测量规则，保留单元格最小宽与断词，卡片模式复位 `width: auto; min-width: 0`。 |",
+  "| iOS WebMarkdown | `ios/AskHuman/Resources/WebMarkdown/style.css` 同步铺满与卡片模式复位，双端保持完全一致的列宽策略。 |",
+  "| 回归校验 | `pnpm test` 全量前端与脚本测试通过，`./scripts/install.sh` 本地安装验收无回归。 |",
+].join("\n");
+
 export const BUILTIN_CASES = [
   {
     id: "bc1-two-col-short-long",
@@ -21,13 +29,17 @@ export const BUILTIN_CASES = [
     description: "Previously locked around ~320px with large right whitespace because cells had max-width: 240px while table lacked min-width: 100%.",
     expectedBehavior: "Fill 100% width; keep col 1 tight at natural width and give col 2 the remaining space.",
     focusViewports: [358, 560, 720, 930],
-    markdown: [
-      "| 项目 | 变更与验证结果 |",
-      "| --- | --- |",
-      "| 桌面端 CSS | `src/styles/controls.css` 为 `.markdown-body table` 增加容器铺满与列宽测量规则，保留单元格最小宽与断词，卡片模式复位 `width: auto; min-width: 0`。 |",
-      "| iOS WebMarkdown | `ios/AskHuman/Resources/WebMarkdown/style.css` 同步铺满与卡片模式复位，双端保持完全一致的列宽策略。 |",
-      "| 回归校验 | `pnpm test` 全量前端与脚本测试通过，`./scripts/install.sh` 本地安装验收无回归。 |",
-    ].join("\n"),
+    markdown: SHORT_KEY_TABLE,
+  },
+  {
+    id: "bc1-list-fractional-width",
+    title: "BC #1B · Short key inside a list",
+    historyRef: "PR #42 · fractional percentage basis",
+    category: "bad-case",
+    description: "The iOS list indent leaves a fractional table width. Rounding it up can wrap the iOS WebMarkdown label.",
+    expectedBehavior: "Keep the short label on one line at 960px with the default iOS body size.",
+    focusViewports: [720, 930, 960],
+    markdown: "- Results\n\n" + SHORT_KEY_TABLE.replace(/^/gm, "  "),
   },
   {
     id: "bc2-three-col-short-num-long",
