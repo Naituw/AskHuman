@@ -111,6 +111,7 @@ async fn owner(homes: Vec<PathBuf>, thread: &str) -> Result<(PathBuf, Sender), &
                         id,
                         "thread/loaded/list",
                         json!({"limit":100,"cursor":cursor}),
+                        None,
                     )
                     .await?;
                 if page["data"]
@@ -141,6 +142,19 @@ async fn owner(homes: Vec<PathBuf>, thread: &str) -> Result<(PathBuf, Sender), &
     .map_err(|_| "nativeUnavailable")?
 }
 
+#[cfg(unix)]
+fn settled_turn(event: &Value, thread: &str, turn: &str) -> bool {
+    let p = &event["params"];
+    p["threadId"] == thread
+        && match event["method"].as_str() {
+            Some("thread/status/changed") => p["status"]["type"] == "idle",
+            Some("turn/completed") => p["turn"]["id"] == turn,
+            // Marking a thread read or unread does not imply that the new input is visible.
+            Some("thread/readState/changed") => p["readState"]["firstUnread"]["turnId"] == turn,
+            _ => false,
+        }
+}
+
 pub(crate) struct IdleSender(#[cfg(unix)] Sender);
 
 impl IdleSender {
@@ -167,9 +181,12 @@ impl IdleSender {
         params: Value,
     ) -> Option<CodexCliSend> {
         use tokio::time::timeout;
-        let ack = timeout(REQUEST_TIMEOUT, self.0.request(4, "turn/start", params))
-            .await
-            .ok()??;
+        let ack = timeout(
+            REQUEST_TIMEOUT,
+            self.0.request(4, "turn/start", params, None),
+        )
+        .await
+        .ok()??;
         if ack["error"]["code"].is_i64() {
             return Some(CodexCliSend::NotSent("stateChanged"));
         }
@@ -182,12 +199,7 @@ impl IdleSender {
         let settled = timeout(REQUEST_TIMEOUT, async {
             loop {
                 let event = self.0.receive().await?;
-                let p = &event["params"];
-                if p["threadId"] == thread
-                    && (event["method"] == "thread/readState/changed"
-                        || event["method"] == "thread/status/changed"
-                            && p["status"]["type"] == "idle")
-                {
+                if settled_turn(&event, thread, turn) {
                     return Some(());
                 }
             }
@@ -204,6 +216,7 @@ impl IdleSender {
                 json!({
                     "threadId":thread, "turnId":turn, "limit":1, "sortDirection":"asc"
                 }),
+                None,
             ),
         )
         .await
@@ -247,4 +260,31 @@ fn expired_cli_requires_an_idle_top_level_tui_accepting_input() {
         other[key] = value;
         assert!(!accepts_input(&other));
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_read_marker_cannot_spend_the_only_confirmation_read() {
+    let changed = |unread: Value| json!({"method":"thread/readState/changed", "params":{"threadId":"s","readState":{"firstUnread":unread}}});
+    assert!(!settled_turn(&changed(Value::Null), "s", "new"));
+    assert!(!settled_turn(
+        &changed(json!({"type":"threadStart"})),
+        "s",
+        "new"
+    ));
+    assert!(!settled_turn(
+        &changed(json!({"type":"turn","turnId":"old"})),
+        "s",
+        "new"
+    ));
+    assert!(settled_turn(
+        &changed(json!({"type":"turn","turnId":"new"})),
+        "s",
+        "new"
+    ));
+    let completed =
+        json!({"method":"turn/completed","params":{"threadId":"s","turn":{"id":"new"}}});
+    assert!(!settled_turn(&completed, "other", "new"));
+    assert!(!settled_turn(&completed, "s", "old"));
+    assert!(settled_turn(&completed, "s", "new"));
 }

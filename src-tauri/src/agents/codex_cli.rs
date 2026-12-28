@@ -427,6 +427,7 @@ impl Sender {
                 "clientInfo":{"name":"askhuman_messenger","version":env!("CARGO_PKG_VERSION")},
                 "capabilities":{"experimentalApi":true}
             }),
+            None,
         )
         .await?;
         self.stream
@@ -447,6 +448,7 @@ impl Sender {
                 2,
                 "thread/read",
                 json!({"threadId":thread,"includeTurns":false}),
+                require_host.then_some(thread),
             )
             .await?;
         let info = &metadata["thread"];
@@ -471,6 +473,7 @@ impl Sender {
                 json!({
                     "threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"
                 }),
+                require_host.then_some(thread),
             )
             .await?;
         let turns = result["data"].as_array().ok_or("nativeUnavailable")?;
@@ -486,9 +489,10 @@ impl Sender {
         id: u64,
         method: &str,
         params: Value,
+        require_idle: Option<&str>,
     ) -> Result<Value, &'static str> {
         let mut response = self
-            .request(id, method, params)
+            .request(id, method, params, require_idle)
             .await
             .ok_or("nativeUnavailable")?;
         if let Some(error) = response.get("error") {
@@ -504,7 +508,13 @@ impl Sender {
             .ok_or("nativeUnavailable")
     }
 
-    async fn request(&mut self, id: u64, method: &str, params: Value) -> Option<Value> {
+    async fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        require_idle: Option<&str>,
+    ) -> Option<Value> {
         let message = json!({"id":id,"method":method,"params":params});
         self.stream
             .send(Message::Text(message.to_string().into()))
@@ -512,6 +522,18 @@ impl Sender {
             .ok()?;
         loop {
             let response = self.receive().await?;
+            // Notifications can precede the last preflight response. Never lose an
+            // unload or a concurrent turn while handing the socket to the watcher.
+            if let Some(thread) = require_idle {
+                let params = &response["params"];
+                if params["threadId"] == thread
+                    && (response["method"] == "thread/closed"
+                        || response["method"] == "thread/status/changed"
+                            && params["status"]["type"] != "idle")
+                {
+                    return None;
+                }
+            }
             if response["id"] == id {
                 return Some(response);
             }
@@ -599,7 +621,7 @@ async fn send_on(
         "thread/queue/add"
     };
     // Once the write begins, a transport failure cannot rule out delivery.
-    let response = timeout(REQUEST_TIMEOUT, sender.request(4, method, params)).await;
+    let response = timeout(REQUEST_TIMEOUT, sender.request(4, method, params, None)).await;
     sender.close().await;
     let response = match response {
         Ok(Some(response)) => response,

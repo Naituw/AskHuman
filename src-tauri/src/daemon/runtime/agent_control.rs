@@ -2679,6 +2679,12 @@ pub(super) mod tests {
                                         json!({"thread":{"id":"hosted","originator":"codex-tui","source":"vscode","status":{"type":"idle"},"canAcceptDirectInput":true}})
                                     }
                                     "thread/turns/list" => {
+                                        if behavior == "early-unload" {
+                                            let event = json!({"method":"thread/status/changed","params":{"threadId":"hosted","status":{"type":"notLoaded"}}});
+                                            ws.send(Frame::Text(event.to_string().into()))
+                                                .await
+                                                .unwrap();
+                                        }
                                         json!({"data":[{"id":"old","status":"completed"}]})
                                     }
                                     "turn/start" => {
@@ -2751,6 +2757,20 @@ pub(super) mod tests {
                 None,
                 1,
             );
+        }
+
+        #[tokio::test]
+        async fn unload_before_the_last_probe_reply_cannot_pin_an_expired_cli() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let state = state(dir.path());
+            let mut chat = Chat::new(false, None);
+            chat.listen(dir.path(), "early-unload", &state);
+            idle(&state, "hosted");
+            assert_eq!(
+                sweep(&state, &chat, 3602).await,
+                vec![(AgentKind::Codex, "hosted".into(), false)]
+            );
+            assert_eq!(chat.count("turn/start"), 0);
         }
 
         #[tokio::test]
