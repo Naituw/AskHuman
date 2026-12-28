@@ -10,7 +10,9 @@ use crate::agents::skill_catalog::{
 use crate::codex_desktop::LaunchTarget;
 use crate::integrations::agent_launch::{self, LaunchPermission, LaunchRecord, LaunchSource};
 use crate::integrations::agent_start;
+use crate::integrations::workspace_trust::{self, StandaloneTrustAction, TrustAssessment};
 use crate::todos::TodoEntry;
+use std::path::Path;
 
 /// Why creating a task is not possible right now. Each surface words it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,7 @@ pub(super) enum Started {
 }
 
 pub(super) enum StartError {
+    WorkspaceTrustDeclined,
     /// Nothing was started, or the Codex App refused; the text is meant for the user as it is.
     Message(String),
     /// The terminal could not be opened.
@@ -360,6 +363,7 @@ pub(super) async fn start_task(
 }
 
 pub(super) struct CollabSpawn {
+    pub approve_workspace: bool,
     pub agent: AgentKind,
     pub task: String,
     pub cwd: String,
@@ -417,17 +421,17 @@ pub(super) async fn prepare_collab_spawn(spawn: CollabSpawn) -> Result<PreparedS
                     .clone()
                     .unwrap_or_else(|| "cli-script".into()),
             };
-            Some(
-                agent_launch::create_spawn_record(
-                    source,
-                    std::path::Path::new(&spawn.cwd),
-                    agent,
-                    spawn.permission,
-                    &spawn.task,
-                    &spawn.choice,
-                )
-                .map_err(|e| e.to_string())?,
+            let mut record = agent_launch::create_spawn_record(
+                source,
+                Path::new(&spawn.cwd),
+                agent,
+                spawn.permission,
+                &spawn.task,
+                &spawn.choice,
             )
+            .map_err(|e| e.to_string())?;
+            record.approve_workspace = spawn.approve_workspace;
+            Some(record)
         } else {
             if agent == AgentKind::Cursor {
                 crate::cursor_desktop::plan(spawn.choice.model.as_deref(), false).map_err(|e| {
@@ -467,6 +471,7 @@ pub(super) async fn start_collab_spawn(
         label,
         request,
         lang,
+        ..
     } = spawn;
     let keep_open = request.keep_open;
     let Some(mut record) = record else {
@@ -493,6 +498,7 @@ pub(super) async fn start_collab_spawn(
             .await
             .map_err(|e| match e {
                 StartError::Message(s) => s,
+                StartError::WorkspaceTrustDeclined => "workspaceTrustDeclined".into(),
                 StartError::Terminal(e) => e.to_string(),
                 StartError::MaxRequired(r) => max_required_text(&r, lang),
             })?
@@ -582,6 +588,61 @@ fn after_terminal_launch(record: &LaunchRecord) {
     if let Some(launch) = crate::agents::cursor_max::recheck::launch_of(record) {
         tokio::spawn(crate::agents::cursor_max::recheck::after_launch(launch));
     }
+}
+
+// Return a boxed Send future rather than an opaque `async fn` to break the Send-bound cycle
+// between inbound IM task creation (`start_task_input_form` -> `start_task`) and IM confirm delivery.
+fn resolve_daemon_terminal_workspace_trust<'a>(
+    state: &'a Arc<ServerState>,
+    kind: AgentKind,
+    workspace: &'a str,
+    cfg: AppConfig,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, StartError>> + Send + 'a>> {
+    Box::pin(async move {
+        if !workspace_trust::supports_terminal_trust(kind) {
+            return Ok(false);
+        }
+        let cwd = Path::new(workspace).to_owned();
+        let roots = state.workspace_trust_roots_for(kind, &cfg);
+        let inherit_worktree_trust = cfg.agent_collaboration.inherit_worktree_trust;
+        let (assessment, cwd) = tokio::task::spawn_blocking(move || {
+            let assessment =
+                workspace_trust::assess_with_roots(kind, &cwd, inherit_worktree_trust, &roots);
+            (assessment, cwd)
+        })
+        .await
+        .map_err(|e| StartError::Terminal(e.into()))?;
+        match assessment {
+            TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
+            TrustAssessment::InheritableWorktree { .. } => {}
+            TrustAssessment::Untrusted => {
+                let lang = Lang::resolve(&cfg.general.language);
+                let task = crate::client::new_task_trust_confirm(lang, kind, workspace);
+                let result = super::run_internal_collab_confirm(
+                    state,
+                    task,
+                    None,
+                    crate::cli::agents_collab_cmd::RESPONSE_TIMEOUT,
+                )
+                .await
+                .map_err(StartError::Message)?;
+                match result.and_then(|r| StandaloneTrustAction::from_action_id(&r.action_id)) {
+                    Some(StandaloneTrustAction::TrustAndLaunch) => {}
+                    Some(StandaloneTrustAction::LaunchInTerminal) => return Ok(false),
+                    Some(StandaloneTrustAction::Cancel) | None => {
+                        return Err(StartError::WorkspaceTrustDeclined)
+                    }
+                }
+            }
+        }
+        let state = Arc::clone(state);
+        let outcome =
+            tokio::task::spawn_blocking(move || state.grant_workspace_trust(kind, &cwd, &cfg))
+                .await
+                .map_err(|e| StartError::Terminal(e.into()))?
+                .map_err(StartError::Terminal)?;
+        Ok(outcome.pass_pi_approve_flag)
+    })
 }
 
 async fn start_task_with_title(
@@ -701,14 +762,25 @@ async fn start_task_with_title(
         return Ok(Started::Desktop(answer));
     }
 
+    let workspace =
+        std::fs::canonicalize(&workspace).map_err(|e| StartError::Terminal(e.into()))?;
+    let approve_workspace = resolve_daemon_terminal_workspace_trust(
+        state,
+        kind,
+        workspace
+            .to_str()
+            .ok_or_else(|| StartError::Message("Workspace path is not valid UTF-8".into()))?,
+        state.config_snapshot(),
+    )
+    .await?;
     let mut delivery = crate::todo_attachments::TodoDelivery {
         files,
         warnings: Vec::new(),
     };
     let prompt = compose_terminal_task(kind, &skills, task, &mut delivery);
-    let record = match agent_launch::create_record_with_options(
+    let record = match agent_launch::create_record_with_workspace_trust(
         source,
-        std::path::Path::new(&workspace),
+        &workspace,
         kind,
         permission,
         &prompt,
@@ -716,6 +788,7 @@ async fn start_task_with_title(
         &delivery.warnings,
         &choice,
         allow_max,
+        approve_workspace,
     ) {
         Ok(record) => record,
         Err(error) => {
@@ -749,6 +822,85 @@ async fn start_task_with_title(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn trust_config(inherit: bool) -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.inherit_worktree_trust = inherit;
+        cfg
+    }
+
+    fn linked_worktree(dir: &Path) -> std::path::PathBuf {
+        let common = dir.join("main/.git");
+        let git = common.join("worktrees/branch");
+        let linked = dir.join("linked");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(common.join("HEAD"), "ref: refs/heads/main").unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: ../main/.git/worktrees/branch").unwrap();
+        std::fs::write(git.join("gitdir"), "../../../../linked/.git").unwrap();
+        std::fs::write(git.join("commondir"), "../..").unwrap();
+        linked.canonicalize().unwrap()
+    }
+
+    #[tokio::test]
+    async fn linked_worktree_inherits_trust_and_only_pi_needs_approval_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let roots = state.workspace_trust_roots();
+        let linked = linked_worktree(dir.path());
+        for kind in [AgentKind::Pi, AgentKind::Claude, AgentKind::Codex] {
+            workspace_trust::grant_with_roots(kind, &dir.path().join("main"), &roots).unwrap();
+            assert!(!workspace_trust::is_trusted_with_roots(
+                kind, &linked, &roots
+            ));
+            let result = resolve_daemon_terminal_workspace_trust(
+                &state,
+                kind,
+                linked.to_str().unwrap(),
+                trust_config(true),
+            )
+            .await;
+            assert!(matches!(result, Ok(flag) if flag == (kind == AgentKind::Pi)));
+            assert!(workspace_trust::is_trusted_with_roots(
+                kind, &linked, &roots
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn untrusted_directory_without_confirmation_does_not_write_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let result = resolve_daemon_terminal_workspace_trust(
+            &state,
+            AgentKind::Claude,
+            dir.path().to_str().unwrap(),
+            trust_config(true),
+        )
+        .await;
+        assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
+        assert!(!dir.path().join("trust-home").exists());
+    }
+
+    #[tokio::test]
+    async fn disabled_inheritance_requires_confirmation_even_with_trusted_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let roots = state.workspace_trust_roots();
+        let linked = linked_worktree(dir.path());
+        let kind = AgentKind::Codex;
+        workspace_trust::grant_with_roots(kind, &dir.path().join("main"), &roots).unwrap();
+        let before = std::fs::read(&roots.codex_config_toml).unwrap();
+        let result = resolve_daemon_terminal_workspace_trust(
+            &state,
+            kind,
+            linked.to_str().unwrap(),
+            trust_config(false),
+        )
+        .await;
+        assert!(matches!(result, Err(StartError::WorkspaceTrustDeclined)));
+        assert_eq!(std::fs::read(&roots.codex_config_toml).unwrap(), before);
+    }
 
     #[test]
     fn task_body_allows_skill_only_and_counts_unicode_scalars() {

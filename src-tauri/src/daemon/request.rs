@@ -1179,10 +1179,19 @@ impl RequestRegistry {
                 ));
             }
         }
-        // Only the agents whose approval requests reach AskHuman through the permission hook raise
-        // a confirmation: Claude Code, Codex and DeepSeek Harness (its plugin relays the
-        // harness's `approval/request` through the same adapter).
-        if !matches!(task.agent_kind.as_str(), "claude" | "codex" | "dsh") {
+        let is_workspace_trust_confirm = task.popup_edit.is_none()
+            && task.memory.is_none()
+            && task.spec.context.iter().any(|field| {
+                field.id == "permission_mode"
+                    && field.value
+                        == crate::integrations::workspace_trust::WORKSPACE_TRUST_PERMISSION_MODE
+            });
+        let agent_allowed = if is_workspace_trust_confirm {
+            crate::agents::AgentKind::parse(&task.agent_kind).is_some()
+        } else {
+            matches!(task.agent_kind.as_str(), "claude" | "codex" | "dsh")
+        };
+        if !agent_allowed {
             return Err("confirm agent must be claude, codex or dsh".to_string());
         }
         if task.agent_session_id.trim().is_empty() {
@@ -2509,6 +2518,31 @@ mod tests {
         let error = registry.create_confirm(task, None).err().unwrap();
         assert!(error.contains("missing context: tool"));
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn standalone_workspace_trust_registers_on_both_confirm_paths() {
+        use crate::agents::AgentKind;
+        use crate::i18n::Lang;
+
+        let registry = RequestRegistry::new();
+        for kind in [
+            AgentKind::Antigravity,
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Grok,
+            AgentKind::Pi,
+        ] {
+            for lang in [Lang::En, Lang::Zh] {
+                let task =
+                    || crate::client::new_task_trust_confirm(lang, kind, "/Users/me/SampleApp");
+                let (collab, _collab_rx) = registry
+                    .create_collab_confirm(task(), None, None, std::time::Duration::from_secs(60))
+                    .unwrap();
+                let (local, _local_rx) = registry.create_confirm(task(), None).unwrap();
+                assert_ne!(collab.show.agent_session_id, local.show.agent_session_id);
+            }
+        }
     }
 
     #[test]

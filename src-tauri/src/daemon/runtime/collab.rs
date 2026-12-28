@@ -32,6 +32,7 @@ use crate::config::{AgentCollaborationConfig, CollabPolicy, DefaultSpawnPermissi
 use crate::integrations::{
     launch_ctrl,
     terminal_close::{self, CloseOutcome, ClosePlan, CloseStage, ProbeVerdict},
+    workspace_trust::{self, StandaloneTrustAction, TrustAssessment},
 };
 use crate::models::{AskRequest, ChannelAction, ChannelResult, OutputFormat, QuestionAnswer};
 #[cfg(test)]
@@ -601,6 +602,7 @@ enum Approval {
     AllowOnce,
     AllowPair,
     AllowTarget,
+    AllowOnceTerminalTrust,
     Deny,
     DenyPair,
 }
@@ -611,6 +613,7 @@ impl Approval {
             Self::AllowOnce => "allow_once",
             Self::AllowPair => "allow_pair",
             Self::AllowTarget => "allow_target",
+            Self::AllowOnceTerminalTrust => "allow_once_terminal_trust",
             Self::Deny => "deny",
             Self::DenyPair => "deny_pair",
         }
@@ -621,6 +624,7 @@ impl Approval {
             "allow_once" => Some(Self::AllowOnce),
             "allow_pair" => Some(Self::AllowPair),
             "allow_target" => Some(Self::AllowTarget),
+            "allow_once_terminal_trust" => Some(Self::AllowOnceTerminalTrust),
             "deny" => Some(Self::Deny),
             "deny_pair" => Some(Self::DenyPair),
             _ => None,
@@ -631,7 +635,9 @@ impl Approval {
         use crate::confirm::ActionRole;
         match self {
             Self::AllowOnce => ActionRole::Primary,
-            Self::AllowPair | Self::AllowTarget => ActionRole::Default,
+            Self::AllowPair | Self::AllowTarget | Self::AllowOnceTerminalTrust => {
+                ActionRole::Default
+            }
             Self::Deny | Self::DenyPair => ActionRole::Destructive,
         }
     }
@@ -640,11 +646,13 @@ impl Approval {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AuthDecision {
     allowed: bool,
+    grant_workspace_trust: bool,
     reason: Option<String>,
 }
 
 enum ApprovalAction<'a> {
     Spawn {
+        untrusted_workspace: bool,
         permission: SpawnPermission,
         inherited_yolo: bool,
         label: Option<&'a str>,
@@ -675,6 +683,18 @@ struct ApprovalContext<'a> {
     action: ApprovalAction<'a>,
 }
 
+impl ApprovalAction<'_> {
+    fn untrusted_workspace(&self) -> bool {
+        matches!(
+            self,
+            Self::Spawn {
+                untrusted_workspace: true,
+                ..
+            }
+        )
+    }
+}
+
 const MAX_APPROVAL_BODY_CHARS: usize = 4000;
 
 fn approval_options(
@@ -682,11 +702,40 @@ fn approval_options(
     from: AgentKind,
     to: AgentKind,
     adopting: bool,
+    untrusted_workspace: bool,
 ) -> Vec<(Approval, String, String)> {
     use Approval::*;
     let from_name = from.label();
     let to_name = to.label();
     let pair = format!("{from_name} → {to_name}");
+    if untrusted_workspace {
+        return match lang {
+            Lang::Zh => vec![
+                (AllowOnce, "允许并信任此目录".into(), if to == AgentKind::Pi {
+                    "本次启动同时信任此目录并传 --approve".into()
+                } else {
+                    format!("本次启动同时把该工作目录写入 {to_name} 的信任配置")
+                }),
+                (AllowPair, format!("总是允许 {pair}（并信任本次目录）"), "记住的协作规则仅适用于同类协作，不会自动信任其他未信任目录".into()),
+                (AllowTarget, format!("总是允许任意 Agent → {to_name}（并信任本次目录）"), "包含创建与唤醒（不含托管），不会自动信任其他未信任目录".into()),
+                (AllowOnceTerminalTrust, "仅启动，稍后在终端自行信任".into(), "本次允许启动但不写入信任配置，需在打开的终端中手动确认".into()),
+                (Deny, "拒绝".into(), "本次不执行且不写入信任配置，可在下方填写原因告知发起会话".into()),
+                (DenyPair, format!("总是拒绝 {pair}"), "之后自动拒绝此类协作，可在下方填写原因".into()),
+            ],
+            Lang::En => vec![
+                (AllowOnce, "Allow once & trust folder".into(), if to == AgentKind::Pi {
+                    "Also trusts this folder and passes --approve for this launch".into()
+                } else {
+                    format!("Also adds this folder to {to_name}'s trust settings for this launch")
+                }),
+                (AllowPair, format!("Always allow {pair} (and trust this folder)"), "Remembered collaboration rule applies to future spawns, not future untrusted folders".into()),
+                (AllowTarget, format!("Always allow any Agent → {to_name} (and trust this folder)"), "Covers spawn and wake (not supervision); does not auto-trust future untrusted folders".into()),
+                (AllowOnceTerminalTrust, "Launch & handle trust in terminal".into(), "Allow this launch without writing trust settings; confirm the prompt in the terminal instead".into()),
+                (Deny, "Deny".into(), "Decline without writing trust settings; add an optional reason below".into()),
+                (DenyPair, format!("Always deny {pair}"), "Automatically deny future requests from this pair; add an optional reason below".into()),
+            ],
+        };
+    }
     let mut options = match lang {
         Lang::Zh => vec![
             (AllowOnce, "仅本次允许".into(), String::new()),
@@ -822,6 +871,7 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
         Some(title) => format!("{from_name} ({title})"),
         None => from_name.to_owned(),
     };
+    let untrusted_workspace = ctx.action.untrusted_workspace();
     let adopting = matches!(ctx.action, ApprovalAction::Adopt { .. });
     let cwd_display = if ctx.cwd.trim().is_empty() {
         "-"
@@ -845,6 +895,7 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
             effort,
             detached,
             task,
+            ..
         } => {
             let (perm_short, perm_desc, perm_mode) = match permission {
                 SpawnPermission::ReadOnly => (
@@ -894,7 +945,11 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                     },
                 )
             };
-            let title = if zh {
+            let title = if untrusted_workspace && zh {
+                format!("允许 {from_name} 创建 {to_name} 子会话并信任目录？")
+            } else if untrusted_workspace {
+                format!("Allow {from_name} to start {to_name} and trust folder?")
+            } else if zh {
                 format!("允许 {from_name} 创建 {to_name} 子会话？")
             } else {
                 format!("Allow {from_name} to start a {to_name} child session?")
@@ -905,6 +960,13 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                 format!(
                     "{caller_summary_ref} wants to start a {to_name} child session for the task below"
                 )
+            };
+            let summary = match (untrusted_workspace, zh) {
+                (true, true) => format!("{summary}。允许后将同时为 {to_name} 信任 {cwd_display}"),
+                (true, false) => {
+                    format!("{summary}. Approving also trusts {cwd_display} for {to_name}")
+                }
+                _ => summary,
             };
             let summary = if *permission == SpawnPermission::Yolo {
                 format!("{summary} · {perm_short}")
@@ -961,6 +1023,13 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
                     if zh { "监督" } else { "Supervision" }
                 ),
             ];
+            if untrusted_workspace {
+                lines.insert(3, if zh {
+                    format!("- **目录信任**：此目录尚未被 {to_name} 信任。选择「允许」将同时为 {to_name} 信任此目录；也可选择「仅启动，稍后在终端自行信任」。")
+                } else {
+                    format!("- **Workspace trust**: This folder is not yet trusted by {to_name}. Approving will also trust this folder for {to_name}, or choose \"Launch & handle trust in terminal\" to handle it there.")
+                });
+            }
             let mut model_parts = Vec::new();
             if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
                 model_parts.push(markdown_inline_code(m));
@@ -1117,16 +1186,22 @@ fn build_approval_spec(lang: Lang, ctx: &ApprovalContext<'_>) -> crate::models::
         }
     };
 
-    let choices = approval_options(lang, ctx.from_kind, ctx.to_kind, adopting)
-        .into_iter()
-        .map(|(choice, label, description)| ConfirmChoice {
-            id: choice.action_id().into(),
-            label,
-            description,
-            role: choice.role(),
-            variant: None,
-        })
-        .collect();
+    let choices = approval_options(
+        lang,
+        ctx.from_kind,
+        ctx.to_kind,
+        adopting,
+        untrusted_workspace,
+    )
+    .into_iter()
+    .map(|(choice, label, description)| ConfirmChoice {
+        id: choice.action_id().into(),
+        label,
+        description,
+        role: choice.role(),
+        variant: None,
+    })
+    .collect();
 
     let created_at = chrono::Local::now().format("%H:%M:%S").to_string();
     ConfirmSpec {
@@ -1262,12 +1337,14 @@ async fn authorize(
     .await?
     else {
         return Ok(AuthDecision {
+            grant_workspace_trust: false,
             allowed: false,
             reason: None,
         });
     };
     let Some(choice) = Approval::from_action_id(&result.action_id) else {
         return Ok(AuthDecision {
+            grant_workspace_trust: false,
             allowed: false,
             reason: None,
         });
@@ -1278,10 +1355,11 @@ async fn authorize(
     ) {
         remember(ctx.from_kind, ctx.to_kind, choice)?;
     }
-    let allowed = matches!(
+    let allow_with_trust = matches!(
         choice,
         Approval::AllowOnce | Approval::AllowPair | Approval::AllowTarget
     );
+    let allowed = allow_with_trust || choice == Approval::AllowOnceTerminalTrust;
     let reason = if allowed {
         None
     } else {
@@ -1290,7 +1368,11 @@ async fn authorize(
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty())
     };
-    Ok(AuthDecision { allowed, reason })
+    Ok(AuthDecision {
+        allowed,
+        grant_workspace_trust: allow_with_trust && ctx.action.untrusted_workspace(),
+        reason,
+    })
 }
 
 fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'static str> {
@@ -1981,6 +2063,103 @@ async fn place_and_bind(
     Ok(started)
 }
 
+async fn authorize_standalone_workspace_trust(
+    state: &Arc<ServerState>,
+    lang: Lang,
+    caller_kind: Option<AgentKind>,
+    caller_sid: Option<&str>,
+    caller_title: Option<&str>,
+    agent: AgentKind,
+    cwd: &str,
+) -> Result<StandaloneTrustAction, String> {
+    let requester_summary = caller_kind.map(|kind| {
+        let requester = format_agent_ref(kind, caller_title, caller_sid);
+        match lang {
+            Lang::Zh => format!("发起方：{requester}"),
+            Lang::En => format!("Requested by {requester}"),
+        }
+    });
+    let task = crate::ipc::ConfirmTask {
+        development: None,
+        caller_cwd: Some(cwd.to_owned()),
+        spec: workspace_trust::build_standalone_trust_confirm_spec(
+            lang,
+            agent,
+            cwd,
+            requester_summary.as_deref(),
+        ),
+        popup_edit: None,
+        source: match lang {
+            Lang::Zh => "Agent 协作",
+            Lang::En => "Agent collaboration",
+        }
+        .into(),
+        lang: lang.code().into(),
+        project: cwd.to_owned(),
+        agent_kind: caller_kind.unwrap_or(agent).as_str().into(),
+        agent_session_id: caller_sid
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("workspace-trust:{}", uuid::Uuid::new_v4())),
+        caller_pid: 0,
+        memory: None,
+    };
+    let result = super::run_internal_collab_confirm(
+        state,
+        task,
+        caller_title.map(str::to_owned),
+        crate::cli::agents_collab_cmd::RESPONSE_TIMEOUT,
+    )
+    .await?;
+    Ok(result
+        .and_then(|result| StandaloneTrustAction::from_action_id(&result.action_id))
+        .unwrap_or(StandaloneTrustAction::Cancel))
+}
+
+fn spawn_uses_desktop_route(agent: AgentKind, parent_terminal: Option<&str>) -> bool {
+    use crate::codex_desktop::LaunchTarget;
+    use crate::integrations::{agent_launch, terminal_placement};
+    if !matches!(agent, AgentKind::Codex | AgentKind::Antigravity) {
+        return false;
+    }
+    if terminal_placement::parent_supports_colocation(parent_terminal) {
+        let item = agent_launch::readiness(agent);
+        if item.launch_supported && item.ready {
+            return false;
+        }
+    }
+    let target = if agent == AgentKind::Codex {
+        crate::codex_desktop::launch_status(false).target
+    } else {
+        crate::antigravity_desktop::launch_status(false).target
+    };
+    target == Some(LaunchTarget::Desktop)
+}
+
+async fn finalize_spawn_status(
+    agent: AgentKind,
+    started: &super::task_launch::SpawnStarted,
+    lang: Lang,
+    cwd: &str,
+) -> (&'static str, Option<(&'static str, String)>) {
+    use crate::integrations::rex_terminal::{inspect_for_trust_known, TrustScreenStatus};
+    if started.session_id.is_some() {
+        return ("started", None);
+    }
+    if let Some(rex) = &started.rex {
+        if let TrustScreenStatus::WaitingTrust { reason } =
+            inspect_for_trust_known(agent, rex).await
+        {
+            let notice = match lang {
+                Lang::Zh => format!("{} 已在终端打开，但停在首次工作区信任提示界面（{}）。请在对应终端窗口手动确认信任后，会话将自动继续；请勿重复创建子会话。", agent.label(), cwd),
+                Lang::En => format!("{} opened in the terminal and is waiting at its workspace trust prompt ({}). Confirm trust in that terminal pane to continue; do not spawn a duplicate child.", agent.label(), cwd),
+            };
+            return ("waitingTrust", Some((reason, notice)));
+        }
+    }
+    ("launched", None)
+}
+
 async fn spawn(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
@@ -2020,7 +2199,12 @@ async fn spawn(
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Ok(error("missingCwd"));
     }
-    let cwd = cwd.to_string_lossy().into_owned();
+    let Ok(cwd) = std::fs::canonicalize(&cwd) else {
+        return Ok(error("missingCwd"));
+    };
+    let Ok(cwd) = cwd.into_os_string().into_string() else {
+        return Ok(error("missingCwd"));
+    };
     let choice = ModelChoice::new(model, effort);
     choice.check_for(agent)?;
     let title = title.as_deref().and_then(clean_title).map(|t| t.text);
@@ -2071,52 +2255,107 @@ async fn spawn(
         task.insert_str(0, "Read-only task. Do not change files or system state, or run commands with side effects.\n\n");
     }
     agent_launch::validate_task_body(&task, false)?;
-    let lang = Lang::resolve(&cfg.general.language);
-    let decision = match (rules.resolve_policy(from_kind, agent), from_kind) {
-        (CollabPolicy::Deny, _) => AuthDecision {
-            allowed: false,
-            reason: None,
-        },
-        (CollabPolicy::Ask, Some(from)) => {
-            let ctx = ApprovalContext {
-                from_kind: from,
-                from_session_id: parent_id.as_deref().unwrap_or_default(),
-                from_title: caller.title(),
-                to_kind: agent,
-                cwd: &cwd,
-                action: ApprovalAction::Spawn {
-                    permission,
-                    inherited_yolo,
-                    label: label.as_deref(),
-                    title: title.as_deref(),
-                    model: choice.model.as_deref(),
-                    effort: choice.effort.as_deref(),
-                    detached,
-                    task: &display_task,
-                },
-            };
-            authorize(state, lang, &ctx).await?
-        }
-        _ => AuthDecision {
-            allowed: true,
-            reason: None,
-        },
-    };
-    if !decision.allowed {
-        audit.reason = decision.reason.clone();
+    let policy = rules.resolve_policy(from_kind, agent);
+    if policy == CollabPolicy::Deny {
         state
             .collab_audit
             .append(audit)
             .map_err(|e| e.to_string())?;
-        return Ok(denied_error(decision.reason.as_deref()));
+        return Ok(denied_error(None));
     }
-    let supervisor = parent.filter(|_| !detached);
     let parent_pid = parent.and_then(|(k, id)| state.agents.live_pid_of(k, id));
+    let parent_terminal = parent_pid
+        .and_then(detect::terminal_kind)
+        .map(str::to_owned);
+    let trust_assessment = if workspace_trust::supports_terminal_trust(agent) {
+        let roots = state.workspace_trust_roots_for(agent, cfg);
+        let cwd = cwd.clone();
+        let parent_terminal = parent_terminal.clone();
+        let inherit = rules.inherit_worktree_trust;
+        tokio::task::spawn_blocking(move || {
+            if spawn_uses_desktop_route(agent, parent_terminal.as_deref()) {
+                TrustAssessment::NotApplicable
+            } else {
+                workspace_trust::assess_with_roots(
+                    agent,
+                    std::path::Path::new(&cwd),
+                    inherit,
+                    &roots,
+                )
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        TrustAssessment::NotApplicable
+    };
+
+    let lang = Lang::resolve(&cfg.general.language);
+    let untrusted_workspace = matches!(trust_assessment, TrustAssessment::Untrusted);
+    let inheritable = matches!(
+        trust_assessment,
+        TrustAssessment::InheritableWorktree { .. }
+    );
+    let should_grant_trust = if let (CollabPolicy::Ask, Some(from)) = (policy, from_kind) {
+        let ctx = ApprovalContext {
+            from_kind: from,
+            from_session_id: parent_id.as_deref().unwrap_or_default(),
+            from_title: caller.title(),
+            to_kind: agent,
+            cwd: &cwd,
+            action: ApprovalAction::Spawn {
+                untrusted_workspace,
+                permission,
+                inherited_yolo,
+                label: label.as_deref(),
+                title: title.as_deref(),
+                model: choice.model.as_deref(),
+                effort: choice.effort.as_deref(),
+                detached,
+                task: &display_task,
+            },
+        };
+        let decision = authorize(state, lang, &ctx).await?;
+        if !decision.allowed {
+            audit.reason = decision.reason.clone();
+            state
+                .collab_audit
+                .append(audit)
+                .map_err(|e| e.to_string())?;
+            return Ok(denied_error(decision.reason.as_deref()));
+        }
+        decision.grant_workspace_trust || inheritable
+    } else if untrusted_workspace {
+        match authorize_standalone_workspace_trust(
+            state,
+            lang,
+            from_kind,
+            parent_id.as_deref(),
+            caller.title(),
+            agent,
+            &cwd,
+        )
+        .await?
+        {
+            StandaloneTrustAction::Cancel => {
+                audit.reason = Some("workspaceTrustDeclined".into());
+                state
+                    .collab_audit
+                    .append(audit)
+                    .map_err(|e| e.to_string())?;
+                return Ok(error("workspaceTrustDeclined"));
+            }
+            StandaloneTrustAction::TrustAndLaunch => true,
+            StandaloneTrustAction::LaunchInTerminal => false,
+        }
+    } else {
+        inheritable
+    };
+
+    let supervisor = parent.filter(|_| !detached);
     let request = SpawnPlacementRequest {
         parent_pid,
-        parent_terminal: parent_pid
-            .and_then(detect::terminal_kind)
-            .map(str::to_owned),
+        parent_terminal,
         mode: placement.unwrap_or(rules.rex_placement),
         keep_open,
         label: label.clone().or_else(|| title.clone()),
@@ -2139,6 +2378,7 @@ async fn spawn(
         resolved_session: None,
     };
     let launch = super::task_launch::CollabSpawn {
+        approve_workspace: false,
         agent,
         task,
         cwd,
@@ -2153,7 +2393,7 @@ async fn spawn(
     let prepared = super::task_launch::prepare_collab_spawn(launch).await;
     let started = match prepared {
         Err(reason) => Err(reason),
-        Ok(prepared) => {
+        Ok(mut prepared) => {
             let reservation = match reserve_with_pressure(state, &audit.id, &entry, |candidate| {
                 run_auto_close_for_session(state, candidate, CloseTrigger::PressureQuota)
             })
@@ -2162,6 +2402,30 @@ async fn spawn(
                 Ok(slot) => slot,
                 Err(code) => return Ok(error(code)),
             };
+            if let Some(record) = prepared.record.as_mut().filter(|_| should_grant_trust) {
+                let cwd = entry.cwd.clone();
+                let grant_state = Arc::clone(state);
+                let cfg = cfg.clone();
+                match tokio::task::spawn_blocking(move || {
+                    grant_state.grant_workspace_trust(agent, std::path::Path::new(&cwd), &cfg)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                {
+                    Ok(outcome) => record.approve_workspace = outcome.pass_pi_approve_flag,
+                    Err(e) => {
+                        drop(reservation);
+                        let reason = format!("workspaceTrustFailed: {e}");
+                        audit.outcome = "failed".into();
+                        audit.reason = Some(reason.clone());
+                        state
+                            .collab_audit
+                            .append(audit)
+                            .map_err(|e| e.to_string())?;
+                        return Ok(json!({"ok":false,"code":"spawnFailed","reason":reason}));
+                    }
+                }
+            }
             #[cfg(target_os = "macos")]
             let window = prepare_window(state, caller.session(), &prepared).await;
             #[cfg(not(target_os = "macos"))]
@@ -2187,11 +2451,7 @@ async fn spawn(
     if let Some(id) = &started.launch_id {
         started.session_id = wait_for_spawn(state, id).await;
     }
-    let status = if started.session_id.is_some() {
-        "started"
-    } else {
-        "launched"
-    };
+    let (status, waiting_trust) = finalize_spawn_status(agent, &started, lang, &entry.cwd).await;
     audit.at = now_ms();
     audit.outcome = status.into();
     audit.transport = Some(started.route.into());
@@ -2219,6 +2479,11 @@ async fn spawn(
     let mut result = json!({"ok":true,"status":status,"agent":agent.as_str(),"route":started.route,
         "sessionId":started.session_id,"launchId":started.launch_id,"placementLabel":started.placement_label,
         "parentSessionId":parent_id,"supervisorSessionId":supervisor.map(|(_,id)|id),"spawnDepth":depth});
+    if let Some((trust_reason, notice)) = waiting_trust {
+        result["waitingTrust"] = json!(true);
+        result["trustReason"] = json!(trust_reason);
+        result["notice"] = json!(notice);
+    }
     if let Err(e) = state.collab_audit.append(audit) {
         result["auditError"] = json!(e.to_string());
     }
@@ -4581,10 +4846,12 @@ async fn adopt(
     }
     let decision = match cfg.agent_collaboration.resolve_adopt_policy(sup.0, child.0) {
         CollabPolicy::Allow => AuthDecision {
+            grant_workspace_trust: false,
             allowed: true,
             reason: None,
         },
         CollabPolicy::Deny => AuthDecision {
+            grant_workspace_trust: false,
             allowed: false,
             reason: None,
         },
@@ -5497,6 +5764,167 @@ mod tests {
                 "{entries:?}"
             );
         }
+    }
+
+    #[test]
+    fn merged_spawn_approval_spec_discloses_untrusted_workspace_in_single_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        let ctx = ApprovalContext {
+            from_kind: AgentKind::Claude,
+            from_session_id: "parent",
+            from_title: None,
+            to_kind: AgentKind::Pi,
+            cwd,
+            action: ApprovalAction::Spawn {
+                untrusted_workspace: true,
+                permission: SpawnPermission::Yolo,
+                inherited_yolo: false,
+                label: None,
+                title: None,
+                model: None,
+                effort: None,
+                detached: false,
+                task: "review",
+            },
+        };
+        for (lang, title, summary, body) in [
+            (Lang::Zh, "并信任目录", "信任", "**目录信任**"),
+            (
+                Lang::En,
+                "and trust folder",
+                "also trusts",
+                "**Workspace trust**",
+            ),
+        ] {
+            let spec = build_approval_spec(lang, &ctx);
+            assert!(spec.validate().is_ok(), "{:?}", spec.validate());
+            assert!(!serde_json::to_string(&spec)
+                .unwrap()
+                .chars()
+                .any(|c| matches!(c, '\u{2600}'..='\u{27bf}' | '\u{1f300}'..='\u{1faff}')));
+            assert!(spec.title.contains(title));
+            assert!(spec.detail.summary.contains(summary));
+            assert!(spec.detail.summary.contains(cwd));
+            assert!(spec.detail.summary.contains("YOLO"));
+            assert!(spec.detail.body_md.contains(body));
+            assert!(spec.detail.body_md.contains(cwd));
+            assert!(spec.choices[0].description.contains("--approve"));
+            assert_eq!(
+                spec.choices
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "allow_once",
+                    "allow_pair",
+                    "allow_target",
+                    "allow_once_terminal_trust",
+                    "deny",
+                    "deny_pair"
+                ]
+            );
+            assert_eq!(spec.choices[3].role, crate::confirm::ActionRole::Default);
+        }
+        assert!(!state.workspace_trust_roots().pi_trust_json.exists());
+    }
+
+    #[tokio::test]
+    async fn finalize_spawn_status_surfaces_waiting_trust_when_rex_detects_trust_dialog() {
+        use crate::integrations::rex_terminal::{fake, TrustScreenStatus};
+        let dir = tempfile::tempdir().unwrap();
+        let _state = super::super::test_state(dir.path());
+        let cwd = dir.path().to_str().unwrap();
+        let agent = AgentKind::Claude;
+        let mut started = super::super::task_launch::SpawnStarted {
+            route: "terminal",
+            session_id: None,
+            launch_id: Some("launch".into()),
+            placement_label: String::new(),
+            keep_open: false,
+            process_ownership: None,
+            rex: Some(OwnedRexBlock {
+                server: None,
+                session_id: "rex".into(),
+                window_id: "window".into(),
+                block_id: "block-1".into(),
+                parent_window_id: None,
+                parent_block_id: None,
+                dedicated_window: false,
+                launch_id: "launch".into(),
+            }),
+        };
+        let waiting = TrustScreenStatus::WaitingTrust {
+            reason: "claude_trust_dialog",
+        };
+        fake::set_trust_inspection(agent, "block-1", waiting);
+        started.session_id = Some("registered".into());
+        assert_eq!(
+            finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+            ("started", None)
+        );
+        // The one-shot inspection must still be available after registration.
+        started.session_id = None;
+        let (status, detail) = finalize_spawn_status(agent, &started, Lang::En, cwd).await;
+        assert_eq!(status, "waitingTrust");
+        let (reason, notice) = detail.unwrap();
+        assert_eq!(reason, "claude_trust_dialog");
+        assert!(notice.contains(cwd));
+        assert!(notice.contains("Confirm trust in that terminal pane"));
+        assert!(notice.contains("do not spawn a duplicate child"));
+        for screen in [
+            TrustScreenStatus::NotWaitingTrust,
+            TrustScreenStatus::Unavailable,
+        ] {
+            fake::set_trust_inspection(agent, "block-1", screen);
+            assert_eq!(
+                finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+                ("launched", None)
+            );
+        }
+        started.rex = None;
+        assert_eq!(
+            finalize_spawn_status(agent, &started, Lang::En, cwd).await,
+            ("launched", None)
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_trust_declined_blocks_spawn_without_writing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let config = state.workspace_trust_roots().claude_json;
+        assert!(config.starts_with(dir.path()));
+        assert!(!config.exists());
+        let mut cfg = AppConfig::default();
+        cfg.agent_collaboration.default_policy = CollabPolicy::Allow;
+        let caller = VerifiedCaller::Agent {
+            kind: AgentKind::Pi,
+            session_id: "parent".into(),
+            title: None,
+        };
+        let action = CollabAction::Spawn {
+            agent: AgentKind::Claude,
+            task: "review".into(),
+            cwd: Some(dir.path().to_string_lossy().into_owned()),
+            title: None,
+            label: None,
+            model: None,
+            effort: None,
+            permission: SpawnPermission::AgentDefault,
+            permission_omitted: false,
+            placement: None,
+            keep_open: false,
+            detached: false,
+        };
+        let result = spawn(&state, &cfg, &caller, action).await.unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["code"], "workspaceTrustDeclined");
+        assert!(!config.exists());
+        let entries = state.collab_audit.query(Some("parent"), 1).unwrap();
+        assert_eq!(entries[0].outcome, "denied");
+        assert_eq!(entries[0].reason.as_deref(), Some("workspaceTrustDeclined"));
     }
 
     #[tokio::test]
@@ -7519,7 +7947,7 @@ mod supervision_tests {
         let child = (CHILD, "independent".to_owned());
         state.agents.upsert_working(CHILD, &child.1, None, None);
         for lang in [Lang::En, Lang::Zh] {
-            let options = approval_options(lang, PARENT, CHILD, true);
+            let options = approval_options(lang, PARENT, CHILD, true, false);
             assert_eq!(
                 options.iter().map(|o| o.0).collect::<Vec<_>>(),
                 [
@@ -7750,6 +8178,7 @@ mod supervision_tests {
                 to_kind: AgentKind::Codex,
                 cwd: "/tmp",
                 action: ApprovalAction::Spawn {
+                    untrusted_workspace: false,
                     permission: SpawnPermission::Yolo,
                     inherited_yolo,
                     label: None,
@@ -7787,6 +8216,7 @@ mod supervision_tests {
             to_kind: AgentKind::Codex,
             cwd: "/Users/me/SampleApp",
             action: ApprovalAction::Spawn {
+                untrusted_workspace: false,
                 permission: SpawnPermission::ReadOnly,
                 inherited_yolo: false,
                 label: Some("review-1"),

@@ -5648,6 +5648,46 @@ fn merge_task_files(target: &mut Vec<String>, extra: Vec<String>) -> Result<(), 
     Ok(())
 }
 
+async fn resolve_local_terminal_workspace_trust(
+    kind: crate::agents::AgentKind,
+    workspace: &str,
+) -> Result<bool, String> {
+    use crate::integrations::workspace_trust::{self, StandaloneTrustAction, TrustAssessment};
+    if !workspace_trust::supports_terminal_trust(kind) {
+        return Ok(false);
+    }
+    let cwd = std::path::Path::new(workspace).to_owned();
+    let (assessment, lang, cwd, cfg) = tokio::task::spawn_blocking(move || {
+        let cfg = AppConfig::load_without_secrets();
+        let lang = crate::i18n::Lang::resolve(&cfg.general.language);
+        let assessment = workspace_trust::assess_for(kind, &cwd, &cfg);
+        (assessment, lang, cwd, cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match assessment {
+        TrustAssessment::NotApplicable | TrustAssessment::AlreadyTrusted => return Ok(false),
+        TrustAssessment::InheritableWorktree { .. } => {}
+        TrustAssessment::Untrusted => {
+            let task = crate::client::new_task_trust_confirm(lang, kind, workspace);
+            let result = crate::client::run_confirm_async(task).await;
+            match result.and_then(|r| StandaloneTrustAction::from_action_id(&r.action_id)) {
+                Some(StandaloneTrustAction::TrustAndLaunch) => {}
+                Some(StandaloneTrustAction::LaunchInTerminal) => return Ok(false),
+                Some(StandaloneTrustAction::Cancel) | None => {
+                    return Err("workspaceTrustDeclined".into())
+                }
+            }
+        }
+    }
+    let outcome =
+        tokio::task::spawn_blocking(move || workspace_trust::grant_live(kind, &cwd, &cfg))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?;
+    Ok(outcome.pass_pi_approve_flag)
+}
+
 /// Start a task through the same private LaunchRecord and platform-terminal bridge used by IM.
 /// Same-project tasks carry a link in `task`. Only snapshot launches supply a todo ID
 /// for attachment delivery and removal from the source project after a successful launch.
@@ -5876,6 +5916,14 @@ pub async fn new_task_launch(
         return Ok(());
     }
     let kind = parsed_kind;
+    let workspace = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
+    let approve_workspace = resolve_local_terminal_workspace_trust(
+        kind,
+        workspace
+            .to_str()
+            .ok_or("Workspace path is not valid UTF-8")?,
+    )
+    .await?;
     let permission = permission_mode;
     let runtime = tokio::runtime::Handle::current();
     // create_record 内部含 login-shell readiness 复检（≤2s 阻塞探测），放 blocking 线程。
@@ -5915,9 +5963,9 @@ pub async fn new_task_launch(
             target: String::new(),
         };
         let prompt = compose_terminal_task(kind, &skills, task, &mut delivery);
-        let record = match agent_launch::create_record_with_options(
+        let record = match agent_launch::create_record_with_workspace_trust(
             source,
-            std::path::Path::new(&workspace),
+            &workspace,
             kind,
             permission,
             &prompt,
@@ -5925,6 +5973,7 @@ pub async fn new_task_launch(
             &delivery.warnings,
             &choice,
             allow_max,
+            approve_workspace,
         ) {
             Ok(record) => record,
             Err(error) => {

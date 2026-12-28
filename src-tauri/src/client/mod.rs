@@ -2093,19 +2093,51 @@ pub fn run_ask_capture(mut task: crate::ipc::TaskRequest, timeout: Duration) -> 
     result
 }
 
+pub(crate) fn new_task_trust_confirm(
+    lang: crate::i18n::Lang,
+    kind: crate::agents::AgentKind,
+    workspace: &str,
+) -> crate::ipc::ConfirmTask {
+    use crate::i18n::Lang;
+    use crate::integrations::workspace_trust;
+    crate::ipc::ConfirmTask {
+        development: None,
+        caller_cwd: Some(workspace.into()),
+        spec: workspace_trust::build_standalone_trust_confirm_spec(lang, kind, workspace, None),
+        popup_edit: None,
+        source: match lang {
+            Lang::Zh => "新建任务",
+            Lang::En => "New task",
+        }
+        .into(),
+        lang: lang.code().into(),
+        project: workspace.into(),
+        agent_kind: kind.as_str().into(),
+        agent_session_id: format!("workspace-trust:{}", uuid::Uuid::new_v4()),
+        caller_pid: 0,
+        memory: None,
+    }
+}
+
 /// Submit a structured permission confirmation. Every transport/protocol/fallback failure returns
 /// `None` so the hook writes no decision and the agent keeps its native approval flow.
-pub fn run_confirm(mut task: crate::ipc::ConfirmTask) -> Option<crate::models::ConfirmResult> {
+pub fn run_confirm(task: crate::ipc::ConfirmTask) -> Option<crate::models::ConfirmResult> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    runtime.block_on(run_confirm_async(task))
+}
+
+pub async fn run_confirm_async(
+    mut task: crate::ipc::ConfirmTask,
+) -> Option<crate::models::ConfirmResult> {
     if let Err(error) = crate::development::verification::decorate_confirm(&mut task) {
         eprintln!("AskHuman: {error}");
         return None;
     }
     let info = task.development.clone();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let result = runtime.block_on(async move {
+    let result = async move {
         if task.development.is_none() && recovery::available_or_restore().await {
             return recovery::confirm(task).await;
         }
@@ -2129,7 +2161,8 @@ pub fn run_confirm(mut task: crate::ipc::ConfirmTask) -> Option<crate::models::C
             .await
             .ok()?;
         read_confirm_frames(&mut reader).await
-    });
+    }
+    .await;
     if let Some(info) = info.filter(|info| !info.relay) {
         let stdout = result
             .as_ref()

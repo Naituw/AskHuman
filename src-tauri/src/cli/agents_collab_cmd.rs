@@ -636,20 +636,25 @@ fn render(result: &Value, lang: Lang) -> String {
         return body;
     }
     if result["ok"] == true && result["agent"].is_string() {
-        let outcome = if result["status"] == "started" {
-            t(lang, "Started", "已启动")
-        } else {
-            t(lang, "Launched, awaiting session", "已启动，等待会话注册")
+        let outcome = match result["status"].as_str() {
+            Some("started") => t(lang, "Started", "已启动"),
+            Some("waitingTrust") => t(lang, "Waiting for workspace trust", "等待工作区信任确认"),
+            _ => t(lang, "Launched, awaiting session", "已启动，等待会话注册"),
         };
         let id = result["sessionId"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("launchId={}", field(result, "launchId")));
-        return format!(
+        let mut rendered = format!(
             "{outcome}  {}  {id}  {}",
             field(result, "agent"),
             field(result, "placementLabel")
         );
+        if let Some(notice) = result["notice"].as_str().filter(|s| !s.trim().is_empty()) {
+            rendered.push('\n');
+            rendered.push_str(notice);
+        }
+        return rendered;
     }
     if let Some(entries) = result["entries"].as_array() {
         if entries.is_empty() {
@@ -817,6 +822,23 @@ mod tests {
 
     fn command(sub: &str, args: &[&str]) -> Command {
         parse(sub, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn waiting_trust_shows_localized_status_and_notice() {
+        for (lang, label, notice) in [
+            (
+                Lang::En,
+                "Waiting for workspace trust",
+                "Confirm trust in the terminal.",
+            ),
+            (Lang::Zh, "等待工作区信任确认", "请在终端确认信任。"),
+        ] {
+            let result = serde_json::json!({"ok":true,"agent":"claude","status":"waitingTrust","launchId":"launch","notice":notice});
+            let output = render(&result, lang);
+            assert!(output.starts_with(label));
+            assert!(output.ends_with(&format!("\n{notice}")));
+        }
     }
 
     #[test]

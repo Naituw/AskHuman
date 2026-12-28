@@ -1647,6 +1647,11 @@ async fn start_task_input_form(
             }
             .to_string(),
             Err(StartError::Message(message)) => message,
+            Err(StartError::WorkspaceTrustDeclined) => match lang {
+                Lang::Zh => "已取消启动：工作目录尚未被该 Agent 信任。",
+                Lang::En => "Launch cancelled: the workspace is not yet trusted for this Agent.",
+            }
+            .to_string(),
             Err(StartError::Terminal(error)) => format!("Failed to launch task: {error:#}"),
             Err(StartError::MaxRequired(required)) => {
                 super::task_launch::max_required_text(&required, lang)

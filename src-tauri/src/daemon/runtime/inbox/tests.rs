@@ -461,6 +461,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
     config.general.popup_prewarm = false;
     let collab_notify = Arc::new(tokio::sync::Notify::new());
     Arc::new(ServerState {
+        trust_roots: None,
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
             collab_notify.clone(),
         ),

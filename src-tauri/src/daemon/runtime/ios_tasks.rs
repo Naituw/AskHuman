@@ -774,6 +774,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
             log(&format!("ios: task launch failed: {message}"));
             Err(String::new())
         }
+        Err(StartError::WorkspaceTrustDeclined) => Err("workspaceTrustDeclined".into()),
         Err(StartError::MaxRequired(_)) => Err(agent_launch::MaxRequired::REASON.into()),
         Err(StartError::Terminal(error)) => {
             log(&format!("ios: task launch failed: {error:#}"));

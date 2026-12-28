@@ -432,6 +432,8 @@ fn read_config_file_stamp() -> Option<ConfigFileStamp> {
 }
 
 pub(super) struct ServerState {
+    #[cfg(test)]
+    pub(super) trust_roots: Option<crate::integrations::workspace_trust::TrustRoots>,
     pub(super) activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore,
     pending_spawns: Mutex<collab::PendingSpawns>,
     pub(super) collab_rate_limiter: Mutex<crate::agents::collab::policy::CollabRateLimiter>,
@@ -554,6 +556,36 @@ struct GuiFocusEntry {
 }
 
 impl ServerState {
+    #[cfg(test)]
+    pub(super) fn workspace_trust_roots(&self) -> crate::integrations::workspace_trust::TrustRoots {
+        self.trust_roots.clone().expect("isolated test trust roots")
+    }
+
+    pub(super) fn workspace_trust_roots_for(
+        &self,
+        kind: AgentKind,
+        cfg: &AppConfig,
+    ) -> crate::integrations::workspace_trust::TrustRoots {
+        #[cfg(test)]
+        if let Some(roots) = &self.trust_roots {
+            return roots.clone();
+        }
+        crate::integrations::workspace_trust::TrustRoots::live_for(kind, cfg)
+    }
+
+    pub(super) fn grant_workspace_trust(
+        &self,
+        kind: AgentKind,
+        cwd: &std::path::Path,
+        cfg: &AppConfig,
+    ) -> anyhow::Result<crate::integrations::workspace_trust::TrustGrantOutcome> {
+        #[cfg(test)]
+        if let Some(roots) = &self.trust_roots {
+            return crate::integrations::workspace_trust::grant_with_roots(kind, cwd, roots);
+        }
+        crate::integrations::workspace_trust::grant_live(kind, cwd, cfg)
+    }
+
     /// 当前生效配置的快照。启动时 `load()` 初始化、config_watch 变更后刷新（`on_config_changed`），
     /// 密钥已解析。热路径（watch tick、入站消息、卡片回调、提交投放）一律读它，避免每次
     /// 「读盘 + JSON 解析 + macOS 钥匙串 IPC」；代价是配置变更后有 config_watch 去抖窗（~300ms）
@@ -583,6 +615,9 @@ fn test_state_with_native(
     config.session_title.enabled = Some(true);
     let collab_notify = Arc::new(tokio::sync::Notify::new());
     Arc::new(ServerState {
+        trust_roots: Some(crate::integrations::workspace_trust::TrustRoots::under(
+            &directory.join("trust-home"),
+        )),
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
             collab_notify.clone(),
         ),
@@ -1367,6 +1402,8 @@ async fn serve(
     }
     let collab_notify = Arc::new(tokio::sync::Notify::new());
     let mut state = ServerState {
+        #[cfg(test)]
+        trust_roots: None,
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
             collab_notify.clone(),
         ),
