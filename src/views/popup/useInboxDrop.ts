@@ -11,13 +11,14 @@
 // not scroll under the pointer.
 // Pure decisions live in inboxDrop.ts; this applies them to the window the page owns.
 import { ref } from "vue";
+import { dispatchNestedFileDrop } from "../../lib/useFileDropZone";
 import { isWindows } from "../../lib/platform";
 import type { DropLogTarget } from "../../lib/types";
 import { DRAG, dropPoints, dwellTarget, edgeSpeed, sameHit, serialDrag, type DragPayload, type DropHit, type DropReport } from "./inboxDrop";
 import type { DropReceiver, InboxLayout } from "./usePopupCore";
 
 type Point = [number, number];
-type Probe = DropHit | "preview" | null;
+type Probe = DropHit | "preview" | { kind: "nested"; element: Element } | null;
 export interface DropDestination { id: string; question: number }
 interface DropAim { hit: DropHit; destination: DropDestination }
 
@@ -75,6 +76,14 @@ export function useInboxDrop(env: InboxDropEnv) {
   /** A wait ran out and the window is changing form for it. */
   let opening: Promise<void> | null = null;
   let disposed = false;
+  let nestedOver: Element | null = null;
+
+  function setNestedOver(next: Element | null) {
+    if (nestedOver === next) return;
+    if (nestedOver) dispatchNestedFileDrop(nestedOver, { type: "leave" });
+    nestedOver = next;
+    if (nestedOver) dispatchNestedFileDrop(nestedOver, { type: "over" });
+  }
 
   function clearDwell() {
     if (timer) clearTimeout(timer);
@@ -92,6 +101,9 @@ export function useInboxDrop(env: InboxDropEnv) {
     if (!element) return null;
     const row = element.closest(".inbox-entry")?.querySelector<HTMLElement>("[data-inbox-row]");
     if (row?.dataset.inboxRow) return { kind: "row", id: row.dataset.inboxRow };
+    // Nested todo composers handle their own drops through Popup's single drag listener.
+    const nested = element.closest("[data-todo-add-drop], [data-todo-thread-drop]");
+    if (nested) return { kind: "nested", element: nested };
     // An attachment preview never takes files (as before).
     if (element.closest(".attachment-preview, .attachment-preview-divider")) return "preview";
     const id = env.active();
@@ -114,6 +126,12 @@ export function useInboxDrop(env: InboxDropEnv) {
   }
   /** Aim at what is lit for `hit`. Pointer moves come every few ms; only a change of target reaches the page's state. */
   function lightUp(hit: Probe) {
+    if (hit && typeof hit === "object" && hit.kind === "nested") {
+      setNestedOver(hit.element);
+      aim.value = null;
+      return;
+    }
+    setNestedOver(null);
     let next: DropAim | null = null;
     if (hit && hit !== "preview") {
       const destination = env.destination(hit);
@@ -136,7 +154,14 @@ export function useInboxDrop(env: InboxDropEnv) {
       hold = null;
     }
     const collapsed = env.view() === "collapsed";
-    const wanted = dwellTarget({ collapsed, hit: hit === "preview" ? null : hit, active: env.active(), fallback: env.fallback() });
+    const dropHit: DropHit | null =
+      !hit || hit === "preview" || hit.kind === "nested" ? null : hit;
+    const wanted = dwellTarget({
+      collapsed,
+      hit: dropHit,
+      active: env.active(),
+      fallback: env.fallback(),
+    });
     if (wanted === null || env.blocked() || opening) { clearDwell(); return; }
     if (dwell.value?.id === wanted) return;
     clearDwell();
@@ -160,6 +185,7 @@ export function useInboxDrop(env: InboxDropEnv) {
 
   /** The drag ended, with a drop or otherwise: nothing of it is left. */
   function finish() {
+    setNestedOver(null);
     dragging.value = false;
     aim.value = null;
     source.value = null;
@@ -172,6 +198,7 @@ export function useInboxDrop(env: InboxDropEnv) {
   }
   /** The drag left the window without dropping. One that opened the window and gave up closes it again, unless it comes back in time. */
   function left() {
+    setNestedOver(null);
     dragging.value = false;
     aim.value = null;
     source.value = null;
@@ -200,6 +227,10 @@ export function useInboxDrop(env: InboxDropEnv) {
     if (from) env.receiver(from)?.endDragOut();
     const turnedAway = (reason: Extract<DropReport, { kind: "turned_away" }>["reason"], id: string | null, target: DropLogTarget) =>
       env.report({ kind: "turned_away", reason, paths, id, target, ...(own ? { own } : {}) });
+    if (hit && typeof hit === "object" && hit.kind === "nested") {
+      dispatchNestedFileDrop(hit.element, { type: "drop", paths });
+      return;
+    }
     if (hit === "preview") {
       // A preview takes no files; an attachment dropped on the preview of the request it came from is no drop at all.
       const id = env.active();

@@ -7,12 +7,11 @@ import {
   codexDesktop,
   codexDesktopAttachments,
 } from "../../lib/ipc";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { AgentKind, AgentRecord, ImageAttachment } from "../../lib/types";
 import { recordSelectionKey } from "../../lib/desktopV7";
+import { useFileDropZone } from "../../lib/useFileDropZone";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
 import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
 import { primaryModifierPressed, primaryShortcutLabel } from "../../lib/platform";
@@ -100,7 +99,6 @@ function initialState(): ComposerSendState {
 // Keep the same reactive object across remounts so late replies settle the original session.
 const state = ref(initialState());
 const attachments = useInterjectAttachments(computed(() => state.value.attachments));
-let unlistenDrop: UnlistenFn | null = null;
 const receipt = ref<ReceiptNotice | null>(null);
 const receiptText = computed(() => {
   const current = receipt.value;
@@ -369,30 +367,11 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-function isComposerDrop(x: number, y: number): boolean {
-  const dpr = window.devicePixelRatio || 1;
-  for (const [cx, cy] of [
-    [x, y],
-    [x / dpr, y / dpr],
-  ]) {
-    if (document.elementFromPoint(cx, cy)?.closest("[data-interject-drop]")) return true;
-  }
-  return false;
-}
-
-onMounted(async () => {
-  unlistenDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    if (
-      event.payload.type === "drop" &&
-      canSend() && editable() &&
-      isComposerDrop(event.payload.position.x, event.payload.position.y)
-    ) {
-      attachments.appendPaths(event.payload.paths);
-    }
-  });
+const { isDragOver } = useFileDropZone({
+  selector: "[data-interject-drop]",
+  enabled: () => canSend() && editable() && !attachments.busy.value,
+  onDrop: (paths) => attachments.appendPaths(paths),
 });
-
-onBeforeUnmount(() => unlistenDrop?.());
 </script>
 
 <template>
@@ -413,7 +392,7 @@ onBeforeUnmount(() => unlistenDrop?.());
         {{ unavailableHint() }}
       </p>
       <div class="composer-stack" data-interject-drop @paste="paste">
-        <div class="composer">
+        <div class="composer" :class="{ 'is-drop-target': isDragOver }">
           <textarea
             v-model="state.draft"
             class="composer-input"
@@ -547,11 +526,17 @@ onBeforeUnmount(() => unlistenDrop?.());
   border-radius: var(--ws-radius);
   background: var(--ws-group);
   box-shadow: var(--ws-depth);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 .composer:focus-within {
   background: var(--ws-group);
   border-color: color-mix(in srgb, var(--accent) 70%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.composer.is-drop-target {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--ws-group));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .composer-input {
   display: block;

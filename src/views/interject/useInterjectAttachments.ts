@@ -1,10 +1,11 @@
-import { computed, ref, type Ref } from "vue";
+import { computed, ref, watch, type Ref } from "vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { fileToDataUrl } from "../../lib/theme";
 import { IMAGE_FILE_EXT, useLocalImageUrls } from "../../lib/localImageUrls";
 import type { ImageAttachment, InterjectAttachment } from "../../lib/types";
 
 interface PathDraft {
+  key?: string;
   path: string;
   name: string;
   isImage: boolean;
@@ -13,7 +14,27 @@ interface PathDraft {
 
 interface PastedDraft {
   key: string;
+  sha256?: string;
   image: ImageAttachment;
+}
+
+function contentDigest(value: string): string {
+  // Deterministic synchronous 128-bit digest across the entire payload so retries detect any change
+  // without introducing extra async hops in clipboard paste handling.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (ch ^ (i << 5)), 0xc2b2ae35);
+    h4 = Math.imul(h4 ^ (ch + (i >>> 3)), 0x27d4eb2f);
+  }
+  return [h1, h2, h3, h4]
+    .map((part) => (part >>> 0).toString(16).padStart(8, "0"))
+    .join("");
 }
 
 function fileName(path: string): string {
@@ -26,8 +47,20 @@ export interface AttachmentDraft {
   pastedSequence: number;
 }
 
+export interface AttachmentDraftOptions {
+  /** Optional cap on total attachments (`paths.length + pasted.length`). */
+  maxCount?: () => number | null;
+  /** Optional byte cap on each clipboard pasted image. */
+  maxPastedImageBytes?: () => number | null;
+  /** Optional custom message when `maxCount` would be exceeded. */
+  limitMessage?: (limit: number) => string;
+  /** Optional custom message when a pasted image exceeds `maxPastedImageBytes`. */
+  imageTooLargeMessage?: () => string;
+}
+
 export function useInterjectAttachments(
   draft: Readonly<Ref<AttachmentDraft>> = ref({ paths: [], pasted: [], pastedSequence: 0 }),
+  options: AttachmentDraftOptions = {},
 ) {
   const paths = computed(() => draft.value.paths);
   const pasted = computed(() => draft.value.pasted);
@@ -39,10 +72,32 @@ export function useInterjectAttachments(
   const thumbnails = previews.urls;
   const error = ref("");
   const busy = ref(false);
+  let generation = 0;
+  let activeReads = 0;
+
+  watch(draft, () => {
+    generation++;
+    activeReads = 0;
+    busy.value = false;
+    error.value = "";
+  });
+
+  function maxCount(): number | null {
+    const value = options.maxCount?.();
+    return typeof value === "number" && value > 0 ? value : null;
+  }
+
+  function limitError(limit: number): string {
+    return options.limitMessage?.(limit) ?? `At most ${limit} attachments are allowed.`;
+  }
 
   function reset(initial: InterjectAttachment[] = []): void {
+    generation++;
+    activeReads = 0;
+    busy.value = false;
     owner.value++;
     draft.value.paths = initial.map((attachment) => ({
+      key: `path-${++draft.value.pastedSequence}`,
       path: attachment.path,
       name: attachment.name || fileName(attachment.path),
       isImage: attachment.isImage,
@@ -53,11 +108,18 @@ export function useInterjectAttachments(
   }
 
   function appendPaths(values: string[]): void {
+    const limit = maxCount();
     const known = new Set(paths.value.map((item) => item.path));
+    let exceeded = false;
     for (const path of values) {
       if (!path || known.has(path)) continue;
+      if (limit !== null && paths.value.length + pasted.value.length >= limit) {
+        exceeded = true;
+        continue;
+      }
       known.add(path);
       const item: PathDraft = {
+        key: `path-${++draft.value.pastedSequence}`,
         path,
         name: fileName(path),
         isImage: IMAGE_FILE_EXT.test(path),
@@ -65,14 +127,18 @@ export function useInterjectAttachments(
       };
       paths.value.push(item);
     }
-    error.value = "";
+    error.value = exceeded && limit !== null ? limitError(limit) : "";
   }
 
   async function chooseFiles(): Promise<void> {
+    const gen = generation;
+    const target = draft.value;
     try {
       const result = await openDialog({ multiple: true, directory: false });
+      if (gen !== generation || draft.value !== target) return;
       appendPaths(Array.isArray(result) ? result : result ? [result] : []);
     } catch (cause) {
+      if (gen !== generation || draft.value !== target) return;
       error.value = String(cause);
     }
   }
@@ -80,27 +146,60 @@ export function useInterjectAttachments(
   async function addPastedFiles(files: File[]): Promise<void> {
     const images = files.filter((file) => file.type.startsWith("image/"));
     if (!images.length) return;
+    const limit = maxCount();
+    if (limit !== null && paths.value.length + pasted.value.length + images.length > limit) {
+      error.value = limitError(limit);
+      return;
+    }
+    const maxBytes = options.maxPastedImageBytes?.() ?? null;
+    if (maxBytes !== null && images.some((file) => file.size > maxBytes)) {
+      error.value = options.imageTooLargeMessage?.() ?? "A pasted image is too large.";
+      return;
+    }
+    const gen = generation;
+    const target = draft.value;
+    activeReads++;
     busy.value = true;
     try {
       const pastedAt = Date.now();
       const next = await Promise.all(
-        images.map(async (file, index) => ({
-          data: await fileToDataUrl(file),
-          mediaType: file.type || "image/png",
-          filename: file.name || `pasted-image-${pastedAt}-${index + 1}.png`,
-        })),
+        images.map(async (file, index) => {
+          const data = await fileToDataUrl(file);
+          return {
+            sha256: contentDigest(data),
+            image: {
+              data,
+              mediaType: file.type || "image/png",
+              filename: file.name || `pasted-image-${pastedAt}-${index + 1}.png`,
+            },
+          };
+        }),
       );
-      pasted.value.push(
-        ...next.map((image) => ({
-          key: `pasted-${++draft.value.pastedSequence}`,
-          image,
+      if (gen !== generation || draft.value !== target) return;
+      const currentLimit = maxCount();
+      if (
+        currentLimit !== null &&
+        target.paths.length + target.pasted.length + next.length > currentLimit
+      ) {
+        error.value = limitError(currentLimit);
+        return;
+      }
+      target.pasted.push(
+        ...next.map((entry) => ({
+          key: `pasted-${++target.pastedSequence}`,
+          sha256: entry.sha256,
+          image: entry.image,
         })),
       );
       error.value = "";
     } catch (cause) {
+      if (gen !== generation || draft.value !== target) return;
       error.value = String(cause);
     } finally {
-      busy.value = false;
+      if (gen === generation && draft.value === target) {
+        activeReads = Math.max(0, activeReads - 1);
+        busy.value = activeReads > 0;
+      }
     }
   }
 
@@ -183,7 +282,15 @@ export function useInterjectAttachments(
     composerImages,
     composerFiles,
     filePaths: computed(() => paths.value.map((item) => item.path)),
+    pathEntries: computed(() => paths.value.map((item) => ({ key: item.key ?? "", path: item.path }))),
     pastedImages: computed(() => pasted.value.map((item) => item.image)),
+    pastedEntries: computed(() =>
+      pasted.value.map((item) => ({
+        key: item.key,
+        sha256: item.sha256 ?? contentDigest(item.image.data),
+        image: item.image,
+      })),
+    ),
     hasAttachments,
     attachmentCount,
     reset,

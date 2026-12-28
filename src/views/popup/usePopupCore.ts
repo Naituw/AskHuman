@@ -97,6 +97,8 @@ import { useUpdateState } from "./useUpdateState";
 import { createFindParticipant, usePopupFind } from "./usePopupFind";
 import type { AttachmentFindAdapter } from "./attachmentFind";
 import type { NoteFindMember } from "./noteVisitFind";
+import { dispatchNestedFileDrop } from "../../lib/useFileDropZone";
+import { dropPoints } from "./inboxDrop";
 import { useTodoActions } from "./useTodoActions";
 import { useQuickReply, type ArmedDirective } from "./useQuickReply";
 import { useAnnotations, type AnnotationTarget } from "./useAnnotations";
@@ -2901,7 +2903,9 @@ export function usePopupCore(scope?: PopupScope) {
     attachmentAnnotations.hasAttachmentAnnotations.value ||
     (isNote.value && !!annotations.annotationEditor.value?.draft.trim()));
   const discardReady = ref(false);
-  const hasTodoDraft = computed(() => !!todoActions.todoDraft.value.trim());
+  const hasTodoDraft = computed(
+    () => !!todoActions.todoDraft.value.trim() || todoActions.todoAttachments.hasAttachments.value,
+  );
   const discardSummary = computed<DiscardSummary>(() => {
     const { answers, selectedTodos } = discardedSelections(questions.value, inputByQ.value, chosenByQ.value, todoChosenIds.value);
     const editor = annotations.annotationEditor.value;
@@ -3678,19 +3682,32 @@ export function usePopupCore(scope?: PopupScope) {
       }),
       routedByPage
         ? Promise.resolve(null)
-        : getCurrentWebview().onDragDropEvent((event) => {
+        : (() => {
+            let nestedOver: Element | null = null;
+            const setNestedOver = (next: Element | null) => {
+              if (nestedOver === next) return;
+              if (nestedOver) dispatchNestedFileDrop(nestedOver, { type: "leave" });
+              nestedOver = next;
+              if (nestedOver) dispatchNestedFileDrop(nestedOver, { type: "over" });
+            };
+            return getCurrentWebview().onDragDropEvent((event) => {
             const payload = event.payload;
             const refused = !acceptsInput();
             const draggingOut = attach.draggingOut.value;
             if (payload.type === "enter" || payload.type === "over") {
               dragLog.seen(payload.type, payload.type === "enter" ? payload.paths : undefined,
                 draggingOut ? { outcome: "own_drag_out" } : refused ? { outcome: "busy" } : {});
-            } else if (payload.type === "leave") dragLog.left();
+            } else if (payload.type === "leave") {
+              setNestedOver(null);
+              dragLog.left();
+            }
             if (refused) {
+              setNestedOver(null);
               if (payload.type === "drop") { dragLog.end(); ignoreDrop("busy", payload.paths); }
               return;
             }
             if (draggingOut) {
+              setNestedOver(null);
               if (payload.type === "drop") {
                 attach.draggingOut.value = false;
                 dragLog.end();
@@ -3699,13 +3716,32 @@ export function usePopupCore(scope?: PopupScope) {
               dropTargetQ.value = null;
               return;
             }
-            if (payload.type === "over" || payload.type === "drop") {
+            if (payload.type === "enter" || payload.type === "over" || payload.type === "drop") {
               const pos = payload.position;
-              const point = scope?.layout?.value?.canvas
-                ? inboxDropPoint(pos?.x ?? 0, pos?.y ?? 0, scope.layout.value)
-                : [(pos?.x ?? 0) / window.devicePixelRatio, (pos?.y ?? 0) / window.devicePixelRatio];
-              const element = document.elementFromPoint(point[0], point[1]);
-              if (element?.closest(".attachment-preview, .attachment-preview-divider")) {
+              const points = dropPoints(pos ?? { x: 0, y: 0 }, {
+                layout: scope?.layout?.value ?? null,
+                scale: window.devicePixelRatio || 1,
+                windows: isWindows,
+              });
+              let element: Element | null = null;
+              for (const [px, py] of points) {
+                element = document.elementFromPoint(px, py);
+                if (element) break;
+              }
+              const nested = element?.closest("[data-todo-add-drop], [data-todo-thread-drop]") ?? null;
+              if (nested) {
+                dropTargetQ.value = null;
+                if (payload.type === "drop") {
+                  setNestedOver(null);
+                  dragLog.end();
+                  dispatchNestedFileDrop(nested, { type: "drop", paths: payload.paths });
+                } else {
+                  setNestedOver(nested);
+                }
+                return;
+              }
+              setNestedOver(null);
+              if (payload.type !== "enter" && element?.closest(".attachment-preview, .attachment-preview-divider")) {
                 dropTargetQ.value = null;
                 if (payload.type === "drop") { dragLog.end(); ignoreDrop("on_preview", payload.paths, "preview"); }
                 return;
@@ -3726,7 +3762,8 @@ export function usePopupCore(scope?: PopupScope) {
             const qIndex = wasOver ?? questionAtPoint(pos?.x ?? 0, pos?.y ?? 0);
             dropInto(payload.paths, qIndex, verticalMode.value ? "card" : "body")
               .catch(() => dragLog.send({ action: "error" }));
-          }),
+          });
+          })(),
       listen<{
         theme?: ThemeMode;
         language?: string;
@@ -4247,6 +4284,8 @@ export function usePopupCore(scope?: PopupScope) {
     todoAdding: todoActions.todoAdding,
     todoAddError: todoActions.todoAddError,
     todoAddInputEl: todoActions.todoAddInputEl,
+    todoAttachments: todoActions.todoAttachments,
+    todoAddCanAttach: todoActions.todoAddCanAttach,
     openTodoAdd: todoActions.openTodoAdd,
     closeTodoAdd: todoActions.closeTodoAdd,
     submitTodoAdd: todoActions.submitTodoAdd,

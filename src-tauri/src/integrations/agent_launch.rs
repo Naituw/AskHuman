@@ -1407,15 +1407,28 @@ pub fn create_fork_record(
     source_session_id: &str,
     task: &str,
 ) -> Result<LaunchRecord> {
+    create_fork_record_with_files(source, cwd, kind, permission, source_session_id, task, &[])
+}
+
+pub fn create_fork_record_with_files(
+    source: LaunchSource,
+    cwd: &Path,
+    kind: AgentKind,
+    permission: LaunchPermission,
+    source_session_id: &str,
+    task: &str,
+    files: &[String],
+) -> Result<LaunchRecord> {
     validate_source_session_id(source_session_id)?;
     if let Some(profile) = crate::development::session::for_native(kind, source_session_id) {
-        return create_development_record(
+        return create_development_record_with_files(
             &profile,
             permission,
             task,
             LaunchMode::Fork {
                 source_session_id: source_session_id.to_string(),
             },
+            files,
         );
     }
     if crate::agents::transcript_full::transcript_mtime(kind, source_session_id).is_none() {
@@ -1427,7 +1440,7 @@ pub fn create_fork_record(
         kind,
         permission,
         task,
-        &[],
+        files,
         &[],
         LaunchMode::Fork {
             source_session_id: source_session_id.to_string(),
@@ -1635,6 +1648,16 @@ pub(crate) fn create_development_record(
     task: &str,
     mode: LaunchMode,
 ) -> Result<LaunchRecord> {
+    create_development_record_with_files(profile, permission, task, mode, &[])
+}
+
+fn create_development_record_with_files(
+    profile: &crate::development::session::Profile,
+    permission: LaunchPermission,
+    task: &str,
+    mode: LaunchMode,
+    files: &[String],
+) -> Result<LaunchRecord> {
     if task.trim().is_empty() || task.chars().count() > MAX_TASK_CHARS {
         return Err(anyhow!(
             "development task must contain 1..={MAX_TASK_CHARS} characters"
@@ -1643,11 +1666,19 @@ pub(crate) fn create_development_record(
     if profile.kind == AgentKind::Pi && permission != LaunchPermission::AgentDefault {
         return Err(anyhow!("Pi does not expose a built-in permission mode"));
     }
+    if files.len() > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO {
+        return Err(anyhow!("too many task attachments"));
+    }
+    if files.iter().any(|value| value.contains(['\0', '\r'])) {
+        return Err(anyhow!(
+            "attachment payload contains unsupported control characters"
+        ));
+    }
     let source = LaunchSource {
         channel: crate::development::session::SOURCE_CHANNEL.into(),
         target: profile.id.clone(),
     };
-    let record = LaunchRecord::new(
+    let mut record = LaunchRecord::new(
         source,
         &profile.worktree,
         profile.kind,
@@ -1656,6 +1687,7 @@ pub(crate) fn create_development_record(
         mode,
         profile.executable.clone(),
     )?;
+    record.files = files.to_vec();
     write_private_record(record)
 }
 

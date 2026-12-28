@@ -5,10 +5,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { applyTheme, fileToDataUrl } from "../lib/theme";
+import { dispatchNestedFileDrop, elementAtDropPoint, elementMatchingDropSelector } from "../lib/useFileDropZone";
 import { displayProjectPath } from "../lib/projectPath";
 import {
   desktopPlatform,
-  isWindows,
   primaryModifierPressed,
   primaryShortcutLabel,
 } from "../lib/platform";
@@ -1689,24 +1689,11 @@ function previewSelectedAttachmentId(todoId: string): string | null {
 }
 
 function fileDropTargetAt(x: number, y: number): string | null {
-  const dpr = window.devicePixelRatio || 1;
-  const candidates: [number, number][] = isWindows
-    ? [
-        [x / dpr, y / dpr],
-        [x, y],
-      ]
-    : [
-        [x, y],
-        [x / dpr, y / dpr],
-      ];
-  for (const [cx, cy] of candidates) {
-    const element = document.elementFromPoint(cx, cy);
-    const target = element
+  return (
+    elementAtDropPoint(x, y)
       ?.closest<HTMLElement>("[data-todo-file-drop]")
-      ?.dataset.todoFileDrop;
-    if (target) return target;
-  }
-  return null;
+      ?.dataset.todoFileDrop ?? null
+  );
 }
 
 onMounted(async () => {
@@ -1780,33 +1767,55 @@ onMounted(async () => {
       todoPreviewContext.value = null;
       todoPreviewSelection.value = null;
     }),
-    () => getCurrentWebview().onDragDropEvent((event) => {
-      if (event.payload.type === "leave") {
+    () => {
+      let threadOver: Element | null = null;
+      const setThreadOver = (next: Element | null) => {
+        if (threadOver === next) return;
+        if (threadOver) dispatchNestedFileDrop(threadOver, { type: "leave" });
+        threadOver = next;
+        if (threadOver) dispatchNestedFileDrop(threadOver, { type: "over" });
+      };
+      return getCurrentWebview().onDragDropEvent((event) => {
+        if (event.payload.type === "leave") {
+          setThreadOver(null);
+          fileDropTarget.value = null;
+          return;
+        }
+        const pos = event.payload.position;
+        const threadTarget = elementMatchingDropSelector(pos.x, pos.y, "[data-todo-thread-drop]");
+        if (threadTarget) {
+          fileDropTarget.value = null;
+          if (event.payload.type === "enter" || event.payload.type === "over") {
+            setThreadOver(threadTarget);
+            return;
+          }
+          setThreadOver(null);
+          dispatchNestedFileDrop(threadTarget, { type: "drop", paths: event.payload.paths });
+          return;
+        }
+        setThreadOver(null);
+        const targetAtPoint = fileDropTargetAt(pos.x, pos.y);
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          fileDropTarget.value = targetAtPoint;
+          return;
+        }
+        const target = fileDropTarget.value ?? targetAtPoint;
         fileDropTarget.value = null;
-        return;
-      }
-      const pos = event.payload.position;
-      const targetAtPoint = fileDropTargetAt(pos.x, pos.y);
-      if (event.payload.type === "enter" || event.payload.type === "over") {
-        fileDropTarget.value = targetAtPoint;
-        return;
-      }
-      const target = fileDropTarget.value ?? targetAtPoint;
-      fileDropTarget.value = null;
-      if (target === "new") {
-        appendNewPaths(event.payload.paths);
-        return;
-      }
-      if (target?.startsWith("all-new:")) {
-        const key = target.slice("all-new:".length);
-        allCardRef(key)?.appendPaths(event.payload.paths);
-        return;
-      }
-      const entry = entries.value.find((item) => item.id === target);
-      if (entry) {
-        void updateTodoAttachments(entry, event.payload.paths);
-      }
-    }),
+        if (target === "new") {
+          appendNewPaths(event.payload.paths);
+          return;
+        }
+        if (target?.startsWith("all-new:")) {
+          const key = target.slice("all-new:".length);
+          allCardRef(key)?.appendPaths(event.payload.paths);
+          return;
+        }
+        const entry = entries.value.find((item) => item.id === target);
+        if (entry) {
+          void updateTodoAttachments(entry, event.payload.paths);
+        }
+      });
+    },
   ].map(registerListener));
   if (disposed) return;
   const initialView = captureView();

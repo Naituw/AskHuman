@@ -47,7 +47,7 @@ describe("a text field of the workspace windows", () => {
     const fields = [
       [src.workspace, ".inbox-workspace .answer-composer .input-wrap"],
       [src.newTask, ".nt-select, .nt-input, .nt-mark-toggle"],
-      [src.fork, ".ft-input"],
+      [src.fork, ".ft-composer"],
       [src.interact, ".composer"],
     ] as const;
     for (const [css, selector] of fields) {

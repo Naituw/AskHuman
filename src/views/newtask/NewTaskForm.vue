@@ -57,6 +57,7 @@ import { codexLaunchDescription } from "../../lib/codexLaunch";
 import { cursorLaunchDescription } from "../../lib/cursorLaunch";
 import { dshLaunchDescription } from "../../lib/dshLaunch";
 import DeviceIcon from "../../components/DeviceIcon.vue";
+import ComposerAttachments from "../../components/ComposerAttachments.vue";
 import MarkGlyph from "../../components/MarkGlyph.vue";
 import SessionMarkFields from "../../components/SessionMarkFields.vue";
 import BrandBadge from "../setup/BrandBadge.vue";
@@ -68,6 +69,8 @@ import TaskLaunchProgress, {
   type LaunchProgressStep,
 } from "./TaskLaunchProgress.vue";
 import { extractSlashQuery, removeSlashQuery, type SlashQuery } from "./slashQuery";
+import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
+import { useFileDropZone } from "../../lib/useFileDropZone";
 import {
   draftOf,
   MARK_COLOR_HEX,
@@ -633,7 +636,9 @@ function onPaletteCancel(): void {
   paletteBrowseLoading.value = false;
   paletteBrowseError.value = "";
   paletteBrowseOptions.value = null;
-  const hasDraft = Boolean(inputText.value.trim() || selectedTodo.value || selectedSkills.value.length);
+  const hasDraft = Boolean(
+    inputText.value.trim() || selectedTodo.value || selectedSkills.value.length || attachments.hasAttachments.value,
+  );
   if (!selectedProject.value && paletteIsInitialNeutral.value && !hasDraft) {
     emit("cancel");
     return;
@@ -641,6 +646,50 @@ function onPaletteCancel(): void {
   stepDir.value = "fwd";
   focusComposerWhenReady();
 }
+
+// ===== Task attachments =====
+const MAX_LOCAL_TASK_ATTACHMENTS = 20;
+const MAX_REMOTE_TASK_ATTACHMENTS = 5;
+const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
+const attachmentDraft = ref<AttachmentDraft>({ paths: [], pasted: [], pastedSequence: 0 });
+const remoteAttachmentsSupported = computed(
+  () => !isRemoteHost.value || remoteOptions.value?.attachmentsSupported === true,
+);
+const attachmentLimit = computed(() =>
+  isRemoteHost.value ? MAX_REMOTE_TASK_ATTACHMENTS : MAX_LOCAL_TASK_ATTACHMENTS,
+);
+const attachments = useInterjectAttachments(attachmentDraft, {
+  maxCount: () => attachmentLimit.value,
+  maxPastedImageBytes: () => MAX_PASTED_IMAGE_BYTES,
+  limitMessage: (n) => t("newTask.attachmentsLimit", { n }),
+  imageTooLargeMessage: () => t("newTask.pastedImageTooLarge"),
+});
+const attachmentBlockingError = computed(() => {
+  if (!attachments.hasAttachments.value) return "";
+  if (isRemoteHost.value && remoteOptions.value && remoteOptions.value.attachmentsSupported !== true) {
+    return t("newTask.remoteAttachmentsUnsupported", { mac: currentHostLabel.value });
+  }
+  if (isRemoteHost.value && attachments.attachmentCount.value > MAX_REMOTE_TASK_ATTACHMENTS) {
+    return t("newTask.remoteAttachmentsTooMany", {
+      mac: currentHostLabel.value,
+      n: MAX_REMOTE_TASK_ATTACHMENTS,
+      count: attachments.attachmentCount.value,
+    });
+  }
+  return "";
+});
+const canAttach = computed(
+  () => !launching.value && !paletteOpen.value && !progressState.value && remoteAttachmentsSupported.value,
+);
+function onComposerPaste(event: ClipboardEvent): void {
+  if (!canAttach.value || attachments.busy.value) return;
+  void attachments.onPaste(event);
+}
+const { isDragOver } = useFileDropZone({
+  selector: "[data-newtask-drop]",
+  enabled: () => canAttach.value && !attachments.busy.value,
+  onDrop: (paths) => attachments.appendPaths(paths),
+});
 
 // ===== Task source & todos =====
 const DEFAULT_VISIBLE_TODOS = 3;
@@ -664,7 +713,7 @@ const selectedTodo = ref<{
 const todoMissing = ref(false);
 const inputText = ref("");
 const initialPaletteActive = computed(() => {
-  const hasDraft = Boolean(inputText.value.trim() || selectedTodo.value);
+  const hasDraft = Boolean(inputText.value.trim() || selectedTodo.value || attachments.hasAttachments.value);
   return paletteOpen.value && paletteIsInitialNeutral.value && !selectedProject.value && !hasDraft;
 });
 watch(initialPaletteActive, (active) => emit("initialPaletteChange", active), { immediate: true });
@@ -1098,6 +1147,7 @@ function resetTarget(clearSelectedProject = false): void {
   operationId.value = crypto.randomUUID();
   unansweredCreate = null;
   unansweredCreateSinceSecs = null;
+  unansweredUploadedFiles = null;
 }
 
 function commitTargetHostSwitch(
@@ -1549,6 +1599,21 @@ function readPendingCreate(): { storageKey: string; key: string; submittedSpeed:
   if (kind !== "codex" && kind !== "cursor" && kind !== "antigravity" && kind !== "dsh") return null;
   const base = [selectedProject.value, finalTask.value, effectivePermission.value, selectedTodo.value?.project, selectedTodo.value?.id, selectedTodo.value?.attachments];
   const skills = selectedSkills.value.length ? [selectedSkills.value] : [];
+  // Persist only deterministic attachment payloads (never transient UI sequence keys) so closing
+  // and reopening the form after a lost response recovers the exact same Desktop receipt.
+  const attached = attachments.hasAttachments.value
+    ? [
+        [
+          attachments.filePaths.value,
+          attachments.pastedEntries.value.map((item) => [
+            item.image.filename ?? "",
+            item.image.mediaType,
+            item.image.data.length,
+            item.sha256,
+          ]),
+        ],
+      ]
+    : [];
   const storageKey = `${kind}-desktop-pending-create`;
   let saved: { key: string; id: string } | null = null;
   try { saved = JSON.parse(localStorage.getItem(storageKey) || "null"); } catch { /* Ignore malformed local state. */ }
@@ -1558,15 +1623,16 @@ function readPendingCreate(): { storageKey: string; key: string; submittedSpeed:
     : kind === "cursor"
       ? [JSON.stringify([...base, modelId.value ?? "", maxControl.value ? allowMax.value : false])]
       : [];
-  const legacy = !skills.length && !!saved && typeof saved.id === "string" && !effortId.value && !fast.value
+  const legacy = !skills.length && !attached.length && !!saved && typeof saved.id === "string" && !effortId.value && !fast.value
     && (kind === "cursor" || !modelId.value) && oldKeys.includes(saved.key);
   const submittedSpeed = legacy ? undefined : speed.value;
-  const key = legacy ? saved!.key : JSON.stringify([...base, modelId.value, effortId.value, submittedSpeed, maxControl.value ? allowMax.value : false, ...skills]);
+  const key = legacy ? saved!.key : JSON.stringify([...base, modelId.value, effortId.value, submittedSpeed, maxControl.value ? allowMax.value : false, ...skills, ...attached]);
   return { storageKey, key, submittedSpeed, inheritedSpeed: legacy && kind === "codex", id: saved && typeof saved.id === "string" && saved.key === key ? saved.id : null };
 }
 const pendingCreate = computed(() => { pendingVersion.value; return readPendingCreate(); });
 
 const canLaunch = computed(() => {
+  if (attachments.busy.value || attachmentBlockingError.value) return false;
   if (isRemoteHost.value) {
     return (
       !launching.value &&
@@ -1628,7 +1694,13 @@ const sheetStep = computed<"pick" | "compose" | "progress">(() =>
 );
 
 const hasUnsavedDraft = computed(() =>
-  Boolean(inputText.value.trim() || selectedTodo.value || selectedSkills.value.length || activeMark.value),
+  Boolean(
+    inputText.value.trim() ||
+    selectedTodo.value ||
+    selectedSkills.value.length ||
+    activeMark.value ||
+    attachments.hasAttachments.value,
+  ),
 );
 const draftGuarded = computed(
   () =>
@@ -1791,6 +1863,8 @@ const launchUnknown = ref(false);
 let unansweredCreate: string | null = null;
 /** Preserves the original submission timestamp across idempotent retries of an unanswered remote create. */
 let unansweredCreateSinceSecs: number | null = null;
+/** Freezes uploaded attachment IDs across idempotent retries so a retry never re-uploads or conflicts. */
+let unansweredUploadedFiles: string[] | null = null;
 
 async function launch(): Promise<void> {
   if (!canLaunch.value || !selectedKind.value || !effectivePermission.value) {
@@ -1884,6 +1958,11 @@ async function launch(): Promise<void> {
       try { localStorage.setItem(lastAgentStorageKey(), kind); } catch { /* optional */ }
       const gen = hostGeneration;
       const remoteMark = markAllowed.value ? markOfDraft(effectiveMarkDraft.value) : null;
+      const uploadPathEntries = [...attachments.pathEntries.value];
+      const uploadPastedEntries = [...attachments.pastedEntries.value];
+      const uploadPaths = uploadPathEntries.map((item) => item.path);
+      const uploadImages = uploadPastedEntries.map((item) => item.image);
+      const hasTaskFiles = uploadPaths.length > 0 || uploadImages.length > 0;
       const created = {
         workspaceId: selectedProject.value,
         agentKind: kind,
@@ -1897,11 +1976,25 @@ async function launch(): Promise<void> {
         ...(maxControl.value && allowMax.value ? { allowMax: true } : {}),
         ...(remoteMark ? { mark: remoteMark } : {}),
       };
-      const asked = JSON.stringify(created);
+      // Include per-addition keys and full image content so removing and re-adding a modified file
+      // at the same path or pasting a different image always gets a fresh upload and operation ID.
+      const attachmentSignature = hasTaskFiles
+        ? [
+            uploadPathEntries.map((item) => [item.key, item.path]),
+            uploadPastedEntries.map((item) => [
+              item.key,
+              item.image.filename ?? "",
+              item.image.mediaType,
+              item.image.data,
+            ]),
+          ]
+        : null;
+      const asked = JSON.stringify(attachmentSignature ? [created, attachmentSignature] : created);
       const retryingSameCreate = unansweredCreate !== null && unansweredCreate === asked;
       if (unansweredCreate !== null && !retryingSameCreate) {
         operationId.value = crypto.randomUUID();
         unansweredCreateSinceSecs = null;
+        unansweredUploadedFiles = null;
       }
       emit("launchStart", retryingSameCreate);
       unansweredCreate = asked;
@@ -1912,8 +2005,49 @@ async function launch(): Promise<void> {
       const launchSinceSecs = unansweredCreateSinceSecs;
       if (progressState.value) progressState.value.handoff.opId = submittedOpId;
 
+      let uploadedFileIds: string[] = unansweredUploadedFiles ?? [];
+      if (hasTaskFiles && !unansweredUploadedFiles) {
+        if (!v7Client) {
+          unansweredCreate = null;
+          unansweredCreateSinceSecs = null;
+          throw new Error("Remote host connection unavailable");
+        }
+        if (progressState.value) {
+          setStepRunning("send", t("newTask.uploadingAttachments", { mac: currentHostLabel.value }));
+        }
+        try {
+          uploadedFileIds = await v7Client.uploadFiles(
+            targetHost.value,
+            { taskId: submittedOpId },
+            uploadPaths,
+            uploadImages,
+          );
+          unansweredUploadedFiles = uploadedFileIds;
+        } catch (uploadErr) {
+          unansweredCreate = null;
+          unansweredCreateSinceSecs = null;
+          unansweredUploadedFiles = null;
+          operationId.value = crypto.randomUUID();
+          const detail = String(uploadErr).replace(/^Error: /, "").trim();
+          if (detail === "workspaceExpired") {
+            throw new Error("workspaceExpired");
+          }
+          throw new Error(t("newTask.uploadFailed", { e: detail }));
+        }
+        if (progressState.value) {
+          setStepRunning("send", t("newTask.progress.sendingTo", { mac: currentHostLabel.value }));
+        }
+      }
+
       const status = (await sendRemoteTaskOp(
-        { kind: "create", body: { clientMsgId: submittedOpId, ...created } },
+        {
+          kind: "create",
+          body: {
+            clientMsgId: submittedOpId,
+            ...created,
+            ...(uploadedFileIds.length ? { files: uploadedFileIds } : {}),
+          },
+        },
         gen,
         20_000,
         {
@@ -1946,9 +2080,11 @@ async function launch(): Promise<void> {
                     remoteAlreadyLaunched = true;
                     unansweredCreate = null;
                     unansweredCreateSinceSecs = null;
+                    unansweredUploadedFiles = null;
                     operationId.value = crypto.randomUUID();
                     resetTaskChoices();
                     resetMark();
+                    attachments.reset();
                     emit("launchTracking", {
                       hostId: launchedHost,
                       projectPath: launchedProject,
@@ -1968,6 +2104,7 @@ async function launch(): Promise<void> {
       }
       unansweredCreate = null;
       unansweredCreateSinceSecs = null;
+      unansweredUploadedFiles = null;
       if (status.stage === "failed") {
         operationId.value = crypto.randomUUID();
         throw new Error(status.reason || status.stage);
@@ -1989,6 +2126,7 @@ async function launch(): Promise<void> {
         operationId.value = crypto.randomUUID();
         resetTaskChoices();
         resetMark();
+        attachments.reset();
       }
       if (useProgressView) {
         markStepDone("send", false);
@@ -2014,6 +2152,8 @@ async function launch(): Promise<void> {
       // Only snapshot launches need attachment delivery and consume the source todo.
       const snapshot = linkTodo.value ? null : selectedTodo.value;
       const mark = markAllowed.value ? markOfDraft(effectiveMarkDraft.value) : null;
+      const localFilePaths = [...attachments.filePaths.value];
+      const localPastedImages = [...attachments.pastedImages.value];
       await newTaskLaunch({
         operationId: submittedOpId,
         workspace: selectedProject.value,
@@ -2031,6 +2171,8 @@ async function launch(): Promise<void> {
             sourcePath: attachment.sourcePath,
             storage: attachment.storage,
           })) ?? [],
+        ...(localFilePaths.length ? { filePaths: localFilePaths } : {}),
+        ...(localPastedImages.length ? { pastedImages: localPastedImages } : {}),
         model: pickedModel.value?.id ?? null,
         effort: effortId.value,
         speed: pending ? pending.submittedSpeed : speed.value,
@@ -2042,6 +2184,7 @@ async function launch(): Promise<void> {
       operationId.value = crypto.randomUUID();
       resetTaskChoices();
       resetMark();
+      attachments.reset();
 
       if (useProgressView) {
         if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
@@ -2169,6 +2312,10 @@ async function applyPreselect(
   dismissedSlashQuery = null;
   resetTaskChoices();
   resetMark();
+  attachments.reset();
+  unansweredCreate = null;
+  unansweredCreateSinceSecs = null;
+  unansweredUploadedFiles = null;
   permissionChoice.value = readSavedPermission(selectedKind.value);
   await loadSelection(changedHost);
 }
@@ -2384,9 +2531,10 @@ onBeforeUnmount(() => {
       key="compose"
       class="ntc-compose-layer"
       :class="[
-        { dimmed: !sheetMode && paletteOpen },
+        { dimmed: !sheetMode && paletteOpen, 'is-drop-target': isDragOver },
         sheetMode && stepDir ? `ntc-step-${stepDir}` : '',
       ]"
+      :data-newtask-drop="!paletteOpen ? '1' : undefined"
       :inert="!sheetMode && paletteOpen"
     >
       <div class="ntc-stage">
@@ -2564,7 +2712,7 @@ onBeforeUnmount(() => {
 
       <!-- Bottom Composer Dock (no footer hint beneath the card) -->
       <div
-        v-if="paletteOpen || locked || projects.length || selectedProject || inputText.trim().length > 0 || !!selectedTodo"
+        v-if="paletteOpen || locked || projects.length || selectedProject || inputText.trim().length > 0 || !!selectedTodo || attachments.hasAttachments.value"
         class="ntc-composer-dock"
       >
         <div class="ntc-composer-wrap">
@@ -2657,6 +2805,9 @@ onBeforeUnmount(() => {
           <div v-if="markError && openMenu !== 'mark'" class="ntc-alert" role="alert">
             <span class="nt-error">{{ markError }}</span>
           </div>
+          <div v-if="attachmentBlockingError || attachments.error.value" class="ntc-alert" role="alert" data-testid="nt-attachment-error">
+            <span class="nt-error">{{ attachmentBlockingError || attachments.error.value }}</span>
+          </div>
           <div v-if="deliveryHint" class="ntc-alert info" role="status">
             <span class="nt-note">{{ deliveryHint }}</span>
           </div>
@@ -2668,7 +2819,7 @@ onBeforeUnmount(() => {
           </p>
 
           <!-- Unified Composer Card -->
-          <div class="ntc-composer">
+          <div class="ntc-composer" :class="{ 'is-drop-target': isDragOver }" @paste="onComposerPaste">
             <!-- Dynamic Context Strip (Todo + Skills + Mark) -->
             <div v-if="hasContextChips" class="ntc-context">
               <div v-if="selectedTodo" class="ntc-ctx-todo" data-testid="nt-ctx-todo">
@@ -2754,6 +2905,19 @@ onBeforeUnmount(() => {
               @compositionend="onCompositionEnd"
             />
 
+            <ComposerAttachments
+              class="ntc-attachments"
+              :images="attachments.composerImages.value"
+              :files="attachments.composerFiles.value"
+              @image-error="attachments.onComposerImageError"
+              @remove-image="(index) => !launching && attachments.removeComposerImage(index)"
+              @remove-file="(index) => !launching && attachments.removeComposerFile(index)"
+            />
+
+            <div v-if="isDragOver" class="ntc-drop-hint" aria-hidden="true">
+              {{ t("newTask.dropAttachments") }}
+            </div>
+
             <SkillPickerPopover
               v-if="pickerAnchor"
               :key="browseSkills ? 'browse' : 'inline'"
@@ -2774,6 +2938,27 @@ onBeforeUnmount(() => {
             <!-- Bottom Control Bar -->
             <div ref="composerBar" class="ntc-bar">
               <div class="ntc-bar-left">
+                <!-- 0. Attachment Button -->
+                <button
+                  type="button"
+                  class="ntc-pill-btn ntc-pill-btn--icon"
+                  :class="{ active: attachments.hasAttachments.value }"
+                  data-testid="nt-attach-btn"
+                  :title="
+                    remoteAttachmentsSupported
+                      ? t('newTask.addAttachment')
+                      : t('newTask.remoteAttachmentsUnsupported', { mac: currentHostLabel })
+                  "
+                  :aria-label="t('newTask.addAttachment')"
+                  :disabled="!canAttach || attachments.busy.value"
+                  @mousedown.prevent
+                  @click="attachments.chooseFiles"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.7 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8" />
+                  </svg>
+                </button>
+
                 <!-- 1. Model / Effort / Fast / Max Pill -->
                 <div v-if="selectedKind" class="ntc-pill-trigger ntc-pill-trigger--model">
                   <button

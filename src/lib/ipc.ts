@@ -1046,8 +1046,16 @@ export const todosNote = (
   project: string,
   id: string,
   text: string,
-  addPaths: string[] = []
-) => invoke<TodoEntry>("todos_note", { project, id, text, addPaths });
+  addPaths: string[] = [],
+  pastedImages: ImageAttachment[] = []
+) =>
+  invoke<TodoEntry>("todos_note", {
+    project,
+    id,
+    text,
+    addPaths,
+    ...(pastedImages.length ? { pastedImages } : {}),
+  });
 
 /** The person answers a question on a todo's thread: options picked and/or their own words. */
 export const todosAnswer = (
@@ -1179,6 +1187,8 @@ export const newTaskLaunch = (payload: {
   todoProject?: string | null;
   todoId?: string | null;
   todoAttachments?: import("./types").TodoAttachmentSnapshot[];
+  filePaths?: string[];
+  pastedImages?: ImageAttachment[];
   /** Absent model / effort follows the Agent's own settings. */
   model?: string | null;
   effort?: string | null;
@@ -1199,6 +1209,8 @@ export const newTaskLaunch = (payload: {
     todoProject: payload.todoProject ?? null,
     todoId: payload.todoId ?? null,
     todoAttachments: payload.todoAttachments ?? [],
+    ...(payload.filePaths?.length ? { filePaths: payload.filePaths } : {}),
+    ...(payload.pastedImages?.length ? { pastedImages: payload.pastedImages } : {}),
     model: payload.model ?? null,
     effort: payload.effort ?? null,
     speed: payload.speed ?? null,
@@ -1218,7 +1230,16 @@ export const forkTaskLaunch = (payload: {
   session: string;
   permission: "agent-default" | "yolo";
   task: string;
-}) => invoke<void>("fork_task_launch", payload);
+  filePaths?: string[];
+  pastedImages?: ImageAttachment[];
+}) =>
+  invoke<void>("fork_task_launch", {
+    session: payload.session,
+    permission: payload.permission,
+    task: payload.task,
+    ...(payload.filePaths?.length ? { filePaths: payload.filePaths } : {}),
+    ...(payload.pastedImages?.length ? { pastedImages: payload.pastedImages } : {}),
+  });
 
 export interface CodexDesktopStatus {
   supported: boolean; enabled: boolean; installed: boolean; connected: boolean;

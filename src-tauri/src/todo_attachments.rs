@@ -635,9 +635,7 @@ fn prepare_delivery_at(
             attachment.id,
             sanitize_filename(&attachment.name)
         ));
-        let copied = fs::hard_link(&source, &target)
-            .or_else(|_| fs::copy(&source, &target).map(|_| ()))
-            .is_ok();
+        let copied = stage_managed_file(&source, &target);
         if copied {
             harden_file(&target);
             delivery.files.push(target.to_string_lossy().into_owned());
@@ -650,6 +648,44 @@ fn prepare_delivery_at(
         }
     }
     delivery
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+    }
+    false
+}
+
+/// Stage a managed attachment into a request delivery directory without ever truncating a hard-linked
+/// original on idempotent Desktop retries.
+fn stage_managed_file(source: &Path, target: &Path) -> bool {
+    match fs::hard_link(source, target) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if same_file(source, target) {
+                return true;
+            }
+            if let (Ok(src_bytes), Ok(dst_bytes)) = (fs::read(source), fs::read(target)) {
+                if src_bytes == dst_bytes {
+                    return true;
+                }
+            }
+            let _ = fs::remove_file(target);
+            fs::hard_link(source, target)
+                .or_else(|_| fs::copy(source, target).map(|_| ()))
+                .is_ok()
+        }
+        Err(_) => fs::copy(source, target).map(|_| ()).is_ok(),
+    }
 }
 
 pub fn warning_block(warnings: &[String]) -> Option<String> {
@@ -1401,6 +1437,66 @@ mod tests {
         assert_eq!(
             AttachmentIssue::other("could not write").said_in(Lang::Zh),
             "处理文件时出错，详情见 AskHuman daemon logs"
+        );
+    }
+
+    #[test]
+    fn prepare_delivery_retry_preserves_hard_linked_managed_original() {
+        let root = tempfile::tempdir().unwrap();
+        let storage_root = root.path().join("storage");
+        let target_dir = root.path().join("delivery");
+        let todo_id = uuid::Uuid::new_v4().to_string();
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let files_dir = storage_root.join(&todo_id).join("files");
+        fs::create_dir_all(&files_dir).unwrap();
+        let managed = files_dir.join(format!("{attachment_id}-report.txt"));
+        fs::write(&managed, b"important managed payload").unwrap();
+
+        let attachment = TodoAttachment {
+            id: attachment_id.clone(),
+            name: "report.txt".into(),
+            path: managed.to_string_lossy().into_owned(),
+            source_path: "/tmp/report.txt".into(),
+            storage: TodoAttachmentStorage::Managed,
+            size: 25,
+            is_image: false,
+            thumbnail_path: None,
+            source_modified_ms: None,
+            added_by: None,
+        };
+        let snapshot = TodoAttachmentSnapshot {
+            id: attachment.id.clone(),
+            name: attachment.name.clone(),
+            path: attachment.path.clone(),
+            source_path: attachment.source_path.clone(),
+            storage: attachment.storage,
+        };
+
+        let first = prepare_delivery_at(
+            &storage_root,
+            &target_dir,
+            &todo_id,
+            std::slice::from_ref(&snapshot),
+            Some(std::slice::from_ref(&attachment)),
+        );
+        assert!(first.warnings.is_empty());
+        assert_eq!(first.files.len(), 1);
+
+        // Retrying the same Desktop operation stages into the same target_dir; hard_link returns
+        // AlreadyExists and must NOT fall back to fs::copy over the shared inode.
+        let second = prepare_delivery_at(
+            &storage_root,
+            &target_dir,
+            &todo_id,
+            std::slice::from_ref(&snapshot),
+            Some(std::slice::from_ref(&attachment)),
+        );
+        assert!(second.warnings.is_empty());
+        assert_eq!(second.files, first.files);
+        assert_eq!(fs::read(&managed).unwrap(), b"important managed payload");
+        assert_eq!(
+            fs::read(&second.files[0]).unwrap(),
+            b"important managed payload"
         );
     }
 }

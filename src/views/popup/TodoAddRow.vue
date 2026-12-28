@@ -3,6 +3,8 @@
 // the success feedback, including when a keyboard add keeps this editor open.
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import ComposerAttachments from "../../components/ComposerAttachments.vue";
+import { useNestedFileDrop } from "../../lib/useFileDropZone";
 import { usePopupContext } from "./context";
 import { resizeTextareaToContent } from "./textareaAutosize";
 
@@ -15,11 +17,35 @@ const {
   todoDraft,
   todoAddError,
   todoAddInputEl,
+  todoAttachments,
+  todoAddCanAttach,
   submitKeyLabel,
   submitting,
   openTodoAdd,
   submitTodoAdd,
 } = usePopupContext();
+
+const editorEl = ref<HTMLElement | null>(null);
+const { isDragOver } = useNestedFileDrop(editorEl, {
+  enabled: () =>
+    todoAddOpen.value &&
+    todoAddCanAttach.value &&
+    !todoAdding.value &&
+    !submitting.value &&
+    !todoAttachments.busy.value,
+  onDrop: (paths) => todoAttachments.appendPaths(paths),
+});
+
+function onTodoAddPaste(event: ClipboardEvent): void {
+  if (!todoAddCanAttach.value || todoAdding.value || submitting.value || todoAttachments.busy.value) return;
+  void todoAttachments.onPaste(event);
+}
+
+function onBlur(): void {
+  if (!todoDraft.value.trim() && !todoAttachments.hasAttachments.value) {
+    closeTodoAdd();
+  }
+}
 
 /** The input stops growing at about five lines. */
 const INPUT_MAX_HEIGHT = 112;
@@ -75,35 +101,69 @@ watch(todoDraft, resizeInput, { flush: "post" });
       :disabled="submitting"
       @click="openTodoAdd()"
     >
-      <span class="todo-add-label">{{ t(todoDraft.trim() ? "popup.todos.resumeDraft" : "popup.todos.add") }}</span>
+      <span class="todo-add-label">{{ t(todoDraft.trim() || todoAttachments.hasAttachments.value ? "popup.todos.resumeDraft" : "popup.todos.add") }}</span>
     </button>
-    <!-- A paste here is text for the todo: the page's own paste handler would take clipboard images into the answer. -->
-    <div v-else class="todo-add editing" :aria-busy="todoAdding" @paste.stop>
+    <!-- A paste here belongs to the todo editor: stop propagation so the popup answer does not take clipboard images. -->
+    <div
+      v-else
+      ref="editorEl"
+      class="todo-add editing"
+      :class="{ 'is-drop-target': isDragOver }"
+      :data-todo-add-drop="todoAddCanAttach ? '1' : undefined"
+      :aria-busy="todoAdding"
+      @paste.stop="onTodoAddPaste"
+    >
       <span class="todo-add-field">
         <textarea
           :ref="setInput"
           v-model="todoDraft"
           :readonly="todoAdding"
-          :aria-invalid="!!todoAddError"
+          :aria-invalid="!!(todoAddError || todoAttachments.error.value)"
           @input="todoAddError = ''"
-          @blur="!todoDraft.trim() && closeTodoAdd()"
+          @blur="onBlur"
           class="todo-add-input"
           rows="1"
           :placeholder="t('popup.todos.addPlaceholder')"
           :aria-label="t('popup.todos.add')"
         ></textarea>
       </span>
+      <button
+        v-if="todoAddCanAttach"
+        type="button"
+        class="todo-add-attach"
+        data-testid="todo-add-attach"
+        :title="t('popup.todos.addAttachment')"
+        :aria-label="t('popup.todos.addAttachment')"
+        :disabled="todoAdding || submitting || todoAttachments.busy.value"
+        @mousedown.prevent
+        @click="todoAttachments.chooseFiles"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.7 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8" />
+        </svg>
+      </button>
       <span v-if="!todoAdding" class="todo-add-hint">
         <kbd>{{ submitKeyLabel }}</kbd>
-        <span v-if="todoDraft.trim() && !todoAddError" class="todo-draft-label">{{ t("popup.inbox.draft") }}</span>
+        <span v-if="(todoDraft.trim() || todoAttachments.hasAttachments.value) && !todoAddError" class="todo-draft-label">{{ t("popup.inbox.draft") }}</span>
       </span>
       <button
         type="button"
         class="todo-add-submit"
-        :disabled="!todoDraft.trim() || todoAdding || submitting"
+        :disabled="!todoDraft.trim() || todoAdding || submitting || todoAttachments.busy.value"
         @click="submitTodoAdd()"
       >{{ t(todoAdding ? "popup.todos.adding" : todoAddError ? "popup.todos.retryAdd" : "popup.todos.addAction") }}</button>
+      <ComposerAttachments
+        v-if="todoAttachments.hasAttachments.value"
+        class="todo-add-attachments"
+        :images="todoAttachments.composerImages.value"
+        :files="todoAttachments.composerFiles.value"
+        @image-error="todoAttachments.onComposerImageError"
+        @remove-image="(index) => !todoAdding && todoAttachments.removeComposerImage(index)"
+        @remove-file="(index) => !todoAdding && todoAttachments.removeComposerFile(index)"
+      />
     </div>
-    <p v-if="todoAddError" class="todo-add-error" role="alert">{{ todoAddError }}</p>
+    <p v-if="todoAddError || todoAttachments.error.value" class="todo-add-error" role="alert">
+      {{ todoAddError || todoAttachments.error.value }}
+    </p>
   </div>
 </template>

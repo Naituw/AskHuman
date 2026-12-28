@@ -637,11 +637,11 @@ impl Actor {
             .as_deref()
             .map(|key| self.known_agent(key).is_some());
         if let Some(task_id) = begin.scope.task_id.as_deref() {
-            if begin.scope.request_id.is_some()
-                || begin.scope.agent_key.is_some()
-                || !self.task_upload_allowed(phone_id, task_id)
-            {
+            if begin.scope.request_id.is_some() || begin.scope.agent_key.is_some() {
                 return reject(self, "invalid");
+            }
+            if let Err(reason) = self.check_task_upload(phone_id, task_id) {
+                return reject(self, reason);
             }
         } else {
             match (begin.scope.request_id.as_deref(), agent_known) {
@@ -937,6 +937,24 @@ impl Actor {
             {
                 self.uploads.by_id.remove(id);
             }
+        }
+    }
+
+    pub(super) fn discard_task_uploads(&mut self, phone_id: &str, task_id: &str) {
+        let ids: Vec<String> = self
+            .uploads
+            .by_id
+            .iter()
+            .filter(|(_, u)| {
+                u.phone_id == phone_id
+                    && u.request_id.is_none()
+                    && u.agent_key.is_none()
+                    && u.task_id.as_deref() == Some(task_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.discard_upload(&id);
         }
     }
 

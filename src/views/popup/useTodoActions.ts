@@ -4,11 +4,12 @@
 // The list itself (`todos`, the options built from it, the picks) belongs to the popup core. This module holds what the
 // actions need: rows in their "completing" grace, the delete that waits for its second click, the add row, and the
 // keyboard rules that keep Enter / Esc typed into the add row from sending the answer or closing the window.
-import { nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { popupRemoteTodoOp, todosAdd, todosComplete, todosRemove } from "../../lib/ipc";
 import { primaryModifierPressed } from "../../lib/platform";
 import type { TodoEntry } from "../../lib/types";
+import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
 
 /** How long a completed row keeps its place, struck through, with "Undo" the only action left (as in the Todos window). */
 export const COMPLETE_GRACE_MS = 1000;
@@ -195,6 +196,14 @@ export function useTodoActions(deps: TodoActionsDeps) {
   const addError = ref("");
   /** The add input; the component registers it. */
   const addInputEl = ref<HTMLTextAreaElement | null>(null);
+  const todoAddCanAttach = computed(() => !deps.remoteRequestId?.value);
+  const todoAttachmentDraft = ref<AttachmentDraft>({ paths: [], pasted: [], pastedSequence: 0 });
+  const todoAttachments = useInterjectAttachments(todoAttachmentDraft, {
+    maxCount: () => 20,
+    maxPastedImageBytes: () => 10 * 1024 * 1024,
+    limitMessage: (n) => t("popup.todos.attachmentLimit", { n }),
+    imageTooLargeMessage: () => t("popup.todos.pastedImageTooLarge"),
+  });
 
   function focusAddInput() {
     const el = addInputEl.value;
@@ -223,7 +232,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
   async function submitTodoAdd(continueEditing = false) {
     const text = addDraft.value.trim();
     const project = deps.projectPath.value;
-    if (!text || !project || addBusy.value || deps.submitting.value) return;
+    if (!text || !project || addBusy.value || deps.submitting.value || todoAttachments.busy.value) return;
     addBusy.value = true;
     addError.value = "";
     let entry: TodoEntry;
@@ -247,7 +256,12 @@ export function useTodoActions(deps: TodoActionsDeps) {
           createdAtMs: fromList?.createdAtMs ?? Date.now(),
         };
       } else {
-        entry = await todosAdd(project, text);
+        const filePaths = [...todoAttachments.filePaths.value];
+        const pastedImages = [...todoAttachments.pastedImages.value];
+        entry =
+          filePaths.length || pastedImages.length
+            ? await todosAdd(project, text, filePaths, pastedImages)
+            : await todosAdd(project, text);
       }
     } catch (error) {
       addBusy.value = false;
@@ -259,6 +273,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
     // here continues the batch. A click or a move to the reply ends it.
     const keepFocus = continueEditing && addInputEl.value === document.activeElement;
     addDraft.value = "";
+    todoAttachments.reset();
     addOpen.value = keepFocus;
     deps.applyTodos([...deps.todos.value.filter((todo) => todo.id !== entry.id), entry]);
     deps.revealAddedTodo();
@@ -291,6 +306,7 @@ export function useTodoActions(deps: TodoActionsDeps) {
     clearAdded();
     addOpen.value = false;
     addDraft.value = "";
+    todoAttachments.reset();
     addBusy.value = false;
     addError.value = "";
   }
@@ -377,6 +393,8 @@ export function useTodoActions(deps: TodoActionsDeps) {
     todoAdding: addBusy,
     todoAddError: addError,
     todoAddInputEl: addInputEl,
+    todoAttachments,
+    todoAddCanAttach,
     isTodoCompleting,
     completeTodo,
     undoCompleteTodo,

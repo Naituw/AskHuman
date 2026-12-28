@@ -1481,13 +1481,47 @@ pub async fn todos_note(
     project: String,
     id: String,
     text: String,
-    add_paths: Vec<String>,
+    mut add_paths: Vec<String>,
+    pasted_images: Option<Vec<crate::models::ImageAttachment>>,
 ) -> Result<TodoEntryView, String> {
+    let pasted_images = pasted_images.unwrap_or_default();
+    if !pasted_images.is_empty() {
+        validate_pasted_images(&pasted_images)?;
+    }
+    if add_paths.len().saturating_add(pasted_images.len())
+        > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+    {
+        return Err(format!(
+            "a todo can have at most {} attachments",
+            crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+        ));
+    }
+    let pasted_images = normalize_pasted_image_filenames(pasted_images);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     tauri::async_runtime::spawn_blocking(move || {
-        crate::todos::write_note(&project, &id, &text, &add_paths, &cwd)
+        let paste_root = if pasted_images.is_empty() {
+            None
+        } else {
+            let paste_id = format!("todo-note-paste-{}", uuid::Uuid::new_v4());
+            let root = crate::paths::request_temp_dir(&paste_id);
+            match save_pasted_images(&pasted_images, &paste_id) {
+                Ok(paths) => {
+                    add_paths.extend(paths);
+                    Some(root)
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&root);
+                    return Err(error);
+                }
+            }
+        };
+        let result = crate::todos::write_note(&project, &id, &text, &add_paths, &cwd)
             .map(|appended| TodoEntryView::from(appended.entry))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string());
+        if let Some(root) = paste_root {
+            let _ = std::fs::remove_dir_all(root);
+        }
+        result
     })
     .await
     .map_err(|error| format!("todo note task failed: {error}"))?
@@ -5482,6 +5516,138 @@ pub async fn new_task_skills(
     .map_err(|e| e.to_string())?
 }
 
+struct PreparedTaskAttachments {
+    files: Vec<String>,
+    temp_dir: Option<std::path::PathBuf>,
+}
+
+impl PreparedTaskAttachments {
+    fn cleanup(&self) {
+        if let Some(dir) = &self.temp_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn validate_task_attachment_inputs(
+    file_paths: &[String],
+    pasted_images: &[crate::models::ImageAttachment],
+) -> Result<(), String> {
+    if pasted_images
+        .iter()
+        .any(|image| !image.media_type.starts_with("image/"))
+    {
+        return Err("a clipboard attachment must be an image".to_string());
+    }
+    if file_paths.len().saturating_add(pasted_images.len())
+        > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+    {
+        return Err(format!(
+            "a task can have at most {} attachments",
+            crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+        ));
+    }
+    if file_paths.iter().any(|path| path.contains(['\0', '\r'])) {
+        return Err("attachment payload contains unsupported control characters".to_string());
+    }
+    Ok(())
+}
+
+fn prepare_task_attachments(
+    file_paths: &[String],
+    pasted_images: Vec<crate::models::ImageAttachment>,
+    prefix: &str,
+    stable_request_id: Option<&str>,
+    existing_files: &[String],
+) -> Result<PreparedTaskAttachments, String> {
+    validate_task_attachment_inputs(file_paths, &pasted_images)?;
+    if file_paths.is_empty() && pasted_images.is_empty() {
+        return Ok(PreparedTaskAttachments {
+            files: Vec::new(),
+            temp_dir: None,
+        });
+    }
+    let lang = crate::i18n::Lang::current();
+    let mut files: Vec<String> = crate::cli::file_attachment::resolve(file_paths, lang)?
+        .into_iter()
+        .map(|attachment| attachment.path)
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| seen.insert(path.clone()));
+
+    let existing_set: std::collections::HashSet<&str> =
+        existing_files.iter().map(String::as_str).collect();
+    let extra_path_count = files
+        .iter()
+        .filter(|path| !existing_set.contains(path.as_str()))
+        .count();
+    if existing_files
+        .len()
+        .saturating_add(extra_path_count)
+        .saturating_add(pasted_images.len())
+        > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+    {
+        return Err(format!(
+            "a task can have at most {} attachments",
+            crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+        ));
+    }
+
+    let temp_dir = if !pasted_images.is_empty() {
+        let pasted_images = normalize_pasted_image_filenames(pasted_images);
+        if let Some(request_id) = stable_request_id {
+            // Desktop create retries reuse `operation_id`; save_resumable writes deterministic
+            // paths under `temp/askhuman/<operation_id>/q1/` so receipts see identical payloads,
+            // and daemon temp GC reaps them alongside `todo-files/`.
+            let saved =
+                crate::cli::image_writer::save_resumable(&pasted_images, request_id, 0, lang)
+                    .map_err(|error| error.to_string())?;
+            let resolved = crate::cli::file_attachment::resolve(&saved, lang)?;
+            files.extend(resolved.into_iter().map(|item| item.path));
+            None
+        } else {
+            let temp_id = format!("{prefix}-{}", uuid::Uuid::new_v4());
+            let root = crate::paths::request_temp_dir(&temp_id);
+            let saved = match crate::cli::image_writer::save(&pasted_images, &temp_id, 0, lang) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&root);
+                    return Err(error.to_string());
+                }
+            };
+            match crate::cli::file_attachment::resolve(&saved, lang) {
+                Ok(resolved) => files.extend(resolved.into_iter().map(|item| item.path)),
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&root);
+                    return Err(error);
+                }
+            }
+            Some(root)
+        }
+    } else {
+        None
+    };
+    let mut final_seen = std::collections::HashSet::new();
+    files.retain(|path| final_seen.insert(path.clone()));
+    Ok(PreparedTaskAttachments { files, temp_dir })
+}
+
+fn merge_task_files(target: &mut Vec<String>, extra: Vec<String>) -> Result<(), String> {
+    let mut seen: std::collections::HashSet<String> = target.iter().cloned().collect();
+    for path in extra {
+        if seen.insert(path.clone()) {
+            target.push(path);
+        }
+    }
+    if target.len() > crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO {
+        return Err(format!(
+            "a task can have at most {} attachments",
+            crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO
+        ));
+    }
+    Ok(())
+}
+
 /// Start a task through the same private LaunchRecord and platform-terminal bridge used by IM.
 /// Same-project tasks carry a link in `task`. Only snapshot launches supply a todo ID
 /// for attachment delivery and removal from the source project after a successful launch.
@@ -5505,6 +5671,8 @@ pub async fn new_task_launch(
     allow_max: Option<bool>,
     skills: Option<Vec<String>>,
     mark: Option<crate::agents::session_marks::Mark>,
+    file_paths: Option<Vec<String>>,
+    pasted_images: Option<Vec<crate::models::ImageAttachment>>,
 ) -> Result<(), String> {
     use crate::agents::skill_catalog::{
         compose_task_prompt, compose_terminal_task, derive_clean_title, resolve_selected_skills,
@@ -5518,6 +5686,9 @@ pub async fn new_task_launch(
         _ => return Err("permission choice is required".to_string()),
     };
     let skills = skills.unwrap_or_default();
+    let file_paths = file_paths.unwrap_or_default();
+    let pasted_images = pasted_images.unwrap_or_default();
+    validate_task_attachment_inputs(&file_paths, &pasted_images)?;
     agent_launch::validate_task_body(&task, !skills.is_empty())?;
     let allow_max = allow_max.unwrap_or(false);
     if parsed_kind != crate::agents::AgentKind::Cursor && allow_max {
@@ -5560,24 +5731,9 @@ pub async fn new_task_launch(
         }
         let id = operation_id.ok_or("Desktop tasks require a stable operation ID")?;
         uuid::Uuid::parse_str(&id).map_err(|_| "Invalid operation ID")?;
-        let delivery =
-            if let (Some(project), Some(todo)) = (todo_project.as_deref(), todo_id.as_deref()) {
-                crate::todos::prepare_delivery_consistent(
-                    project,
-                    todo,
-                    &todo_attachments.unwrap_or_default(),
-                    &id,
-                )
-            } else {
-                crate::todo_attachments::TodoDelivery::default()
-            };
-        if !delivery.warnings.is_empty() {
-            return Err(delivery.warnings.join("\n"));
-        }
-        let title = derive_clean_title(&task, &skills);
         if parsed_kind == crate::agents::AgentKind::Cursor {
             // The form already refuses a model that needs Max; this is the same check in the
-            // words of the user's language, before the daemon is asked.
+            // words of the user's language, before the daemon is asked or files are staged.
             let (planned_model, planned_max) = (choice.model.clone(), allow_max);
             let planned = tokio::task::spawn_blocking(move || {
                 crate::cursor_desktop::plan(planned_model.as_deref(), planned_max)
@@ -5591,6 +5747,42 @@ pub async fn new_task_launch(
                 Err(error) => return Err(error.to_string()),
                 Ok(_) => {}
             }
+        }
+        let todo_project_for_stage = todo_project.clone();
+        let todo_id_for_stage = todo_id.clone();
+        let todo_attachments_for_stage = todo_attachments.unwrap_or_default();
+        let delivery_id = id.clone();
+        let delivery = tokio::task::spawn_blocking(move || {
+            let mut delivery = if let (Some(project), Some(todo)) = (
+                todo_project_for_stage.as_deref(),
+                todo_id_for_stage.as_deref(),
+            ) {
+                crate::todos::prepare_delivery_consistent(
+                    project,
+                    todo,
+                    &todo_attachments_for_stage,
+                    &delivery_id,
+                )
+            } else {
+                crate::todo_attachments::TodoDelivery::default()
+            };
+            if !delivery.warnings.is_empty() {
+                return Err(delivery.warnings.join("\n"));
+            }
+            let prepared = prepare_task_attachments(
+                &file_paths,
+                pasted_images,
+                "task-paste",
+                Some(&delivery_id),
+                &delivery.files,
+            )?;
+            merge_task_files(&mut delivery.files, prepared.files)?;
+            Ok::<_, String>(delivery)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let title = derive_clean_title(&task, &skills);
+        let result = if parsed_kind == crate::agents::AgentKind::Cursor {
             crate::client::cursor_desktop(crate::cursor_desktop::Operation::Create {
                 cwd: workspace,
                 text: compose_task_prompt(
@@ -5608,7 +5800,8 @@ pub async fn new_task_launch(
                 title,
                 dry_run: false,
             })
-            .await?;
+            .await
+            .map(|_| ())
         } else if parsed_kind == crate::agents::AgentKind::Antigravity {
             // The daemon creates it through the folder's sidecar; an `Err` is the reason in the
             // user's language.
@@ -5630,7 +5823,8 @@ pub async fn new_task_launch(
                     dry_run: false,
                 },
             ))
-            .await?;
+            .await
+            .map(|_| ())
         } else if parsed_kind == crate::agents::AgentKind::Dsh {
             // A host that is already running creates it; an `Err` is the reason in the user's
             // language.
@@ -5653,7 +5847,8 @@ pub async fn new_task_launch(
                         .then(|| crate::dsh_host::YOLO_PRESET.to_string()),
                 },
             ))
-            .await?;
+            .await
+            .map(|_| ())
         } else {
             crate::client::codex_desktop(crate::codex_desktop::Operation::Create {
                 cwd: workspace,
@@ -5666,8 +5861,14 @@ pub async fn new_task_launch(
                 speed: choice.speed,
                 skills: skills.iter().map(Into::into).collect(),
             })
-            .await?;
-        }
+            .await
+            .map(|_| ())
+        };
+        // Keep staged files under `temp/askhuman/<operation_id>/` intact on Desktop IPC errors:
+        // a lost response may mean the daemon already queued the task referencing those paths, and
+        // a retry with the same `operation_id` reuses them via `save_resumable`. Daemon temp GC
+        // reaps abandoned request directories automatically.
+        result?;
         if let (Some(project), Some(todo)) = (todo_project.as_deref(), todo_id.as_deref()) {
             let _ = crate::todos::take(project, &[todo.into()]);
         }
@@ -5691,6 +5892,24 @@ pub async fn new_task_launch(
             } else {
                 crate::todo_attachments::TodoDelivery::default()
             };
+        let prepared = match prepare_task_attachments(
+            &file_paths,
+            pasted_images,
+            "task-paste",
+            None,
+            &delivery.files,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                crate::todo_attachments::cleanup_delivery(&delivery_request_id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = merge_task_files(&mut delivery.files, prepared.files.clone()) {
+            prepared.cleanup();
+            crate::todo_attachments::cleanup_delivery(&delivery_request_id);
+            return Err(error);
+        }
         let source = crate::integrations::agent_launch::LaunchSource {
             channel: "gui".to_string(),
             target: String::new(),
@@ -5709,6 +5928,7 @@ pub async fn new_task_launch(
         ) {
             Ok(record) => record,
             Err(error) => {
+                prepared.cleanup();
                 crate::todo_attachments::cleanup_delivery(&delivery_request_id);
                 return Err(format!("{error:#}"));
             }
@@ -5723,6 +5943,7 @@ pub async fn new_task_launch(
             }
         }
         if let Err(error) = crate::integrations::agent_launch::open_terminal(&record) {
+            prepared.cleanup();
             crate::todo_attachments::cleanup_delivery(&delivery_request_id);
             return Err(format!("{error:#}"));
         }
@@ -5866,6 +6087,8 @@ pub async fn fork_task_launch(
     session: String,
     permission: String,
     task: String,
+    file_paths: Option<Vec<String>>,
+    pasted_images: Option<Vec<crate::models::ImageAttachment>>,
 ) -> Result<(), String> {
     let permission = match permission.as_str() {
         "agent-default" => crate::integrations::agent_launch::LaunchPermission::AgentDefault,
@@ -5875,6 +6098,9 @@ pub async fn fork_task_launch(
     if task.contains('\0') {
         return Err("Fork instruction must not contain NUL characters".into());
     }
+    let file_paths = file_paths.unwrap_or_default();
+    let pasted_images = pasted_images.unwrap_or_default();
+    validate_task_attachment_inputs(&file_paths, &pasted_images)?;
     let session = session.trim().to_string();
     let snapshot = crate::client::agents_snapshot_if_running()
         .await
@@ -5889,16 +6115,25 @@ pub async fn fork_task_launch(
         channel: "gui".into(),
         target: String::new(),
     };
-    let record = tokio::task::spawn_blocking(move || {
-        crate::integrations::agent_launch::create_fork_record(
+    let (record, prepared) = tokio::task::spawn_blocking(move || {
+        let prepared =
+            prepare_task_attachments(&file_paths, pasted_images, "fork-paste", None, &[])?;
+        let record = match crate::integrations::agent_launch::create_fork_record_with_files(
             source,
             std::path::Path::new(&cwd),
             kind,
             permission,
             &session,
             &task,
-        )
-        .map_err(|error| format!("{error:#}"))
+            &prepared.files,
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                prepared.cleanup();
+                return Err(format!("{error:#}"));
+            }
+        };
+        Ok::<_, String>((record, prepared))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -5911,6 +6146,7 @@ pub async fn fork_task_launch(
     .await
     .map_err(|error| error.to_string())?;
     if result.is_err() {
+        prepared.cleanup();
         crate::client::cancel_launch(launch_id).await;
     }
     result
@@ -10062,6 +10298,8 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
+                None,
             )
         };
         let err = launch("nope", "yolo", "task").await.unwrap_err();
@@ -10097,6 +10335,8 @@ mod tests {
                 None,
                 skills,
                 None,
+                None,
+                None,
             )
         };
         assert_eq!(
@@ -10111,6 +10351,115 @@ mod tests {
             launch("".into(), Some(vec!["review".into()])).await,
             Err("skillUnavailable".into())
         );
+    }
+
+    #[tokio::test]
+    async fn task_and_fork_launch_validate_attachments_before_side_effects() {
+        let non_image = vec![crate::models::ImageAttachment {
+            data: "data:text/plain;base64,aGk=".into(),
+            media_type: "text/plain".into(),
+            filename: Some("note.txt".into()),
+        }];
+        let err = new_task_launch(
+            "/tmp".into(),
+            "claude".into(),
+            "agent-default".into(),
+            "check attachment".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(non_image.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("image"), "{err}");
+
+        let too_many: Vec<String> = (0..=crate::todo_attachments::MAX_ATTACHMENTS_PER_TODO)
+            .map(|i| format!("/tmp/file-{i}.txt"))
+            .collect();
+        let err = fork_task_launch(
+            "sess-1".into(),
+            "agent-default".into(),
+            "fork with files".into(),
+            Some(too_many),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("at most"), "{err}");
+
+        let err = fork_task_launch(
+            "sess-1".into(),
+            "agent-default".into(),
+            "fork with non-image".into(),
+            None,
+            Some(non_image),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("image"), "{err}");
+    }
+
+    #[test]
+    fn prepare_and_merge_task_attachments_dedup_and_clean_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let png = crate::models::ImageAttachment {
+            data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=".into(),
+            media_type: "image/png".into(),
+            filename: Some("clip.png".into()),
+        };
+        let prepared = prepare_task_attachments(
+            &[path.clone(), path.clone()],
+            vec![png.clone()],
+            "task-test",
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(prepared.files.len(), 2);
+        let temp_dir = prepared.temp_dir.clone().expect("pasted image temp dir");
+        assert!(temp_dir.exists());
+
+        let mut merged = vec![prepared.files[0].clone()];
+        merge_task_files(&mut merged, prepared.files.clone()).unwrap();
+        assert_eq!(merged.len(), 2);
+
+        prepared.cleanup();
+        assert!(!temp_dir.exists());
+
+        // Desktop retries reuse operation_id and must produce identical deterministic paths.
+        let op_id = uuid::Uuid::new_v4().to_string();
+        let first = prepare_task_attachments(
+            std::slice::from_ref(&path),
+            vec![png.clone()],
+            "task-test",
+            Some(&op_id),
+            &[],
+        )
+        .unwrap();
+        let second = prepare_task_attachments(
+            std::slice::from_ref(&path),
+            vec![png],
+            "task-test",
+            Some(&op_id),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(first.files, second.files);
+        assert!(first.temp_dir.is_none());
+        let _ = std::fs::remove_dir_all(crate::paths::request_temp_dir(&op_id));
     }
 
     fn title_request(

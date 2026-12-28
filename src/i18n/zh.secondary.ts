@@ -2062,6 +2062,16 @@ export default {
     composerSupplementPlaceholder: "补充说明（可选）…",
     markButton: "标记",
     skillButton: "Skill",
+    addAttachment: "添加附件",
+    dropAttachments: "松手添加附件",
+    attachmentsLimit: "每次任务最多可添加 {n} 个附件。",
+    pastedImageTooLarge: "粘贴图片不能超过 10 MiB。",
+    remoteAttachmentsUnsupported:
+      "{mac} 暂不支持任务附件，请先更新该 Mac 上的 AskHuman，或移除附件后再启动。",
+    remoteAttachmentsTooMany:
+      "{mac} 每次任务最多支持 {n} 个附件（当前 {count} 个）。",
+    uploadingAttachments: "正在向 {mac} 上传附件…",
+    uploadFailed: "附件上传失败：{e}",
     permissionDefaultShort: "默认权限",
     permissionYoloShort: "完全访问",
     allowMaxOnce: "允许本次 Max",

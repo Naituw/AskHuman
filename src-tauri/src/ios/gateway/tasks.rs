@@ -441,19 +441,28 @@ impl Actor {
         );
     }
 
-    pub(super) fn task_upload_allowed(&self, phone_id: &str, task_id: &str) -> bool {
-        !task_id.is_empty()
+    pub(super) fn check_task_upload(
+        &self,
+        phone_id: &str,
+        task_id: &str,
+    ) -> Result<(), &'static str> {
+        let valid_id = !task_id.is_empty()
             && task_id.len() <= 128
             && task_id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            && self
-                .rt
-                .get(phone_id)
-                .and_then(|rt| rt.workspaces.as_ref())
-                .is_some_and(|map| {
-                    self.now() - map.at <= WORKSPACES_TTL_MS && !map.paths.is_empty()
-                })
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+        if !valid_id {
+            return Err("invalid");
+        }
+        let active_workspaces = self
+            .rt
+            .get(phone_id)
+            .and_then(|rt| rt.workspaces.as_ref())
+            .is_some_and(|map| self.now() - map.at <= WORKSPACES_TTL_MS && !map.paths.is_empty());
+        if !active_workspaces {
+            return Err("workspaceExpired");
+        }
+        Ok(())
     }
 
     fn workspace_path(&self, phone_id: &str, workspace_id: &str) -> Option<String> {
@@ -564,6 +573,7 @@ impl Actor {
 
     /// The task did not start: tell the phone and make the journal replay that outcome.
     fn task_failed(&mut self, phone_id: &str, client_msg_id: &str, reason: &str) {
+        self.discard_task_uploads(phone_id, client_msg_id);
         let status = self.task_status(
             phone_id,
             client_msg_id,

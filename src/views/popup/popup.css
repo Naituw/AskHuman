@@ -2775,12 +2775,13 @@ button.todo-add:disabled {
   flex: 1 1 auto;
 }
 .todo-add.editing {
+  flex-wrap: wrap;
   align-items: center;
   margin-block: 2px;
   margin-inline-start: var(--editor-start);
   padding: 3px 4px;
   padding-inline-start: calc(var(--text-start) - var(--editor-start) - 1px);
-  gap: 8px;
+  gap: 6px 8px;
   background: var(--control-bg);
   border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
 }
@@ -2788,8 +2789,50 @@ button.todo-add:disabled {
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }
+.todo-add.editing.is-drop-target {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--control-bg));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
 .todo-add.editing:has([aria-invalid="true"]) {
   border-color: var(--todo-error);
+}
+.todo-add-attach {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.todo-add-attach:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
+}
+.todo-add-attach:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.todo-add-attach svg {
+  width: 14px;
+  height: 14px;
+}
+.todo-add-attachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1 0 100%;
+  padding: 4px 0 3px;
+}
+.todo-add-attachments .reply-files {
+  margin-top: 0;
 }
 .todo-add-submit {
   flex: none;

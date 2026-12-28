@@ -2088,6 +2088,16 @@ export default {
     composerSupplementPlaceholder: "Extra instructions (optional)…",
     markButton: "Mark",
     skillButton: "Skill",
+    addAttachment: "Add attachment",
+    dropAttachments: "Drop files to attach",
+    attachmentsLimit: "At most {n} attachments per task.",
+    pastedImageTooLarge: "A pasted image cannot exceed 10 MiB.",
+    remoteAttachmentsUnsupported:
+      "{mac} does not support task attachments yet. Update AskHuman on that Mac or remove the attachments.",
+    remoteAttachmentsTooMany:
+      "{mac} accepts at most {n} attachments per task (currently {count}).",
+    uploadingAttachments: "Uploading attachments to {mac}…",
+    uploadFailed: "Failed to upload attachments: {e}",
     permissionDefaultShort: "Default",
     permissionYoloShort: "Full access",
     allowMaxOnce: "Allow Max",

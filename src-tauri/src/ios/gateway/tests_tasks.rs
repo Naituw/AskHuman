@@ -1577,6 +1577,61 @@ async fn incomplete_duplicate_and_interjection_uploads_are_refused_for_tasks() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn task_upload_reports_workspace_expired_after_catalog_ttl() {
+    let (_fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    tokio::time::advance(Duration::from_secs(31 * 60)).await;
+    let id = crypto::new_id();
+    let data = b"late attachment";
+    phone
+        .send(&wire::UploadBegin {
+            upload_id: id.clone(),
+            name: "Late.txt".into(),
+            mime: "text/plain".into(),
+            size: data.len() as u64,
+            chunks: 1,
+            sha256: sha_hex(data),
+            scope: wire::UploadScope {
+                task_id: Some("expired-task".into()),
+                request_id: None,
+                agent_key: None,
+            },
+        })
+        .await;
+    let ack: wire::UploadAck = phone.recv_body(t::UPLOAD_ACK).await;
+    assert_eq!(ack.status, "error");
+    assert_eq!(ack.reason.as_deref(), Some("workspaceExpired"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn task_create_failure_after_workspace_expiry_releases_staged_uploads() {
+    let (_fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    // Advance nearly to the 30-minute workspace TTL before uploading so the staged upload is only
+    // 2 minutes old (well under upload GC) when workspace expiry hits task.create.
+    tokio::time::advance(Duration::from_secs(29 * 60)).await;
+    let first = upload_for_task(&mut phone, "expiring-task", true).await;
+    tokio::time::advance(Duration::from_secs(2 * 60)).await;
+    let mut task = create("expiring-task", "late submit");
+    task.files = vec![first];
+    phone.send(&task).await;
+    assert_eq!(
+        status(&mut phone).await.reason.as_deref(),
+        Some("workspaceExpired")
+    );
+    // Refreshing options and uploading the full 12-file staging quota must not be blocked by the
+    // freshly staged upload from the expired task.
+    load_options(&mut phone).await;
+    for batch in 0..3 {
+        let count = if batch < 2 { 5 } else { 2 };
+        let task_id = format!("fresh-task-{batch}");
+        for _ in 0..count {
+            upload_for_task(&mut phone, &task_id, true).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn task_attachments_cannot_be_taken_by_another_phone() {
     let (fx, mut owner) = with_agent().await;
     load_options(&mut owner).await;

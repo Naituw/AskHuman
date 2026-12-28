@@ -2,6 +2,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
+import { dispatchNestedFileDrop } from "../../lib/useFileDropZone";
 import type { TodoEntry, TodoThreadItem } from "../../lib/types";
 import TodoThreadPanel from "./TodoThreadPanel.vue";
 
@@ -9,6 +10,9 @@ const ipc = vi.hoisted(() => ({
   todosAnswer: vi.fn(async (..._args: unknown[]) => {}),
   todosNote: vi.fn(async (..._args: unknown[]) => ({ id: "t1" })),
   todosThreadRemove: vi.fn(async (..._args: unknown[]) => true),
+  localImageCreateScope: vi.fn(async () => "scope-1"),
+  localImageRead: vi.fn(async () => { throw new Error("no preview in test"); }),
+  localImageRevokeScope: vi.fn(async () => {}),
 }));
 
 vi.mock("../../lib/ipc", () => ipc);
@@ -330,5 +334,42 @@ describe("TodoThreadPanel", () => {
     await wrapper.get(".td-detail-close").trigger("click");
     expect(wrapper.emitted("close")).toHaveLength(1);
     wrapper.unmount();
+  });
+
+  it("accepts dropped files with drag-over highlight and pasted images on the thread composer", async () => {
+    const wrapper = render(entry([]));
+    await flushPromises();
+    const composer = wrapper.get(".td-composer");
+    try {
+      dispatchNestedFileDrop(composer.element, { type: "over" });
+      await flushPromises();
+      expect(composer.classes()).toContain("is-drop-target");
+
+      dispatchNestedFileDrop(composer.element, { type: "drop", paths: ["/a/dragged.log"] });
+      await flushPromises();
+      expect(composer.classes()).not.toContain("is-drop-target");
+      expect(wrapper.findAll(".reply-file .rf-name").map((node) => node.text())).toEqual(["dragged.log"]);
+
+      const png = new File(["img"], "clip.png", { type: "image/png" });
+      const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(pasteEvent, "clipboardData", {
+        value: { items: [{ kind: "file", type: "image/png", getAsFile: () => png }] },
+      });
+      composer.element.dispatchEvent(pasteEvent);
+      await vi.waitFor(() => expect(wrapper.findAll(".thumb")).toHaveLength(1));
+
+      await wrapper.get(".td-composer-input").setValue("with pasted image");
+      await wrapper.get(".td-composer-send").trigger("click");
+      await flushPromises();
+      expect(ipc.todosNote).toHaveBeenCalledWith(
+        "/project",
+        "t1",
+        "with pasted image",
+        ["/a/dragged.log"],
+        [expect.objectContaining({ mediaType: "image/png", filename: "clip.png" })],
+      );
+    } finally {
+      wrapper.unmount();
+    }
   });
 });

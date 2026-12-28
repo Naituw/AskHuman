@@ -6,15 +6,28 @@ import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../i18n/en";
-import { desktopPlatform, primaryShortcutLabel } from "../../lib/platform";
+import { desktopPlatform, isWindows, primaryShortcutLabel } from "../../lib/platform";
+import { dropPoints } from "./inboxDrop";
 import type { AskRequest, ConfirmRequest, PopupInit, TodoEntry } from "../../lib/types";
 import type { PopupScope } from "./usePopupCore";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+type DragHandler = (event: {
+  payload:
+    | { type: "enter" | "over" | "drop"; position: { x: number; y: number }; paths: string[] }
+    | { type: "leave" };
+}) => void;
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), dragHandler: null as DragHandler | null }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setAlwaysOnTop: vi.fn() }) }));
-vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: async (handler: DragHandler) => {
+      mocks.dragHandler = handler;
+      return () => { mocks.dragHandler = null; };
+    },
+  }),
+}));
 vi.mock("@crabnebula/tauri-plugin-drag", () => ({ startDrag: vi.fn() }));
 import PopupView from "../PopupView.vue";
 
@@ -1102,6 +1115,82 @@ describe("the todo lists of a request page", () => {
       await navbarTodoButton(wrapper).trigger("click");
       await flushPromises();
       expect(calls("open_todos")).toEqual([{ dir: "/project" }]);
+    });
+  });
+
+  describe("inline todo add attachments", () => {
+    it("pastes images into the inline todo editor without leaking to the answer composer and submits them with todos_add", async () => {
+      store = [todo("a", "first")];
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+
+      expect(wrapper.find('[data-testid="todo-add-attach"]').exists()).toBe(true);
+      const editor = wrapper.get(".todo-add.editing");
+      const png = new File(["img"], "todo.png", { type: "image/png" });
+      const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(pasteEvent, "clipboardData", {
+        value: { items: [{ kind: "file", type: "image/png", getAsFile: () => png }] },
+      });
+      editor.element.dispatchEvent(pasteEvent);
+      await vi.waitFor(() => expect(wrapper.findAll(".todo-add-attachments .thumb")).toHaveLength(1));
+      // The popup's answer composer must not receive the clipboard image pasted into the todo row.
+      expect(wrapper.findAll(".answer-composer .thumb")).toHaveLength(0);
+
+      await addInput(wrapper).setValue("todo with screenshot");
+      await wrapper.get(".todo-add-submit").trigger("click");
+      await flushPromises();
+      expect(calls("todos_add")).toEqual([
+        expect.objectContaining({
+          project: "/project",
+          text: "todo with screenshot",
+          pastedImages: [expect.objectContaining({ mediaType: "image/png", filename: "todo.png" })],
+        }),
+      ]);
+      expect(wrapper.find(".todo-add-attachments").exists()).toBe(false);
+    });
+
+    it("routes standalone Retina drops using platform dropPoints to the inline todo editor instead of the answer composer", async () => {
+      // On macOS (windows: false), Retina standalone drops try logical coordinates before DPR-scaled ones.
+      expect(dropPoints({ x: 320, y: 480 }, { layout: null, scale: 2, windows: false })).toEqual([
+        [320, 480],
+        [160, 240],
+      ]);
+
+      store = [todo("a", "first")];
+      const { wrapper } = await mountRequest();
+      await openSection(wrapper);
+      await addButton(wrapper).trigger("click");
+      await flushPromises();
+
+      const editor = wrapper.get(".todo-add.editing").element;
+      const answer = answerBox(wrapper).element;
+      const origDpr = window.devicePixelRatio;
+      const origFromPoint = document.elementFromPoint;
+      Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
+      const [primaryX, primaryY] = isWindows ? [160, 240] : [320, 480];
+      document.elementFromPoint = vi.fn((x: number, y: number) =>
+        x === primaryX && y === primaryY ? editor : answer,
+      );
+      try {
+        mocks.dragHandler?.({
+          payload: { type: "over", position: { x: 320, y: 480 }, paths: ["/tmp/spec.md"] },
+        });
+        await flushPromises();
+        expect(wrapper.get(".todo-add.editing").classes()).toContain("is-drop-target");
+
+        mocks.dragHandler?.({
+          payload: { type: "drop", position: { x: 320, y: 480 }, paths: ["/tmp/spec.md"] },
+        });
+        await flushPromises();
+        expect(wrapper.get(".todo-add.editing").classes()).not.toContain("is-drop-target");
+        expect(wrapper.findAll(".todo-add-attachments .reply-file .rf-name").map((n) => n.text())).toEqual(["spec.md"]);
+        expect(wrapper.findAll(".answer-composer .reply-file")).toHaveLength(0);
+      } finally {
+        document.elementFromPoint = origFromPoint;
+        Object.defineProperty(window, "devicePixelRatio", { value: origDpr, configurable: true });
+      }
     });
   });
 });

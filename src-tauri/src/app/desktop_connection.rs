@@ -236,8 +236,25 @@ pub async fn desktop_v7_upload_files(
         return Err("select one composer upload scope".into());
     }
     let entry = connection_of(&window, connection)?;
+    let batch = prepare_upload_batch(file_paths, pasted_images).await?;
+    upload_batch(&entry, &target_host, agent_key, task_id, batch).await
+}
 
-    let mut uploaded_ids = Vec::with_capacity(file_paths.len() + pasted_images.len());
+#[derive(Debug)]
+struct PreparedUpload {
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+}
+
+async fn prepare_upload_batch(
+    file_paths: Vec<String>,
+    pasted_images: Vec<crate::models::ImageAttachment>,
+) -> Result<Vec<PreparedUpload>, String> {
+    if file_paths.len().saturating_add(pasted_images.len()) > wire::MAX_REPLY_ATTACHMENTS {
+        return Err("tooMany".into());
+    }
+    let mut batch = Vec::with_capacity(file_paths.len() + pasted_images.len());
     for raw_path in file_paths {
         let path = std::path::Path::new(&raw_path);
         let name = path
@@ -246,22 +263,21 @@ pub async fn desktop_v7_upload_files(
             .ok_or("invalid attachment name")?
             .to_owned();
         let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
+        if meta.len() == 0 {
+            return Err("empty attachment".into());
+        }
         if meta.len() > wire::MAX_ASSET_BYTES {
             return Err("attachment too large".into());
         }
         let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Err("empty attachment".into());
+        }
+        if bytes.len() as u64 > wire::MAX_ASSET_BYTES {
+            return Err("attachment too large".into());
+        }
         let mime = crate::ios::views::mime_for(&name).to_owned();
-        let id = upload_one(
-            &entry,
-            &target_host,
-            agent_key.clone(),
-            task_id.clone(),
-            name,
-            mime,
-            bytes,
-        )
-        .await?;
-        uploaded_ids.push(id);
+        batch.push(PreparedUpload { name, mime, bytes });
     }
     for (idx, img) in pasted_images.into_iter().enumerate() {
         let data = img
@@ -271,20 +287,57 @@ pub async fn desktop_v7_upload_files(
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Err("empty attachment".into());
+        }
+        if bytes.len() as u64 > wire::MAX_ASSET_BYTES {
+            return Err("attachment too large".into());
+        }
         let name = img
             .filename
             .unwrap_or_else(|| format!("image-{}.png", idx + 1));
-        let id = upload_one(
-            &entry,
-            &target_host,
+        batch.push(PreparedUpload {
+            name,
+            mime: img.media_type,
+            bytes,
+        });
+    }
+    Ok(batch)
+}
+
+async fn upload_batch(
+    entry: &ConnectionEntry,
+    target_host: &str,
+    agent_key: Option<String>,
+    task_id: Option<String>,
+    batch: Vec<PreparedUpload>,
+) -> Result<Vec<String>, String> {
+    let mut uploaded_ids = Vec::with_capacity(batch.len());
+    for item in batch {
+        match upload_one(
+            entry,
+            target_host,
             agent_key.clone(),
             task_id.clone(),
-            name,
-            img.media_type,
-            bytes,
+            item.name,
+            item.mime,
+            item.bytes,
         )
-        .await?;
-        uploaded_ids.push(id);
+        .await
+        {
+            Ok(id) => uploaded_ids.push(id),
+            Err(error) => {
+                // Cancel earlier completed uploads in this batch so abandoned retries do not leak
+                // the peer's staged-upload quota.
+                for id in uploaded_ids {
+                    let _ = entry.tx.send(DesktopOp::TargetUploadCancel {
+                        target_host: target_host.to_owned(),
+                        upload_id: id,
+                    });
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(uploaded_ids)
 }
@@ -504,5 +557,86 @@ mod tests {
         let mut registry = Registry::default();
         assert!(registry.watch("agents"));
         assert!(!registry.watch("agents"));
+    }
+
+    #[tokio::test]
+    async fn upload_batch_cancels_earlier_uploads_when_a_later_file_fails() {
+        let (tx, mut rx) = unbounded_channel();
+        let (uploads, _) = broadcast::channel(8);
+        let entry = ConnectionEntry {
+            label: "agents".into(),
+            tx,
+            uploads: uploads.clone(),
+        };
+        let peer = tokio::spawn(async move {
+            let mut began = Vec::new();
+            let mut cancelled = Vec::new();
+            while let Some(op) = rx.recv().await {
+                match op {
+                    DesktopOp::TargetUploadBegin {
+                        target_host,
+                        upload,
+                    } => {
+                        let index = began.len();
+                        began.push(upload.upload_id.clone());
+                        let ack = if index == 0 {
+                            wire::UploadAck {
+                                upload_id: upload.upload_id,
+                                next_index: 1,
+                                status: "complete".into(),
+                                reason: None,
+                            }
+                        } else {
+                            wire::UploadAck {
+                                upload_id: upload.upload_id,
+                                next_index: 0,
+                                status: "error".into(),
+                                reason: Some("busy".into()),
+                            }
+                        };
+                        let _ = uploads.send((target_host, ack));
+                    }
+                    DesktopOp::TargetUploadCancel { upload_id, .. } => {
+                        cancelled.push(upload_id);
+                        if cancelled.len() >= 2 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (began, cancelled)
+        });
+
+        let batch = vec![
+            PreparedUpload {
+                name: "one.txt".into(),
+                mime: "text/plain".into(),
+                bytes: b"first".to_vec(),
+            },
+            PreparedUpload {
+                name: "two.txt".into(),
+                mime: "text/plain".into(),
+                bytes: b"second".to_vec(),
+            },
+        ];
+        let err = upload_batch(&entry, "remote-mac", None, Some("task-1".into()), batch)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "busy");
+        drop(entry);
+        let (began, cancelled) = peer.await.unwrap();
+        assert_eq!(began.len(), 2);
+        assert!(cancelled.contains(&began[0]));
+        assert!(cancelled.contains(&began[1]));
+    }
+
+    #[tokio::test]
+    async fn prepare_upload_batch_rejects_over_wire_limit_before_reading_files() {
+        let paths: Vec<String> = (0..=wire::MAX_REPLY_ATTACHMENTS)
+            .map(|i| format!("/nonexistent/file-{i}.bin"))
+            .collect();
+        let err = prepare_upload_batch(paths, Vec::new()).await.unwrap_err();
+        assert_eq!(err, "tooMany");
     }
 }

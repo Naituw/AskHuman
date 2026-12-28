@@ -9,11 +9,16 @@ import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import type { ForkTaskSource, PopupSubmitKey, ThemeMode } from "../lib/types";
 import "../styles/workspace-shared.css";
+import ComposerAttachments from "../components/ComposerAttachments.vue";
+import { useInterjectAttachments, type AttachmentDraft } from "./interject/useInterjectAttachments";
+import { useFileDropZone } from "../lib/useFileDropZone";
 import LaunchPermission from "./newtask/LaunchPermission.vue";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { resolveAgentBadgeId } from "./setup/brandBadges";
 
 const { t } = useI18n();
+const MAX_FORK_ATTACHMENTS = 20;
+const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 const params = new URLSearchParams(window.location.search);
 const session = ref(params.get("session") ?? "");
 const source = ref<ForkTaskSource | null>(null);
@@ -24,6 +29,24 @@ const task = ref("");
 const loading = ref(true);
 const launching = ref(false);
 const error = ref("");
+const attachmentDraft = ref<AttachmentDraft>({ paths: [], pasted: [], pastedSequence: 0 });
+const attachments = useInterjectAttachments(attachmentDraft, {
+  maxCount: () => MAX_FORK_ATTACHMENTS,
+  maxPastedImageBytes: () => MAX_PASTED_IMAGE_BYTES,
+  limitMessage: (n) => t("newTask.attachmentsLimit", { n }),
+  imageTooLargeMessage: () => t("newTask.pastedImageTooLarge"),
+});
+const canAttach = computed(() => !loading.value && !launching.value && !!source.value && !attachments.busy.value);
+const { isDragOver } = useFileDropZone({
+  selector: null,
+  enabled: () => canAttach.value,
+  onDrop: (paths) => attachments.appendPaths(paths),
+});
+
+function onPaste(event: ClipboardEvent): void {
+  if (!canAttach.value) return;
+  void attachments.onPaste(event);
+}
 
 const effectivePermission = computed<"agent-default" | "yolo" | null>(() => {
   if (source.value?.kind === "pi") return "agent-default";
@@ -37,6 +60,7 @@ const canLaunch = computed(
   () =>
     !loading.value &&
     !launching.value &&
+    !attachments.busy.value &&
     !!source.value &&
     !!effectivePermission.value &&
     taskChars.value > 0 &&
@@ -58,6 +82,7 @@ async function loadSource(nextSession: string): Promise<void> {
   error.value = "";
   task.value = "";
   permissionChoice.value = "";
+  attachments.reset();
   try {
     const init = await forkTaskInit(nextSession);
     if (generation !== loadGeneration) return;
@@ -81,10 +106,14 @@ async function launch(): Promise<void> {
   launching.value = true;
   error.value = "";
   try {
+    const filePaths = [...attachments.filePaths.value];
+    const pastedImages = [...attachments.pastedImages.value];
     await forkTaskLaunch({
       session: source.value.sessionId,
       permission: effectivePermission.value,
       task: task.value.trim(),
+      ...(filePaths.length ? { filePaths } : {}),
+      ...(pastedImages.length ? { pastedImages } : {}),
     });
     await getCurrentWebviewWindow().close();
   } catch (err) {
@@ -164,14 +193,47 @@ onBeforeUnmount(() => {
 
           <section class="nt-section">
             <label class="nt-label" for="ft-task">{{ t("forkTask.instruction") }}</label>
-            <textarea
-              id="ft-task"
-              v-model="task"
-              class="ft-input"
-              rows="6"
-              :placeholder="t('forkTask.placeholder')"
-              @keydown="onKeydown"
-            />
+            <div class="ft-composer" :class="{ 'is-drop-target': isDragOver }" data-fork-drop="1" @paste="onPaste">
+              <textarea
+                id="ft-task"
+                v-model="task"
+                class="ft-input"
+                rows="6"
+                :placeholder="t('forkTask.placeholder')"
+                @keydown="onKeydown"
+              />
+              <ComposerAttachments
+                class="ft-attachments"
+                :images="attachments.composerImages.value"
+                :files="attachments.composerFiles.value"
+                @image-error="attachments.onComposerImageError"
+                @remove-image="(index) => !launching && attachments.removeComposerImage(index)"
+                @remove-file="(index) => !launching && attachments.removeComposerFile(index)"
+              />
+              <div v-if="isDragOver" class="ft-drop-hint" aria-hidden="true">
+                {{ t("newTask.dropAttachments") }}
+              </div>
+              <div class="ft-composer-bar">
+                <button
+                  type="button"
+                  class="ft-attach-btn"
+                  data-testid="ft-attach-btn"
+                  :title="t('newTask.addAttachment')"
+                  :aria-label="t('newTask.addAttachment')"
+                  :disabled="!canAttach"
+                  @mousedown.prevent
+                  @click="attachments.chooseFiles"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.7 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8" />
+                  </svg>
+                  <span>{{ t("newTask.addAttachment") }}</span>
+                </button>
+              </div>
+            </div>
+            <p v-if="attachments.error.value" class="ft-error" role="alert">
+              {{ attachments.error.value }}
+            </p>
             <p v-if="tooLong" class="ft-error">
               {{ t("newTask.tooLong", { n: taskChars }) }}
             </p>
@@ -206,8 +268,19 @@ onBeforeUnmount(() => {
 .ft-source-title strong { overflow-wrap: anywhere; }
 .ft-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; margin-right: 7px; padding: 0 7px 0 3.5px; border-radius: 6px; background: color-mix(in srgb, #0a84ff 12%, transparent); color: #0a84ff; font-size: 10.5px; font-weight: 600; line-height: 1; text-transform: uppercase; vertical-align: -2px; white-space: nowrap; }
 .ft-source-note { color: #0a84ff; }
-.ft-input { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; background: var(--ws-group); color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; box-shadow: var(--ws-depth); }
-.ft-input:focus { outline: none; background: var(--ws-group); border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent); }
+.ft-composer { display: flex; flex-direction: column; border: 1px solid transparent; border-radius: 10px; background: var(--ws-group); box-shadow: var(--ws-depth); transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease; }
+.ft-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent); }
+.ft-composer.is-drop-target { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--ws-group)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.ft-input { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; border: 0; border-radius: 10px; padding: 9px 12px 5px; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; }
+.ft-input:focus { outline: none; box-shadow: none; }
+.ft-attachments { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 12px 6px; }
+.ft-attachments :deep(.reply-files) { margin-top: 0; }
+.ft-drop-hint { margin: 0 12px 4px; padding: 5px 10px; border-radius: 8px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-size: 11.5px; font-weight: 560; text-align: center; pointer-events: none; }
+.ft-composer-bar { display: flex; align-items: center; padding: 4px 8px 6px; }
+.ft-attach-btn { appearance: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 11.5px; font-weight: 550; cursor: pointer; }
+.ft-attach-btn:hover:not(:disabled) { background: var(--ws-hover, color-mix(in srgb, var(--text-primary) 6%, transparent)); color: var(--text-primary); }
+.ft-attach-btn:disabled { opacity: 0.45; cursor: default; }
+.ft-attach-btn svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.7; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .ft-footer { padding: 11px 23px 14px; background: var(--ws-paper); box-shadow: inset 0 var(--hairline) 0 var(--ws-rule); }
 .ft-footer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ft-note, .ft-error { margin: 0; font-size: 11px; color: var(--text-secondary); }

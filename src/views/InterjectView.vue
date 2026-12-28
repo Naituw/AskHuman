@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import type { UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { windowLiveSettings } from "../SecondaryApp.vue";
+import { useFileDropZone } from "../lib/useFileDropZone";
 import { applyTheme } from "../lib/theme";
 import { primaryModifierPressed, primaryShortcutLabel } from "../lib/platform";
 import { applyLanguage } from "../i18n";
@@ -266,8 +265,12 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-let unlistenDragDrop: UnlistenFn | null = null;
 let disposed = false;
+const { isDragOver } = useFileDropZone({
+  selector: null,
+  enabled: () => !locked.value && !attachments.busy.value,
+  onDrop: (paths) => attachments.appendPaths(paths),
+});
 
 onMounted(async () => {
   if (isRemote) {
@@ -307,14 +310,6 @@ onMounted(async () => {
     // An unavailable initial snapshot leaves a fresh draft that can only append.
   }
   if (disposed) return;
-  const offDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    if (!locked.value && event.payload.type === "drop") attachments.appendPaths(event.payload.paths);
-  });
-  if (disposed) {
-    offDragDrop();
-    return;
-  }
-  unlistenDragDrop = offDragDrop;
   loaded.value = true;
   // 聚焦输入框、光标移到末尾（预填内容之后继续输入）。
   requestAnimationFrame(() => {
@@ -328,7 +323,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
-  unlistenDragDrop?.();
   v7Off?.();
   v7Client?.close();
   v7Client = null;
@@ -356,7 +350,7 @@ onBeforeUnmount(() => {
         {{ t("desktop.checked") }}
       </button>
       <p class="ij-hint">{{ t("interject.hint") }}</p>
-      <div class="answer-composer ij-composer">
+      <div class="answer-composer ij-composer" :class="{ 'is-drop-target': isDragOver }">
         <div class="input-wrap">
           <textarea
             ref="textarea"
@@ -506,6 +500,9 @@ onBeforeUnmount(() => {
 }
 .ij-composer .input-wrap:focus-within::after {
   box-shadow: var(--focus-ring);
+}
+.ij-composer.is-drop-target .input-wrap::after {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 .ij-composer .textarea {
   flex: 1 1 auto;

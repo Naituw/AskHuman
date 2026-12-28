@@ -3,10 +3,11 @@
 // it, the questions Agents left for the person, and the box to write back.
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import BrandBadge from "../setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "../setup/brandBadges";
 import ComposerAttachments from "../../components/ComposerAttachments.vue";
+import { useInterjectAttachments, type AttachmentDraft } from "../interject/useInterjectAttachments";
+import { useNestedFileDrop } from "../../lib/useFileDropZone";
 import { primaryModifierPressed } from "../../lib/platform";
 import { todosAnswer, todosNote, todosThreadRemove } from "../../lib/ipc";
 import type { TodoActor, TodoEntry, TodoThreadItem } from "../../lib/types";
@@ -52,10 +53,6 @@ function who(actor: TodoActor): string {
   return actor.kind === "human"
     ? t("todosWin.thread.you")
     : props.agentLabel(actor.agentKind) || actor.agentKind;
-}
-
-function baseName(path: string): string {
-  return path.replace(/\\/g, "/").split("/").pop() || path;
 }
 
 // ----- Answers -----
@@ -135,38 +132,50 @@ async function removeItem(item: TodoThreadItem): Promise<void> {
 
 // ----- Writing a note -----
 const draft = ref("");
-const files = ref<string[]>([]);
 const sending = ref(false);
-const composerFiles = computed(() =>
-  files.value.map((path) => ({ key: path, path, name: baseName(path) }))
-);
 const MAX_FILES = 20;
+const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
+const attachmentDraft = ref<AttachmentDraft>({ paths: [], pasted: [], pastedSequence: 0 });
+const attachments = useInterjectAttachments(attachmentDraft, {
+  maxCount: () => MAX_FILES,
+  maxPastedImageBytes: () => MAX_PASTED_IMAGE_BYTES,
+  limitMessage: (n) => t("todosWin.attachmentLimit", { n }),
+  imageTooLargeMessage: () => t("todosWin.pastedImageTooLarge"),
+});
+const canAttach = computed(() => !props.readonly && !sending.value && !attachments.busy.value);
+const composerEl = ref<HTMLElement | null>(null);
+const { isDragOver } = useNestedFileDrop(composerEl, {
+  enabled: () => canAttach.value,
+  onDrop: (paths) => attachments.appendPaths(paths),
+});
 
-async function chooseFiles(): Promise<void> {
-  try {
-    const result = await openDialog({ multiple: true, directory: false });
-    const picked = Array.isArray(result) ? result : result ? [result] : [];
-    for (const path of picked) {
-      if (!files.value.includes(path) && files.value.length < MAX_FILES) files.value.push(path);
-    }
+watch(
+  () => props.entry.id,
+  () => {
+    attachments.reset();
     error.value = "";
-  } catch (err) {
-    error.value = t("todosWin.operationFailed", { e: String(err) });
-  }
-}
+  },
+);
 
-function removeFile(index: number): void {
-  files.value.splice(index, 1);
+function onComposerPaste(event: ClipboardEvent): void {
+  if (!canAttach.value) return;
+  void attachments.onPaste(event);
 }
 
 async function send(): Promise<void> {
   const text = draft.value.trim();
-  if (!text || sending.value) return;
+  if (!text || sending.value || attachments.busy.value) return;
   sending.value = true;
   try {
-    await todosNote(props.project, props.entry.id, text, [...files.value]);
+    const filePaths = [...attachments.filePaths.value];
+    const pastedImages = [...attachments.pastedImages.value];
+    if (pastedImages.length) {
+      await todosNote(props.project, props.entry.id, text, filePaths, pastedImages);
+    } else {
+      await todosNote(props.project, props.entry.id, text, filePaths);
+    }
     draft.value = "";
-    files.value = [];
+    attachments.reset();
     error.value = "";
     emit("changed");
   } catch (err) {
@@ -368,7 +377,14 @@ function onPanelClick(): void {
       </article>
     </div>
 
-    <footer v-if="!readonly" class="td-composer">
+    <footer
+      v-if="!readonly"
+      ref="composerEl"
+      class="td-composer"
+      :class="{ 'is-drop-target': isDragOver }"
+      data-todo-thread-drop="1"
+      @paste="onComposerPaste"
+    >
       <textarea
         v-model="draft"
         class="td-composer-input"
@@ -380,19 +396,25 @@ function onPanelClick(): void {
         @click.stop
       />
       <ComposerAttachments
-        v-if="composerFiles.length"
-        :images="[]"
-        :files="composerFiles"
-        @remove-file="removeFile"
+        class="td-thread-attachments"
+        :images="attachments.composerImages.value"
+        :files="attachments.composerFiles.value"
+        @image-error="attachments.onComposerImageError"
+        @remove-image="(index) => !sending && attachments.removeComposerImage(index)"
+        @remove-file="(index) => !sending && attachments.removeComposerFile(index)"
       />
-      <p v-if="error" class="td-thread-error" role="alert">{{ error }}</p>
+      <p v-if="error || attachments.error.value" class="td-thread-error" role="alert">
+        {{ error || attachments.error.value }}
+      </p>
       <div class="td-composer-actions">
         <button
           type="button"
           class="td-thread-btn td-composer-attach"
           :title="t('todosWin.addAttachment')"
           :aria-label="t('todosWin.addAttachment')"
-          @click.stop="chooseFiles"
+          :disabled="!canAttach"
+          @mousedown.prevent
+          @click.stop="attachments.chooseFiles"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
@@ -402,7 +424,7 @@ function onPanelClick(): void {
         <button
           type="button"
           class="td-thread-btn td-thread-btn-primary td-composer-send"
-          :disabled="!draft.trim() || sending"
+          :disabled="!draft.trim() || sending || attachments.busy.value"
           @click.stop="send"
         >
           {{ t("todosWin.thread.send") }}
@@ -791,6 +813,20 @@ function onPanelClick(): void {
   gap: 8px;
   padding: 10px 14px 12px;
   border-top: var(--hairline) solid var(--border);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.td-composer.is-drop-target {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.td-thread-attachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.td-thread-attachments :deep(.reply-files) {
+  margin-top: 0;
 }
 .td-composer-actions {
   display: flex;

@@ -1,6 +1,7 @@
 import { flushPromises } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { effectScope, type EffectScope } from "vue";
+import { effectScope, ref, type EffectScope } from "vue";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 const mocks = vi.hoisted(() => ({
   readImageDataUrl: vi.fn(),
@@ -110,5 +111,60 @@ describe("useInterjectAttachments", () => {
     await flushPromises();
     expect(mocks.localImageReleaseScope).toHaveBeenCalledWith("interject-scope");
     expect(state.hasAttachments.value).toBe(false);
+  });
+
+  it("enforces optional attachment count and pasted image byte limits", async () => {
+    const scope = effectScope();
+    scopes.push(scope);
+    const state = scope.run(() =>
+      useInterjectAttachments(undefined, {
+        maxCount: () => 2,
+        maxPastedImageBytes: () => 4,
+        limitMessage: (n) => `limit:${n}`,
+        imageTooLargeMessage: () => "too-big",
+      }),
+    )!;
+    state.appendPaths(["/a.txt", "/b.txt", "/c.txt"]);
+    expect(state.filePaths.value).toEqual(["/a.txt", "/b.txt"]);
+    expect(state.error.value).toBe("limit:2");
+
+    state.removeComposerFile(1);
+    expect(state.filePaths.value).toEqual(["/a.txt"]);
+    const big = new File(["12345"], "big.png", { type: "image/png" });
+    const pasteEvent = new Event("paste", { cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { items: [{ kind: "file", type: "image/png", getAsFile: () => big }] },
+    });
+    await state.onPaste(pasteEvent);
+    expect(state.error.value).toBe("too-big");
+    expect(state.pastedImages.value).toHaveLength(0);
+  });
+
+  it("discards pending picker and paste results after reset and rotates keys on re-add", async () => {
+    const scope = effectScope();
+    scopes.push(scope);
+    const draft = ref({ paths: [], pasted: [], pastedSequence: 0 });
+    const state = scope.run(() => useInterjectAttachments(draft))!;
+
+    let resolveDialog!: (value: string[] | null) => void;
+    vi.mocked(openDialog).mockReturnValueOnce(
+      new Promise<string[] | null>((resolve) => {
+        resolveDialog = resolve;
+      }),
+    );
+    const choosing = state.chooseFiles();
+    state.reset();
+    resolveDialog(["/stale/file.txt"]);
+    await choosing;
+    expect(state.filePaths.value).toEqual([]);
+
+    state.appendPaths(["/tmp/reused.txt"]);
+    const firstKey = state.pathEntries.value[0]?.key;
+    state.removeComposerFile(0);
+    state.appendPaths(["/tmp/reused.txt"]);
+    const secondKey = state.pathEntries.value[0]?.key;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
   });
 });
