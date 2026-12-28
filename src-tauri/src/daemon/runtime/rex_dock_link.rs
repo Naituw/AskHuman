@@ -760,6 +760,13 @@ async fn reconcile_window(state: &Arc<ServerState>, key: &RexWindowKey) {
             c.detail_open,
             &c.persisted,
         )?;
+        if !outcome.closed_children.is_empty() {
+            state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .release_closed_blocks(&w.key(), &outcome.closed_children);
+        }
         {
             let mut windows = state.rex_docks.windows.lock().unwrap();
             let entry = windows.get_mut(&w.key()).unwrap();

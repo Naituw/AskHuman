@@ -1648,21 +1648,23 @@ impl PendingSpawns {
         let mut children: Vec<_> = self
             .0
             .values()
-            .filter(|p| {
-                p.created_at.elapsed() < Self::TTL
-                    && p.rex.as_ref().is_some_and(|b| {
-                        !b.dedicated_window
-                            && b.server == key.0
-                            && b.session_id == key.1
-                            && b.window_id == key.2
-                    })
-            })
+            .filter(|p| p.created_at.elapsed() < Self::TTL && p.block_in_window(key).is_some())
             .collect();
         children.sort_by_key(|p| p.created_at);
         children
             .into_iter()
             .filter_map(PendingSpawn::dock_child)
             .collect()
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn release_closed_blocks(&mut self, key: &RexWindowKey, closed: &[String]) {
+        self.0.retain(|_, p| {
+            p.resolved_session.is_some()
+                || !p
+                    .block_in_window(key)
+                    .is_some_and(|id| closed.iter().any(|b| b == id))
+        });
     }
 
     fn prune(&mut self) {
@@ -1711,6 +1713,12 @@ impl PendingSpawns {
 }
 
 impl PendingSpawn {
+    fn block_in_window(&self, key: &RexWindowKey) -> Option<&str> {
+        let b = self.rex.as_ref()?;
+        (!b.dedicated_window && b.server == key.0 && b.session_id == key.1 && b.window_id == key.2)
+            .then_some(b.block_id.as_str())
+    }
+
     fn dock_child(&self) -> Option<TrackedWindowChild> {
         let block = self.rex.as_ref().filter(|b| !b.dedicated_window)?;
         Some(TrackedWindowChild {
@@ -5527,6 +5535,13 @@ mod tests {
         assert_eq!(items[0].session_id, None);
         assert_eq!(items[0].label, "review");
         assert!(items[0].detached_supervision);
+        let key = (None, "rex".into(), "tab".into());
+        pending.0.get_mut("child").unwrap().waiting_trust = true;
+        assert_eq!(pending.count("parent"), 3);
+        pending.release_closed_blocks(&key, &["child".into(), "other".into(), "dedicated".into()]);
+        assert_eq!(pending.count("parent"), 2);
+        assert!(pending.rex_children(&key).is_empty());
+        assert!(pending.0.contains_key("other") && pending.0.contains_key("dedicated"));
     }
 
     #[test]

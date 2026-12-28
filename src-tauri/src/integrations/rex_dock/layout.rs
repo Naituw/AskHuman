@@ -108,6 +108,8 @@ pub struct SelectOutcome {
 /// Outcome of reconciling a window after a child exits or closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconcileOutcome {
+    /// Absent from the whole session, not just moved out of this window.
+    pub closed_children: Vec<String>,
     pub live_children: Vec<String>,
     pub active_block_id: Option<String>,
     pub detail_open: bool,
@@ -688,6 +690,11 @@ pub fn reconcile_after_child_exit_with(
         &mut run,
     )?;
     let live = state.all_live_children();
+    let closed_children = tracked_children
+        .iter()
+        .filter(|id| !state.all_session_blocks.contains(id) && !live.contains(id))
+        .cloned()
+        .collect();
     let mut session = Session::new(session_id, master_block_id, &state, run);
     let dock = dock_block_id.filter(|_| state.dock_present);
     if live.len() <= 1 {
@@ -699,6 +706,7 @@ pub fn reconcile_after_child_exit_with(
             detail_open: !live.is_empty(),
             close_dock: state.dock_present,
             toast: None,
+            closed_children,
             live_children: live,
         });
     }
@@ -710,6 +718,7 @@ pub fn reconcile_after_child_exit_with(
                 detail_open: false,
                 close_dock: false,
                 toast: Some("子会话已关闭 · 点任意行继续查看".into()),
+                closed_children,
                 live_children: live,
             });
         }
@@ -723,6 +732,7 @@ pub fn reconcile_after_child_exit_with(
         detail_open,
         close_dock: false,
         toast: None,
+        closed_children,
         live_children: live,
     })
 }
@@ -1144,6 +1154,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(outcome.live_children, remaining);
+            assert!(outcome.closed_children.iter().any(|id| id == "a"));
+            assert_eq!(outcome.closed_children.len(), 3 - remaining.len());
             assert_eq!(
                 outcome.active_block_id.as_deref(),
                 remaining.first().copied()
