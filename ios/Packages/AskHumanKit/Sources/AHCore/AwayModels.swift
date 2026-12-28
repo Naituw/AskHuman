@@ -80,6 +80,12 @@ public struct AwayOverview: Equatable, Sendable {
         public var escalatedWaiting: Int
     }
 
+    // A sole target has no checkbox. Keep its identity across reconnects and gate submission on canSet.
+    public static func initialSelection(_ targets: [Entry], for mode: ComputerMode) -> Set<String> {
+        if targets.count == 1 { return [targets[0].id] }
+        return Set(targets.filter { mode == .away && $0.mode == .normal && $0.canSet(mode) }.map(\.id))
+    }
+
     public var macs: [Entry]
 
     public init(macs: [MacState]) {

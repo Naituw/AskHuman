@@ -26,6 +26,7 @@ import com.naituw.humaninloop.android.ui.common.TonalTextField
 import com.naituw.humaninloop.android.ui.common.deviceIconVector
 import com.naituw.humaninloop.engine.ComputerMode
 import com.naituw.humaninloop.engine.EngineState
+import com.naituw.humaninloop.engine.initialModeSelection
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,10 +57,7 @@ fun AwayModeSheet(
         else if (active.isEmpty()) ComputerMode.AWAY else ComputerMode.NORMAL
     ) }
     val eligible = targets.filter { it.canSet(mode) && it.mode != mode }
-    var selectedMacIds by rememberSaveable(mode) { mutableStateOf(
-        eligible.filter { single != null || mode == ComputerMode.AWAY && it.mode == ComputerMode.NORMAL }
-            .map { it.macId }.toSet()
-    ) }
+    var selectedMacIds by rememberSaveable(mode) { mutableStateOf(targets.initialModeSelection(mode)) }
     var instruction by rememberSaveable { mutableStateOf("") }
     val note = instruction.trim()
     val count = note.codePointCount(0, note.length)

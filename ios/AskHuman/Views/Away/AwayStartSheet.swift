@@ -206,9 +206,7 @@ struct AwayStartSheet: View {
 
     private func seed() {
         seeded = !targets.isEmpty
-        picked = Set(targets.filter {
-            $0.canSet(mode) && (targets.count == 1 || (mode == .away && $0.mode == .normal))
-        }.map(\.id))
+        picked = AwayOverview.initialSelection(targets, for: mode)
     }
 
     private func macs(_ away: AwayOverview) -> some View {

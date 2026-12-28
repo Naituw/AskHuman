@@ -61,6 +61,19 @@ final class AwayStoreTests: XCTestCase {
         XCTAssertFalse(store.canSetSessionAway(working))
     }
 
+    func testSingleTargetRemainsPickedWhileWaitingForItsConnection() async throws {
+        await make(.away)
+        let macs = store.away.startable
+        var offline = try XCTUnwrap(macs.first)
+        offline.online = false
+        XCTAssertFalse(offline.canSet(.away))
+        XCTAssertEqual(AwayOverview.initialSelection([offline], for: .away), [offline.id])
+        offline.muteAll = nil
+        XCTAssertEqual(AwayOverview.initialSelection([offline], for: .paused), [offline.id])
+        XCTAssertTrue(AwayOverview.initialSelection(macs, for: .paused).isEmpty)
+        XCTAssertEqual(AwayOverview.initialSelection([offline, macs[1]], for: .away), [macs[1].id])
+    }
+
     func testStartingAndEndingAwayModeOnBothMacs() async throws {
         await make(.away)
         XCTAssertTrue(store.offersAway)

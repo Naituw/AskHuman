@@ -59,6 +59,13 @@ data class PairingSession(
 
 enum class ComputerMode { NORMAL, AWAY, PAUSED }
 
+// A single target has no checkbox. Eligibility is rechecked separately when the connection changes.
+fun List<MacRuntimeState>.initialModeSelection(mode: ComputerMode): Set<String> {
+    singleOrNull()?.let { return setOf(it.macId) }
+    return filter { mode == ComputerMode.AWAY && it.mode == ComputerMode.NORMAL && it.canSet(mode) }
+        .map { it.macId }.toSet()
+}
+
 data class MacRuntimeState(
     val macId: String,
     val name: String,

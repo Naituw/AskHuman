@@ -100,6 +100,18 @@ class MockBackendTest {
     }
 
     @Test
+    fun singleModeTargetRemainsPickedUntilItReconnects() {
+        val macs = MockBackend().state.value.macs
+        val offline = macs.getValue(STUDIO).copy(online = false)
+        assertFalse(offline.canSet(ComputerMode.AWAY))
+        assertEquals(setOf(STUDIO), listOf(offline).initialModeSelection(ComputerMode.AWAY))
+        assertEquals(setOf(STUDIO), listOf(offline).initialModeSelection(ComputerMode.PAUSED))
+        val both = listOf(offline, macs.getValue(LAPTOP))
+        assertTrue(both.initialModeSelection(ComputerMode.PAUSED).isEmpty())
+        assertEquals(setOf(LAPTOP), both.initialModeSelection(ComputerMode.AWAY))
+    }
+
+    @Test
     fun pauseAndResumeArePerComputerAndPreserveSessionOptOut() = runTest {
         val mock = MockBackend()
         fun studio() = mock.state.value.macs.getValue(STUDIO)
