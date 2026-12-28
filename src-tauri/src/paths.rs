@@ -681,6 +681,10 @@ pub fn grok_config_toml() -> PathBuf {
     grok_dir().join("config.toml")
 }
 
+pub fn grok_trusted_folders_toml() -> PathBuf {
+    grok_dir().join("trusted_folders.toml")
+}
+
 /// 本应用独占的 Grok skill 目录 `~/.grok/skills/interaction-protocol`。
 pub fn grok_skill_dir() -> PathBuf {
     grok_dir().join("skills").join("interaction-protocol")
@@ -711,6 +715,14 @@ pub fn pi_agent_dir() -> PathBuf {
     crate::development::session::directory_for(crate::agents::AgentKind::Pi)
         .or_else(|| active_agent_root(crate::agents::AgentKind::Pi))
         .unwrap_or_else(|| integration_home().join(".pi").join("agent"))
+}
+
+pub fn pi_trust_json() -> PathBuf {
+    pi_agent_dir().join("trust.json")
+}
+
+pub fn pi_settings_json() -> PathBuf {
+    pi_agent_dir().join("settings.json")
 }
 
 /// Pi global instructions file `~/.pi/agent/AGENTS.md`.
@@ -785,6 +797,14 @@ pub fn dsh_launches_dir() -> PathBuf {
 /// The plugin replaced it; only the migration cleanup still looks at it.
 pub fn antigravity_rule_file_in(home_dir: &Path) -> PathBuf {
     home_dir.join(".gemini/config/rules/askhuman-antigravity.md")
+}
+
+pub fn antigravity_cli_settings_json() -> PathBuf {
+    crate::development::session::directory_for(crate::agents::AgentKind::Antigravity)
+        .or_else(|| active_agent_root(crate::agents::AgentKind::Antigravity))
+        .unwrap_or_else(|| integration_home().join(".gemini"))
+        .join("antigravity-cli")
+        .join("settings.json")
 }
 
 /// Global MCP configuration for Google Antigravity.

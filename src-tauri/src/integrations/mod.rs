@@ -30,3 +30,4 @@ pub(crate) mod rex_terminal;
 pub mod terminal_close;
 pub mod terminal_focus;
 pub mod terminal_placement;
+pub mod workspace_trust;

@@ -1021,6 +1021,10 @@ impl RexPlacementMode {
     }
 }
 
+fn default_collab_inherit_worktree_trust() -> bool {
+    true
+}
+
 fn default_collab_enabled() -> bool {
     false
 }
@@ -1074,6 +1078,10 @@ pub struct AgentCollaborationConfig {
     /// Grace period before automatic close, in seconds (default 600, clamped 0..=86_400).
     #[serde(default = "default_collab_auto_close_grace_secs")]
     pub auto_close_grace_secs: u64,
+    /// Automatically pre-trust a linked git worktree when its main repository checkout
+    /// is already trusted for the same Agent (default `true`).
+    #[serde(default = "default_collab_inherit_worktree_trust")]
+    pub inherit_worktree_trust: bool,
     /// Allow Agents to request or inherit YOLO for a child.
     #[serde(default)]
     pub allow_yolo_spawn: bool,
@@ -1095,6 +1103,7 @@ impl Default for AgentCollaborationConfig {
             max_depth: default_collab_max_depth(),
             max_children_per_parent: default_collab_max_children(),
             auto_close_grace_secs: default_collab_auto_close_grace_secs(),
+            inherit_worktree_trust: default_collab_inherit_worktree_trust(),
             allow_yolo_spawn: false,
             default_spawn_permission: DefaultSpawnPermission::Inherit,
             rex_placement: RexPlacementMode::Auto,
@@ -1118,6 +1127,7 @@ impl AgentCollaborationConfig {
         preserve_unchanged!(max_depth);
         preserve_unchanged!(max_children_per_parent);
         preserve_unchanged!(auto_close_grace_secs);
+        preserve_unchanged!(inherit_worktree_trust);
         preserve_unchanged!(allow_yolo_spawn);
         preserve_unchanged!(default_spawn_permission);
         preserve_unchanged!(rex_placement);
@@ -2176,6 +2186,22 @@ mod tests {
         .unwrap();
         let saved = AppConfig::try_load_from(&path).unwrap().agent_collaboration;
         assert_eq!(saved.auto_close_grace_secs, 86_400);
+    }
+
+    #[test]
+    fn worktree_trust_defaults_on_and_respects_settings_edits() {
+        let previous = AgentCollaborationConfig::default();
+        assert!(previous.inherit_worktree_trust);
+        let old: AgentCollaborationConfig = serde_json::from_str("{}").unwrap();
+        assert!(old.inherit_worktree_trust);
+        let mut disk: AgentCollaborationConfig =
+            serde_json::from_str(r#"{"inheritWorktreeTrust":false}"#).unwrap();
+        assert!(!disk.inherit_worktree_trust);
+        disk.apply_settings(&previous, previous.clone());
+        assert!(!disk.inherit_worktree_trust);
+        let before = disk.clone();
+        disk.apply_settings(&before, previous);
+        assert!(disk.inherit_worktree_trust);
     }
 
     #[test]

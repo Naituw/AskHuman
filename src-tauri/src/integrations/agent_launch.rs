@@ -173,6 +173,8 @@ pub struct LaunchRecord {
     /// Covered by `payload_sha256` whenever it is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_max: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approve_workspace: bool,
 }
 
 /// A Cursor launch was refused because its model cannot run without Max mode and the task does
@@ -268,11 +270,13 @@ impl LaunchRecord {
             effort: None,
             speed: None,
             allow_max: None,
+            approve_workspace: false,
         })
     }
 
     fn requires_v2(&self) -> bool {
         self.read_only
+            || self.approve_workspace
             || self.keep_open_on_error
             || self.control_token.is_some()
             || self.ctrl_socket_path.is_some()
@@ -336,6 +340,11 @@ impl LaunchRecord {
                 ))
                 .expect("control fields serialize"),
             )
+        } else {
+            hash
+        };
+        let hash = if self.approve_workspace {
+            sha256(format!("approve-v1:{hash}:true").as_bytes())
         } else {
             hash
         };
@@ -1306,6 +1315,7 @@ pub fn create_record_with_choice(
 
 /// [`create_record_with_choice`] for an entry that can also let the user allow Cursor's Max mode
 /// for this one task. Every other entry point passes `false`: Max is never allowed implicitly.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn create_record_with_options(
     source: LaunchSource,
@@ -1318,7 +1328,26 @@ pub fn create_record_with_options(
     choice: &ModelChoice,
     allow_max: bool,
 ) -> Result<LaunchRecord> {
-    prepare_record(
+    create_record_with_workspace_trust(
+        source, cwd, kind, permission, task, files, warnings, choice, allow_max, false,
+    )
+}
+
+/// Creates a launch record with explicit workspace approval. Only Pi receives `--approve`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_record_with_workspace_trust(
+    source: LaunchSource,
+    cwd: &Path,
+    kind: AgentKind,
+    permission: LaunchPermission,
+    task: &str,
+    files: &[String],
+    warnings: &[String],
+    choice: &ModelChoice,
+    allow_max: bool,
+    approve_workspace: bool,
+) -> Result<LaunchRecord> {
+    let mut record = prepare_record(
         source,
         cwd,
         kind,
@@ -1329,8 +1358,9 @@ pub fn create_record_with_options(
         LaunchMode::New,
         choice,
         allow_max,
-    )
-    .and_then(persist_task_record)
+    )?;
+    record.approve_workspace = approve_workspace;
+    persist_task_record(record)
 }
 
 /// The daemon adds lineage and exit options before open_spawn_terminal persists this record.
@@ -2524,6 +2554,12 @@ fn assemble_command(
     } else {
         record.permission
     };
+    if record.kind == AgentKind::Pi
+        && record.approve_workspace
+        && record.launch_mode != LaunchMode::Test
+    {
+        command.arg("--approve");
+    }
     let mut args = agent_args(
         record.kind,
         permission,
@@ -2604,7 +2640,7 @@ fn agent_args(
                 args.push(yolo_flag(kind).into());
             }
             args.extend(model_flags(kind, choice));
-            if kind == AgentKind::Codex {
+            if matches!(kind, AgentKind::Codex | AgentKind::Pi) {
                 args.push("--".into());
             }
             if kind == AgentKind::Antigravity {
@@ -2639,7 +2675,12 @@ fn agent_args(
                 // Creation rejects this mode through `fork_readiness`; keep helper fail-closed.
             }
             AgentKind::Pi => {
-                args.extend(["--fork".into(), source_session_id.clone(), prompt.into()]);
+                args.extend([
+                    "--fork".into(),
+                    source_session_id.clone(),
+                    "--".into(),
+                    prompt.into(),
+                ]);
             }
         },
     }
@@ -3718,7 +3759,7 @@ mod tests {
             |kind, permission| agent_args(kind, permission, &LaunchMode::New, &default, prompt);
         for kind in AgentKind::ALL {
             let plain = match kind {
-                AgentKind::Codex => vec!["--", prompt],
+                AgentKind::Codex | AgentKind::Pi => vec!["--", prompt],
                 // The prompt is the value of the flag that runs it and keeps the session open.
                 AgentKind::Antigravity => vec!["-i", prompt],
                 // `dsh web` takes neither the prompt nor a flag: the task is created on the host
@@ -3771,7 +3812,7 @@ mod tests {
         );
         assert_eq!(
             new(AgentKind::Pi, LaunchPermission::AgentDefault, &both),
-            vec!["--model", "model-a", "--thinking", "high", prompt]
+            vec!["--model", "model-a", "--thinking", "high", "--", prompt]
         );
         // Cursor has no effort switch: only the model id is passed.
         assert_eq!(
@@ -3823,6 +3864,96 @@ mod tests {
                 prompt
             ]
         );
+    }
+
+    #[test]
+    fn pi_approval_like_prompt_stays_after_the_option_delimiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(dir.path(), AgentKind::Pi, &ModelChoice::default());
+        record.task = "--approve".into();
+        assert!(!record.approve_workspace);
+        for mode in [
+            LaunchMode::New,
+            LaunchMode::Fork {
+                source_session_id: "source-123".into(),
+            },
+        ] {
+            record.launch_mode = mode;
+            let command = assemble_command(&record, None, None).unwrap();
+            let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert!(args.ends_with(&["--", "--approve"]));
+            assert!(!args[..args.len() - 2].contains(&"--approve"));
+        }
+    }
+
+    #[test]
+    fn workspace_approval_is_bound_to_the_payload_and_only_passed_to_pi() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = stub_record(
+            dir.path(),
+            AgentKind::Pi,
+            &choice(Some("model-a"), Some("high")),
+        );
+        let argv = |record: &LaunchRecord| {
+            assemble_command(record, None, None)
+                .unwrap()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(!record.approve_workspace);
+        let old = serde_json::to_value(&record).unwrap();
+        assert!(old.get("approveWorkspace").is_none());
+        let legacy: LaunchRecord = serde_json::from_value(old).unwrap();
+        assert!(!legacy.approve_workspace);
+        assert_eq!(legacy.payload_sha256(), record.payload_sha256);
+        assert_eq!(record.payload_sha256(), record.payload_sha256);
+        assert_eq!(
+            argv(&record),
+            [
+                "--model",
+                "model-a",
+                "--thinking",
+                "high",
+                "--",
+                "write a haiku"
+            ]
+        );
+        record.approve_workspace = true;
+        assert!(record.requires_v2());
+        assert_ne!(record.payload_sha256(), record.payload_sha256);
+        assert!(validate_claim(&record, &record.id).is_err());
+        assert_eq!(
+            argv(&record),
+            [
+                "--approve",
+                "--model",
+                "model-a",
+                "--thinking",
+                "high",
+                "--",
+                "write a haiku"
+            ]
+        );
+        for kind in AgentKind::ALL {
+            if kind != AgentKind::Pi {
+                record.kind = kind;
+                assert!(!argv(&record).iter().any(|arg| arg == "--approve"));
+            }
+        }
+        record.kind = AgentKind::Pi;
+        record.launch_mode = LaunchMode::Fork {
+            source_session_id: "source-123".into(),
+        };
+        assert_eq!(
+            argv(&record),
+            ["--approve", "--fork", "source-123", "--", "write a haiku"]
+        );
+        record.launch_mode = LaunchMode::Test;
+        assert!(argv(&record).is_empty());
+        let approved = record.payload_sha256();
+        record.approve_workspace = false;
+        assert_ne!(record.payload_sha256(), approved);
     }
 
     #[test]
@@ -4217,7 +4348,7 @@ mod tests {
                 &default,
                 prompt
             ),
-            vec!["--fork", "source-123", prompt]
+            vec!["--fork", "source-123", "--", prompt]
         );
     }
 
@@ -4880,7 +5011,7 @@ mod tests {
         for (kind, flags) in [
             (AgentKind::Codex, &["--sandbox", "read-only"][..]),
             (AgentKind::Claude, &["--permission-mode", "plan"][..]),
-            (AgentKind::Pi, &[][..]),
+            (AgentKind::Pi, &["--"][..]),
         ] {
             let mut record = stub_record(dir.path(), kind, &ModelChoice::default());
             let old = serde_json::to_value(&record).unwrap();
@@ -5001,6 +5132,7 @@ mod tests {
             effort: choice.effort.clone(),
             speed: choice.speed,
             allow_max: None,
+            approve_workspace: false,
         }
     }
 
@@ -5174,8 +5306,8 @@ mod tests {
         validate_claim(&record, &record.id).unwrap();
         let command = assemble_command(&record, None, None).unwrap();
         assert_eq!(
-            command.get_args().last(),
-            Some(std::ffi::OsStr::new(&record.task))
+            command.get_args().collect::<Vec<_>>(),
+            ["--", record.task.as_str()]
         );
         assert!(record.task.starts_with("/skill:check Attachments"));
         record.task.push_str("modified");
@@ -5946,7 +6078,7 @@ mod custom_launch_tests {
             assert_eq!(claimed.executable, path);
             let host = validate_claim(&claimed, &record.id).unwrap();
             let command = assemble_command(&claimed, None, host.as_deref()).unwrap();
-            assert_eq!(args(&command), ["one two", "hello"]);
+            assert_eq!(args(&command), ["one two", "--", "hello"]);
             assert_eq!(claimed.launch_env["A"], "hidden");
             assert!(!home.join("my cli.ran").exists());
 
