@@ -1,6 +1,6 @@
 use super::{ActivityEntry, ActivityKind as Kind, ActivityStatus as Status, AgentKind};
 use crate::{
-    agents::LifecycleEvent,
+    agents::{activity, LifecycleEvent},
     ipc::{ToolPhase, ToolReport},
 };
 use std::{
@@ -12,6 +12,8 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct Timeline {
     revision: u64,
+    // The visible tail can be evicted or cleared between supervised handoffs.
+    last_progress: u64,
     entries: VecDeque<ActivityEntry>,
     // Maps a `consumed` entry's unique seq to the operation IDs it delivered.
     consumed_ops: HashMap<u64, Vec<String>>,
@@ -62,9 +64,22 @@ impl Timeline {
                     && (tool.object.is_none() || tool.object == e.target)
             }) {
                 finish(step, at, status);
-            } else if status == Status::Error {
-                self.push(at, Kind::Tool, name, tool.object.clone(), status, name);
+                return;
             }
+            if status != Status::Error {
+                return;
+            }
+        }
+        if activity::is_progress_tool_name(name)
+            && tool
+                .object
+                .as_deref()
+                .is_none_or(|cmd| !activity::is_askhuman_command(cmd))
+        {
+            self.last_progress = self.revision;
+        }
+        if tool.phase == ToolPhase::Post {
+            self.push(at, Kind::Tool, name, tool.object.clone(), status, name);
             return;
         }
         if let Some(prev) = self.entries.back_mut() {
@@ -295,6 +310,14 @@ impl ActivityTimelineStore {
             .skip(t.entries.len().saturating_sub(limit))
             .cloned()
             .collect()
+    }
+
+    pub(super) fn last_progress(&self, kind: AgentKind, id: &str) -> u64 {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&(kind, id.into()))
+            .map_or(0, |t| t.last_progress)
     }
 
     pub fn signature(&self, kind: AgentKind, id: &str) -> u64 {

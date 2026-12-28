@@ -1,6 +1,5 @@
 //! Session-local supervision state. Pending questions live only in RequestRegistry.
-use super::{timeline::ActivityTimelineStore, ActivityKind, AgentKind};
-use crate::agents::activity;
+use super::{timeline::ActivityTimelineStore, AgentKind};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -211,20 +210,9 @@ impl SupervisionStore {
         let (mark, progressed) = match progress {
             AskProgress::Unavailable => return None,
             AskProgress::Timeline => {
-                let sig = timeline.signature(child.0, &child.1);
-                let progressed = match stall.mark {
-                    Some(ProgressMark::Timeline(prev)) => {
-                        timeline.recent(child.0, &child.1, 20).iter().any(|e| {
-                            e.seq > prev
-                                && e.kind == ActivityKind::Tool
-                                && activity::is_progress_tool_name(&e.name)
-                                && e.target
-                                    .as_deref()
-                                    .is_none_or(|cmd| !activity::is_askhuman_command(cmd))
-                        })
-                    }
-                    _ => true,
-                };
+                let sig = timeline.last_progress(child.0, &child.1);
+                let progressed =
+                    !matches!(stall.mark, Some(ProgressMark::Timeline(prev)) if prev == sig);
                 (ProgressMark::Timeline(sig), progressed)
             }
             AskProgress::Transcript {
@@ -620,6 +608,49 @@ mod tests {
             assert_eq!(ask(AskProgress::Timeline), None);
         }
         assert_eq!(ask(step(8)), None);
+    }
+
+    #[test]
+    fn progress_survives_turn_changes_and_eviction_between_handoffs() {
+        let store = SupervisionStore::default();
+        let timeline = ActivityTimelineStore::new(Default::default());
+        let child = (AgentKind::Claude, "child".into());
+        let handoff = || store.guard(&child, true, &timeline, AskProgress::Timeline);
+        for cleared in [false, true] {
+            for _ in 0..MAX_STALL_ASKS {
+                assert_eq!(handoff(), None);
+            }
+            timeline.record(
+                child.0,
+                &child.1,
+                LifecycleEvent::Activity,
+                Some(&ToolReport {
+                    phase: ToolPhase::Pre,
+                    name: "Edit".into(),
+                    object: Some("main.rs".into()),
+                }),
+                false,
+                1,
+            );
+            if cleared {
+                timeline.record(child.0, &child.1, LifecycleEvent::TurnStart, None, false, 2);
+            } else {
+                for at in 2..=21 {
+                    timeline.ask(
+                        child.0,
+                        &child.1,
+                        "ask",
+                        super::super::ActivityStatus::Running,
+                        at,
+                    );
+                }
+            }
+        }
+        for _ in 0..MAX_STALL_ASKS {
+            timeline.record(child.0, &child.1, LifecycleEvent::TurnStart, None, false, 3);
+            assert_eq!(handoff(), None);
+        }
+        assert!(handoff().unwrap().starts_with(HANDOFF_STALL));
     }
 
     #[test]
