@@ -364,24 +364,29 @@ fn list(
         })
         .collect();
     rows.sort_by_key(|&i| std::cmp::Reverse(source[i]["lastActivity"].as_u64()));
-    if all && tree {
+    let mut depths = HashMap::new();
+    if tree {
         // Spend the limit on complete paths so a retained child always has its ancestors.
         let parents = crate::agents::collab::tree_parents(source);
-        let mut kept = HashSet::new();
         let mut tree_rows = Vec::new();
         for row in rows {
             let mut path = Vec::new();
             let mut node = Some(row);
             while let Some(i) = node {
-                if kept.contains(&i) {
+                if depths.contains_key(&i) || (!all && source[i]["state"] == "ended") {
                     break;
                 }
                 path.push(i);
                 node = parents[i];
             }
             if tree_rows.len() + path.len() <= limit {
-                kept.extend(path.iter().copied());
-                tree_rows.extend(path.into_iter().rev());
+                for i in path.into_iter().rev() {
+                    let depth = parents[i]
+                        .and_then(|p| depths.get(&p))
+                        .map_or(0, |d: &usize| d + 1);
+                    depths.insert(i, depth);
+                    tree_rows.push(i);
+                }
             }
             if tree_rows.len() == limit {
                 break;
@@ -405,8 +410,8 @@ fn list(
                 item["pendingRequest"] = json!({"reqId":entry.request_id,"kind":request_kind(entry),
                     "summary":crate::daemon::request::preview_of(entry.request()),"createdAt":entry.show.created_at_ms});
             }
-            if tree {
-                item["depth"] = json!(r["spawnDepth"].as_u64().unwrap_or(0));
+            if let Some(depth) = depths.get(&i) {
+                item["depth"] = json!(depth);
             }
             item
         })
@@ -9141,11 +9146,25 @@ mod supervision_tests {
                 json!({"kind":"pi","sessionId":"leaf","state":"working","lastActivity":4,
                     "silent":true,"parentKind":"pi","parentSessionId":"adopted"}),
             ];
-            let tree = list(&state, &caller(), &adopted, true, true, None, 3);
+            for all in [false, true] {
+                let tree = list(&state, &caller(), &adopted, all, true, None, 3);
+                let sessions = tree["sessions"].as_array().unwrap();
+                assert_eq!(sessions[0]["sessionId"], "lead");
+                assert_eq!(sessions[1]["sessionId"], "adopted");
+                assert_eq!(sessions[2]["sessionId"], "leaf");
+                for (depth, item) in sessions.iter().enumerate() {
+                    assert_eq!(item["depth"], depth);
+                }
+            }
+            let mut mixed = adopted;
+            mixed[1]["state"] = json!("ended");
+            mixed[0]["lastActivity"] = json!(3);
+            let tree = list(&state, &caller(), &mixed, false, true, None, 2);
             let sessions = tree["sessions"].as_array().unwrap();
-            assert_eq!(sessions[0]["sessionId"], "lead");
-            assert_eq!(sessions[1]["sessionId"], "adopted");
-            assert_eq!(sessions[2]["sessionId"], "leaf");
+            assert_eq!(sessions[0]["sessionId"], "adopted");
+            assert_eq!(sessions[0]["depth"], 0);
+            assert_eq!(sessions[1]["sessionId"], "leaf");
+            assert_eq!(sessions[1]["depth"], 1);
             state.agents.upsert_working(CHILD, "hook", Some(101), None);
             state
                 .pending_spawns
