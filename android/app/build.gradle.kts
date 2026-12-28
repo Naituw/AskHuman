@@ -18,6 +18,32 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val defaultVersionName = "0.22.1"
+
+fun computeAndroidVersionCode(versionName: String): Int {
+    val match = Regex("""^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.([1-9]\d*))?(?:-[0-9A-Za-z.]+)?$""")
+        .matchEntire(versionName)
+        ?: error("Invalid Android versionName '$versionName'; expected canonical X.Y.Z or X.Y.Z.P")
+    val major = match.groupValues[1].toInt()
+    val minor = match.groupValues[2].toInt()
+    val patch = match.groupValues[3].toInt()
+    val androidPatch = match.groupValues[4].takeIf { it.isNotEmpty() }?.toInt() ?: 0
+    require(major in 0..209) { "Android major version out of range: $major" }
+    require(minor in 0..99) { "Android minor version out of range: $minor" }
+    require(patch in 0..99) { "Android patch version out of range: $patch" }
+    require(androidPatch in 0..999) { "Android hotfix patch out of range: $androidPatch" }
+    return major * 10_000_000 + minor * 100_000 + patch * 1_000 + androidPatch
+}
+
+fun buildParam(name: String): String? =
+    (findProperty(name) as? String)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+val resolvedVersionName = buildParam("ASKHUMAN_ANDROID_VERSION_NAME") ?: defaultVersionName
+val resolvedVersionCode = buildParam("ASKHUMAN_ANDROID_VERSION_CODE")?.toInt()
+    ?: computeAndroidVersionCode(resolvedVersionName)
+val requireReleaseSigning = buildParam("ASKHUMAN_REQUIRE_RELEASE_SIGNING") == "1"
+
 android {
     namespace = "com.naituw.humaninloop.android"
     compileSdk = 36
@@ -26,8 +52,8 @@ android {
         applicationId = "com.naituw.humaninloop.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -50,17 +76,21 @@ android {
     }
 
     signingConfigs {
-        val storePath = (findProperty("ASKHUMAN_RELEASE_STORE_FILE") as? String)
-            ?: System.getenv("ASKHUMAN_RELEASE_STORE_FILE")
+        val storePath = buildParam("ASKHUMAN_RELEASE_STORE_FILE")
         if (!storePath.isNullOrBlank()) {
+            val keystoreFile = file(storePath)
+            require(keystoreFile.isFile) { "Android release keystore not found: ${keystoreFile.absolutePath}" }
             create("release") {
-                storeFile = file(storePath)
-                storePassword = (findProperty("ASKHUMAN_RELEASE_STORE_PASSWORD") as? String)
-                    ?: System.getenv("ASKHUMAN_RELEASE_STORE_PASSWORD")
-                keyAlias = (findProperty("ASKHUMAN_RELEASE_KEY_ALIAS") as? String)
-                    ?: System.getenv("ASKHUMAN_RELEASE_KEY_ALIAS")
-                keyPassword = (findProperty("ASKHUMAN_RELEASE_KEY_PASSWORD") as? String)
-                    ?: System.getenv("ASKHUMAN_RELEASE_KEY_PASSWORD")
+                storeFile = keystoreFile
+                storePassword = requireNotNull(buildParam("ASKHUMAN_RELEASE_STORE_PASSWORD")) {
+                    "Missing ASKHUMAN_RELEASE_STORE_PASSWORD"
+                }
+                keyAlias = requireNotNull(buildParam("ASKHUMAN_RELEASE_KEY_ALIAS")) {
+                    "Missing ASKHUMAN_RELEASE_KEY_ALIAS"
+                }
+                keyPassword = requireNotNull(buildParam("ASKHUMAN_RELEASE_KEY_PASSWORD")) {
+                    "Missing ASKHUMAN_RELEASE_KEY_PASSWORD"
+                }
             }
         }
     }
@@ -72,9 +102,15 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            val releaseSigning = signingConfigs.findByName("release")
+            if (requireReleaseSigning) {
+                requireNotNull(releaseSigning) {
+                    "ASKHUMAN_REQUIRE_RELEASE_SIGNING=1 requires ASKHUMAN_RELEASE_STORE_FILE/PASSWORD/KEY_ALIAS/KEY_PASSWORD"
+                }
+            }
             // Fall back to the local debug keystore when no release keystore is configured so local
             // non-debuggable R8 builds upgrade in-place over dev installs without wiping paired data.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
             buildConfigField("String", "PUSH_ENV", "\"prod\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

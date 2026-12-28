@@ -1,0 +1,181 @@
+name: android-release
+
+# Standalone Android Direct APK release workflow.
+# Triggered by pushing a canonical 4-part `android-v<X.Y.Z.P>` hotfix tag under a stable desktop
+# version `X.Y.Z`, or via manual workflow_dispatch (default verify_only=true for dry-run signing
+# verification without publishing).
+# Published GitHub Releases always set make_latest=false so desktop `/releases/latest` stays pinned
+# to the latest `v<X.Y.Z>` desktop release while DirectUpdateChecker discovers Android hotfixes.
+
+on:
+  push:
+    tags:
+      - "android-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical 4-part Android version for verify_only dry-run (e.g. 0.22.1.1; defaults to <package.json>.1)
+        type: string
+        required: false
+      verify_only:
+        description: Build, sign, and verify the APK without creating a GitHub Release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build and verify Android Direct APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true # Android launcher PNGs are stored in Git LFS.
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Resolve and validate Android release version
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          VERIFY_ONLY: ${{ github.event.inputs.verify_only }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          pkg_version = json.load(open('package.json', encoding='utf-8'))['version']
+          ref_type = os.environ.get('GITHUB_REF_TYPE', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          event_name = os.environ.get('EVENT_NAME', '')
+          verify_only = os.environ.get('VERIFY_ONLY', 'true')
+
+          should_publish = (
+              (event_name == 'push' and ref_type == 'tag')
+              or (event_name == 'workflow_dispatch' and ref_type == 'tag' and verify_only == 'false')
+          )
+
+          if event_name == 'workflow_dispatch' and verify_only == 'false' and ref_type != 'tag':
+              raise SystemExit('real publication requires a matching android-v<X.Y.Z.P> tag; branch dispatch supports verify_only=true only')
+
+          stable_pkg_match = re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', pkg_version)
+          if not stable_pkg_match:
+              raise SystemExit(f"standalone Android release requires a stable package.json version (got '{pkg_version}')")
+          pkg_base = pkg_version
+
+          if ref_type == 'tag':
+              match = re.fullmatch(r'android-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.([1-9][0-9]*))', ref_name)
+              if not match:
+                  raise SystemExit(f"invalid tag '{ref_name}'; expected canonical 4-part android-v<X.Y.Z.P>")
+              version = match.group(1)
+              major, minor, patch, hotfix = int(match.group(2)), int(match.group(3)), int(match.group(4)), int(match.group(5))
+          else:
+              raw = os.environ.get('INPUT_VERSION', '').strip()
+              version = raw.removeprefix('android-v').removeprefix('v') if raw else f'{pkg_base}.1'
+              match = re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.([1-9][0-9]*)', version)
+              if not match:
+                  raise SystemExit(f"invalid Android version '{version}'; expected canonical 4-part X.Y.Z.P")
+              major, minor, patch, hotfix = int(match.group(1)), int(match.group(2)), int(match.group(3)), int(match.group(4))
+
+          base = f'{major}.{minor}.{patch}'
+          if base != pkg_base:
+              raise SystemExit(f"Android version base '{base}' must match package.json '{pkg_base}'")
+          if not (0 <= major <= 209 and 0 <= minor <= 99 and 0 <= patch <= 99 and 1 <= hotfix <= 999):
+              raise SystemExit(f"Android version '{version}' exceeds versionCode component bounds")
+
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'VERSION={version}\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f'version={version}\n')
+              f.write(f"should_publish={'true' if should_publish else 'false'}\n")
+          print(f'Resolved standalone Android release version: {version} (publish={should_publish})')
+          PY
+
+      - name: Build, sign, and verify Direct Release APK
+        env:
+          OUTPUT_DIR: ${{ runner.temp }}/android-release
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: bash scripts/build-android-release.sh
+
+      - name: Generate Android release notes
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git tag --merged HEAD --sort=-creatordate -l 'v*' 'android-v*' | grep -vxF "${GITHUB_REF_NAME:-}" | sed -n '1p')"
+          {
+            echo "## AskHuman Android v${VERSION}"
+            echo ""
+            echo "- Distribution flavor: \`direct\` (\`com.naituw.humaninloop.android\`)"
+            echo "- Verify checksum against \`AskHuman-android-v${VERSION}.apk.sha256\` or update directly inside the app."
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "### Changes since \`${PREV_TAG}\`"
+              CHANGES="$(git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD" -- android/)"
+              if [ -n "$CHANGES" ]; then
+                printf '%s\n' "$CHANGES"
+              else
+                echo "- Rebuild / packaging update for Android."
+              fi
+            fi
+          } > "${RUNNER_TEMP}/android-release/android-changelog.md"
+          cat "${RUNNER_TEMP}/android-release/android-changelog.md"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-release-v${{ steps.resolve.outputs.version }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/android-release/AskHuman-android-v*.apk
+            ${{ runner.temp }}/android-release/AskHuman-android-v*.apk.sha256
+            ${{ runner.temp }}/android-release/android-changelog.md
+
+  publish:
+    name: publish standalone Android GitHub Release
+    needs: build
+    if: needs.build.outputs.should_publish == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: android-release-v${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Publish standalone Android GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: AskHuman Android v${{ needs.build.outputs.version }}
+          body_path: release-assets/android-changelog.md
+          make_latest: false
+          prerelease: false
+          overwrite_files: false
+          files: |
+            release-assets/AskHuman-android-v${{ needs.build.outputs.version }}.apk
+            release-assets/AskHuman-android-v${{ needs.build.outputs.version }}.apk.sha256

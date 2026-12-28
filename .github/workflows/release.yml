@@ -242,9 +242,56 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/AskHuman
             src-tauri/target/${{ matrix.target }}/release/AskHuman.exe
 
+  android-apk:
+    name: build and sign Android Direct APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true # Android launcher PNGs are stored in Git LFS.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Verify Android release version matches package.json and tag
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          version = json.load(open('package.json'))['version']
+          gradle = open('android/app/build.gradle.kts', encoding='utf-8').read()
+          match = re.search(r'^val\s+defaultVersionName\s*=\s*"([^"]+)"', gradle, re.M)
+          if not match or match.group(1) != version:
+              raise SystemExit(f"android/app/build.gradle.kts defaultVersionName ({match.group(1) if match else None}) != package.json ({version})")
+          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit('release tag does not match Android version')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'VERSION={version}\n')
+          PY
+      - name: Build, sign, and verify Direct Release APK
+        env:
+          OUTPUT_DIR: ${{ runner.temp }}/android-release
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: bash scripts/build-android-release.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-apk
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/android-release/AskHuman-android-v*.apk
+            ${{ runner.temp }}/android-release/AskHuman-android-v*.apk.sha256
+
   publish:
     name: verify & publish npm + GitHub Release
-    needs: build
+    needs: [build, android-apk]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -310,7 +357,9 @@ jobs:
               tar -czf "release-assets/AskHuman-$target-v$VERSION.tar.gz" -C "$dest" "$exe"
             fi
           done
+          cp "artifacts/android-apk/AskHuman-android-v${VERSION}.apk" release-assets/
           (cd release-assets && sha256sum -- * > SHA256SUMS)
+          cp "artifacts/android-apk/AskHuman-android-v${VERSION}.apk.sha256" release-assets/
           ls -la release-assets
 
       # Build single-release changelog.md and multi-version release-notes.json BEFORE packing or

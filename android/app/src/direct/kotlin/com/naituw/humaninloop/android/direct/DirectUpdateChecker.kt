@@ -18,14 +18,16 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 
 object DirectUpdateChecker {
-    private const val RELEASES = "https://api.github.com/repos/Naituw/AskHuman/releases"
+    private const val RELEASES = "https://api.github.com/repos/Naituw/AskHuman/releases?per_page=30"
     private val http = OkHttpClient.Builder().followSslRedirects(false).build()
     private val json = Json { ignoreUnknownKeys = true }
-    private val versionPattern = Regex("""\d+\.\d+\.\d+""")
+    // Match 3- or 4-part stable versions (e.g., v0.22.2 or 0.22.2.1), excluding prereleases and 5+ part numbers.
+    private val versionPattern = Regex("""(?<![0-9A-Za-z])(?<!\d\.)[vV]?(\d+\.\d+\.\d+(?:\.\d+)?)(?![0-9A-Za-z-]|\.\d)""")
+    private val currentVersionPattern = Regex("""^(\d+\.\d+\.\d+(?:\.\d+)?)(-[0-9A-Za-z.]+)?$""")
     private val digestPattern = Regex("[a-fA-F0-9]{64}")
 
     @Serializable
-    private class Release(
+    internal data class Release(
         @SerialName("tag_name") val tag: String,
         val draft: Boolean,
         val prerelease: Boolean,
@@ -33,41 +35,79 @@ object DirectUpdateChecker {
     )
 
     @Serializable
-    private class Asset(
+    internal data class Asset(
         val name: String,
         @SerialName("browser_download_url") val url: String,
         val digest: String? = null,
     )
 
-    suspend fun check(currentVersion: String): DirectUpdateInfo? = withContext(Dispatchers.IO) {
-        val releases = get(RELEASES) { json.decodeFromString<List<Release>>(it.string()) }
-        val current = requireNotNull(versionPattern.find(currentVersion)).value
+    internal data class Candidate(
+        val version: String,
+        val apk: Asset,
+        val checksumAsset: Asset?,
+    )
+
+    internal fun parseVersion(text: String): List<Int>? {
+        val raw = versionPattern.find(text)?.groupValues?.get(1) ?: return null
+        val parts = raw.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size !in 3..4) return null
+        return listOf(parts[0], parts[1], parts[2], parts.getOrElse(3) { 0 })
+    }
+
+    internal fun compareVersions(a: String, b: String): Int {
+        val pa = requireNotNull(parseVersion(a)) { "Invalid version: $a" }
+        val pb = requireNotNull(parseVersion(b)) { "Invalid version: $b" }
+        for (i in 0 until 4) {
+            if (pa[i] != pb[i]) return pa[i].compareTo(pb[i])
+        }
+        return 0
+    }
+
+    internal fun isNewer(version: String, current: String): Boolean {
+        val currentMatch = currentVersionPattern.matchEntire(current.trim())
+        if (currentMatch != null && currentMatch.groupValues[2].isNotEmpty()) {
+            val baseComparison = compareVersions(version, currentMatch.groupValues[1])
+            // A stable build with the same base version upgrades a prerelease build.
+            return baseComparison >= 0
+        }
+        return compareVersions(version, current) > 0
+    }
+
+    internal fun selectBestCandidate(releases: List<Release>, currentVersion: String): Candidate? {
+        val trimmedCurrent = currentVersion.trim()
+        require(currentVersionPattern.matches(trimmedCurrent) || parseVersion(trimmedCurrent) != null) {
+            "Invalid current version: $currentVersion"
+        }
+        var best: Candidate? = null
         for (release in releases) {
             if (release.draft || release.prerelease) continue
             val apk = release.assets.firstOrNull {
                 it.name.endsWith(".apk", true) && !it.name.contains("debug", true) && !it.name.contains("play", true)
             } ?: continue
-            val version = versionPattern.find(apk.name)?.value ?: versionPattern.find(release.tag)?.value ?: continue
-            if (!isNewer(version, current)) continue
-            val checksum = release.assets.find {
-                it.name == "${apk.name}.sha256" || it.name == apk.name.removeSuffix(".apk") + ".sha256"
+            val version = versionPattern.find(apk.name)?.groupValues?.get(1)
+                ?: versionPattern.find(release.tag)?.groupValues?.get(1)
+                ?: continue
+            if (!isNewer(version, trimmedCurrent)) continue
+            if (best == null || compareVersions(version, best.version) > 0) {
+                val checksum = release.assets.find {
+                    it.name == "${apk.name}.sha256" || it.name == apk.name.removeSuffix(".apk") + ".sha256"
+                }
+                best = Candidate(version, apk, checksum)
             }
-            val digest = if (checksum != null) {
-                get(checksum.url) { it.string().trim().takeWhile { ch -> !ch.isWhitespace() } }
-            } else {
-                apk.digest?.removePrefix("sha256:")
-            }
-            if (digest != null && !digestPattern.matches(digest)) throw IOException("Invalid APK checksum")
-            return@withContext DirectUpdateInfo(version, apk.url, digest)
         }
-        null
+        return best
     }
 
-    private fun isNewer(version: String, current: String): Boolean {
-        for ((next, old) in version.split('.').zip(current.split('.'))) {
-            if (next.toInt() != old.toInt()) return next.toInt() > old.toInt()
+    suspend fun check(currentVersion: String): DirectUpdateInfo? = withContext(Dispatchers.IO) {
+        val releases = get(RELEASES) { json.decodeFromString<List<Release>>(it.string()) }
+        val candidate = selectBestCandidate(releases, currentVersion) ?: return@withContext null
+        val digest = if (candidate.checksumAsset != null) {
+            get(candidate.checksumAsset.url) { it.string().trim().takeWhile { ch -> !ch.isWhitespace() } }
+        } else {
+            candidate.apk.digest?.removePrefix("sha256:")
         }
-        return false
+        if (digest != null && !digestPattern.matches(digest)) throw IOException("Invalid APK checksum")
+        DirectUpdateInfo(candidate.version, candidate.apk.url, digest)
     }
 
     suspend fun downloadAndInstall(context: Context, update: DirectUpdateInfo) {

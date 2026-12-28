@@ -242,6 +242,24 @@ export function checkManifestVersions(root = REPO_ROOT) {
       );
     }
   }
+  const androidGradlePath = path.join(root, "android/app/build.gradle.kts");
+  if (existsSync(androidGradlePath)) {
+    const gradleText = readFileSync(androidGradlePath, "utf8");
+    const gradleMatch = /^val\s+defaultVersionName\s*=\s*"([^"]+)"/m.exec(gradleText);
+    const androidVersion = gradleMatch ? gradleMatch[1] : null;
+    if (androidVersion !== expected) {
+      errors.push(
+        `android/app/build.gradle.kts defaultVersionName (${androidVersion}) != package.json (${expected})`
+      );
+    } else {
+      const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.]+)?$/.exec(androidVersion);
+      if (!m || Number(m[1]) > 209 || Number(m[2]) > 99 || Number(m[3]) > 99) {
+        errors.push(
+          `android/app/build.gradle.kts defaultVersionName (${androidVersion}) exceeds Android versionCode bounds`
+        );
+      }
+    }
+  }
   return errors;
 }
 

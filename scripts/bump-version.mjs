@@ -10,14 +10,23 @@
 //   - packaging/npm/platforms/*/package.json  (各平台子包 version)
 // 注: AskHuman --version 文案取自 Cargo.toml 的 CARGO_PKG_VERSION，无需单独处理。
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const version = process.argv[2];
-if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(version)) {
+const versionMatch = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.]+)?$/.exec(version ?? "");
+if (!versionMatch) {
   console.error(
     "用法: node scripts/bump-version.mjs <version>   (如 0.2.0 或 0.2.0-rc.1)"
+  );
+  process.exit(1);
+}
+const [, majorStr, minorStr, patchStr] = versionMatch;
+const [majorNum, minorNum, patchNum] = [Number(majorStr), Number(minorStr), Number(patchStr)];
+if (majorNum > 209 || minorNum > 99 || patchNum > 99) {
+  console.error(
+    `Error: version ${version} exceeds Android versionCode component bounds (major<=209, minor<=99, patch<=99)`
   );
   process.exit(1);
 }
@@ -83,9 +92,26 @@ updateJson("packaging/npm/platforms/darwin-x64/package.json", (j) => {
 updateJson("packaging/npm/platforms/win32-x64/package.json", (j) => {
   j.version = version;
 });
+function updateAndroidGradle(relPath) {
+  const p = join(root, relPath);
+  if (!existsSync(p)) return;
+  const text = readFileSync(p, "utf8");
+  const next = text.replace(
+    /(^val\s+defaultVersionName\s*=\s*")[^"]*(")/m,
+    `$1${version}$2`
+  );
+  if (next === text && !text.includes(`val defaultVersionName = "${version}"`)) {
+    console.error(`Error: could not find defaultVersionName in ${relPath}`);
+    process.exit(1);
+  }
+  writeFileSync(p, next);
+  console.log(`updated ${relPath}`);
+}
+
 updateJson("packaging/npm/platforms/linux-x64/package.json", (j) => {
   j.version = version;
 });
+updateAndroidGradle("android/app/build.gradle.kts");
 
 console.log(`\n版本已同步为 ${version}`);
 console.log(

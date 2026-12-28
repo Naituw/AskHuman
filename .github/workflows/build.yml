@@ -88,6 +88,33 @@ jobs:
       - run: swift test
         working-directory: ios/Packages/AskHumanKit
 
+  android:
+    name: Android (JVM tests + Play manifest gate)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true # Android launcher PNGs are stored in Git LFS.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+      - name: Run Android JVM tests, Play manifest gate, and debug builds
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=4 test testDirectDebugUnitTest :app:verifyPlayManifest :app:assembleDirectDebug :app:assemblePlayDebug
+
   build:
     name: ${{ matrix.target }}
     # 定时触发只做 audit；四平台构建仍由 push / PR / 手动驱动。
