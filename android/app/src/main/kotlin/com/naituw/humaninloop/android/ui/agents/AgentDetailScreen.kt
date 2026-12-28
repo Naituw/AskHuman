@@ -268,7 +268,7 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
     )
     val current = mac.away?.sessions?.firstOrNull { it.sessionId == agent.sessionId }?.mode ?: "follow"
     var expanded by remember(mac.online) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
@@ -277,7 +277,7 @@ private fun SessionAway(mac: MacRuntimeState, agent: AgentView, onSelect: (Strin
             TextButton(
                 enabled = mac.online,
                 onClick = { expanded = true },
-                contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
+                contentPadding = PaddingValues(start = 8.dp, end = 4.dp),
             ) {
                 Text(stringResource(modes[current] ?: R.string.agent_detail_mode_follow))
                 Icon(Icons.Outlined.ArrowDropDown, null)
@@ -529,11 +529,20 @@ private fun InterjectBar(
                         }
                     }
                 }
-                when {
-                    !mac.caps.interject -> Text(stringResource(R.string.agent_detail_cannot_receive))
-                    !agent.canInterject.ok -> Text(stringResource(messageProblem(agent.canInterject.reason)))
-                    !mac.online -> Text(stringResource(R.string.mac_offline_banner))
-                    mac.syncDeferred -> Text(stringResource(R.string.status_syncing))
+                val blockedStatus = when {
+                    !mac.caps.interject -> R.string.agent_detail_cannot_receive
+                    !agent.canInterject.ok -> messageProblem(agent.canInterject.reason)
+                    !mac.online -> R.string.mac_offline_banner
+                    mac.syncDeferred -> R.string.status_syncing
+                    else -> null
+                }
+                if (blockedStatus != null) {
+                    Text(
+                        stringResource(blockedStatus),
+                        Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 progress?.let { UploadProgress(it) { uploadJob?.cancel() } }
                 draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }

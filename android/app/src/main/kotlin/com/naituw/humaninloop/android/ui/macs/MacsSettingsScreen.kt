@@ -649,7 +649,7 @@ private fun PhoneSection(controller: AppController, prefs: UserPreferences, demo
         ) { icon -> controller.updatePreferences { it.copy(phoneIcon = icon.id) } }
         if (demo) {
             GroupedListDivider()
-            Box(Modifier.padding(horizontal = 14.dp)) {
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                 PreferenceSwitch(stringResource(R.string.macs_demo_title), true, controller::setDemoMode)
             }
         }

@@ -283,6 +283,7 @@ class AndroidNotificationPresenter(
         )
         val notification = Notification.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_notification_askhuman)
+            .setCategory(Notification.CATEGORY_MESSAGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(title)
             .setContentText(text)

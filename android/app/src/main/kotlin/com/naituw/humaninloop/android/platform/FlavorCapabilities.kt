@@ -13,6 +13,7 @@ interface FlavorCapabilities {
     fun startPersistentMqtt(context: Context)
     fun stopPersistentMqtt(context: Context)
     fun reconnectPersistentMqtt(context: Context)
+    fun refreshPersistentMqttStatus(context: Context) = Unit
     fun wasPersistentMqttStartBlocked(context: Context): Boolean = false
     fun isIgnoringBatteryOptimizations(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(context.packageName)

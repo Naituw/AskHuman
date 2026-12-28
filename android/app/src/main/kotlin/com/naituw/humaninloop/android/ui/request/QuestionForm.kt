@@ -119,10 +119,14 @@ internal fun QuestionForm(
                         if (it.boundsInWindow().height >= minOf(headingHeight, 0.8f * it.size.height)) {
                             progress.seen(index)
                         }
-                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    }, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (questions.size > 1) {
-                            Text("${index + 1} / ${questions.size}", style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "${index + 1} / ${questions.size}",
+                                Modifier.padding(top = 2.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
                         FindText(question.text.ifBlank { stringResource(R.string.request_your_answer) }, Modifier.weight(1f),
                             style = MaterialTheme.typography.titleMedium)

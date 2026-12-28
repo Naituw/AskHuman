@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.R
+import com.naituw.humaninloop.android.ui.common.CalmSectionTitle
 import com.naituw.humaninloop.android.ui.common.GroupedListCard
 import com.naituw.humaninloop.android.ui.common.GroupedListDivider
 import com.naituw.humaninloop.android.ui.common.RelativeTimeText
@@ -69,8 +70,7 @@ internal fun NotesGroupView(
         UnavailableDraft(editor, enabled && editor.preparing == 0)
     }
     if (others.isNotEmpty()) {
-        Text(stringResource(R.string.note_other_count, others.size), Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        CalmSectionTitle(stringResource(R.string.note_other_count, others.size))
         GroupedListCard {
             others.forEachIndexed { index, row ->
                 if (index > 0) GroupedListDivider()
@@ -104,17 +104,19 @@ internal fun NoteActionBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 AnnotationButton(browser, onAnnotations)
                 if (answered) {
-                    Button(onClick = { consent = true }, enabled = ready, modifier = Modifier.weight(1f)) {
+                    Button(onClick = { consent = true }, enabled = ready, shape = CircleShape,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
                         Text(replyAction)
                     }
                 } else {
                     FilledTonalButton(onClick = { editor.submit { receiveNotes(current.macId, listOf(current)) } },
-                        enabled = ready, modifier = Modifier.weight(1f)) {
+                        enabled = ready, shape = CircleShape, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
                         Text(stringResource(R.string.action_received))
                     }
                     if (others.isNotEmpty()) {
                         FilledTonalButton(onClick = { editor.submit { receiveNotes(current.macId, others + current) } },
-                            enabled = ready && others.all(state::canReceiveNote), modifier = Modifier.weight(1f)) {
+                            enabled = ready && others.all(state::canReceiveNote), shape = CircleShape,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
                             Text(stringResource(R.string.action_all_received))
                         }
                     }

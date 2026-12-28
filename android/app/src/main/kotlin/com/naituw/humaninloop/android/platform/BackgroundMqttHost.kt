@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android.platform
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import com.naituw.humaninloop.android.BuildConfig
 import com.naituw.humaninloop.android.push.AndroidNotificationPresenter
@@ -65,7 +66,11 @@ object BackgroundMqttHost {
 
     // A connection attempt belongs to PhoneEngine. While offline, suspend it before opening a socket.
     private fun mqttClient(traffic: (MqttTraffic) -> Unit): MqttClient {
-        val client = RealMqttClient(traffic)
+        val client = RealMqttClient(
+            onTraffic = traffic,
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+            acquireWakeLock = { acquireForFrame?.invoke() },
+        )
         return object : MqttClient by client {
             override suspend fun connect(config: MqttConfig) {
                 online.first { it }

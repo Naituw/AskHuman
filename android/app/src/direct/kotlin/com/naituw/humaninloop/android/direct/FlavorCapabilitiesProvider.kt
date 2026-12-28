@@ -23,6 +23,8 @@ object DirectFlavorCapabilities : FlavorCapabilities {
 
     override fun reconnectPersistentMqtt(context: Context) = PersistentMqttService.start(context, reconnect = true)
 
+    override fun refreshPersistentMqttStatus(context: Context) = PersistentMqttService.refreshStatus(context)
+
     override fun requestBatteryOptimizationExemption(context: Context) {
         if (!isIgnoringBatteryOptimizations(context)) {
             val packageUri = Uri.parse("package:${context.packageName}")

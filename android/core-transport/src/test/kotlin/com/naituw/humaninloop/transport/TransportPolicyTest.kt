@@ -515,4 +515,58 @@ class TransportPolicyTest {
         assertTrue(client.nextEvent() is MqttEvent.Disconnected)
         assertNull(client.publish(presence, offline))
     }
+
+    @Test
+    fun probeAliveSkipsWhenRecentlyActiveRepliesOnPingRespAndFailsDeadSession() = runBlocking {
+        var nowMs = 1_000L
+        var wakeLocks = 0
+        val link = ScriptedLink()
+        val client = RealMqttClient(
+            openLink = { _, _ -> link },
+            onTraffic = {},
+            elapsedRealtimeMs = { nowMs },
+            acquireWakeLock = {
+                wakeLocks++
+                AutoCloseable {}
+            },
+        )
+        client.connect(config)
+        assertEquals(MqttEvent.Connected(MqttTransportVia.TLS), client.nextEvent())
+        assertTrue(link.nextPacket() is MqttPacket.Connect)
+
+        // Within minIdleMs, probeAlive returns true without emitting a PINGREQ.
+        nowMs = 5_000L
+        assertTrue(client.probeAlive(timeoutMs = 500L, minIdleMs = 15_000L))
+        assertEquals(0, wakeLocks)
+
+        // Past minIdleMs, probeAlive sends PINGREQ, holds a wake lock, and succeeds on PINGRESP.
+        nowMs = 25_000L
+        val healthy = async { client.probeAlive(timeoutMs = 1_000L, minIdleMs = 15_000L) }
+        assertEquals(MqttPacket.PingReq, link.nextPacket())
+        link.send(MqttPacket.PingResp)
+        assertTrue(healthy.await())
+        assertTrue(wakeLocks >= 1)
+
+        // Without a PINGRESP within timeoutMs, probeAlive closes the dead session promptly.
+        nowMs = 60_000L
+        val stale = async { client.probeAlive(timeoutMs = 120L, minIdleMs = 15_000L) }
+        assertEquals(MqttPacket.PingReq, link.nextPacket())
+        assertFalse(stale.await())
+        assertTrue(link.closed)
+        val event = client.nextEvent() as MqttEvent.Disconnected
+        assertEquals("PINGRESP timed out", event.reason)
+    }
+
+    @Test
+    fun disconnectImmediatelyClosesLinkWithoutSendingDisconnectPacket() = runBlocking {
+        val link = ScriptedLink()
+        val client = RealMqttClient({ _, _ -> link }, {})
+        client.connect(config)
+        assertEquals(MqttEvent.Connected(MqttTransportVia.TLS), client.nextEvent())
+        assertTrue(link.nextPacket() is MqttPacket.Connect)
+        client.disconnectImmediately()
+        assertTrue(link.closed)
+        assertTrue(client.nextEvent() is MqttEvent.Disconnected)
+        assertNull(client.publish(presence, offline))
+    }
 }

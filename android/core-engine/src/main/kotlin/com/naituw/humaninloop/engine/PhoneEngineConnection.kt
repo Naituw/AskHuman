@@ -52,6 +52,8 @@ internal suspend fun PhoneEngine.changeForeground(foreground: Boolean) {
         if (peer == null || peer.deferred) hello(id)
         else if (mac.online) resumeViews(id)
     }
+    // Verify a background-idle socket is not silently half-open after Doze or NAT expiry.
+    scope.launch { client.probeAlive(timeoutMs = 6_000L, minIdleMs = 15_000L) }
 }
 
 internal fun PhoneEngine.connectIfNeeded() {
@@ -154,7 +156,7 @@ internal suspend fun PhoneEngine.disconnect(clean: Boolean = true) {
     if (clean && current.connection is ConnectionState.Connected) publishPresence(false, false)
     reader?.cancelAndJoin()
     connectionAttempt?.cancelAndJoin()
-    mqtt?.disconnect()
+    if (clean) mqtt?.disconnect() else mqtt?.disconnectImmediately()
     mqtt = null
     flushTraffic()
     presenceFg = null

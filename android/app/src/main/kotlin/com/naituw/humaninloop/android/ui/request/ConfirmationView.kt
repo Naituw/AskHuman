@@ -100,16 +100,18 @@ internal fun ConfirmationView(
             FindText(confirm.title, style = MaterialTheme.typography.titleLarge)
         }
         confirm.context.forEach { item ->
-            FindText(item.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (item.kind == "code") {
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    FindText(item.value, Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FindText(item.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (item.kind == "code") {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        FindText(item.value, Modifier.padding(14.dp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    }
+                } else {
+                    val timestamp = if (item.kind == "timestamp") item.value.toLongOrNull() else null
+                    FindText(timestamp?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: item.value)
                 }
-            } else {
-                val timestamp = if (item.kind == "timestamp") item.value.toLongOrNull() else null
-                FindText(timestamp?.let { DateFormat.getDateTimeInstance().format(Date(it)) } ?: item.value)
             }
         }
         if (confirm.detail.bodyMd.isNotBlank()) {
@@ -166,7 +168,7 @@ internal fun ConfirmActionBar(
                 Button(onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     editor.submit { submitConfirm(key.macId, key.requestId, selected, input = input) }
-                }, modifier = Modifier.weight(1f), shape = CircleShape,
+                }, modifier = Modifier.weight(1f).heightIn(min = 44.dp), shape = CircleShape,
                     colors = if (selectedChoice?.isDanger == true) ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,

@@ -14,6 +14,10 @@ interface RemoteBackend {
     suspend fun start()
     suspend fun setForeground(foreground: Boolean)
     suspend fun reconnect()
+    /** Drop the active transport without waiting for clean DISCONNECT I/O, then reconnect. */
+    suspend fun reconnectUngracefully() = reconnect()
+    /** Probe the live connection with a bounded PINGREQ/PINGRESP check; returns false if disconnected. */
+    suspend fun probeConnection(timeoutMs: Long = 6_000L, minIdleMs: Long = 0L): Boolean = true
     suspend fun setDeliveryMode(mode: DeliveryMode)
     suspend fun shutdown()
 

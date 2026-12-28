@@ -10,13 +10,17 @@ import kotlinx.coroutines.launch
 
 class BootRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val action = intent.action
+        val isBoot = action == Intent.ACTION_BOOT_COMPLETED
+        val isAppUpdate = action == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (!isBoot && !isAppUpdate) return
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val stores = AndroidStoreFactory.create(context)
                 val prefs = stores.localStore.preferences
-                if (prefs.bootRestoreEnabled && prefs.deliveryMode in PersistentMqttService.persistentModes &&
+                if ((isAppUpdate || prefs.bootRestoreEnabled) &&
+                    prefs.deliveryMode in PersistentMqttService.persistentModes &&
                     stores.vault.pairings.isNotEmpty()
                 ) {
                     PersistentMqttService.start(context)

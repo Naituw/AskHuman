@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.android.direct
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
@@ -11,16 +12,19 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import com.naituw.humaninloop.android.R
 import com.naituw.humaninloop.android.platform.BackgroundMqttHost
 import com.naituw.humaninloop.android.platform.FlavorCapabilitiesProvider
 import com.naituw.humaninloop.android.push.NotificationChannels
 import com.naituw.humaninloop.android.push.mainActivityIntent
+import com.naituw.humaninloop.android.store.AndroidStoreFactory
 import com.naituw.humaninloop.engine.ConnectionState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.store.DeliveryMode
@@ -37,27 +41,51 @@ import kotlinx.coroutines.withContext
 class PersistentMqttService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java)!! }
+    private val alarmManager by lazy { getSystemService(AlarmManager::class.java)!! }
     private var activeNet: Network? = null
     private var started = false
     private var backend: RemoteBackend? = null
     private var connection: ConnectionState = ConnectionState.Connecting
+    private var foreground = false
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (network == activeNet) return
-            val switching = activeNet != null
+            val prev = activeNet
+            val switching = prev != null && prev != network
             activeNet = network
             BackgroundMqttHost.online.value = true
-            // An offline connect resumes immediately. A live socket needs a new route.
-            if (switching) reconnect() else refresh()
+            // Switch sockets on network handover, or cancel exponential backoff immediately when returning online.
+            when {
+                switching -> reconnect(clean = false)
+                connection !is ConnectionState.Connected && connection !is ConnectionState.Connecting -> reconnect(clean = false)
+                else -> refresh()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (network != activeNet) return
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                BackgroundMqttHost.online.value = true
+                val err = connection as? ConnectionState.Error
+                if (err != null && !err.permanent) {
+                    reconnect(clean = false)
+                }
+            }
         }
 
         override fun onLost(network: Network) {
             if (network != activeNet) return
-            activeNet = null
-            BackgroundMqttHost.online.value = false
-            // Drop the old socket. PhoneEngine's next connect waits on the online gate.
-            reconnect()
+            val fallback = connectivity.activeNetwork?.takeIf { it != network }
+            if (fallback != null) {
+                activeNet = fallback
+                BackgroundMqttHost.online.value = true
+                reconnect(clean = false)
+            } else {
+                activeNet = null
+                BackgroundMqttHost.online.value = false
+                // Drop the dead socket immediately without blocking on clean DISCONNECT timeouts.
+                reconnect(clean = false)
+            }
         }
     }
 
@@ -103,7 +131,7 @@ class PersistentMqttService : Service() {
             started = true
             activeNet = connectivity.activeNetwork
             BackgroundMqttHost.online.value = activeNet != null
-            BackgroundMqttHost.acquireForFrame = ::acquireForFrame
+            BackgroundMqttHost.acquireForFrame = { acquireForFrame() }
             connectivity.registerDefaultNetworkCallback(networks, Handler(mainLooper))
             scope.launch {
                 val engine = try {
@@ -122,31 +150,78 @@ class PersistentMqttService : Service() {
                 }
                 backend = engine
                 if (intent?.action == ACTION_RECONNECT) reconnect(manual = true)
-                engine.state.map { it.connection to (it.deliveryMode in persistentModes && it.macs.isNotEmpty()) }
-                    .distinctUntilChanged().collect { (state, shouldRun) ->
+                engine.state.map { Triple(it.connection, it.foreground, it.deliveryMode in persistentModes && it.macs.isNotEmpty()) }
+                    .distinctUntilChanged().collect { (state, fg, shouldRun) ->
                         if (!shouldRun) {
                             stopSelf()
                         } else {
                             connection = state
+                            foreground = fg
+                            updateKeepaliveAlarm()
                             refresh()
                         }
                     }
             }
-        } else if (intent?.action == ACTION_RECONNECT) {
-            reconnect(manual = true)
+        } else when (intent?.action) {
+            ACTION_RECONNECT -> reconnect(manual = true)
+            ACTION_REFRESH_STATUS -> refresh()
+            ACTION_KEEPALIVE_PING -> handleKeepalivePing()
         }
         return START_STICKY
     }
 
-    private fun reconnect(manual: Boolean = false) {
+    private fun reconnect(manual: Boolean = false, clean: Boolean = true) {
         if (!manual && (connection as? ConnectionState.Error)?.permanent == true) return
+        cancelKeepaliveAlarm()
         connection = ConnectionState.Connecting
         refresh()
         val engine = backend ?: return
-        scope.launch { engine.reconnect() }
+        scope.launch {
+            if (clean) engine.reconnect() else engine.reconnectUngracefully()
+        }
+    }
+
+    private fun handleKeepalivePing() {
+        val engine = backend ?: return
+        if (foreground || connection !is ConnectionState.Connected) return
+        scope.launch {
+            val alive = withContext(Dispatchers.IO) {
+                acquireForFrame(15_000L).use {
+                    engine.probeConnection(timeoutMs = 8_000L, minIdleMs = 20_000L)
+                }
+            }
+            if (alive) updateKeepaliveAlarm()
+        }
+    }
+
+    private fun keepalivePendingIntent(): PendingIntent = PendingIntent.getForegroundService(
+        this,
+        REQ_KEEPALIVE,
+        Intent(this, PersistentMqttService::class.java).setAction(ACTION_KEEPALIVE_PING),
+        PENDING_FLAGS,
+    )
+
+    private fun updateKeepaliveAlarm() {
+        if (started && !foreground && connection is ConnectionState.Connected) {
+            val keepAliveSecs = runCatching {
+                AndroidStoreFactory.create(applicationContext).localStore.preferences.bgKeepAliveSecs
+            }.getOrDefault(60)
+            // Wake at 70% of keepalive so even with Android's 75% inexact alarm window (1.225x max)
+            // the probe still lands comfortably before the broker's 1.5x keepalive timeout.
+            val intervalMs = (keepAliveSecs * 700L).coerceAtLeast(30_000L)
+            val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+            alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, keepalivePendingIntent())
+        } else {
+            cancelKeepaliveAlarm()
+        }
+    }
+
+    private fun cancelKeepaliveAlarm() {
+        alarmManager.cancel(keepalivePendingIntent())
     }
 
     override fun onDestroy() {
+        cancelKeepaliveAlarm()
         synchronized(lifecycleLock) {
             running = false
             startPending = false
@@ -161,11 +236,11 @@ class PersistentMqttService : Service() {
         super.onDestroy()
     }
 
-    private fun acquireForFrame(): AutoCloseable {
+    private fun acquireForFrame(timeoutMs: Long = 10_000L): AutoCloseable {
         val power = getSystemService(PowerManager::class.java)!!
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AskHuman:MqttFrame")
         lock.setReferenceCounted(false)
-        lock.acquire(10_000L)
+        lock.acquire(timeoutMs)
         return AutoCloseable { if (lock.isHeld) lock.release() }
     }
 
@@ -179,8 +254,8 @@ class PersistentMqttService : Service() {
     private fun action(label: String, operation: PendingIntent) =
         Notification.Action.Builder(null, label, operation).build()
 
-    private fun serviceAction(action: String) = PendingIntent.getService(
-        this, 0, Intent(this, PersistentMqttService::class.java).setAction(action), PENDING_FLAGS,
+    private fun serviceAction(action: String, requestCode: Int) = PendingIntent.getService(
+        this, requestCode, Intent(this, PersistentMqttService::class.java).setAction(action), PENDING_FLAGS,
     )
 
     private fun statusNotification(): Notification {
@@ -208,16 +283,22 @@ class PersistentMqttService : Service() {
             .setContentIntent(PendingIntent.getActivity(this, ID, mainActivityIntent(this), PENDING_FLAGS))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(action(getString(R.string.action_reconnect), serviceAction(ACTION_RECONNECT)))
-            .addAction(action(getString(R.string.action_stop), serviceAction(ACTION_STOP)))
-            .addAction(action(getString(R.string.action_settings), PendingIntent.getActivity(this, 0, settings, PENDING_FLAGS)))
+            .addAction(action(getString(R.string.action_reconnect), serviceAction(ACTION_RECONNECT, REQ_RECONNECT)))
+            .addAction(action(getString(R.string.action_stop), serviceAction(ACTION_STOP, REQ_STOP)))
+            .addAction(action(getString(R.string.action_settings), PendingIntent.getActivity(this, REQ_SETTINGS, settings, PENDING_FLAGS)))
             .build()
     }
 
     companion object {
         private const val ID = -2
+        private const val REQ_RECONNECT = 1
+        private const val REQ_STOP = 2
+        private const val REQ_SETTINGS = 3
+        private const val REQ_KEEPALIVE = 4
         private const val ACTION_RECONNECT = "askhuman.mqtt.RECONNECT"
         private const val ACTION_STOP = "askhuman.mqtt.STOP"
+        private const val ACTION_REFRESH_STATUS = "askhuman.mqtt.REFRESH_STATUS"
+        private const val ACTION_KEEPALIVE_PING = "askhuman.mqtt.KEEPALIVE_PING"
         private const val PENDING_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         internal val persistentModes = setOf(DeliveryMode.BG_MQTT, DeliveryMode.HYBRID)
 
@@ -225,6 +306,13 @@ class PersistentMqttService : Service() {
         private var startPending = false
         private var stopRequested = false
         private var running = false
+
+        fun refreshStatus(context: Context) {
+            val active = synchronized(lifecycleLock) { running }
+            if (!active) return
+            val intent = Intent(context, PersistentMqttService::class.java).setAction(ACTION_REFRESH_STATUS)
+            runCatching { context.startService(intent) }
+        }
 
         fun start(context: Context, reconnect: Boolean = false) {
             if (BackgroundMqttHost.instance?.state?.value?.macs?.isEmpty() == true) {

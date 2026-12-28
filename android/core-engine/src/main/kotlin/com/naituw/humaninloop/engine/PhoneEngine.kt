@@ -142,9 +142,20 @@ class PhoneEngine(
     override suspend fun setForeground(foreground: Boolean) = command { changeForeground(foreground) }
 
     override suspend fun reconnect() = command {
-        disconnect()
+        disconnect(clean = true)
         backoff.onConfigChanged()
         connectIfNeeded()
+    }
+
+    override suspend fun reconnectUngracefully() = command {
+        disconnect(clean = false)
+        backoff.onConfigChanged()
+        connectIfNeeded()
+    }
+
+    override suspend fun probeConnection(timeoutMs: Long, minIdleMs: Long): Boolean {
+        val client = command { mqtt.takeIf { current.connection is ConnectionState.Connected } } ?: return false
+        return client.probeAlive(timeoutMs = timeoutMs, minIdleMs = minIdleMs)
     }
 
     override suspend fun setDeliveryMode(mode: DeliveryMode) {

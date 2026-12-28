@@ -179,6 +179,10 @@ interface MqttClient {
     /** One attempt including transport fallback. The outcome is delivered through events. */
     suspend fun connect(config: MqttConfig)
     suspend fun disconnect()
+    /** Drop the underlying transport without waiting for graceful DISCONNECT write timeouts. */
+    suspend fun disconnectImmediately() = disconnect()
+    /** Send PINGREQ when idle for at least [minIdleMs] and fail the session if PINGRESP misses [timeoutMs]. */
+    suspend fun probeAlive(timeoutMs: Long = 6_000L, minIdleMs: Long = 0L): Boolean = true
 
     /** False means the broker refused a filter. A lost session or missing SUBACK throws [IOException]. */
     suspend fun subscribe(filters: List<String>): Boolean
@@ -224,8 +228,14 @@ internal interface MqttLink : Closeable {
 class RealMqttClient internal constructor(
     private val openLink: suspend (MqttConfig, MqttTransportVia) -> MqttLink,
     private val onTraffic: (MqttTraffic) -> Unit,
+    private val elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val acquireWakeLock: () -> AutoCloseable? = { null },
 ) : MqttClient {
-    constructor(onTraffic: (MqttTraffic) -> Unit = {}) : this(::openBrokerLink, onTraffic)
+    constructor(
+        onTraffic: (MqttTraffic) -> Unit = {},
+        elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        acquireWakeLock: () -> AutoCloseable? = { null },
+    ) : this(::openBrokerLink, onTraffic, elapsedRealtimeMs, acquireWakeLock)
 
     private val lifecycle = Mutex()
     private val notifications = Channel<MqttEvent>(Channel.UNLIMITED)
@@ -251,7 +261,7 @@ class RealMqttClient internal constructor(
                     currentCoroutineContext().ensureActive()
                     link.source.timeout().timeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     link.write(connect)
-                    val connectTime = System.nanoTime()
+                    val connectTimeMs = elapsedRealtimeMs()
                     val ack = MqttPackets.read(link.source)
                     require(ack is MqttPacket.ConnAck) { "Expected CONNACK" }
                     if (ack.returnCode != 0) {
@@ -261,7 +271,7 @@ class RealMqttClient internal constructor(
                     }
                     currentCoroutineContext().ensureActive()
                     link.source.timeout().clearTimeout()
-                    val connected = Session(config, link, connectTime)
+                    val connected = Session(config, link, connectTimeMs)
                     link = null // The session owns the link from here on.
                     session = connected
                     lastSuccessfulVia = via
@@ -283,9 +293,18 @@ class RealMqttClient internal constructor(
 
     override suspend fun disconnect() {
         withContext(Dispatchers.IO + NonCancellable) {
-            lifecycle.withLock { session?.disconnect() }
+            lifecycle.withLock { session?.disconnect(clean = true) }
         }
     }
+
+    override suspend fun disconnectImmediately() {
+        withContext(Dispatchers.IO + NonCancellable) {
+            lifecycle.withLock { session?.disconnect(clean = false) }
+        }
+    }
+
+    override suspend fun probeAlive(timeoutMs: Long, minIdleMs: Long): Boolean =
+        session?.probeAlive(timeoutMs, minIdleMs) ?: false
 
     override suspend fun publish(topic: String, payload: ByteArray, retain: Boolean, priority: Boolean): Int? =
         session?.enqueue(topic, payload, retain, priority)
@@ -325,7 +344,7 @@ class RealMqttClient internal constructor(
     private inner class Session(
         val config: MqttConfig,
         val link: MqttLink,
-        val connectTime: Long,
+        val connectTimeMs: Long,
     ) {
         private val scope = CoroutineScope(Dispatchers.IO)
         private val writes = Mutex()
@@ -338,9 +357,13 @@ class RealMqttClient internal constructor(
         private var closing = false
         private var stopped = false
         private var sentDisconnect = false
+        private var pendingPing: CompletableDeferred<Boolean>? = null
 
         @Volatile
-        private var waitingForPing = false
+        private var lastReceivedMs = connectTimeMs
+
+        @Volatile
+        private var lastPingSentMs = connectTimeMs
 
         private val writer = task { publishLoop() }
 
@@ -425,9 +448,11 @@ class RealMqttClient internal constructor(
         private suspend fun readLoop() {
             while (!link.source.exhausted()) {
                 val packet = MqttPackets.read(link.source)
-                receive(packet)
-                if (packet is MqttPacket.Publish && packet.packetId != null) {
-                    write(MqttPackets.encode(MqttPacket.PubAck(packet.packetId)))
+                acquireWakeLock().use {
+                    receive(packet)
+                    if (packet is MqttPacket.Publish && packet.packetId != null) {
+                        write(MqttPackets.encode(MqttPacket.PubAck(packet.packetId)))
+                    }
                 }
             }
             throw IOException("Broker closed connection")
@@ -436,6 +461,7 @@ class RealMqttClient internal constructor(
         @Synchronized
         private fun receive(packet: MqttPacket) {
             if (stopped) return
+            lastReceivedMs = elapsedRealtimeMs()
             when (packet) {
                 is MqttPacket.Publish -> {
                     onTraffic(MqttTraffic(bytesIn = packet.payload.size.toLong(), msgsIn = 1))
@@ -459,7 +485,10 @@ class RealMqttClient internal constructor(
                     filters.remove(packet.packetId)
                     change.result.complete(true)
                 }
-                MqttPacket.PingResp -> waitingForPing = false
+                MqttPacket.PingResp -> {
+                    pendingPing?.complete(true)
+                    pendingPing = null
+                }
                 else -> throw IOException("Unexpected MQTT packet from broker")
             }
         }
@@ -468,50 +497,92 @@ class RealMqttClient internal constructor(
             pingIntervals.trySend(config.pingInterval(seconds))
         }
 
+        suspend fun probeAlive(timeoutMs: Long, minIdleMs: Long): Boolean {
+            if (stopped || closing) return false
+            val now = elapsedRealtimeMs()
+            if (minIdleMs > 0L && now - lastReceivedMs < minIdleMs) return true
+            return withContext(Dispatchers.IO) {
+                acquireWakeLock().use {
+                    val (waiter, shouldSend) = synchronized(this@Session) {
+                        if (stopped || closing) return@use false
+                        val existing = pendingPing
+                        if (existing != null) existing to false
+                        else {
+                            val created = CompletableDeferred<Boolean>()
+                            pendingPing = created
+                            lastPingSentMs = elapsedRealtimeMs()
+                            created to true
+                        }
+                    }
+                    if (shouldSend) {
+                        try {
+                            write(MqttPackets.encode(MqttPacket.PingReq))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            finish(e.message ?: "PINGREQ failed")
+                            return@use false
+                        }
+                    }
+                    val ok = withTimeoutOrNull(timeoutMs) { waiter.await() } == true
+                    if (!ok && !stopped) {
+                        finish("PINGRESP timed out")
+                    }
+                    ok
+                }
+            }
+        }
+
         private suspend fun pingLoop() {
             var interval = config.pingInterval(config.proactivePingIntervalSecs)
-            var last = connectTime
             while (true) {
-                // A foreground/background change must not restart the keep alive clock.
-                val elapsed = (System.nanoTime() - last) / 1_000_000
-                val update = withTimeoutOrNull(interval * 1000L - elapsed) { pingIntervals.receive() }
+                // Measure elapsed time including device sleep so post-wakeup probes fire immediately.
+                val lastActivityMs = maxOf(lastPingSentMs, lastReceivedMs)
+                val remainingMs = interval * 1000L - (elapsedRealtimeMs() - lastActivityMs)
+                val update = if (remainingMs > 0L) {
+                    withTimeoutOrNull(remainingMs) { pingIntervals.receive() }
+                } else {
+                    pingIntervals.tryReceive().getOrNull()
+                }
                 if (update != null) {
                     interval = update
                     continue
                 }
-                if (waitingForPing) throw IOException("PINGRESP timed out")
-                waitingForPing = true
-                write(MqttPackets.encode(MqttPacket.PingReq))
-                last = System.nanoTime()
+                if (!probeAlive(timeoutMs = ACK_TIMEOUT_MS, minIdleMs = 0L)) return
             }
         }
 
-        suspend fun disconnect() {
+        suspend fun disconnect(clean: Boolean = true) {
             synchronized(this) {
                 if (stopped) return
                 closing = true
                 queue.close()
             }
-            try {
-                withTimeoutOrNull(2_000) { writer.join() }
-                writer.cancel()
-                writes.withLock {
-                    sentDisconnect = true
-                    link.write(MqttPackets.encode(MqttPacket.Disconnect))
+            if (clean) {
+                try {
+                    withTimeoutOrNull(2_000) { writer.join() }
+                    writer.cancel()
+                    writes.withLock {
+                        sentDisconnect = true
+                        link.write(MqttPackets.encode(MqttPacket.Disconnect))
+                    }
+                    // OkHttp queues WebSocket sends. Give the broker time to discard the will before closing.
+                    delay(150)
+                } catch (_: IOException) {
+                    // The broker may already have closed its end.
                 }
-                // OkHttp queues WebSocket sends. Give the broker time to discard the will before closing.
-                delay(150)
-            } catch (_: IOException) {
-                // The broker may already have closed its end.
-            } finally {
-                finish("Closed")
+            } else {
+                writer.cancel()
             }
+            finish("Closed")
         }
 
         @Synchronized
         private fun finish(reason: String) {
             if (stopped) return
             stopped = true
+            pendingPing?.complete(false)
+            pendingPing = null
             scope.cancel()
             for (change in filters.values) {
                 if (change.subscribe) change.result.completeExceptionally(IOException(reason))
@@ -535,6 +606,7 @@ private suspend fun openBrokerLink(config: MqttConfig, via: MqttTransportVia): M
     val raw = Socket(Proxy.NO_PROXY)
     try {
         raw.tcpNoDelay = true
+        raw.keepAlive = true
         raw.connect(InetSocketAddress(host, config.port), CONNECT_TIMEOUT_MS.toInt())
         val socket = if (via == MqttTransportVia.PLAINTEXT_LOOPBACK) {
             require(config.plaintextAllowed)

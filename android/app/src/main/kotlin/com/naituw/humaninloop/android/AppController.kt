@@ -153,6 +153,7 @@ class AppController private constructor(private val appContext: Context) {
             }
             if (foreground) {
                 _preferences.value = localStore.preferences
+                capabilities.refreshPersistentMqttStatus(appContext)
                 if (!_demoMode.value) {
                     realBackend.flushPendingProbeAcks()
                     FcmPushTransport(appContext).renewIfDue()
