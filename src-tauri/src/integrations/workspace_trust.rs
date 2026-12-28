@@ -160,7 +160,11 @@ fn git_pointer(path: &Path, prefix: &str) -> Option<PathBuf> {
         return None;
     }
     let contents = fs::read_to_string(path).ok()?;
-    let raw = contents.lines().next()?.trim().strip_prefix(prefix)?.trim();
+    let mut lines = contents.lines();
+    let raw = lines.next()?.strip_prefix(prefix)?.trim();
+    if lines.next().is_some() {
+        return None;
+    }
     if raw.is_empty() {
         return None;
     }
@@ -207,8 +211,9 @@ pub fn resolve_linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
     };
     let marker = root.join(".git");
     let git = git_pointer(&marker, "gitdir:")?.canonicalize().ok()?;
-    let back = git_pointer(&git.join("gitdir"), "")?.canonicalize().ok()?;
-    if !paths_match(back.to_str()?, marker.canonicalize().ok()?.to_str()?) {
+    let back = git_pointer(&git.join("gitdir"), "")?;
+    // A symlink at an old checkout's marker is not a reciprocal registration.
+    if !fs::symlink_metadata(&back).ok()?.is_file() || back.canonicalize().ok()? != marker {
         return None;
     }
     let common = git_pointer(&git.join("commondir"), "")?
@@ -220,7 +225,7 @@ pub fn resolve_linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
     {
         return None;
     }
-    let worktrees_dir = common.join("worktrees").canonicalize().ok()?;
+    let worktrees_dir = common.join("worktrees");
     if git.parent() != Some(worktrees_dir.as_path()) {
         return None;
     }
@@ -275,14 +280,25 @@ pub fn assess_with_roots(
         ExplicitTrust::Unknown => {}
     }
     if inherit_worktree_trust {
-        let trusted = |path: &Path| is_trusted_with_roots(kind, path, roots);
         if let Some(wt) = resolve_linked_worktree(&cwd) {
-            let rel = cwd
-                .strip_prefix(&wt.worktree_root)
-                .ok()
-                .filter(|r| !r.as_os_str().is_empty());
-            if trusted(&wt.main_checkout) || rel.is_some_and(|r| trusted(&wt.main_checkout.join(r)))
-            {
+            let trust = |path: &Path| explicit_trust_with_roots(kind, path, roots);
+            let mut source = trust(&wt.main_checkout);
+            if let Ok(rel) = cwd.strip_prefix(&wt.worktree_root) {
+                if !rel.as_os_str().is_empty() {
+                    if trust(&wt.worktree_root) == ExplicitTrust::Distrusted {
+                        return TrustAssessment::Untrusted;
+                    }
+                    // A symlink into an unrelated trusted project cannot vouch for this child.
+                    let counterpart = wt.main_checkout.join(rel);
+                    if counterpart.canonicalize().is_ok_and(|p| p == counterpart) {
+                        match trust(&counterpart) {
+                            ExplicitTrust::Unknown => {}
+                            decision => source = decision,
+                        }
+                    }
+                }
+            }
+            if source == ExplicitTrust::Trusted {
                 return TrustAssessment::InheritableWorktree {
                     main_checkout: wt.main_checkout,
                     worktree_root: wt.worktree_root,
@@ -328,6 +344,7 @@ fn toml_trust(
     None
 }
 
+#[cfg(test)]
 pub fn is_trusted_with_roots(kind: AgentKind, target: &Path, roots: &TrustRoots) -> bool {
     explicit_trust_with_roots(kind, target, roots) == ExplicitTrust::Trusted
 }
@@ -861,6 +878,48 @@ mod tests {
             assess_with_roots(Codex, &wt.worktree_root, true, &roots),
             Untrusted
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cannot_redirect_a_registration_or_import_an_unrelated_project() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let wt = linked(dir.path(), false);
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        grant_with_roots(Codex, &other, &roots).unwrap();
+        fs::remove_dir(wt.main_checkout.join("src")).unwrap();
+        symlink(&other, wt.main_checkout.join("src")).unwrap();
+        assert_eq!(
+            assess_with_roots(Codex, &wt.worktree_root.join("src"), true, &roots),
+            Untrusted
+        );
+        let marker = wt.worktree_root.join(".git");
+        fs::rename(&marker, other.join(".git")).unwrap();
+        symlink(other.join(".git"), marker).unwrap();
+        assert_eq!(resolve_linked_worktree(&other), None);
+    }
+
+    #[test]
+    fn a_more_specific_denial_blocks_subdirectory_inheritance() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path());
+        let wt = linked(dir.path(), false);
+        for path in [&wt.worktree_root, &wt.main_checkout.join("src")] {
+            let key = serde_json::to_string(path).unwrap();
+            fs::write(
+                &roots.codex_config_toml,
+                format!("[projects.{key}]\ntrust_level = 'untrusted'\n"),
+            )
+            .unwrap();
+            grant_with_roots(Codex, &wt.main_checkout, &roots).unwrap();
+            assert_eq!(
+                assess_with_roots(Codex, &wt.worktree_root.join("src"), true, &roots),
+                Untrusted
+            );
+        }
     }
 
     #[test]
