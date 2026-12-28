@@ -120,6 +120,9 @@ impl RexDockManager {
     ) -> Option<Arc<Notify>> {
         let mut windows = self.windows.lock().unwrap();
         let w = windows.entry(key.clone()).or_default();
+        if w.closing_intentionally && w.disconnected_dock_id.as_ref() == Some(&info.dock_block_id) {
+            return None;
+        }
         if w.dock_block_id
             .as_ref()
             .is_some_and(|id| id != &info.dock_block_id)
@@ -153,6 +156,26 @@ impl RexDockManager {
         w.disconnected_dock_id = w.dock_block_id.take();
         self.connected.fetch_sub(1, Ordering::Relaxed);
         !w.closing_intentionally
+    }
+
+    // Retire the slot before releasing the window permit. The next spawn can
+    // arrive before the old TUI reads Close and drops its stream.
+    #[cfg(any(target_os = "macos", test))]
+    fn retire_dock(&self, key: &RexWindowKey, dock: &str) -> bool {
+        let mut windows = self.windows.lock().unwrap();
+        let w = windows.get_mut(key).unwrap();
+        if w.dock_block_id.as_deref() != Some(dock) || w.closing_intentionally {
+            return true;
+        }
+        w.closing_intentionally = true;
+        w.stop_events();
+        w.disconnected_dock_id = w.dock_block_id.take();
+        w.dock_instance_id = None;
+        let Some(tx) = w.dock_tx.take() else {
+            return false;
+        };
+        self.connected.fetch_sub(1, Ordering::Relaxed);
+        tx.send(Down::Close).is_ok()
     }
 
     #[cfg(target_os = "macos")]
@@ -706,20 +729,8 @@ pub(super) async fn recover_all_on_shutdown(state: &Arc<ServerState>) {
 
 #[cfg(target_os = "macos")]
 fn close_dock(state: &ServerState, window: &ParentRexWindow, dock: &str) -> anyhow::Result<()> {
-    {
-        let mut windows = state.rex_docks.windows.lock().unwrap();
-        let w = windows.get_mut(&window.key()).unwrap();
-        if w.dock_block_id.as_deref() != Some(dock) || w.closing_intentionally {
-            return Ok(());
-        }
-        w.closing_intentionally = true;
-        if w.dock_tx
-            .as_ref()
-            .is_some_and(|tx| tx.send(Down::Close).is_ok())
-        {
-            return Ok(());
-        }
-        w.disconnected_dock_id = w.dock_block_id.take();
+    if state.rex_docks.retire_dock(&window.key(), dock) {
+        return Ok(());
     }
     let payload = json!({"session_id":window.session_id, "block_id":dock, "keep_last":true});
     rex::run_rex_bounded(
@@ -1011,6 +1022,30 @@ mod tests {
         assert!(w.dock_block_id.is_none());
         w.record_dock(Some("replacement"));
         assert_eq!(w.dock_block_id.as_deref(), Some("replacement"));
+    }
+
+    #[test]
+    fn dissolution_frees_the_slot_before_the_old_stream_disconnects() {
+        let manager = RexDockManager::default();
+        let key = (None, "rex".into(), "tab".into());
+        let (old, mut old_rx) = mpsc::unbounded_channel();
+        manager.register(&key, &check_in("old"), old).unwrap();
+        assert!(manager.retire_dock(&key, "dock"));
+        assert!(manager.windows.lock().unwrap()[&key]
+            .dock_block_id
+            .is_none());
+        let (new, _rx) = mpsc::unbounded_channel();
+        assert!(manager
+            .register(&key, &check_in("late"), new.clone())
+            .is_none());
+        let mut replacement = check_in("next");
+        replacement.dock_block_id = "dock2".into();
+        manager.register(&key, &replacement, new).unwrap();
+        assert_eq!(old_rx.try_recv().unwrap(), Down::Close);
+        assert!(!manager.unregister(&key, "old"));
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 1);
+        assert!(manager.unregister(&key, "next"));
+        assert_eq!(manager.connected.load(Ordering::Relaxed), 0);
     }
 
     #[test]
