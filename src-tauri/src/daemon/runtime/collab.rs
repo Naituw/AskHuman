@@ -5,7 +5,7 @@ use super::{
 };
 use crate::agents::collab::{
     supervision::{
-        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Session,
+        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Routing, Session,
         INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
     },
     ReplyQuestionAnswer,
@@ -2021,8 +2021,81 @@ fn save_route(entry: &RequestEntry, human: bool) {
     }
 }
 
-pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, restore: bool) {
+pub(super) fn freeze_wakes(state: &ServerState) {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .wakes_frozen = true;
+}
+
+pub(super) fn unfreeze_wakes(state: &ServerState) {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .wakes_frozen = false;
+}
+
+pub(super) fn wakes_settled(state: &ServerState) -> bool {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .in_flight
+        .is_empty()
+}
+
+pub(super) fn pending_pointers(state: &ServerState) -> HashSet<String> {
     let _routing = state.collab_supervision.routing.lock().unwrap();
+    state
+        .interject
+        .queued_sessions()
+        .into_iter()
+        .filter(|sid| state.interject.has_tagged_notice(sid, INBOX_TAG))
+        .collect()
+}
+
+pub(super) struct DeferredPointers<'a>(&'a std::sync::Mutex<Routing>, u64);
+
+impl DeferredPointers<'_> {
+    pub(super) fn start_gen(&self) -> u64 {
+        self.1
+    }
+}
+
+impl Drop for DeferredPointers<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().defer_restore_pointers = false;
+    }
+}
+
+pub(super) fn defer_restore_pointers(state: &ServerState) -> DeferredPointers<'_> {
+    let lock = &state.collab_supervision.routing;
+    let mut routing = lock.lock().unwrap();
+    routing.defer_restore_pointers = true;
+    let start_gen = routing.seq;
+    DeferredPointers(lock, start_gen)
+}
+
+pub(super) fn finish_restore_handoff(
+    state: &Arc<ServerState>,
+    mut pending: HashSet<String>,
+    start_gen: u64,
+) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    for sup in state.agents.listed_sessions() {
+        if pending.remove(&sup.1) && !routing.consumed_since(&sup, start_gen) {
+            deliver_pointer(state, &mut routing, &sup);
+        }
+    }
+}
+
+pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, restore: bool) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let supervisor = entry.supervised_by.lock().unwrap().clone();
     let Some(sup) = supervisor else { return };
     if restore {
@@ -2031,8 +2104,8 @@ pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, r
         }
     }
     entry.coordinator.mark_surfaces_settled();
-    if !entry.coordinator.is_finalizing() {
-        deliver_pointer(state, &sup);
+    if !entry.coordinator.is_finalizing() && !(restore && routing.defer_restore_pointers) {
+        deliver_pointer(state, &mut routing, &sup);
     }
     notify(state);
 }
@@ -2047,7 +2120,7 @@ fn terminal_reason(entry: &RequestEntry) -> ClosedReason {
 
 fn finish_supervised(state: &Arc<ServerState>, entry: &RequestEntry) {
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     let supervisor = entry.supervised_by.lock().unwrap().take();
     if let Some(sup) = supervisor {
         let reason = terminal_reason(entry);
@@ -2056,7 +2129,7 @@ fn finish_supervised(state: &Arc<ServerState>, entry: &RequestEntry) {
             store.clear_child_notices(child.0, &child.1, None);
         }
         store.close(&entry.request_id, reason);
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
     notify(state);
 }
@@ -2110,10 +2183,15 @@ fn pointer_items(state: &ServerState, sup: &Session) -> Vec<PointerItem> {
     items
 }
 
-fn reconcile_supervisor_pointer(state: &ServerState, sup: &Session) {
+fn remove_pointer(state: &ServerState, routing: &mut Routing, sup: &Session) {
+    routing.consumed(sup);
+    state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+}
+
+fn reconcile_supervisor_pointer(state: &ServerState, routing: &mut Routing, sup: &Session) {
     let items = pointer_items(state, sup);
     if items.is_empty() {
-        state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+        remove_pointer(state, routing, sup);
     } else {
         state
             .interject
@@ -2121,10 +2199,10 @@ fn reconcile_supervisor_pointer(state: &ServerState, sup: &Session) {
     }
 }
 
-fn queue_pointer(state: &ServerState, sup: &Session) -> bool {
+fn queue_pointer(state: &ServerState, sup: &Session) -> Option<usize> {
     let items = pointer_items(state, sup);
     if items.is_empty() {
-        return false;
+        return None;
     }
     let sender = Sender::SystemNotice {
         code: format!("tagged/{INBOX_TAG}"),
@@ -2134,6 +2212,7 @@ fn queue_pointer(state: &ServerState, sup: &Session) -> bool {
         Transport::hook(sup.0).send_hook(&request, &state.interject),
         Some(DeliveryOutcome::HookQueued { .. })
     )
+    .then_some(items.len())
 }
 
 pub(super) fn restore_failed_delivery(
@@ -2153,80 +2232,227 @@ pub(super) fn restore_failed_delivery(
     }
 }
 
-fn deliver_pointer(state: &Arc<ServerState>, sup: &Session) {
-    if queue_pointer(state, sup) {
-        wake_if_idle(state, sup);
+pub(super) fn hook_consumed(
+    state: &ServerState,
+    kind: AgentKind,
+    id: &str,
+    mut delivery: crate::agents::interject::InterjectDelivery,
+) {
+    if !delivery.exclude_notice(INBOX_TAG) {
+        return;
+    }
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    if !state.interject.has_tagged_notice(id, INBOX_TAG) {
+        routing.consumed(&(kind, id.to_owned()));
+    }
+}
+
+fn deliver_pointer(state: &Arc<ServerState>, routing: &mut Routing, sup: &Session) {
+    let Some(items) = queue_pointer(state, sup) else {
+        return;
+    };
+    routing.enqueued(sup);
+    match wake_eligibility(state, sup) {
+        Ok(_) => start_wake(state, routing, sup, "enqueue"),
+        Err(reason) => super::log(&format!(
+            "collab wake: trigger=enqueue sup={}:{} items={items} skipped={reason}",
+            sup.0.as_str(),
+            short_id(&sup.1)
+        )),
+    }
+}
+
+fn wake_eligibility(state: &ServerState, sup: &Session) -> Result<EffectiveState, &'static str> {
+    if !state.agents.has_active_session(sup.0, &sup.1) {
+        return Err("inactive");
+    }
+    // Only GUI snapshots add waitingRequestId. Use the same precedence as effective_state.
+    if state.registry.waiting_for_session(&sup.1) {
+        return Err("waitingHuman");
+    }
+    let blocker = if sup.0 == AgentKind::Antigravity {
+        state.antigravity_trees.parking_blocker(&sup.1)
+    } else {
+        Some("working")
+    };
+    match blocker {
+        None => Ok(EffectiveState::Parked),
+        Some(reason) if state.agents.session_working(sup.0, &sup.1) => Err(reason),
+        Some(_) => Ok(EffectiveState::Idle),
     }
 }
 
 fn wake_state(state: &ServerState, sup: &Session) -> Option<EffectiveState> {
-    if !state.agents.has_active_session(sup.0, &sup.1) || state.registry.waiting_for_session(&sup.1)
-    {
-        return None;
-    }
-    if !state.agents.session_working(sup.0, &sup.1) {
-        return Some(EffectiveState::Idle);
-    }
-    (sup.0 == AgentKind::Antigravity && state.antigravity_trees.parked_on_tasks(&sup.1))
-        .then_some(EffectiveState::Parked)
+    wake_eligibility(state, sup).ok()
 }
 
-fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
-    if wake_state(state, sup).is_none() {
+fn wake_if_idle(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    sup: &Session,
+    trigger: &'static str,
+) {
+    if state.interject.has_tagged_notice(&sup.1, INBOX_TAG) && wake_state(state, sup).is_some() {
+        start_wake(state, routing, sup, trigger);
+    }
+}
+
+fn start_wake(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    sup: &Session,
+    trigger: &'static str,
+) {
+    if routing.wakes_frozen {
         return;
     }
-    // Working sessions use the coalescible hook tier. Idle and parked wakes must carry a real
-    // Agent identity, as ordinary system notices are never permitted to start a turn.
+    if let Some(retry) = routing.retries.get_mut(sup) {
+        let now = Instant::now();
+        if matches!(trigger, "retry" | "enqueue") && now < retry.next_at {
+            return;
+        }
+        retry.waiting_control = false;
+        retry.next_at = now;
+    }
+    if !routing.in_flight.insert(sup.clone()) {
+        return;
+    }
     let state = state.clone();
     let sup = sup.clone();
     tokio::spawn(async move {
-        let Some(result) = deliver_idle_wake(&state, &sup).await else {
+        let result = deliver_idle_wake(&state, &sup).await;
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        routing.in_flight.remove(&sup);
+        let Some((wake, outcome)) = result else {
+            if !state.interject.has_tagged_notice(&sup.1, INBOX_TAG) {
+                routing.retries.remove(&sup);
+            }
             return;
         };
-        if let DeliveryOutcome::Rejected { reason } = result {
-            if reason != "terminalLeftover" {
-                let _routing = state.collab_supervision.routing.lock().unwrap();
-                if state.agents.has_active_session(sup.0, &sup.1) {
-                    queue_pointer(&state, &sup);
-                }
-            }
-        }
+        let retry = finish_wake(&state, &mut routing, &sup, wake.removed_gen, &outcome);
+        drop(routing);
+        let outcome = match outcome {
+            DeliveryOutcome::Delivered { transport, .. } => format!("delivered({transport})"),
+            DeliveryOutcome::NativeQueued { transport, .. } => format!("nativeQueued({transport})"),
+            DeliveryOutcome::Unknown { transport, .. } => format!("unknown({transport})"),
+            DeliveryOutcome::Rejected { reason } => format!("rejected({reason})"),
+            DeliveryOutcome::HookQueued { .. } => "hookQueued".into(),
+        };
+        super::log(&format!(
+            "collab wake: trigger={trigger} sup={}:{} state={:?} items={} outcome={outcome}{retry}",
+            sup.0.as_str(),
+            short_id(&sup.1),
+            wake.expected,
+            wake.items
+        ));
         notify(&state);
     });
 }
 
+fn finish_wake(
+    state: &ServerState,
+    routing: &mut Routing,
+    sup: &Session,
+    removed_gen: u64,
+    outcome: &DeliveryOutcome,
+) -> String {
+    // Only a definite non-submission can put the tagged pointer back.
+    if let DeliveryOutcome::Rejected { reason } = outcome {
+        if reason != "terminalLeftover"
+            && !routing.consumed_since(sup, removed_gen)
+            && state.agents.has_active_session(sup.0, &sup.1)
+            && queue_pointer(state, sup).is_some()
+        {
+            let waiting_control = reason == "controlStarting";
+            let delay = routing.retry(sup, waiting_control);
+            return if waiting_control {
+                " retry=waitControl".into()
+            } else {
+                format!(" retryIn={}s", delay.as_secs())
+            };
+        }
+    }
+    routing.retries.remove(sup);
+    String::new()
+}
+
 /// Wake an Antigravity supervisor that just parked on background tasks with a queued inbox notice.
-pub(super) fn wake_if_parked(state: &Arc<ServerState>, id: &str) {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
-    if state.antigravity_trees.parked_on_tasks(id)
-        && state.interject.has_tagged_notice(id, INBOX_TAG)
-    {
-        wake_if_idle(state, &(AgentKind::Antigravity, id.to_owned()));
+pub(super) fn wake_if_parked(state: &Arc<ServerState>, id: &str, trigger: &'static str) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    if state.interject.has_tagged_notice(id, INBOX_TAG) {
+        let sup = (AgentKind::Antigravity, id.to_owned());
+        if wake_state(state, &sup) == Some(EffectiveState::Parked) {
+            start_wake(state, &mut routing, &sup, trigger);
+        }
     }
 }
 
-async fn deliver_idle_wake(state: &Arc<ServerState>, sup: &Session) -> Option<DeliveryOutcome> {
+pub(super) fn control_operation_finished(state: &Arc<ServerState>, kind: AgentKind, sid: &str) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    let sup = (kind, sid.to_owned());
+    if let Some(retry) = routing.retries.get_mut(&sup).filter(|r| r.waiting_control) {
+        retry.waiting_control = false;
+        retry.next_at = Instant::now();
+        wake_if_idle(state, &mut routing, &sup, "controlFinished");
+    }
+}
+
+pub(super) fn sweep_pending_wakes(state: &Arc<ServerState>) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    for sup in state.agents.listed_sessions() {
+        let trigger = if routing.retries.contains_key(&sup) {
+            "retry"
+        } else {
+            "sweep"
+        };
+        wake_if_idle(state, &mut routing, &sup, trigger);
+    }
+}
+
+struct InboxWake {
+    expected: EffectiveState,
+    items: usize,
+    removed_gen: u64,
+    request: MessageRequest,
+}
+
+fn take_wake(state: &ServerState, sup: &Session) -> Option<InboxWake> {
+    let routing = state.collab_supervision.routing.lock().unwrap();
+    if routing.wakes_frozen {
+        return None;
+    }
+    let expected = wake_state(state, sup)?;
+    if !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG) {
+        return None;
+    }
+    let items = pointer_items(state, sup);
+    let first = items.first()?;
+    let sender = Sender::Agent {
+        from_kind: first.child.0,
+        from_session_id: first.child.1.clone(),
+        from_title: first.title.clone(),
+    };
+    let mut request =
+        MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![]);
+    request.allow_hook = false;
+    Some(InboxWake {
+        expected,
+        items: items.len(),
+        removed_gen: routing.seq,
+        request,
+    })
+}
+
+async fn deliver_idle_wake(
+    state: &Arc<ServerState>,
+    sup: &Session,
+) -> Option<(InboxWake, DeliveryOutcome)> {
     // Leave the pointer revocable while another send owns the gate.
     let gate = state.agent_controls.send_gate.lock().await;
-    let (expected, request) = {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
-        let expected = wake_state(state, sup)?;
-        if !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG) {
-            return None;
-        }
-        let items = pointer_items(state, sup);
-        let first = items.first()?;
-        let sender = Sender::Agent {
-            from_kind: first.child.0,
-            from_session_id: first.child.1.clone(),
-            from_title: first.title.clone(),
-        };
-        let mut request =
-            MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![]);
-        request.allow_hook = false;
-        (expected, request)
-    };
-    Some(agent_control::deliver_agent_message(state, &request, expected, gate).await)
+    let wake = take_wake(state, sup)?;
+    let outcome =
+        agent_control::deliver_agent_message(state, &wake.request, wake.expected, gate).await;
+    Some((wake, outcome))
 }
 
 fn make_notice(
@@ -2247,7 +2473,7 @@ fn make_notice(
 }
 
 pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, note_id: &str) -> bool {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let Some(sup) = task_supervisor(state, task) else {
         return false;
     };
@@ -2259,7 +2485,7 @@ pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, note_id: 
     );
     note_id.clone_into(&mut notice.id);
     state.collab_supervision.push_notice(&sup, notice);
-    deliver_pointer(state, &sup);
+    deliver_pointer(state, &mut routing, &sup);
     notify(state);
     true
 }
@@ -2273,7 +2499,7 @@ pub(super) fn finish_answer(
         return outcome;
     }
     if let (Some(kind), Some(sid)) = (entry.agent_family(), &entry.agent_session_id) {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
         let session = (kind, sid.clone());
         if entry.escalation_note.lock().unwrap().is_some()
             && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
@@ -2293,8 +2519,8 @@ pub(super) fn finish_answer(
                 outcome.stdout.push('\n');
                 outcome.stdout.push_str(&line);
             }
-            state.interject.remove_tagged_notice(sid, INBOX_TAG);
         }
+        remove_pointer(state, &mut routing, &session);
     }
     outcome
 }
@@ -2318,13 +2544,13 @@ pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) 
     loop {
         let changed = state.collab_notify.notified();
         {
-            let _routing = state.collab_supervision.routing.lock().unwrap();
+            let mut routing = state.collab_supervision.routing.lock().unwrap();
             if !state.config.lock().unwrap().agent_collaboration.enabled {
                 return json!({"action":"cancel"}).to_string();
             }
             let items = pointer_items(state, &session);
             if !items.is_empty() {
-                state.interject.remove_tagged_notice(&session.1, INBOX_TAG);
+                remove_pointer(state, &mut routing, &session);
                 return json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]}).to_string();
             }
             if !has_working_children(state, &session.1)
@@ -2340,6 +2566,7 @@ pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) 
 /// Called with the routing lock. The original submit handler keeps its waiter and result stream.
 fn promote_entry_to_human(
     state: &Arc<ServerState>,
+    routing: &mut Routing,
     entry: &Arc<RequestEntry>,
     reason: ClosedReason,
     explanation: &str,
@@ -2366,7 +2593,7 @@ fn promote_entry_to_human(
         )));
     drop(owner);
     state.collab_supervision.close(&entry.request_id, reason);
-    reconcile_supervisor_pointer(state, &sup);
+    reconcile_supervisor_pointer(state, routing, &sup);
     let state = state.clone();
     let entry = entry.clone();
     tokio::spawn(async move {
@@ -2389,11 +2616,12 @@ fn promote_entry_to_human(
 
 pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     store.clear_notices();
     for entry in state.registry.in_flight_entries() {
         promote_entry_to_human(
             state,
+            &mut routing,
             &entry,
             ClosedReason::Detached,
             "Agent collaboration disabled. Please answer this request.",
@@ -2402,14 +2630,16 @@ pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
     for sid in state.interject.queued_sessions() {
         state.interject.remove_tagged_notice(&sid, INBOX_TAG);
     }
+    routing.clear_pointers();
     notify(state);
 }
 
 pub(super) fn gui_promote_supervised_request(state: &Arc<ServerState>, request_id: &str) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     if let Some(entry) = state.registry.ask(request_id) {
         if promote_entry_to_human(
             state,
+            &mut routing,
             &entry,
             ClosedReason::AnsweredByHuman,
             "Human takeover requested.",
@@ -2432,7 +2662,9 @@ pub(super) fn observe_lifecycle(
     use crate::agents::LifecycleEvent;
     match event {
         LifecycleEvent::TurnStart => state.collab_supervision.turn_started(&(kind, id.into())),
-        LifecycleEvent::Activity if kind == AgentKind::Antigravity => wake_if_parked(state, id),
+        LifecycleEvent::Activity if kind == AgentKind::Antigravity => {
+            wake_if_parked(state, id, "activity")
+        }
         LifecycleEvent::TurnEnd => return turn_ended(state, kind, id, failed),
         LifecycleEvent::SessionEnd => session_ended(state, kind, id, failed),
         _ => {}
@@ -2441,11 +2673,9 @@ pub(super) fn observe_lifecycle(
 }
 
 fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool) -> bool {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let child = (kind, id.to_owned());
-    if state.interject.has_tagged_notice(id, INBOX_TAG) {
-        wake_if_idle(state, &child);
-    }
+    wake_if_idle(state, &mut routing, &child, "turnEnd");
     let Some(sup) = active_supervisor(state, &child) else {
         return false;
     };
@@ -2475,7 +2705,7 @@ fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool)
             &summary,
         );
         state.collab_supervision.push_notice(&sup, notice);
-        deliver_pointer(state, &sup);
+        deliver_pointer(state, &mut routing, &sup);
         notify(state);
     }
     true
@@ -2483,7 +2713,7 @@ fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool)
 
 pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, abnormal: bool) {
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     let child = (kind, id.to_owned());
     let approved = store.forget(&child);
     // The caller pipe can outlive its session, even after a request moved to Human.
@@ -2519,9 +2749,9 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
         });
         store.clear_child_notices(kind, id, error);
         if crashed {
-            deliver_pointer(state, sup);
+            deliver_pointer(state, &mut routing, sup);
         } else {
-            reconcile_supervisor_pointer(state, sup);
+            reconcile_supervisor_pointer(state, &mut routing, sup);
         }
     }
     let detached = state.agents.detach_children_of_supervisor(id);
@@ -2536,11 +2766,13 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
         }
         promote_entry_to_human(
             state,
+            &mut routing,
             entry,
             ClosedReason::Detached,
             "Supervisor exited. Please answer this request.",
         );
     }
+    routing.forget(&child);
     for session in &detached {
         store.forget(session);
     }
@@ -2605,7 +2837,7 @@ fn audited(state: &Arc<ServerState>, mut audit: PeerAuditEntry, mut result: Valu
 }
 
 fn detach(state: &Arc<ServerState>, caller: &VerifiedCaller, child: Session) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let Some(sup) = state.agents.supervisor_of(child.0, &child.1) else {
         return error("notSupervised");
     };
@@ -2619,16 +2851,17 @@ fn detach(state: &Arc<ServerState>, caller: &VerifiedCaller, child: Session) -> 
     for entry in state.registry.supervised_for_child(child.0, &child.1) {
         promote_entry_to_human(
             state,
+            &mut routing,
             &entry,
             ClosedReason::Detached,
             "Supervision detached. Please answer this request.",
         );
     }
     state.collab_supervision.forget(&child);
-    reconcile_supervisor_pointer(state, &sup);
+    reconcile_supervisor_pointer(state, &mut routing, &sup);
     state.agents.persist();
     let audit = audit_entry(state, caller, &child, "detach", &supervisor_label(&sup));
-    drop(_routing);
+    drop(routing);
     audited(
         state,
         audit,
@@ -2646,7 +2879,7 @@ fn assign_supervisor(
     sup: Session,
     audit: PeerAuditEntry,
 ) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let old = state.agents.supervisor_of(child.0, &child.1);
     let changed = match state
         .agents
@@ -2664,14 +2897,14 @@ fn assign_supervisor(
             for entry in &entries {
                 *entry.supervised_by.lock().unwrap() = Some(sup.clone());
             }
-            reconcile_supervisor_pointer(state, &previous);
+            reconcile_supervisor_pointer(state, &mut routing, &previous);
             if !entries.is_empty() {
-                deliver_pointer(state, &sup);
+                deliver_pointer(state, &mut routing, &sup);
             }
         }
         state.agents.persist();
     }
-    drop(_routing);
+    drop(routing);
     audited(
         state,
         audit,
@@ -2875,7 +3108,7 @@ fn inbox(
     let Some(sup) = caller.session() else {
         return error("agentRequired");
     };
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let items: Vec<_> = state
         .registry
         .supervised_requests_for(sup.0, &sup.1)
@@ -2886,9 +3119,9 @@ fn inbox(
     let notices = state.collab_supervision.drain_notices(sup.0, &sup.1);
     // Reading consumes only the notifications. The questions still belong to the coordinator.
     if id.is_none() {
-        state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+        remove_pointer(state, &mut routing, &sup);
     } else {
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
     super::broadcast_agents_state(state);
     json!({"ok":true,"items":items,"notices":notices})
@@ -3007,7 +3240,7 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
         unreachable!()
     };
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     let Some(sup) = caller.session() else {
         return error("notSupervisor");
     };
@@ -3047,7 +3280,13 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
         {
             return error("invalidEscalation");
         }
-        if !promote_entry_to_human(state, &entry, ClosedReason::Escalated, &reason) {
+        if !promote_entry_to_human(
+            state,
+            &mut routing,
+            &entry,
+            ClosedReason::Escalated,
+            &reason,
+        ) {
             return closed_or_denied(state, &request_id);
         }
         result["action"] = json!("escalated");
@@ -3077,13 +3316,18 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
                     return error("reworkTextRequired");
                 };
                 if store.rounds(&child) >= MAX_REWORK_ROUNDS {
-                    if !promote_entry_to_human(state, &entry, ClosedReason::Escalated, REWORK_LIMIT)
-                    {
+                    if !promote_entry_to_human(
+                        state,
+                        &mut routing,
+                        &entry,
+                        ClosedReason::Escalated,
+                        REWORK_LIMIT,
+                    ) {
                         return closed_or_denied(state, &request_id);
                     }
                     result["action"] = json!("escalated");
                     result["reason"] = json!("reworkLimitReached");
-                    drop(_routing);
+                    drop(routing);
                     return audited(state, audit, result);
                 }
                 vec![QuestionAnswer {
@@ -3125,9 +3369,9 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
             json!("replied")
         };
         store.close(&request_id, ClosedReason::Replied);
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
-    drop(_routing);
+    drop(routing);
     audited(state, audit, result)
 }
 
@@ -3967,20 +4211,16 @@ mod supervision_tests {
             .record("sub-1", super::super::antigravity_tree::Seen::Final);
         assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
 
-        // Queue a supervised ask while parked; deliver_idle_wake must attempt a Parked wake
-        // (returning Some(Rejected) when no live LS/Rex is attached) and never enqueue an
-        // untagged hook item.
+        // Queue while working. Only the later activity can start this wake.
+        state
+            .antigravity_trees
+            .record(root, super::super::antigravity_tree::Seen::Running);
         let (_entry, _, supervised) = submit(&state, task("child-1", false));
         assert!(supervised);
-        let outcome = deliver_idle_wake(&state, &sup).await;
-        assert!(matches!(outcome, Some(DeliveryOutcome::Rejected { .. })));
-        assert_eq!(state.interject.pending_count(root), 0);
-
-        // Case B: a pointer queued while actively working triggers wake_if_parked once the
-        // supervisor parks on background tasks, restoring the coalescible notice if no
-        // immediate transport is available.
-        assert!(queue_pointer(&state, &sup));
+        let routing = &state.collab_supervision.routing;
         assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        state.antigravity_trees.park_for_test(root);
         observe_lifecycle(
             &state,
             AgentKind::Antigravity,
@@ -3988,16 +4228,482 @@ mod supervision_tests {
             crate::agents::LifecycleEvent::Activity,
             false,
         );
-        tokio::task::yield_now().await;
-        let _gate = state.agent_controls.send_gate.lock().await;
-        drop(_gate);
-        tokio::task::yield_now().await;
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
         assert_eq!(state.interject.pending_count(root), 0);
         assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
 
-        // Idle sessions still wake as Idle.
-        state.agents.force_idle(root);
+        assert!(state.agents.force_idle(root));
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+        state
+            .antigravity_trees
+            .record(root, super::super::antigravity_tree::Seen::Final);
         assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+    }
+
+    #[test]
+    fn long_background_task_exempts_only_the_parked_supervisor_from_the_backstop() {
+        use crate::agents::{registry::WORKING_BACKSTOP_SECS, LifecycleEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let kind = AgentKind::Antigravity;
+        for id in ["parked", "working"] {
+            state.agents.apply_event(
+                kind,
+                LifecycleEvent::TurnStart,
+                id,
+                None,
+                None,
+                super::super::now_secs() - 45 * 60,
+            );
+        }
+        state.antigravity_trees.park_for_test("parked");
+        assert!(state
+            .agents
+            .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids()));
+        assert!(state.agents.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        assert!(state.agents.session_working(kind, "parked"));
+        assert!(!state.agents.session_working(kind, "working"));
+    }
+
+    #[tokio::test]
+    async fn turn_end_wakes_immediately_after_a_rejected_parked_wake() {
+        use crate::agents::LifecycleEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = (AgentKind::Antigravity, "parked".to_owned());
+        state.agents.upsert_working(sup.0, &sup.1, None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "first", sup.0, &sup.1)
+            .unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        state.antigravity_trees.park_for_test(&sup.1);
+        let wake = take_wake(&state, &sup).unwrap();
+        assert_eq!(wake.expected, EffectiveState::Parked);
+        let routing = &state.collab_supervision.routing;
+        {
+            let mut routing = routing.lock().unwrap();
+            finish_wake(
+                &state,
+                &mut routing,
+                &sup,
+                wake.removed_gen,
+                &DeliveryOutcome::rejected("nativeUnavailable"),
+            );
+            assert!(routing.retries[&sup].next_at > Instant::now());
+        }
+        state
+            .antigravity_trees
+            .record(&sup.1, super::super::antigravity_tree::Seen::Final);
+        state
+            .agents
+            .apply_event(sup.0, LifecycleEvent::TurnEnd, &sup.1, None, None, 0);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+        observe_lifecycle(&state, sup.0, &sup.1, LifecycleEvent::TurnEnd, false);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn manual_turn_start_does_not_consume_an_in_flight_inbox_wake() {
+        use crate::agents::LifecycleEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let wake = take_wake(&state, &sup).unwrap();
+        assert_eq!(wake.expected, EffectiveState::Idle);
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+
+        state
+            .agents
+            .apply_event(PARENT, LifecycleEvent::TurnStart, SID, None, None, 0);
+        observe_lifecycle(&state, PARENT, SID, LifecycleEvent::TurnStart, false);
+        finish_wake(
+            &state,
+            &mut state.collab_supervision.routing.lock().unwrap(),
+            &sup,
+            wake.removed_gen,
+            &DeliveryOutcome::rejected("stateChanged"),
+        );
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+    }
+
+    #[tokio::test]
+    async fn handoff_freezes_wakes_waiting_for_the_gate_and_resumes_on_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let gate = state.agent_controls.send_gate.lock().await;
+        sweep_pending_wakes(&state);
+        freeze_wakes(&state);
+        assert!(!wakes_settled(&state));
+        drop(gate);
+        while !wakes_settled(&state) {
+            tokio::task::yield_now().await;
+        }
+        assert!(state
+            .collab_supervision
+            .routing
+            .lock()
+            .unwrap()
+            .retries
+            .is_empty());
+        assert_eq!(pending_pointers(&state), HashSet::from([SID.to_owned()]));
+        sweep_pending_wakes(&state);
+        assert!(wakes_settled(&state));
+
+        unfreeze_wakes(&state);
+        sweep_pending_wakes(&state);
+        assert!(!wakes_settled(&state));
+        state.collab_notify.notified().await;
+        assert!(wakes_settled(&state));
+        assert!(state
+            .collab_supervision
+            .routing
+            .lock()
+            .unwrap()
+            .retries
+            .contains_key(&caller().session().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn rejected_in_flight_wake_only_restores_items_arriving_after_an_inbox_read() {
+        for new_ask in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let sup = caller().session().unwrap();
+            let (first, _, _) = submit(&state, task("first", false));
+            state.agents.force_idle(SID);
+            let routing = &state.collab_supervision.routing;
+            routing.lock().unwrap().in_flight.insert(sup.clone());
+            let wake = take_wake(&state, &sup).unwrap();
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+            assert_eq!(
+                inbox(&state, &caller(), None, false, false)["items"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(!first.coordinator.is_finalizing());
+            let _second = new_ask.then(|| submit(&state, task("second", false)));
+            let mut routing = routing.lock().unwrap();
+            routing.in_flight.remove(&sup);
+            finish_wake(
+                &state,
+                &mut routing,
+                &sup,
+                wake.removed_gen,
+                &DeliveryOutcome::rejected("nativeUnavailable"),
+            );
+            assert_eq!(state.interject.has_tagged_notice(SID, INBOX_TAG), new_ask);
+            assert_eq!(routing.retries.contains_key(&sup), new_ask);
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_only_reannounces_supervisors_with_an_undelivered_pointer() {
+        use super::super::live_update::Runtime;
+        use crate::daemon::recovery::{Call, Request, RequestContext, Task};
+        let dir = tempfile::tempdir().unwrap();
+        let setup = || {
+            let state = fixture(dir.path());
+            for (child, sup) in [("first", "pending"), ("second", "read")] {
+                state
+                    .agents
+                    .upsert_working(AgentKind::Antigravity, sup, None, None);
+                state
+                    .agents
+                    .set_supervisor(CHILD, child, AgentKind::Antigravity, sup)
+                    .unwrap();
+            }
+            state
+        };
+        let previous = setup();
+        let state = setup();
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        for child in ["first", "second"] {
+            let call = Call::new();
+            let task = task(child, false);
+            let request = Request {
+                id: call.id.clone(),
+                task: Task::Ask(Box::new(task.clone())),
+                show: None,
+                created_at_ms: now_ms(),
+            };
+            runtime.store.accept(&request, &call, child).unwrap();
+            let context = RequestContext::new(runtime.store.clone(), call.id, false);
+            let (entry, _, supervised) =
+                register_ask(&previous, task, None, None, Some(context), false).unwrap();
+            assert!(supervised);
+            announce_request(&previous, &entry, false);
+        }
+        let reader = VerifiedCaller::Agent {
+            kind: AgentKind::Antigravity,
+            session_id: "read".into(),
+            title: None,
+        };
+        inbox(&previous, &reader, None, false, false);
+        for id in ["pending", "read"] {
+            previous.antigravity_trees.park_for_test(id);
+        }
+        let pending = pending_pointers(&previous);
+        assert_eq!(pending, HashSet::from(["pending".to_owned()]));
+        runtime
+            .store
+            .set_metadata("collab_pending_pointers", &pending)
+            .unwrap();
+        runtime
+            .store
+            .set_metadata(
+                "antigravity_tree_checkpoint",
+                &previous.antigravity_trees.checkpoint(),
+            )
+            .unwrap();
+
+        let gate = state.agent_controls.send_gate.lock().await;
+        runtime.restore(&state).await.unwrap();
+        for id in ["pending", "read"] {
+            assert!(state.antigravity_trees.parked_on_tasks(id));
+            assert_eq!(
+                state
+                    .registry
+                    .supervised_requests_for(AgentKind::Antigravity, id)
+                    .len(),
+                1
+            );
+        }
+        assert_eq!(pending_pointers(&state), pending);
+        {
+            let routing = state.collab_supervision.routing.lock().unwrap();
+            assert!(!routing.defer_restore_pointers);
+            assert_eq!(
+                routing.in_flight,
+                HashSet::from([(AgentKind::Antigravity, "pending".into())])
+            );
+        }
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_pending_pointers")
+                .unwrap(),
+            Some(Value::Null)
+        );
+        drop(gate);
+        runtime.release_workers();
+    }
+
+    #[tokio::test]
+    async fn handoff_coalesces_asks_after_restoring_the_supervisors_own_human_wait() {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let store = Arc::new(Store::open(&dir.path().join("requests.sqlite3")).unwrap());
+        state.agents.upsert_working(PARENT, "waiting", None, None);
+        state.agents.upsert_working(CHILD, "third", None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "third", PARENT, "waiting")
+            .unwrap();
+        state.agents.upsert_working(PARENT, "read", None, None);
+        state.agents.upsert_working(CHILD, "fourth", None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "fourth", PARENT, "read")
+            .unwrap();
+        assert!(state.agents.force_idle(SID));
+        assert!(state.agents.force_idle("waiting"));
+        assert!(state.agents.force_idle("read"));
+
+        let deferred = defer_restore_pointers(&state);
+        for id in ["first", "second", "third", "fourth", "waiting"] {
+            let call = Call::new();
+            let mut ask = task(id, false);
+            let human = id == "waiting";
+            if human {
+                ask.agent_kind = Some(PARENT.as_str().into());
+            }
+            let request = Request {
+                id: call.id.clone(),
+                task: Task::Ask(Box::new(ask.clone())),
+                show: None,
+                created_at_ms: now_ms(),
+            };
+            store.accept(&request, &call, id).unwrap();
+            store
+                .checkpoint(&call.id, "supervision", &json!({"human": human}))
+                .unwrap();
+            let context = RequestContext::new(store.clone(), call.id, true);
+            let (entry, _, supervised) =
+                register_ask(&state, ask, None, None, Some(context), true).unwrap();
+            assert_eq!(supervised, !human);
+            if supervised {
+                announce_request(&state, &entry, true);
+            }
+        }
+        assert_eq!(
+            inbox(
+                &state,
+                &VerifiedCaller::Agent {
+                    kind: PARENT,
+                    session_id: "read".into(),
+                    title: None,
+                },
+                None,
+                false,
+                false,
+            )["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(wakes_settled(&state));
+        assert!(pending_pointers(&state).is_empty());
+        assert!(state.registry.waiting_for_session("waiting"));
+        let start_gen = deferred.start_gen();
+        drop(deferred);
+        finish_restore_handoff(
+            &state,
+            HashSet::from([SID.into(), "waiting".into(), "read".into()]),
+            start_gen,
+        );
+        let routing = state.collab_supervision.routing.lock().unwrap();
+        assert_eq!(
+            routing.in_flight,
+            HashSet::from([caller().session().unwrap()])
+        );
+        assert!(state.interject.has_tagged_notice("waiting", INBOX_TAG));
+        assert!(!state.interject.has_tagged_notice("read", INBOX_TAG));
+        let PollOutcome::Message { delivery, .. } = state.interject.poll(SID) else {
+            panic!("missing restored pointer");
+        };
+        assert_eq!(delivery.interjections().len(), 1);
+        assert!(delivery.text.contains("2 pending"));
+        assert!(delivery.text.contains("pi:first") && delivery.text.contains("pi:second"));
+    }
+
+    #[tokio::test]
+    async fn definite_rejections_back_off_and_only_due_tagged_wakes_are_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let routing = &state.collab_supervision.routing;
+        let rejected = DeliveryOutcome::rejected("nativeUnavailable");
+        {
+            let mut routing = routing.lock().unwrap();
+            for seconds in [15, 30, 60, 60] {
+                assert!(state.interject.remove_tagged_notice(SID, INBOX_TAG));
+                let before = Instant::now();
+                let removed_gen = routing.seq;
+                finish_wake(&state, &mut routing, &sup, removed_gen, &rejected);
+                let retry = &routing.retries[&sup];
+                let delay = Duration::from_secs(seconds);
+                assert!(!retry.waiting_control);
+                assert!(retry.next_at >= before + delay);
+                assert!(retry.next_at <= Instant::now() + delay);
+                assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+            }
+        }
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        routing
+            .lock()
+            .unwrap()
+            .retries
+            .get_mut(&sup)
+            .unwrap()
+            .next_at = Instant::now();
+        sweep_pending_wakes(&state);
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        let PollOutcome::Message { delivery, .. } = state.interject.poll(SID) else {
+            panic!()
+        };
+        hook_consumed(&state, PARENT, SID, delivery);
+        assert!(routing.lock().unwrap().retries.is_empty());
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submitted_or_uncertain_wakes_never_recreate_a_pointer_for_a_pending_ask() {
+        use crate::agents::messenger::DeliveryTier::NativeProtocol;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let routing = &state.collab_supervision.routing;
+        let transport = "antigravityLs";
+        for outcome in [
+            DeliveryOutcome::Delivered {
+                woke: false,
+                tier: NativeProtocol,
+                transport,
+                started_control: None,
+            },
+            DeliveryOutcome::NativeQueued {
+                woke: false,
+                tier: NativeProtocol,
+                transport,
+            },
+            DeliveryOutcome::Unknown {
+                tier: NativeProtocol,
+                transport,
+            },
+            DeliveryOutcome::rejected("terminalLeftover"),
+        ] {
+            {
+                let mut routing = routing.lock().unwrap();
+                routing.retry(&sup, true);
+                assert_eq!(queue_pointer(&state, &sup), Some(1));
+                assert!(state.interject.remove_tagged_notice(SID, INBOX_TAG));
+                let removed_gen = routing.seq;
+                finish_wake(&state, &mut routing, &sup, removed_gen, &outcome);
+                assert!(routing.retries.is_empty());
+            }
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+            control_operation_finished(&state, sup.0, SID);
+            sweep_pending_wakes(&state);
+            assert!(routing.lock().unwrap().in_flight.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_wakes_a_pointer_that_became_eligible_without_another_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        let routing = &state.collab_supervision.routing;
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert!(state.agents.force_idle(SID));
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        observe_lifecycle(
+            &state,
+            PARENT,
+            SID,
+            crate::agents::LifecycleEvent::TurnStart,
+            false,
+        );
+        assert!(routing.lock().unwrap().retries.is_empty());
     }
 
     #[tokio::test]
@@ -4146,7 +4852,13 @@ mod supervision_tests {
         parent.agent_kind = Some(PARENT.as_str().into());
         let (ask, mut rx, supervised) = submit(&state, parent);
         assert!(!supervised);
+        let sup = caller().session().unwrap();
+        assert!(state.agents.force_idle(SID));
+        assert_eq!(wake_eligibility(&state, &sup), Err("waitingHuman"));
         let (child, _, _) = submit(&state, task("first", false));
+        let routing = &state.collab_supervision.routing;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        routing.lock().unwrap().retry(&sup, true);
         assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
         assert_eq!(state.interject.pending_count(SID), 0);
         assert!(ask.coordinator.try_submit(human_answer()));
@@ -4156,6 +4868,8 @@ mod supervision_tests {
             .ends_with("\n[AskHuman Inbox: 1 pending — run AskHuman agents inbox]"));
         assert_eq!(state.interject.pending_count(SID), 0);
         assert_eq!(state.registry.pending_inbox_counts()[SID], 1);
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert!(routing.lock().unwrap().retries.is_empty());
         assert!(!child.coordinator.is_finalizing());
     }
 

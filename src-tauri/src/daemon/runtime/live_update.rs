@@ -259,6 +259,21 @@ impl Runtime {
         true
     }
 
+    pub(super) fn restore_antigravity_trees(&self, trees: &antigravity_tree::Trees) -> Result<()> {
+        if let Some(checkpoint) = self
+            .store
+            .metadata::<Option<antigravity_tree::AntigravityTreeCheckpoint>>(
+                "antigravity_tree_checkpoint",
+            )?
+            .flatten()
+        {
+            trees.restore(checkpoint);
+            self.store
+                .set_metadata("antigravity_tree_checkpoint", &Option::<()>::None)?;
+        }
+        Ok(())
+    }
+
     pub async fn restore(self: &Arc<Self>, state: &Arc<ServerState>) -> Result<()> {
         if !self.initialized.load(Ordering::SeqCst) {
             self.store.discard_unowned()?;
@@ -313,6 +328,7 @@ impl Runtime {
                 self.store
                     .set_metadata("multiplex_checkpoint", &Option::<()>::None)?;
             }
+            self.restore_antigravity_trees(&state.antigravity_trees)?;
             self.initialized.store(true, Ordering::SeqCst);
         }
         self.maintain()?;
@@ -320,6 +336,14 @@ impl Runtime {
         for (key, entry) in replay_entries(&saved_requests, now_ms()) {
             state.replay.lock().unwrap().put(&key, entry);
         }
+        let pending = self
+            .store
+            .metadata::<Option<std::collections::HashSet<String>>>("collab_pending_pointers")?
+            .flatten();
+        // A later worker may add another item or restore the supervisor's own human wait.
+        let deferred = pending
+            .as_ref()
+            .map(|_| collab::defer_restore_pointers(state));
         for saved in saved_requests {
             if saved.outcome.is_none()
                 && (saved.decision.is_some() || self.store.active_calls(&saved.request.id)? > 0)
@@ -330,6 +354,13 @@ impl Runtime {
                     anyhow::bail!("request restoration is temporarily unavailable");
                 }
             }
+        }
+        let start_gen = deferred.as_ref().map(collab::DeferredPointers::start_gen);
+        drop(deferred);
+        if let Some(pending) = pending {
+            self.store
+                .set_metadata("collab_pending_pointers", &Option::<()>::None)?;
+            collab::finish_restore_handoff(state, pending, start_gen.unwrap_or(0));
         }
         let generation = state.popup_inbox.lock().unwrap().generation();
         if let Some(generation) = generation {
@@ -1392,6 +1423,7 @@ impl Runtime {
                 entry.pause.notify_waiters();
             }
         }
+        collab::freeze_wakes(state);
         let prepared = async {
             let boundary_started = Instant::now();
             loop {
@@ -1415,6 +1447,7 @@ impl Runtime {
                         .delivered(&announcement, popup_connections)
                     && !finalizing
                     && !self.store.pending_daemon_results()?
+                    && collab::wakes_settled(state)
                 {
                     break;
                 }
@@ -1436,6 +1469,12 @@ impl Runtime {
             }
             self.store
                 .set_metadata("multiplex_checkpoint", &state.remote.checkpoint(state))?;
+            self.store.set_metadata(
+                "antigravity_tree_checkpoint",
+                &state.antigravity_trees.checkpoint(),
+            )?;
+            self.store
+                .set_metadata("collab_pending_pointers", &collab::pending_pointers(state))?;
             anyhow::ensure!(
                 lifecycle::fingerprint_at(&target.path).same_as(&target.fingerprint),
                 "update target changed during handoff"
@@ -1549,15 +1588,21 @@ impl Runtime {
         }
     }
 
-    pub async fn resume_surfaces(&self, state: &Arc<ServerState>) {
-        if let Err(error) = self
-            .store
-            .set_metadata("multiplex_checkpoint", &Option::<()>::None)
-        {
-            log(&format!(
-                "cannot discard aborted multiplex checkpoint: {error}"
-            ));
+    pub(super) fn discard_handoff_checkpoints(&self) {
+        for key in [
+            "multiplex_checkpoint",
+            "antigravity_tree_checkpoint",
+            "collab_pending_pointers",
+        ] {
+            if let Err(error) = self.store.set_metadata(key, &Option::<()>::None) {
+                log(&format!("cannot discard {key}: {error}"));
+            }
         }
+    }
+
+    pub async fn resume_surfaces(&self, state: &Arc<ServerState>) {
+        self.discard_handoff_checkpoints();
+        collab::unfreeze_wakes(state);
         self.committed.store(false, Ordering::SeqCst);
         for worker in self.workers.lock().unwrap().values() {
             worker.context.resume();
@@ -1573,6 +1618,7 @@ impl Runtime {
         if state.closing.load(Ordering::SeqCst) {
             return;
         }
+        collab::sweep_pending_wakes(state);
         state.dd_router.invalidate();
         state.fs_router.invalidate();
         state.tg_router.invalidate();
@@ -1600,6 +1646,36 @@ impl Runtime {
         );
         broadcast_tray_state(state);
     }
+}
+
+#[tokio::test]
+async fn restores_antigravity_tree_before_hooks_and_keeps_subsequent_child_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path());
+    let path = dir.path().join("requests.sqlite3");
+    let previous = antigravity_tree::Trees::default();
+    previous.park_for_test("supervisor");
+    previous.link("supervisor", "child");
+    Store::open(&path)
+        .unwrap()
+        .set_metadata("antigravity_tree_checkpoint", &previous.checkpoint())
+        .unwrap();
+    let runtime = Runtime::open_at(&path, &state.registry).unwrap();
+    let trees = &state.antigravity_trees;
+    runtime.restore_antigravity_trees(trees).unwrap();
+    assert!(trees.has_running_descendants("supervisor"));
+    assert!(!trees.parked_on_tasks("supervisor"));
+    assert_eq!(
+        runtime
+            .store
+            .metadata::<serde_json::Value>("antigravity_tree_checkpoint")
+            .unwrap(),
+        Some(serde_json::Value::Null)
+    );
+    trees.record("child", antigravity_tree::Seen::Final);
+    assert!(trees.parked_on_tasks("supervisor"));
+    runtime.restore(&state).await.unwrap();
+    assert!(trees.parked_on_tasks("supervisor"));
 }
 
 #[tokio::test]

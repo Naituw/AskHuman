@@ -1342,8 +1342,13 @@ async fn serve(
         &failure_confirmations.retention_snapshot(),
     ));
     let registry = RequestRegistry::new();
+    // Hooks can arrive before the background request restore starts.
+    let antigravity_trees = antigravity_tree::Trees::default();
     let recovery = loop {
-        match live_update::Runtime::open(&registry) {
+        match live_update::Runtime::open(&registry).and_then(|runtime| {
+            runtime.restore_antigravity_trees(&antigravity_trees)?;
+            Ok(runtime)
+        }) {
             Ok(runtime) => break Some(runtime),
             Err(error)
                 if error
@@ -1404,7 +1409,7 @@ async fn serve(
         update: Mutex::new(init_update_snapshot()),
         agents,
         agent_controls: crate::agents::control::ControlStore::load(),
-        antigravity_trees: Default::default(),
+        antigravity_trees,
         failure_confirmations,
         interject: crate::agents::interject::InterjectStore::load(),
         #[cfg(test)]
@@ -1645,6 +1650,9 @@ async fn serve(
                 state
                     .agents
                     .refresh_by_session_ids(&state.registry.in_flight_agent_session_ids());
+                state
+                    .agents
+                    .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids());
                 // Todo claims (docs/specs/todo-collaboration.md I4): a conversation that waits for a
                 // person's answer is alive however long that takes, so its leases keep running; one
                 // that ended without a word (killed, crashed) never lets go of its claims itself.
@@ -1704,6 +1712,7 @@ async fn serve(
                 }
                 sweep(&state);
                 antigravity_tree::sweep(&state);
+                collab::sweep_pending_wakes(&state);
                 if changed || ij_changed || has_agent_subs(&state) {
                     broadcast_agents_state(&state);
                 } else {
@@ -1858,14 +1867,7 @@ async fn serve(
         && *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary;
     if !handing_off {
         if let Some(runtime) = &state.recovery {
-            if let Err(error) = runtime
-                .store
-                .set_metadata("multiplex_checkpoint", &Option::<()>::None)
-            {
-                log(&format!(
-                    "cannot discard shutdown multiplex checkpoint: {error}"
-                ));
-            }
+            runtime.discard_handoff_checkpoints();
             if let Err(error) = runtime.cancel_pending() {
                 log(&format!("cannot retain shutdown cancellations: {error}"));
             }
@@ -2287,6 +2289,7 @@ async fn answer_interject_poll(
             interjections_consumed(state, session_id, receipt_channels);
             if !partial_split {
                 meta.record(state, kind, session_id, &delivery.operation_ids());
+                collab::hook_consumed(state, kind, session_id, delivery);
             }
             None
         }
@@ -4910,6 +4913,10 @@ async fn handle_submit_recoverable(
         );
     }
 
+    // Restore the answer before Accepted lets the handoff dispatch inbox pointers.
+    if supervised && original.is_some() {
+        collab::announce_request(state, &entry, true);
+    }
     if ipc::write_msg(
         &mut w,
         &ServerMsg::Accepted {
@@ -4946,7 +4953,9 @@ async fn handle_submit_recoverable(
     );
 
     if supervised {
-        collab::announce_request(state, &entry, original.is_some());
+        if original.is_none() {
+            collab::announce_request(state, &entry, false);
+        }
     } else if !entry.human_dispatched.swap(true, Ordering::SeqCst) {
         dispatch_entry_to_human(
             state,

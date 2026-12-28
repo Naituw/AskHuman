@@ -16,19 +16,20 @@
 //! * no message between two conversations of the tree is still unread (the root is woken by it).
 //!
 //! A `Stop` hook that wants to confirm the end is held at a gate until then, and told to ask, or
-//! not to when the root will wake up again anyway. Everything here is in memory: after a restart a
-//! tree is found again from the transcripts at its next event.
+//! not to when the root will wake up again anyway. A live update carries the tree and transcript offsets
+//! across handoff so the next scan resumes where the previous daemon stopped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{broadcast_agents_state, ServerState};
+use super::{broadcast_agents_state, now_ms, ServerState};
 use crate::agents::result::{Observation, TurnResult};
 use crate::agents::{AgentKind, LifecycleEvent};
 
@@ -183,6 +184,35 @@ impl Inner {
         at.to_string()
     }
 
+    /// A tree ages as a unit.
+    fn prune(&mut self, now: Instant) {
+        let fresh: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| now.duration_since(node.seen) < FORGET_AFTER)
+            .map(|(id, _)| self.root_of(id))
+            .collect();
+        let omitted: HashSet<_> = self
+            .nodes
+            .keys()
+            .filter(|id| !fresh.contains(&self.root_of(id)))
+            .cloned()
+            .collect();
+        let keep = |id: &String| !omitted.contains(id);
+        self.parent.retain(|id, _| keep(id));
+        self.nodes.retain(|id, _| keep(id));
+        self.offsets.retain(|id, _| keep(id));
+        self.sent.retain(|(from, to), _| keep(from) && keep(to));
+        self.read
+            .retain(|(reader, sender), _| keep(reader) && keep(sender));
+        self.tasks.retain(|id, tasks| {
+            tasks.retain(|_, seen| now.duration_since(*seen) < TASK_STALE);
+            keep(id) && !tasks.is_empty()
+        });
+        self.paused
+            .retain(|id, at| keep(id) && now.duration_since(*at) < TASK_STALE);
+    }
+
     /// Every conversation below `of`, at any depth.
     fn descendants(&self, of: &str) -> Vec<String> {
         self.parent
@@ -244,6 +274,24 @@ impl Inner {
         })
     }
 
+    fn parking_blocker(&self, root: &str) -> Option<&'static str> {
+        if self
+            .paused
+            .get(root)
+            .is_none_or(|at| at.elapsed() >= TASK_STALE)
+        {
+            Some("working")
+        } else if !self.running_tasks(root) {
+            Some("pausedNoTrackedTasks")
+        } else if self.running_descendants(root) {
+            Some("pausedRunningDescendants")
+        } else if self.unread(root) {
+            Some("pausedUnreadTreeMessage")
+        } else {
+            None
+        }
+    }
+
     /// Whether a descendant of `root` reported a final `Stop` within [`CHILD_FINAL_RACE_GRACE`]
     /// during `root`'s current turn. Covers the narrow hook-reordering race where a child's final
     /// `Stop` reaches the daemon right before the root's `Stop(fullyIdle == false)`.
@@ -301,6 +349,34 @@ impl Inner {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct AntigravityTreeCheckpoint {
+    parent: HashMap<String, String>,
+    nodes: HashMap<String, NodeCheckpoint>,
+    offsets: HashMap<String, u64>,
+    sent: Vec<SentCheckpoint>,
+    read: Vec<(String, String, u32)>,
+    paused: HashMap<String, u64>,
+    tasks: HashMap<String, HashMap<String, u64>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NodeCheckpoint {
+    seen_at_ms: u64,
+    running: bool,
+    ended_at_ms: Option<u64>,
+    last_running_ms: Option<u64>,
+    end: Option<TurnResult>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SentCheckpoint {
+    from: String,
+    to: String,
+    count: u32,
+    at_ms: Option<u64>,
+}
+
 /// The groups of conversations the daemon knows of.
 #[derive(Default)]
 pub(super) struct Trees {
@@ -313,6 +389,137 @@ pub(super) struct Trees {
 impl Trees {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn checkpoint(&self) -> AntigravityTreeCheckpoint {
+        let mut inner = self.lock();
+        let now = Instant::now();
+        let wall = now_ms();
+        inner.prune(now);
+        let timestamp = |seen| wall.saturating_sub(now.duration_since(seen).as_millis() as u64);
+        let timestamps = |entries: &HashMap<String, Instant>| {
+            entries
+                .iter()
+                .map(|(id, &at)| (id.clone(), timestamp(at)))
+                .collect()
+        };
+        AntigravityTreeCheckpoint {
+            parent: inner.parent.clone(),
+            nodes: inner
+                .nodes
+                .iter()
+                .map(|(id, node)| {
+                    (
+                        id.clone(),
+                        NodeCheckpoint {
+                            seen_at_ms: timestamp(node.seen),
+                            running: node.running,
+                            ended_at_ms: node.ended_at.map(timestamp),
+                            last_running_ms: node.last_running.map(timestamp),
+                            end: node.end.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            offsets: inner
+                .offsets
+                .iter()
+                .filter(|(id, _)| {
+                    inner.nodes.contains_key(*id)
+                        || inner.tasks.contains_key(*id)
+                        || inner.paused.contains_key(*id)
+                })
+                .map(|(id, &offset)| (id.clone(), offset))
+                .collect(),
+            sent: inner
+                .sent
+                .iter()
+                .map(|((from, to), sent)| SentCheckpoint {
+                    from: from.clone(),
+                    to: to.clone(),
+                    count: sent.count,
+                    at_ms: sent
+                        .at
+                        .filter(|at| now.duration_since(*at) < UNREAD_GRACE)
+                        .map(timestamp),
+                })
+                .collect(),
+            read: inner
+                .read
+                .iter()
+                .map(|((reader, sender), &count)| (reader.clone(), sender.clone(), count))
+                .collect(),
+            paused: timestamps(&inner.paused),
+            tasks: inner
+                .tasks
+                .iter()
+                .map(|(id, tasks)| (id.clone(), timestamps(tasks)))
+                .collect(),
+        }
+    }
+
+    pub(super) fn restore(&self, checkpoint: AntigravityTreeCheckpoint) {
+        let now = Instant::now();
+        let wall = now_ms();
+        let instant = |ms| {
+            let age = Duration::from_millis(wall.saturating_sub(ms)).min(FORGET_AFTER);
+            now.checked_sub(age).unwrap_or(now)
+        };
+        let instants = |entries: HashMap<String, u64>| {
+            entries
+                .into_iter()
+                .map(|(id, ms)| (id, instant(ms)))
+                .collect()
+        };
+        let mut saved = Inner {
+            parent: checkpoint.parent,
+            nodes: checkpoint
+                .nodes
+                .into_iter()
+                .map(|(id, node)| {
+                    (
+                        id,
+                        Node {
+                            ended_at: node.ended_at_ms.map(instant),
+                            last_running: node.last_running_ms.map(instant),
+                            end: node.end,
+                            ..Node::with_seen(node.running, instant(node.seen_at_ms))
+                        },
+                    )
+                })
+                .collect(),
+            offsets: checkpoint.offsets,
+            sent: checkpoint
+                .sent
+                .into_iter()
+                .map(|sent| {
+                    let at = sent
+                        .at_ms
+                        .map(instant)
+                        .filter(|at| now.duration_since(*at) < UNREAD_GRACE);
+                    (
+                        (sent.from, sent.to),
+                        Sent {
+                            count: sent.count,
+                            at,
+                        },
+                    )
+                })
+                .collect(),
+            read: checkpoint
+                .read
+                .into_iter()
+                .map(|(reader, sender, count)| ((reader, sender), count))
+                .collect(),
+            paused: instants(checkpoint.paused),
+            tasks: checkpoint
+                .tasks
+                .into_iter()
+                .map(|(id, tasks)| (id, instants(tasks)))
+                .collect(),
+        };
+        saved.prune(now);
+        *self.lock() = saved;
     }
 
     /// The step log of a conversation, wherever the host keeps it.
@@ -613,39 +820,7 @@ impl Trees {
             .into_iter()
             .filter_map(|root| inner.settle(&root).map(|end| (root, end)))
             .collect();
-        let now = Instant::now();
-        let stale: Vec<String> = inner
-            .nodes
-            .iter()
-            .filter(|(id, node)| {
-                // A tree is forgotten as a whole, so look at the newest of its conversations.
-                let root = inner.root_of(id);
-                let newest = std::iter::once(root.clone())
-                    .chain(inner.descendants(&root))
-                    .filter_map(|member| inner.nodes.get(&member).map(|node| node.seen))
-                    .max()
-                    .unwrap_or(node.seen);
-                now.duration_since(newest) > FORGET_AFTER
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &stale {
-            inner.nodes.remove(id);
-            inner.parent.remove(id);
-            inner.offsets.remove(id);
-            inner.tasks.remove(id);
-            inner.sent.retain(|(from, to), _| from != id && to != id);
-            inner
-                .read
-                .retain(|(reader, sender), _| reader != id && sender != id);
-        }
-        inner.tasks.retain(|_, tasks| {
-            tasks.retain(|_, seen| now.duration_since(*seen) < TASK_STALE);
-            !tasks.is_empty()
-        });
-        inner
-            .paused
-            .retain(|_, at| now.duration_since(*at) < TASK_STALE);
+        inner.prune(Instant::now());
         ended
     }
 
@@ -671,15 +846,22 @@ impl Trees {
     /// for its next hook until one of those is done, while what is typed into its terminal is
     /// read at once and starts a turn.
     pub fn parked_on_tasks(&self, id: &str) -> bool {
+        self.parking_blocker(id).is_none()
+    }
+
+    pub(super) fn parking_blocker(&self, id: &str) -> Option<&'static str> {
         let inner = self.lock();
-        let root = inner.root_of(id);
+        inner.parking_blocker(&inner.root_of(id))
+    }
+
+    pub(super) fn parked_session_ids(&self) -> Vec<String> {
+        let inner = self.lock();
         inner
             .paused
-            .get(&root)
-            .is_some_and(|at| Instant::now().duration_since(*at) < TASK_STALE)
-            && inner.running_tasks(&root)
-            && !inner.running_descendants(&root)
-            && !inner.unread(&root)
+            .keys()
+            .filter(|id| !inner.parent.contains_key(*id) && inner.parking_blocker(id).is_none())
+            .cloned()
+            .collect()
     }
 }
 
@@ -863,6 +1045,8 @@ pub(super) struct Folded {
     seen: Seen,
     root: Option<String>,
     generation: u64,
+    /// A child's final Stop can unblock its root in `record`, before the scan.
+    parked_before_final: Option<bool>,
     /// The event may have named a sub-agent (a session start has no transcript yet).
     scan: bool,
 }
@@ -884,6 +1068,8 @@ pub(super) fn record(
         LifecycleEvent::SessionStart | LifecycleEvent::TurnStart => Seen::Running,
         _ => return None,
     };
+    let parked_before_final =
+        (seen == Seen::Final).then(|| state.antigravity_trees.parked_on_tasks(id));
     let recorded = state.antigravity_trees.record(id, seen.clone());
     if let (true, Some(root)) = (recorded.child, recorded.root.as_deref()) {
         state
@@ -895,6 +1081,7 @@ pub(super) fn record(
         seen,
         root: recorded.root,
         generation: recorded.generation,
+        parked_before_final,
         scan: event != LifecycleEvent::SessionStart,
     })
 }
@@ -905,6 +1092,9 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
     let mut root = folded.root;
     let mut generation = folded.generation;
     let mut child = folded.child;
+    let was_parked = folded
+        .parked_before_final
+        .unwrap_or_else(|| state.antigravity_trees.parked_on_tasks(id));
     if folded.scan {
         refresh(state, vec![id.to_string()]).await;
         // The event itself may be what made the conversation a root: a `Stop` can be the first
@@ -917,6 +1107,9 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
         }
     }
     let Some(root) = root else {
+        if !was_parked {
+            super::collab::wake_if_parked(state, id, "followUp");
+        }
         return;
     };
     refresh(state, state.antigravity_trees.tree_of(&root)).await;
@@ -927,8 +1120,8 @@ pub(super) async fn follow_up(state: &Arc<ServerState>, id: &str, folded: Folded
     }
     if let Some(end) = state.antigravity_trees.settle(&root) {
         end_turn(state, &root, end);
-    } else {
-        super::collab::wake_if_parked(state, &root);
+    } else if !was_parked {
+        super::collab::wake_if_parked(state, &root, "followUp");
     }
 }
 
@@ -1564,6 +1757,245 @@ mod tests {
         // A final Stop clears any tracked tasks for the conversation.
         trees.record(ROOT, Seen::Final);
         assert!(!trees.lock().running_tasks(ROOT));
+    }
+
+    fn task_transcript(home: &Path) -> std::path::PathBuf {
+        let path = home.join(format!(
+            ".gemini/antigravity-cli/brain/{ROOT}/.system_generated/logs/transcript_full.jsonl"
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let step = serde_json::json!({
+            "type": "GENERIC", "status": "RUNNING",
+            "content": format!("Tool is running as a background task with task id: {ROOT}/task-1\nTask Description: build")
+        });
+        std::fs::write(&path, format!("{step}\n")).unwrap();
+        path
+    }
+
+    fn supervisor_with_queued_inbox(home: &Path) -> Arc<ServerState> {
+        use super::super::collab::observe_lifecycle;
+        use crate::agents::collab::supervision::INBOX_TAG;
+        use AgentKind::{Antigravity, Pi};
+
+        let state = super::super::test_state(home);
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        state.antigravity_trees.look_in(home);
+        task_transcript(home);
+        state.agents.upsert_working(Antigravity, ROOT, None, None);
+        state.agents.upsert_working(Pi, CHILD, None, None);
+        state
+            .agents
+            .set_supervisor(Pi, CHILD, Antigravity, ROOT)
+            .unwrap();
+        assert!(observe_lifecycle(
+            &state,
+            Pi,
+            CHILD,
+            LifecycleEvent::TurnEnd,
+            false
+        ));
+        assert!(state.interject.has_tagged_notice(ROOT, INBOX_TAG));
+        state
+    }
+
+    fn nonfinal_stop(state: &Arc<ServerState>) -> Folded {
+        use crate::agents::antigravity_hook::{wire, Ask, HookEvent};
+
+        let stop = serde_json::json!({"conversationId": ROOT, "fullyIdle": false, "terminationReason": "NO_TOOL_CALL"});
+        let crate::ipc::ClientMsg::AgentEvent {
+            event, observation, ..
+        } = wire(HookEvent::Stop, &stop, Ask::Nothing)
+        else {
+            unreachable!()
+        };
+        let event = LifecycleEvent::parse(&event).unwrap();
+        assert_eq!(event, LifecycleEvent::Activity);
+        let folded = record(state, ROOT, event, observation.as_deref()).unwrap();
+        assert!(matches!(folded.seen, Seen::Waiting(_)));
+        super::super::collab::observe_lifecycle(state, AgentKind::Antigravity, ROOT, event, false);
+        folded
+    }
+
+    #[tokio::test]
+    async fn standalone_stop_wakes_a_queued_inbox_when_follow_up_discovers_the_task() {
+        use crate::agents::collab::supervision::INBOX_TAG;
+        let dir = tempfile::tempdir().unwrap();
+        let state = supervisor_with_queued_inbox(dir.path());
+        let folded = nonfinal_stop(&state);
+        assert!(folded.root.is_none());
+        let routing = &state.collab_supervision.routing;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        follow_up(&state, ROOT, folded).await;
+        assert!(!state.antigravity_trees.in_tree(ROOT));
+        let sup = (AgentKind::Antigravity, ROOT.to_owned());
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        // The test daemon has no transport. A rejected attempt restores the tagged pointer.
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        assert!(state.interject.has_tagged_notice(ROOT, INBOX_TAG));
+    }
+
+    #[tokio::test]
+    async fn follow_up_respects_activity_backoff_until_a_child_unblocks_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = supervisor_with_queued_inbox(dir.path());
+        refresh(&state, vec![ROOT.into()]).await;
+        let folded = nonfinal_stop(&state);
+        let routing = &state.collab_supervision.routing;
+        let sup = (AgentKind::Antigravity, ROOT.to_owned());
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        let next_at = routing.lock().unwrap().retries[&sup].next_at;
+        assert!(next_at > Instant::now());
+        follow_up(&state, ROOT, folded).await;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert_eq!(routing.lock().unwrap().retries[&sup].next_at, next_at);
+
+        state.antigravity_trees.link(ROOT, GRANDCHILD);
+        assert!(!state.antigravity_trees.parked_on_tasks(ROOT));
+        let child = record(&state, GRANDCHILD, LifecycleEvent::TurnEnd, None).unwrap();
+        follow_up(&state, GRANDCHILD, child).await;
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_resumes_after_finished_children_and_reads_new_task_completions() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let trees = &state.antigravity_trees;
+        trees.look_in(dir.path());
+        let path = task_transcript(dir.path());
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let created = serde_json::json!({
+            "type": "GENERIC", "status": "DONE",
+            "content": format!("{CREATED}\n{}", serde_json::json!({"conversationId": CHILD}))
+        });
+        writeln!(file, "{created}").unwrap();
+        refresh(&state, vec![ROOT.into()]).await;
+        assert!(trees.has_running_descendants(ROOT));
+        trees.record(CHILD, Seen::Final);
+        trees.record(ROOT, Seen::Waiting(end(TurnOutcome::Completed)));
+        assert!(trees.parked_on_tasks(ROOT));
+        let offset = trees.offset(ROOT);
+        assert!(offset > 0);
+        let checkpoint = trees.checkpoint();
+        let completion = serde_json::json!({
+            "type": "SYSTEM_MESSAGE", "status": "DONE",
+            "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=t sender={ROOT}/task-1 priority=P content=Task id \"{ROOT}/task-1\" finished with result:\n</SYSTEM_MESSAGE>")
+        });
+        writeln!(file, "{completion}").unwrap();
+
+        let next = super::super::test_state(dir.path());
+        let restored = &next.antigravity_trees;
+        restored.look_in(dir.path());
+        restored.restore(checkpoint);
+        assert_eq!(restored.offset(ROOT), offset);
+        assert!(restored.parked_on_tasks(ROOT));
+        refresh(&next, vec![ROOT.into()]).await;
+        assert!(restored.offset(ROOT) > offset);
+        assert!(restored.is_child(CHILD));
+        assert!(!restored.has_running_descendants(ROOT));
+        assert!(!restored.lock().running_tasks(ROOT));
+        assert!(!restored.parked_on_tasks(ROOT));
+    }
+
+    #[test]
+    fn checkpoint_keeps_deferred_end_until_the_last_child_finishes() {
+        let original = waiting_tree();
+        let restored = Trees::default();
+        restored.restore(original.checkpoint());
+        assert!(restored.settle(ROOT).is_none());
+        assert_eq!(
+            restored.record(CHILD, Seen::Final).root.as_deref(),
+            Some(ROOT)
+        );
+        assert_eq!(restored.settle(ROOT), Some(end(TurnOutcome::Completed)));
+        assert_eq!(restored.settle(ROOT), None);
+    }
+
+    #[test]
+    fn restored_message_counts_block_parking_until_the_last_message_is_read() {
+        let trees = Trees::default();
+        trees.park_for_test(ROOT);
+        trees.link(ROOT, CHILD);
+        trees.record(CHILD, Seen::Final);
+        trees.apply(CHILD, found(&[], &[ROOT, ROOT], &[]), 100, false);
+        trees.apply(ROOT, found(&[], &[], &[CHILD]), 50, false);
+        let restored = Trees::default();
+        restored.restore(trees.checkpoint());
+        assert_eq!(
+            restored.parking_blocker(ROOT),
+            Some("pausedUnreadTreeMessage")
+        );
+        restored.apply(ROOT, found(&[], &[], &[CHILD]), 90, false);
+        assert!(restored.parked_on_tasks(ROOT));
+    }
+
+    #[test]
+    fn checkpoint_omits_expired_standalone_offsets_without_rewinding_live_scans() {
+        let trees = Trees::default();
+        trees.apply(ROOT, Found::default(), 10, false);
+        trees.apply("expired", Found::default(), 20, false);
+        trees.apply("active", Found::default(), 30, false);
+        trees.record("expired", Seen::Waiting(end(TurnOutcome::Completed)));
+        *trees.lock().paused.get_mut("expired").unwrap() -= TASK_STALE;
+        trees.record("active", Seen::Waiting(end(TurnOutcome::Completed)));
+        trees.sweep();
+
+        let checkpoint = trees.checkpoint();
+        assert_eq!(checkpoint.offsets, HashMap::from([("active".into(), 30)]));
+        assert_eq!(trees.offset(ROOT), 10);
+        assert_eq!(trees.offset("expired"), 20);
+    }
+
+    #[test]
+    fn checkpoint_expires_old_entries_and_preserves_a_fresh_multilevel_tree() {
+        let trees = Trees::default();
+        trees.park_for_test(ROOT);
+        trees.park_for_test("other");
+        trees.link("other", "middle");
+        trees.link("middle", CHILD);
+        trees.record("middle", Seen::Final);
+        trees.link("other", GRANDCHILD);
+        trees.park_for_test("expired");
+        {
+            let mut inner = trees.lock();
+            inner.nodes.get_mut(GRANDCHILD).unwrap().seen -= STALE;
+            *inner.paused.get_mut("expired").unwrap() -= TASK_STALE;
+            *inner
+                .tasks
+                .get_mut("expired")
+                .unwrap()
+                .get_mut("expired/task-1")
+                .unwrap() -= TASK_STALE;
+        }
+        let mut checkpoint = trees.checkpoint();
+        assert!(!checkpoint.tasks.contains_key("expired"));
+        assert!(!checkpoint.paused.contains_key("expired"));
+        assert_eq!(checkpoint.parent[CHILD], "middle");
+        assert!(!checkpoint.nodes["middle"].running);
+        // A future timestamp is clamped and entries that expired during handoff are dropped.
+        checkpoint.paused.insert(ROOT.into(), u64::MAX);
+        checkpoint.paused.insert("expired".into(), 0);
+        checkpoint
+            .tasks
+            .get_mut(ROOT)
+            .unwrap()
+            .insert("old".into(), 0);
+        let trees = Trees::default();
+        trees.restore(checkpoint);
+        assert!(!trees.lock().paused.contains_key("expired"));
+        assert_eq!(trees.lock().tasks[ROOT].len(), 1);
+        assert!(trees.lock().paused[ROOT] <= Instant::now());
+        assert!(trees.is_child(GRANDCHILD));
+        assert_eq!(trees.parked_session_ids(), [ROOT]);
+        assert!(trees.parked_on_tasks(ROOT));
+        assert!(!trees.parked_on_tasks("other"));
+        trees.record(CHILD, Seen::Final);
+        assert!(trees.parked_on_tasks("other"));
     }
 
     #[test]

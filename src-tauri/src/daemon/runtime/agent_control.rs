@@ -953,7 +953,8 @@ async fn deliver_checked(
     expected_state: Option<EffectiveState>,
     gate: tokio::sync::MutexGuard<'_, ()>,
 ) -> DeliveryOutcome {
-    let mut guard = Some(gate);
+    let mut reserved = false;
+    let mut guard = Some((gate, &mut reserved));
     let store = &state.agent_controls;
     let id = &request.operation_id;
     let sid = &request.session_id;
@@ -1053,12 +1054,13 @@ async fn deliver_checked(
                 } else {
                     "queued"
                 };
-                let reservation = if let Some(guard) = initial_guard {
+                let reservation = if let Some((guard, reserved)) = initial_guard {
                     let mut operation = operation(adapter, status, target.state.wakes());
                     if kind == AgentKind::Pi && !target.pi_host {
                         operation.generation = store.pi_generation(sid);
                     }
                     let result = store.begin(operation).map(|_| ());
+                    *reserved = result.is_ok();
                     drop(guard);
                     result
                 } else {
@@ -1131,10 +1133,15 @@ async fn deliver_checked(
                 log(&format!("cannot save hook fallback receipt: {error:#}"));
             }
         }
-        drop(guard);
-        broadcast_agents_state(state);
     } else if pure_hook && matches!(outcome, DeliveryOutcome::Rejected { .. }) {
         let _ = store.reject(id, "queue");
+    }
+    drop(guard);
+    if reserved && !pure_hook {
+        super::collab::control_operation_finished(state, kind, sid);
+    }
+    if matches!(outcome, DeliveryOutcome::HookQueued { .. }) {
+        broadcast_agents_state(state);
     }
     outcome
 }
@@ -2014,6 +2021,7 @@ mod tests {
         /// Whether an Antigravity conversation can be messaged, and what the route answers.
         antigravity_exists: bool,
         switch_after_ls: bool,
+        pause_ls: Option<tokio::sync::Notify>,
         turn_on_ls_lookup: Option<Arc<ServerState>>,
         turn_on_ls_send: Option<Arc<ServerState>>,
         rotate_on_grok_send: Option<Arc<ServerState>>,
@@ -2048,6 +2056,7 @@ mod tests {
                 sent: Default::default(),
                 antigravity_exists: false,
                 switch_after_ls: false,
+                pause_ls: None,
                 turn_on_ls_lookup: None,
                 turn_on_ls_send: None,
                 rotate_on_grok_send: None,
@@ -2127,6 +2136,9 @@ mod tests {
             self.native.is_some() && (surface == SurfaceHint::App || owner.is_some())
         }
         async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
+            if let Some(pause) = &self.pause_ls {
+                pause.notified().await;
+            }
             if let Some(state) = &self.turn_on_ls_send {
                 turn_starts(state, AgentKind::Antigravity, request.session_id, None);
             }
@@ -2499,6 +2511,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parked_inbox_retries_as_soon_as_the_competing_control_finishes() {
+        use crate::agents::collab::supervision::INBOX_TAG;
+        use AgentKind::{Antigravity, Pi};
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let sid = "parked-sup";
+        let sup = (Antigravity, sid.to_owned());
+        state.agents.upsert_working(Antigravity, sid, None, None);
+        state.antigravity_trees.park_for_test(sid);
+        state.agents.upsert_working(Pi, "child", None, None);
+        state
+            .agents
+            .set_supervisor(Pi, "child", Antigravity, sid)
+            .unwrap();
+
+        let mut chat = Chat::native(NativeDelivery::Delivered);
+        chat.pause_ls = Some(tokio::sync::Notify::new());
+        let request = MessageRequest::new(Antigravity, sid, Sender::human("test"), "busy", vec![]);
+        let competing = deliver(&state, &request, &chat);
+        tokio::pin!(competing);
+        tokio::select! {
+            biased;
+            _ = &mut competing => panic!("control did not wait for the LS"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(state.agent_controls.pending(Antigravity, sid));
+        let before = Instant::now();
+        assert!(super::super::collab::observe_lifecycle(
+            &state,
+            Pi,
+            "child",
+            LifecycleEvent::TurnEnd,
+            false
+        ));
+        state.collab_notify.notified().await;
+        let routing = &state.collab_supervision.routing;
+        {
+            let routing = routing.lock().unwrap();
+            let retry = &routing.retries[&sup];
+            assert!(retry.waiting_control);
+            assert!(retry.next_at >= before + Duration::from_secs(5));
+            assert!(routing.in_flight.is_empty());
+            assert!(state.interject.has_tagged_notice(sid, INBOX_TAG));
+        }
+        chat.pause_ls.as_ref().unwrap().notify_one();
+        assert!(matches!(competing.await, DeliveryOutcome::Delivered { .. }));
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        assert!(!routing.lock().unwrap().retries[&sup].waiting_control);
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        assert!(state.interject.has_tagged_notice(sid, INBOX_TAG));
+    }
+
+    #[tokio::test]
     async fn parked_wake_without_hook_fallback_uses_native_or_rejects_cleanly() {
         use crate::agents::messenger::DeliveryTier::NativeProtocol;
         use AgentKind::Antigravity;
@@ -2519,6 +2586,8 @@ mod tests {
             "/example/antigravity-cli/brain/parked-sup/log".into(),
         );
         state.antigravity_trees.park_for_test(sid);
+        // The registry backstop used to demote parked supervisors before the task expired.
+        assert!(state.agents.force_idle(sid));
 
         let sender = Sender::Agent {
             from_kind: AgentKind::Codex,

@@ -2,8 +2,9 @@
 use super::{timeline::ActivityTimelineStore, ActivityKind, AgentKind};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 pub type Session = (AgentKind, String);
@@ -59,10 +60,78 @@ struct Closed {
     reasons: HashMap<String, ClosedReason>,
 }
 
+pub(crate) struct WakeRetry {
+    pub attempts: u32,
+    pub next_at: Instant,
+    pub waiting_control: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Routing {
+    pub in_flight: HashSet<Session>,
+    pub retries: HashMap<Session, WakeRetry>,
+    pub wakes_frozen: bool,
+    pub defer_restore_pointers: bool,
+    pub seq: u64,
+    enqueued_gen: HashMap<Session, u64>,
+    consumed_gen: HashMap<Session, u64>,
+}
+
+impl Routing {
+    pub fn enqueued(&mut self, sup: &Session) {
+        self.seq += 1;
+        self.enqueued_gen.insert(sup.clone(), self.seq);
+    }
+
+    pub fn consumed(&mut self, sup: &Session) {
+        self.seq += 1;
+        self.consumed_gen.insert(sup.clone(), self.seq);
+        self.retries.remove(sup);
+    }
+
+    pub fn consumed_since(&self, sup: &Session, removed_gen: u64) -> bool {
+        self.consumed_gen.get(sup).is_some_and(|&consumed| {
+            consumed > removed_gen && self.enqueued_gen.get(sup).is_none_or(|&g| g <= consumed)
+        })
+    }
+
+    pub fn forget(&mut self, sup: &Session) {
+        self.retries.remove(sup);
+        self.enqueued_gen.remove(sup);
+        self.consumed_gen.remove(sup);
+    }
+
+    pub fn clear_pointers(&mut self) {
+        self.retries.clear();
+        self.enqueued_gen.clear();
+        self.consumed_gen.clear();
+    }
+
+    pub fn retry(&mut self, sup: &Session, waiting_control: bool) -> Duration {
+        let now = Instant::now();
+        let retry = self.retries.entry(sup.clone()).or_insert(WakeRetry {
+            attempts: 0,
+            next_at: now,
+            waiting_control,
+        });
+        let delay = if waiting_control {
+            // The other operation may have finished just before we recorded the rejection.
+            Duration::from_secs(5)
+        } else {
+            let delay = Duration::from_secs(15 << retry.attempts.min(2));
+            retry.attempts += 1;
+            delay
+        };
+        retry.waiting_control = waiting_control;
+        retry.next_at = now + delay;
+        delay
+    }
+}
+
 #[derive(Default)]
 pub struct SupervisionStore {
     /// Serialize ownership changes with submission and pointer updates. Never held across await.
-    pub routing: Mutex<()>,
+    pub(crate) routing: Mutex<Routing>,
     children: Mutex<HashMap<Session, Child>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
@@ -167,6 +236,7 @@ impl SupervisionStore {
     }
 
     pub fn turn_started(&self, child: &Session) {
+        self.routing.lock().unwrap().retries.remove(child);
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
             c.approved = false;
         }
