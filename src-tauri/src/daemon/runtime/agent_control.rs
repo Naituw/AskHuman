@@ -718,6 +718,31 @@ pub(super) fn can_continue_failure_with(
     })
 }
 
+pub(super) fn can_wake_when_idle(
+    state: &ServerState,
+    kind: AgentKind,
+    sid: &str,
+    chats: &impl NativeChat,
+) -> Result<Transport, &'static str> {
+    let snapshot = state.agents.snapshot();
+    let rec = session_record(&snapshot, kind, sid).ok_or("notFound")?;
+    // Stop precedes TurnEnd. Probe the future idle route independently of transient operations.
+    let messenger = messenger_for_state(
+        state,
+        rec,
+        chats,
+        &|k, s| chats.available(k, s),
+        EffectiveState::Idle,
+        |_, _| false,
+    )
+    .ok_or("idleUnsupported")?;
+    messenger.can_send(&Sender::Agent {
+        from_kind: kind,
+        from_session_id: sid.to_owned(),
+        from_title: None,
+    })
+}
+
 fn messenger_for_state(
     state: &ServerState,
     rec: &Value,
@@ -2003,8 +2028,12 @@ pub(super) fn apply(
     }
     let ended_while_working =
         event == LifecycleEvent::SessionEnd && state.agents.session_working(kind, sid);
-    let applied = {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
+    let failed = observation
+        .result
+        .as_ref()
+        .is_some_and(|r| r.outcome.needs_attention());
+    let (applied, turn_end_reported) = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
         let applied =
             state
                 .agents
@@ -2012,14 +2041,20 @@ pub(super) fn apply(
         if applied.accepted {
             state.close_coord.invalidate_probe(kind, sid);
         }
-        applied
+        // Publish TurnEnd notices under the same routing lock as the working->idle transition.
+        let reported = applied.accepted
+            && event == LifecycleEvent::TurnEnd
+            && super::collab::turn_ended_under_routing(state, &mut routing, kind, sid, failed);
+        (applied, reported)
     };
-    let failed = observation
-        .result
-        .as_ref()
-        .is_some_and(|r| r.outcome.needs_attention());
-    let reported = applied.accepted
-        && super::collab::observe_lifecycle(state, kind, sid, event, failed || ended_while_working);
+    let reported = if !applied.accepted {
+        false
+    } else if event == LifecycleEvent::TurnEnd {
+        super::collab::on_turn_end_auto_close_check(state, kind, sid);
+        turn_end_reported
+    } else {
+        super::collab::observe_lifecycle(state, kind, sid, event, failed || ended_while_working)
+    };
     if applied.changed {
         state.agents.persist();
         if applied.accepted {
@@ -2196,7 +2231,7 @@ fn desktop_observation(turn: &Value) -> Option<(LifecycleEvent, Observation)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::cursor_desktop::MessageResult;
     use crate::i18n::Lang;
@@ -2473,6 +2508,27 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    pub(in super::super) fn wake_chats() -> impl NativeChat {
+        Chat::native(NativeDelivery::Delivered)
+    }
+
+    #[tokio::test]
+    async fn idle_wake_capability_probes_working_sessions_as_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let chats = wake_chats();
+        for (kind, expected) in [
+            (AgentKind::Antigravity, Ok(Transport::AntigravityLs)),
+            (AgentKind::Codex, Ok(Transport::CodexCli)),
+            (AgentKind::Claude, Err("idleUnsupported")),
+        ] {
+            let sid = kind.as_str();
+            state.agents.upsert_working(kind, sid, Some(12345), None);
+            assert_eq!(record(&state, sid)["state"], "working");
+            assert_eq!(can_wake_when_idle(&state, kind, sid, &chats), expected);
+        }
     }
 
     async fn codex_dry_run(chat: &Chat) -> Result<Transport, &'static str> {

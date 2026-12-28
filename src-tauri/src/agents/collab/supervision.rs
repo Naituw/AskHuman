@@ -111,11 +111,28 @@ pub(crate) struct Routing {
     pub wakes_frozen: bool,
     pub defer_restore_pointers: bool,
     pub seq: u64,
+    stop_holds: HashMap<Session, usize>,
     enqueued_gen: HashMap<Session, u64>,
     consumed_gen: HashMap<Session, u64>,
 }
 
 impl Routing {
+    pub fn begin_stop_hold(&mut self, sup: &Session) {
+        *self.stop_holds.entry(sup.clone()).or_default() += 1;
+    }
+
+    pub fn end_stop_hold(&mut self, sup: &Session) {
+        let count = self.stop_holds.get_mut(sup).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            self.stop_holds.remove(sup);
+        }
+    }
+
+    pub fn is_stop_held(&self, sup: &Session) -> bool {
+        self.stop_holds.contains_key(sup)
+    }
+
     pub fn enqueued(&mut self, sup: &Session) {
         self.seq += 1;
         self.enqueued_gen.insert(sup.clone(), self.seq);

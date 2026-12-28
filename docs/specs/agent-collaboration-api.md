@@ -90,7 +90,7 @@ pub struct AgentRecord {
    - Daemon 置 `B.supervisor = Some(S)`（同步检查防环：绝不允许 `A 监督 B` 且 `B 监督 A`）；若 B 此刻正有一条等待人类的请求，可选立即转交给 S 处理；之后 B 的一切 `AskHuman` 提问无缝切给 S！
 4. **子会话完工（`TurnEnd`）与父级等待门禁**：
    - 被监督会话的普通 `Stop` 确认卡默认静默（不弹人类）；每当其自然 `TurnEnd`（或失败 `Failed`）而未调 `AskHuman` 时，Daemon 通过 `AgentMessenger` 向 Supervisor `S` 推送一条简洁完成/失败通知（附最新摘要）；
-   - 当 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡借鉴 Antigravity `StopGate` 自动延后，待子会话完工唤醒 `S` 汇总后再由 `S` 决定是否交卷给人类。
+   - 当开启 `Stop` 确认的 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡默认静默抑制：若抵达 `Stop` 时收件箱已有未决项则零等待续轮；若收件箱为空且 `S` 具备可用空闲唤醒通道（Tier 1/2：`antigravityLs` / `antigravityApp` / `codexCli` / `codexDesktop` / `piControl` / `dshHost` / `cursorDesktop` / `rexTerminal`），则立即放行 `Stop` 回到干净 `idle`（`quiescence` 仍保持 `waitingChildren`，不阻塞人类 `steer`/续聊），待子会话上报或完工时由 `AgentMessenger` 异步唤醒；仅当宿主确实没有任何可用空闲唤醒通道时，才兜底挂起 `Stop` hook 等待。（Grok 不走 `stop_confirmation` 流程，其 `Stop` 生命周期直接结束回合，后续由 `grokRpc` / `rexTerminal` 异步唤醒。）
 5. **OS 权限红线**：
    - 被监督会话触发宿主原生 `PermissionRequest`（越界文件/危险 Shell 等操作系统权限）**始终归人类审批**，Supervisor Agent 不得替人类批 OS 权限。
 
@@ -207,7 +207,7 @@ AskHuman agents close <target> [--force] [--json]
 
 #### 2）投递与指针格式（按主 Agent 当前状态自动分流，免二次授权）
 - **主 `working`**：经 `AgentMessenger` 走原生 steer 或无损 Hook（`PostToolUse` / `PreInvocation`）投递指针；
-- **主 `idle` / `Stop` 挂起**：被监督子 Agent 上报自动豁免唤醒审批门禁，`Stop` 门禁 0-Token 续轮，已 `idle` 则走 `AgentMessenger` 唤醒；
+- **主 `idle` / `Stop` 静默放行**：被监督子 Agent 上报自动豁免唤醒审批门禁；参与 `stop_confirmation` 的宿主在 `Stop` 抵达时若收件箱非空则零等待续轮，若收件箱为空且具备可用空闲唤醒通道则直接静默放行回 `idle` 并由 `AgentMessenger` 异步唤醒，仅在无空闲唤醒通道时兜底挂起 `Stop` 等待；不走 `stop_confirmation` 的宿主（如 Grok）直接回 `idle` 并由 `AgentMessenger` 异步唤醒；
 - **主也在 `WaitingHuman`**：入队并在人类答完主 Agent 的返回末尾附 1 行 `[AskHuman Inbox: N pending — run agents inbox]`；
 - **指针样例（仅 2–4 行）**：
   ```text

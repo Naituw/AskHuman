@@ -3072,8 +3072,8 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let applied = {
-                            let _routing = state.collab_supervision.routing.lock().unwrap();
+                        let (applied, spawn_bound, turn_end_reported) = {
+                            let mut routing = state.collab_supervision.routing.lock().unwrap();
                             let applied = state.agents.apply_observed(
                                 kind,
                                 ev,
@@ -3086,7 +3086,24 @@ async fn control_loop_from(
                             if applied.accepted {
                                 state.close_coord.invalidate_probe(kind, &session_id);
                             }
-                            applied
+                            let spawn_bound = applied.accepted
+                                && ev == LifecycleEvent::TurnEnd
+                                && launch_id.as_deref().is_some_and(|id| {
+                                    collab::observe_spawn(state, id, kind, &session_id)
+                                });
+                            // Publish TurnEnd notices under the same routing lock as the
+                            // working->idle transition so a Stop fallback cannot observe zero
+                            // working children before the completion notice enters the inbox.
+                            let reported = applied.accepted
+                                && ev == LifecycleEvent::TurnEnd
+                                && collab::turn_ended_under_routing(
+                                    state,
+                                    &mut routing,
+                                    kind,
+                                    &session_id,
+                                    failed,
+                                );
+                            (applied, spawn_bound, reported)
                         };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
@@ -3098,7 +3115,7 @@ async fn control_loop_from(
                             }
                             break 'apply;
                         }
-                        let mut changed = applied.changed;
+                        let mut changed = applied.changed || spawn_bound;
                         if silent {
                             changed |= state.agents.set_silent(kind, &session_id, true);
                             if let Some(parent_id) = parent_session_id.as_deref() {
@@ -3145,17 +3162,25 @@ async fn control_loop_from(
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
                         if let Some(launch_id) = launch_id.as_deref() {
-                            changed |= collab::observe_spawn(state, launch_id, kind, &session_id);
+                            if ev != LifecycleEvent::TurnEnd {
+                                changed |=
+                                    collab::observe_spawn(state, launch_id, kind, &session_id);
+                            }
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
-                        let reported = collab::observe_lifecycle(
-                            state,
-                            kind,
-                            &session_id,
-                            ev,
-                            failed || ended_while_working,
-                        );
+                        let reported = if ev == LifecycleEvent::TurnEnd {
+                            collab::on_turn_end_auto_close_check(state, kind, &session_id);
+                            turn_end_reported
+                        } else {
+                            collab::observe_lifecycle(
+                                state,
+                                kind,
+                                &session_id,
+                                ev,
+                                failed || ended_while_working,
+                            )
+                        };
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
@@ -3375,6 +3400,7 @@ async fn control_loop_from(
                 if state.agents.force_idle(&session_id) {
                     state.agents.persist();
                     broadcast_agents_state(state);
+                    state.collab_notify.notify_waiters();
                 }
             }
             ClientMsg::InterjectComposer { .. } => return Control::LegacyComposer,
