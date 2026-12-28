@@ -64,8 +64,9 @@ private struct GatedStream: DirectStream {
         try await base.write(bytes)
     }
     func cancel() {
-        gate.continuation.finish()
+        // A released writer must already observe the cancelled transport.
         base.cancel()
+        gate.continuation.finish()
     }
 }
 
