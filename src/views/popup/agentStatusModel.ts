@@ -7,6 +7,7 @@ export function effectiveQuiescence(a: AgentRecord): AgentQuiescence {
   if (a.quiescence) return a.quiescence;
   if (a.state === "ended") return "ended";
   if (a.waitingRequestId) return "waitingHuman";
+  if (a.waitingSupervisor) return "waitingSupervisor";
   return a.state === "working" ? "working" : "idle";
 }
 

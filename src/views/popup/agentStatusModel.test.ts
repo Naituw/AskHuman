@@ -29,7 +29,7 @@ describe("popup agent status", () => {
     const cwd = "/Users/me/sample-app";
     const remote = { ...agent("a"), lastActivityAt: 110, project: { key: cwd, name: "SampleApp" } };
     const peers = [
-      host("peer", [remote, { ...remote, sessionId: "e", supervisorSessionId: "a", quiescence: "waitingSupervisor" }]),
+      host("peer", [remote, { ...remote, sessionId: "e", supervisorSessionId: "a", waitingSupervisor: true }]),
       { ...host("other", [remote]), hostName: "Mac Mini", hostIcon: "macmini" },
     ];
     const local = host("local", [
@@ -46,7 +46,8 @@ describe("popup agent status", () => {
       ] },
       { hostId: "other", hostName: "Mac Mini", hostIcon: "macmini", count: 1 },
       { hostId: "peer", count: 2, projects: [{ key: `peer::${cwd}`, rows: [
-        { key: "peer::a", inboxCount: 1 }, { key: "peer::e", tree: { isAdoptedEdge: true, depth: 1 } },
+        { key: "peer::a", inboxCount: 1 },
+        { key: "peer::e", quiescence: "waitingSupervisor", record: { waitingSupervisor: true }, tree: { isAdoptedEdge: true, depth: 1 } },
       ] }] },
     ]);
     expect(summarizePopupAgents([local]).showHostHeaders).toBe(false);

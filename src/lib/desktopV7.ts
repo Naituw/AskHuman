@@ -49,6 +49,7 @@ export interface RemoteAgentView {
   silent?: boolean;
   spawnDepth?: number | null;
   supervisorSessionId?: string | null;
+  waitingSupervisor?: boolean;
   supervisorKind?: string | null;
   quiescence?: AgentRecord["quiescence"] | null;
   detached?: boolean;
@@ -253,6 +254,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     ...(view.silent !== undefined ? { silent: view.silent } : {}),
     ...(view.spawnDepth !== undefined ? { spawnDepth: view.spawnDepth } : {}),
     ...(view.supervisorSessionId !== undefined ? { supervisorSessionId: view.supervisorSessionId } : {}),
+    ...(view.waitingSupervisor !== undefined ? { waitingSupervisor: view.waitingSupervisor } : {}),
     ...(view.supervisorKind !== undefined ? { supervisorKind: view.supervisorKind as AgentKind | null } : {}),
     ...(view.quiescence !== undefined ? { quiescence: view.quiescence } : {}),
     ...(view.detached !== undefined ? { detached: view.detached } : {}),
