@@ -416,9 +416,7 @@ fn rex_title_target(env: &ContainerEnv, rex: &Path) -> Result<&'static str, Laye
         .and_then(|vars| vars.iter().find(|(key, _)| key == "REX_BLOCK"))
         .and_then(|(_, value)| value.to_str().map(str::to_owned))
         .or_else(|| std::env::var("REX_BLOCK").ok());
-    let Some(block) = block else {
-        return Ok("window");
-    };
+    let block = block.ok_or_else(|| Layer::failed("terminal", "rex: missing REX_BLOCK"))?;
     let block = crate::integrations::terminal_focus::validate_rex_arg(&block, "REX_BLOCK")
         .map_err(|error| Layer::failed("terminal", error))?;
     let query = |args: &[&str]| {
@@ -435,8 +433,8 @@ fn rex_title_target(env: &ContainerEnv, rex: &Path) -> Result<&'static str, Laye
         "--json",
     ])?;
     let Ok(inspect) = serde_json::from_str::<Value>(&raw) else {
-        // Some Rex shims accept inspect but return no JSON.
-        return Ok("window");
+        // A shim that emits no JSON cannot establish exclusive window ownership.
+        return Ok("block");
     };
     if inspect["block"]["placement"] == "detached" {
         return Ok("block");
@@ -1387,7 +1385,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn rex_is_found_through_its_bin_dir_and_wins_over_tmux() {
+    fn rex_without_inspect_json_renames_only_its_block_and_wins_over_tmux() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
         script(
@@ -1405,10 +1403,10 @@ mod tests {
         };
         let layer = set_terminal_title(&env, "标题 one", &no_tty, false);
         assert_eq!(layer.status, Status::Done, "{layer:?}");
-        assert_eq!(layer.detail, "renamed Rex window");
+        assert_eq!(layer.detail, "renamed Rex block");
         assert_eq!(
             std::fs::read_to_string(&log).unwrap(),
-            "--autostart=false|window|rename|--|标题 one|"
+            "--autostart=false|block|rename|--|标题 one|"
         );
     }
 
