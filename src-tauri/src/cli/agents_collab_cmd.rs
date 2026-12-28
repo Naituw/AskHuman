@@ -477,11 +477,7 @@ fn render_request(item: &Value, lang: Lang) -> String {
     let mut header = format!("{id}  {}  {kind}", child_label(item));
     if kind == "whats_next" {
         if let Some(round) = item["reworkRound"].as_u64() {
-            header.push_str(&format!(
-                " ({} {round}/{})",
-                t(lang, "round", "轮次"),
-                item["maxReworkRounds"].as_u64().unwrap_or(3)
-            ));
+            header.push_str(&format!(" ({} {round})", t(lang, "round", "轮次")));
         }
     }
     for key in ["single", "selectOnly"] {
@@ -1098,9 +1094,7 @@ mod tests {
             }
         }
         let text = render(&inbox, Lang::En);
-        assert!(
-            text.contains("whats_next (round 1/3)") && text.contains("[turnEnd] pi:child  done")
-        );
+        assert!(text.contains("whats_next (round 1)") && text.contains("[turnEnd] pi:child  done"));
         assert_eq!(
             render_receipt(
                 "reply",

@@ -47,7 +47,7 @@ flowchart TB
     subgraph Phase1["一期：AskHuman 本体通用底座（终端无关内核）"]
         Router["父子会话树 & AskHuman 路由拦截<br/>(ASKHUMAN_PARENT_SESSION_ID)"]
         ZeroWaste["全 6 家 Agent 零浪费注入 & Stop Gate 挂起唤醒<br/>(PostToolUse / PreInvocation / Pi / Cursor 兜底)"]
-        Guard["双层防死循环熔断 & Away 策略继承<br/>(打回限 3 轮 · 连续 2 次请示无进展升级)"]
+        Guard["双层防死循环熔断 & Away 策略继承<br/>(交卷与请示分别在连续 5 次无进展时升级)"]
         OSC["标准 OSC 7501 状态序列输出<br/>(点亮 Rex Activity Mode 优先级列表)"]
     end
 
@@ -69,7 +69,7 @@ flowchart TB
 | **D2** | 全局前提 | 架构职责分层解耦 | **AskHuman 本体**只做终端无关的核心底座（一期 Items 1–4）；**Rex 窗格/浮动层调度 + 双向异构编排 Skill** 作为外层轻量 CLI + Lua 模块独立演进（二期 Items 5–6） |
 | **D3** | 一期 (Item 1) | 父子会话树零适配挂载 | 子会话启动时注入单一环境变量 `ASKHUMAN_PARENT_SESSION_ID=<master_session_id>`；`AgentRecord` 新增 `parent_session_id: Option<String>`，桌面与移动端侧边栏将其折叠缩进挂载于父会话下，零各家抓屏适配逻辑 |
 | **D4** | 一期 (Item 2) | Master 接管 Sub 的 `ask` 与 `whats_next` | 带 `parent_session_id` 的子会话调 `ask`（请示）与 `whats_next`（交卷）不弹人类，由 Daemon 路由给 Master 回复、打回返工（Sub 原地续跑）或批准结束；Master 已退出时自动降级弹给人类兜底 |
-| **D5** | 一期 (Item 2) | 双层防死循环升级规则 | 不拍脑袋设单一小次数：① **`whats_next` 交卷连续打回上限 `3 轮`**（第 4 次未收敛带双方观点转交人类）；② **`ask` 途中请示查实质进展**（两次间有工具/代码进展则重置计数并设 12 轮总安全阀；**连续 `2 次` 无实质进展原地打转**或 Master 主动 Escalate 时立即转人类） |
+| **D5** | 一期 (Item 2) | 双层防死循环升级规则 | `whats_next` 与 `ask` 分别计数，连续 5 次无实质工具进展时升级，不设总次数上限 |
 | **D6** | 一期 (Item 2) | 离席 Away Mode 树级继承 | 由 **Master 唯一承接 Away 策略**：离席期间子会话请示及常规挑刺分歧均由 Master 按对齐原则自主做可逆裁决并记入交卷摘要，仅触及硬安全/范围红线时带 `escalate` 推手机 |
 | **D7** | 一期 (Item 3) | 全 6 家 Agent 零浪费插话升级（人类 & Sub 共用） | 人类普通插话与 Sub 汇报统一升级为**不废当次 ToolCall 的无损优先通道**：Claude/Codex 走 `PostToolUse (additionalContext)`、Agy 走 `PreInvocation (injectSteps)`、Pi 走 `tool_result / sendUserMessage`、Cursor 因底层限制保留 `preToolUse + deny` 兜底、Grok 仅边界交互；空闲等活跃 Sub 时走 `Stop` Gate Hold 0 Token 唤醒 |
 | **D8** | 一期 (Item 4) | `OSC 7501` 终端状态序列同步 | AskHuman 向会话关联终端 / `$REX_BLOCK` 补发标准 `OSC 7501` 状态：反映 Master 聚合子任务进度（如 `2/4 Subs`）与等待人类批复的 `blocked(question)` 状态；子窗格不抢顶层红灯。（真机实测 `agy` 1.5.28、Claude Code 2.1.341、Grok 1.0.106、Codex 0.176 在 Rex 里都已原生发出该协议，不需要为任何一家补亮 `working` / `done`。）|
@@ -121,20 +121,16 @@ flowchart TB
     2. **批准结束（Approve End）**：向该 `req_id` 发送批准结束信号 $\rightarrow$ Sub 的 `whats_next` 收到批准结束回执，输出 `[user_confirmed_end_turn]` 自然收尾退出（二期外层监听到正常退出后自动关闭子窗格）。
 
 #### 2）双层防死循环熔断机制（Anti-Loop & Stall Escalation）
-Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
-1. **交卷打回计数器（`rework_rounds`）—— 硬上限 `3 轮`**：
-   - 每次 Master 在 `whats_next` 处选择「打回返工」时 `+1`（若 Master 派发的是全新独立任务则显式重置）。
-   - 当同一个子任务连续被打回满 **3 次** 后再次交卷或仍存在分歧（第 4 次交互）时，Daemon 拒绝继续内部打回，自动将**「主控历次打回意见 + 子 Agent 历次答复摘要」**打包升级为人类弹窗（标题标注 `[主从争议满 3 轮需裁决]`），由人类一锤定音后同时下发给主从双方。
-2. **途中请示停滞检测器（`stall_asks`）—— 连续 `5 次` 无实质进展升级（不设总提问上限）**：
-   - Daemon 记录上次 `ask` 时的会话进展水位（支持工具 Hook 的 Agent 使用内存 `ActivityTimeline` 序号，Antigravity 读取 `transcript_full.jsonl` 中的非 AskHuman `PLANNER_RESPONSE` 工具调用 `step_index`，遥测不可用时 fail-open 不误判）。
-   - 若本次 `ask` 与上次 `ask` 之间**产生了实质工具进展**（或人类已介入答复、主 Agent `approve` 完工、通过 `adopt` 切换监督者），重置 `stall_asks = 0`（允许复杂大任务健康分步请示，不设总请示次数上限）。
-   - 若**连续 `5 次` 重复 `ask` 之间均无任何实质工具动作**（即前 5 条由 Master 托管、第 6 条仍无工具进展，说明 Master 的回答未能帮 Sub 解锁阻塞），或 **Master 主动调用 `escalate-sub` 请求转交人类**，Daemon 立即将该 `ask` 原单（附 Master 补充背景）转交人类弹窗。
+Daemon 为每个子会话的 `whats_next` 与 `ask` 分别记录上次提交时的进展和连续停滞次数。
+- 支持工具 Hook 的 Agent 使用内存 `ActivityTimeline` 序号。Antigravity 读取 `transcript_full.jsonl` 中非 AskHuman 工具调用的 `step_index`。缺少进展数据时跳过判定。
+- 两次同类提交间有非 AskHuman 工具进展就重新计数。连续 5 次重复提交均无进展时，前 5 条由监督者托管，第 6 条转交人类。人类答复、批准完工或切换监督者会重置两类计数。
+- 返工轮次 `reworkRound` 仅供展示，不设总次数上限。交卷停滞时附最近 5 条返工指令。监督者也可以主动升级。
 
 #### 3）离席托管（Away Mode）树级继承
 - 子会话自身不独立配置 Away 开关，**统一查询根 `master_id` 的有效 Away 策略**（Global Away 或 Master Session Away）。
 - 当 Master 处于 **Away** 状态时：
   - 子会话常规问题与挑刺意见一律由 Master 在内部按对齐协作原则做出可逆工程裁决，并将关键取舍记入最终交卷报告；
-  - 即便触发上述「3 轮打回平局」熔断，若未触及不可逆高危操作、外部计费或明确范围红线，Daemon 亦向 Master 返回 Away 自主裁决指引，由 Master 拍板收敛；仅在 Master 严格自检确属不可逆边界阻塞时，才携带 `escalate` 理由穿透推送至手机。
+  - 即便触发上述「连续 5 次无进展」熔断，若未触及不可逆高危操作、外部计费或明确范围红线，Daemon 亦向 Master 返回 Away 自主裁决指引，由 Master 拍板收敛；仅在 Master 严格自检确属不可逆边界阻塞时，才携带 `escalate` 理由穿透推送至手机。
 
 ---
 
@@ -203,7 +199,7 @@ Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
        - **上一张 / 下一张翻牌**：调用 `session.raise_layer` 在活跃子卡片 `1..N` 之间循环翻页并同步卡片标题 `[Card k/N · <label>]`。
 4. **子窗格自动退场策略**：
    - 当 Master 在一期 `whats_next` 验收处返回**批准结束**且子 CLI 正常退出（exit `0`）时，调度器自动调用 `rex block close` 销毁该分屏/浮动层（全部子任务结束后 Master 自动回归 100% 满屏）。
-   - 若子进程**非零异常退出、超时或触发 3 轮争议熔断**，保留该窗格不自动关闭（若在最小化浮动层中则标记异常提示），供人工现场查看终端上下文；正常关闭的子会话完整对话仍随时可在 AskHuman 树形子节点中回看。
+   - 若子进程**非零异常退出、超时或触发无进展熔断**，保留该窗格不自动关闭（若在最小化浮动层中则标记异常提示），供人工现场查看终端上下文；正常关闭的子会话完整对话仍随时可在 AskHuman 树形子节点中回看。
 
 ---
 
@@ -226,7 +222,7 @@ Daemon 在内存中为每个 `sub_session` 维护两个独立计数器：
    - **过滤与收敛纪律**：
      - 挑刺 Reviewer **严格只读**，严禁直接动手覆写代码；
      - Master 必须独立甄别 Reviewer 意见（尤其过滤掉过度防御性的静默 `try?`/吞错兜底或纯臆测的假想分支），只采纳有真实输入/状态支撑的缺陷修复，并在同一 Reviewer 子会话内确认；
-     - 辩论严格受一期 `3 轮` 熔断约束，未达成一致立即总结双方证据交人类拍板。
+     - 辩论按本节约定限制为 3 轮，未达成一致立即总结双方证据交人类拍板。
 
 ---
 

@@ -9,11 +9,10 @@ use std::{
 };
 
 pub type Session = (AgentKind, String);
-pub const MAX_REWORK_ROUNDS: u8 = 3;
 pub const MAX_STALL_ASKS: u8 = 5;
 pub const STALL_LIMIT: &str =
     "5 repeated questions without intervening tool progress. Please review.";
-pub const REWORK_LIMIT: &str = "Rework limit reached after 3 rounds.";
+const HANDOFF_STALL: &str = "5 repeated handoffs without intervening tool progress. Please review.";
 pub const INBOX_TAG: &str = "supervisor-inbox";
 
 pub enum AskProgress {
@@ -34,22 +33,16 @@ enum ProgressMark {
 
 #[derive(Default)]
 struct Child {
-    rework_rounds: u8,
+    rework_rounds: u32,
     rework: Vec<String>,
-    stall_asks: u8,
-    last_ask_mark: Option<ProgressMark>,
+    asks: Stall,
+    handoffs: Stall,
 }
 
-impl Child {
-    fn reset_stall(&mut self) {
-        self.stall_asks = 0;
-        self.last_ask_mark = None;
-    }
-
-    fn reset_rework(&mut self) {
-        self.rework_rounds = 0;
-        self.rework.clear();
-    }
+#[derive(Default)]
+struct Stall {
+    count: u8,
+    mark: Option<ProgressMark>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -214,15 +207,12 @@ impl SupervisionStore {
     ) -> Option<String> {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        if next {
-            return (c.rework_rounds >= MAX_REWORK_ROUNDS)
-                .then(|| with_instructions(c, REWORK_LIMIT));
-        }
+        let stall = if next { &mut c.handoffs } else { &mut c.asks };
         let (mark, progressed) = match progress {
             AskProgress::Unavailable => return None,
             AskProgress::Timeline => {
                 let sig = timeline.signature(child.0, &child.1);
-                let progressed = match c.last_ask_mark {
+                let progressed = match stall.mark {
                     Some(ProgressMark::Timeline(prev)) => {
                         timeline.recent(child.0, &child.1, 20).iter().any(|e| {
                             e.seq > prev
@@ -242,7 +232,7 @@ impl SupervisionStore {
                 latest_step,
                 latest_non_askhuman_tool_step,
             } => {
-                let progressed = match c.last_ask_mark {
+                let progressed = match stall.mark {
                     Some(ProgressMark::Transcript(prev)) => {
                         // A gap in the bounded tail can hide intervening tools.
                         latest_non_askhuman_tool_step.is_some_and(|step| step > prev)
@@ -253,16 +243,22 @@ impl SupervisionStore {
                 (ProgressMark::Transcript(latest_step), progressed)
             }
         };
-        c.last_ask_mark = Some(mark);
-        c.stall_asks = if progressed {
+        stall.mark = Some(mark);
+        stall.count = if progressed {
             0
         } else {
-            c.stall_asks.saturating_add(1)
+            stall.count.saturating_add(1)
         };
-        (c.stall_asks >= MAX_STALL_ASKS).then(|| STALL_LIMIT.into())
+        (stall.count >= MAX_STALL_ASKS).then(|| {
+            if next {
+                with_instructions(c, HANDOFF_STALL)
+            } else {
+                STALL_LIMIT.into()
+            }
+        })
     }
 
-    pub fn rounds(&self, child: &Session) -> u8 {
+    pub fn rounds(&self, child: &Session) -> u32 {
         self.children
             .lock()
             .unwrap()
@@ -278,30 +274,19 @@ impl SupervisionStore {
             .map_or_else(|| reason.to_owned(), |c| with_instructions(c, reason))
     }
 
-    pub fn rework(&self, child: &Session, instruction: &str) -> u8 {
+    pub fn rework(&self, child: &Session, instruction: &str) -> u32 {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        c.rework_rounds += 1;
+        c.rework_rounds = c.rework_rounds.saturating_add(1);
+        if c.rework.len() == usize::from(MAX_STALL_ASKS) {
+            c.rework.remove(0);
+        }
         c.rework.push(format!(
             "{}. {}",
             c.rework_rounds,
             one_line(instruction, 200)
         ));
         c.rework_rounds
-    }
-
-    pub fn approve(&self, child: &Session) {
-        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.reset_rework();
-            c.reset_stall();
-        }
-    }
-
-    pub fn human_resolved(&self, child: &Session) {
-        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.reset_rework();
-            c.reset_stall();
-        }
     }
 
     pub fn reset_child(&self, child: &Session) {
@@ -604,10 +589,6 @@ mod tests {
             assert_eq!(ask().as_deref(), Some(STALL_LIMIT));
         };
         phase();
-        store.approve(&child);
-        phase();
-        store.human_resolved(&child);
-        phase();
         store.reset_child(&child);
         phase();
         store.forget(&child, []);
@@ -642,23 +623,41 @@ mod tests {
     }
 
     #[test]
-    fn rework_summary_resets_after_approval_and_detach() {
+    fn handoffs_count_stalls_separately_and_keep_only_recent_instructions() {
         let store = SupervisionStore::default();
         let timeline = ActivityTimelineStore::new(Default::default());
         let child = (AgentKind::Pi, "child".into());
-        for n in 1..=3 {
-            assert!(store
-                .guard(&child, true, &timeline, AskProgress::Timeline)
-                .is_none());
-            assert_eq!(store.rework(&child, &format!("fix {n}")), n);
+        let handoff = || store.guard(&child, true, &timeline, AskProgress::Timeline);
+        for n in 1..=260 {
+            timeline.record(
+                child.0,
+                &child.1,
+                LifecycleEvent::Activity,
+                Some(&ToolReport {
+                    phase: ToolPhase::Pre,
+                    name: "Write".into(),
+                    object: Some("main.rs".into()),
+                }),
+                false,
+                n,
+            );
+            assert_eq!(handoff(), None);
+            assert_eq!(store.rework(&child, &format!("fix {n}")), n as u32);
         }
-        let reason = store
-            .guard(&child, true, &timeline, AskProgress::Timeline)
-            .unwrap();
-        for n in 1..=3 {
-            assert!(reason.contains(&format!("fix {n}")));
+        for _ in 0..4 {
+            assert_eq!(
+                store.guard(&child, false, &timeline, AskProgress::Timeline),
+                None
+            );
+            assert_eq!(handoff(), None);
         }
-        store.approve(&child);
+        let reason = handoff().unwrap();
+        assert!(reason.starts_with(HANDOFF_STALL));
+        assert!(!reason.contains("fix 255"));
+        for n in 256..=260 {
+            assert!(reason.contains(&format!("{n}. fix {n}")));
+        }
+        store.reset_child(&child);
         assert_eq!(store.rounds(&child), 0);
         assert_eq!(store.handoff_note(&child, "review"), "review");
         assert_eq!(

@@ -6,7 +6,7 @@ use super::{
 use crate::agents::collab::{
     supervision::{
         format_inbox_pointer, AskProgress, ChildNotice, ClosedReason, NoticeKind, PointerItem,
-        Routing, Session, SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
+        Routing, Session, SupervisorNoticesCheckpoint, INBOX_TAG,
     },
     ActivityKind, ReplyQuestionAnswer,
 };
@@ -2404,7 +2404,6 @@ pub(super) fn register_ask(
     let transcript = match &child {
         Some((AgentKind::Antigravity, sid))
             if !task.r#async
-                && !task.whats_next
                 && state
                     .agents
                     .supervisor_of(AgentKind::Antigravity, sid)
@@ -2452,7 +2451,6 @@ pub(super) fn register_ask(
                     latest_non_askhuman_tool_step: p.latest_non_askhuman_tool_step,
                 },
                 None if child.0 == AgentKind::Antigravity
-                    && !task.whats_next
                     && !timeline
                         .recent(child.0, &child.1, 20)
                         .iter()
@@ -2679,7 +2677,7 @@ fn pointer_items(state: &ServerState, sup: &Session) -> Vec<PointerItem> {
             let title = state.agents.cached_session_title(child.0, &child.1);
             let kind = if entry.request().whats_next {
                 format!(
-                    "whats_next (round {}/{MAX_REWORK_ROUNDS})",
+                    "whats_next (round {})",
                     state.collab_supervision.rounds(&child)
                 )
             } else {
@@ -3055,7 +3053,7 @@ pub(super) fn finish_answer(
         if entry.escalation_note.lock().unwrap().is_some()
             && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
         {
-            state.collab_supervision.human_resolved(&session);
+            state.collab_supervision.reset_child(&session);
         }
         let n = pointer_items(state, &session).len();
         if n > 0 {
@@ -4673,7 +4671,7 @@ fn request_view(state: &ServerState, entry: &RequestEntry, full: bool, mcp: bool
         "kind":request_kind(entry), "createdAt":entry.show.created_at_ms,
         "message":message, "clipped":clipped, "single":req.single, "selectOnly":req.select_only,
         "questions":questions, "files":req.message.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
-        "reworkRound":state.collab_supervision.rounds(&child),"maxReworkRounds":MAX_REWORK_ROUNDS,
+        "reworkRound":state.collab_supervision.rounds(&child),
         "replyExample":reply_example(&entry.request_id,req,mcp)
     })
 }
@@ -4919,21 +4917,6 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
                 let Some(text) = &message else {
                     return error("reworkTextRequired");
                 };
-                if store.rounds(&child) >= MAX_REWORK_ROUNDS {
-                    if !promote_entry_to_human(
-                        state,
-                        &mut routing,
-                        &entry,
-                        ClosedReason::Escalated,
-                        REWORK_LIMIT,
-                    ) {
-                        return closed_or_denied(state, &request_id);
-                    }
-                    result["action"] = json!("escalated");
-                    result["reason"] = json!("reworkLimitReached");
-                    drop(routing);
-                    return audited(state, audit, result);
-                }
                 vec![QuestionAnswer {
                     user_input: Some(text.clone()),
                     files,
@@ -4973,7 +4956,7 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
                 })
                 .is_some();
             if approved {
-                store.approve(&child);
+                store.reset_child(&child);
                 state.agents.resolve_idle_approval(child.0, &child.1);
                 arm_auto_close(state, child.0, &child.1);
                 state.agents.persist();
@@ -5971,10 +5954,10 @@ mod supervision_tests {
     }
 
     #[tokio::test]
-    async fn handoff_reworks_three_times_then_reaches_human_and_approval_uses_end_option() {
+    async fn handoff_escalates_after_five_stalled_rounds_and_approval_uses_end_option() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
-        for i in 1..=3 {
+        for i in 1..=5 {
             let (entry, mut rx, supervised) = submit(&state, task("first", true));
             assert!(supervised);
             let result = answer(
@@ -5992,7 +5975,7 @@ mod supervision_tests {
         let (entry, mut rx, supervised) = submit(&state, task("first", true));
         assert!(!supervised);
         assert!(entry.coordinator.has_channel("popup"));
-        assert!(entry.request().message.text.contains("3. fix 3"));
+        assert!(entry.request().message.text.contains("5. fix 5"));
         assert!(entry.coordinator.try_submit(human_answer()));
         finish_answer(&state, &entry, rx.recv().await.unwrap());
         let child = (CHILD, "first".into());
@@ -6031,13 +6014,14 @@ mod supervision_tests {
             .agents
             .set_supervisor(kind, &sid, PARENT, SID)
             .unwrap();
-        let ask = || {
-            let mut req = task(&sid, false);
+        let ask = |next| {
+            let mut req = task(&sid, next);
             req.agent_kind = Some(kind.as_str().into());
             submit(&state, req)
         };
         for _ in 0..7 {
-            assert!(ask().2);
+            assert!(ask(false).2);
+            assert!(ask(true).2);
         }
 
         state.activity_timeline.record(
@@ -6053,9 +6037,11 @@ mod supervision_tests {
             1,
         );
         for _ in 0..5 {
-            assert!(ask().2);
+            assert!(ask(false).2);
+            assert!(ask(true).2);
         }
-        assert!(!ask().2);
+        assert!(!ask(false).2);
+        assert!(!ask(true).2);
 
         let path = dir
             .path()
@@ -6077,7 +6063,8 @@ mod supervision_tests {
             };
             let step = json!({"step_index":i,"type":"PLANNER_RESPONSE","tool_calls":[call]});
             writeln!(file, "{step}").unwrap();
-            let (entry, _, supervised) = ask();
+            assert_eq!(ask(true).2, i < 11, "handoff step {i}");
+            let (entry, _, supervised) = ask(false);
             assert_eq!(supervised, i < 11, "step {i}");
             if !supervised {
                 assert!(entry

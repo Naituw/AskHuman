@@ -1652,7 +1652,7 @@ export default {
       empty: "No eligible sessions available",
       cancel: "Cancel",
       waiting: "Waiting for {name}",
-      round: "round {round}/{max}",
+      round: "round {round}",
       recommended: "Recommended",
     },
     tree: {

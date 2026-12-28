@@ -83,7 +83,7 @@ pub struct AgentRecord {
    - Supervisor `S` 调 **`agents reply <reqId>`** 后，`Coordinator` 单点收敛写回历史并唤醒被监督会话的 `AskHuman` 调用，原样返回标准 `[selected_options]` / `[user_input]`（或 `[user_confirmed_end_turn]`）；
    - **单点收敛兜底**：如果人类主动在控制台点开该待答请求先答了，或点了「解绑」，`Coordinator` 只接受第一个终态答案并通知另一侧取消，绝不重复答复。
 2. **无缝解绑与父死兜底（Zero-Loss Failover）**：
-   - 触发条件：① 用户在控制台点「解绑」或调 `agents detach <target>`；② Supervisor `S` 上报 `SessionEnd`（或进程已亡）；③ Supervisor 主动调 `agents reply <reqId> --escalate "<理由>"`；④ 触发防死循环熔断（同一会话 `whats_next` 连续打回满 `3` 轮，或连续 `5` 次重复 `ask` 之间均无实质工具进展——前 `5` 条由监督者托管，第 `6` 条升级人类；不设 `ask` 总次数上限）；
+   - 触发条件：① 用户在控制台点「解绑」或调 `agents detach <target>`；② Supervisor `S` 上报 `SessionEnd`（或进程已亡）；③ Supervisor 主动调 `agents reply <reqId> --escalate "<理由>"`；④ 触发防死循环熔断（同一会话的 `whats_next` 与 `ask` 分别计数，连续 `5` 次重复提交之间均无非 AskHuman 工具进展时，前 `5` 条由监督者托管，第 `6` 条升级人类，均不设总次数上限）；
    - 动作：清除 `supervisor`（仅第 ③/④ 项针对单次请求升级，保留后续监督或附带升级上下文），**立刻把在途的 `Coordinator` 请求呈现到人类弹窗 / iOS / IM**（标明原监督方与历史打回摘要）——被监督 Agent 毫无感知、零中断！
 3. **动态收编 / 监督接管（`adopt`）**：
    - 用户在控制台将任意独立会话 B 拖/指定交给监督 Agent S，或由 S 调 `agents adopt <B>`（需经用户语义授权确认卡同意）；
@@ -218,7 +218,7 @@ AskHuman agents close <target> [--force] [--json]
   ```text
   [AskHuman Inbox] 2 pending items from supervised children (run `AskHuman agents inbox` or MCP `agents(action="inbox")`):
   - req_8f3a1c2d · codex:9c4e12a0 (Auth Fix) · ask · "旧 /v1/refresh 接口兼容策略？"
-  - req_4b9e701a · claude:7d12ef01 (UI Polish) · whats_next (round 0/3) · "已完成侧边栏折叠树，请验收"
+  - req_4b9e701a · claude:7d12ef01 (UI Polish) · whats_next (round 0) · "已完成侧边栏折叠树，请验收"
   ```
 
 #### 3）收件箱查询与全链路状态透出
@@ -240,7 +240,7 @@ AskHuman agents close <target> [--force] [--json]
   - MCP：`answers: [{ question: 1, options: ["1"], text: "..." }, ...]`
 - **完工交卷 `--whats-next`**：
   - 批准结束：`--approve-end` / `approveEnd: true`（可附简短收尾评语）
-  - 打回返工：直接传新指令正文（`rework_rounds + 1`，满 3 轮自动升级人类）
+  - 打回返工：直接传新指令正文（`rework_rounds + 1`，轮次仅供展示，升级时附最近 5 条返工指令）
 - **升级转交人类**：`--escalate "<理由>"` / `escalate: "<理由>"`（原请求原地弹给人类并附主 Agent 升级理由，子 Agent 零感知持续等待）
 - **参数校验 fail-closed**：`select_only=true` 时拒绝无选项纯文本；`single=true` 时拒绝单题多选；选项序号越界或文本不匹配时返回明确错误与有效选项列表，由主 Agent 纠正重发，不消耗子 Agent 请求。
 
@@ -291,7 +291,7 @@ AskHuman agents close <target> [--force] [--json]
   - Desktop `Sidebar.vue` 实现可折叠父子会话树与角标，iOS 同步展示血缘标签。
 - **Phase 3 · 动态监督托管（`supervisorSessionId`）+ 收件箱指针与 `inbox / reply / detach / adopt` + 无缝切回人类**：
   - `Coordinator` 接入 `supervised_by` 动态回答面：被监督会话的 `AskHuman ask / --whats-next` 登记入监督收件箱，通过 `AgentMessenger` 向 Supervisor 发送可合并的轻量摘要指针；开放 `agents inbox` / `agents reply`（CLI & MCP）并在 `agents list / read / wait` 全链路透出 `waitingSupervisor` 与 `pendingRequest`；
-  - 实现 `agents detach` / `agents adopt`（含控制台一键「解绑」与「交由监督 Agent 托管」按钮）、Supervisor 死亡自动无缝交还人类（含在途请求）、`TurnEnd` 自动汇报父级、Supervisor `Stop` 延后门禁与 3 轮打回 / 5 次无进展自动升级人类熔断。
+  - 实现 `agents detach` / `agents adopt`（含控制台一键「解绑」与「交由监督 Agent 托管」按钮）、Supervisor 死亡自动无缝交还人类（含在途请求）、`TurnEnd` 自动汇报父级、Supervisor `Stop` 延后门禁与连续 5 次无进展自动升级人类熔断。
 - **Phase 4 · 全量验证、架构文档同步与隔离多 Agent 真机冒烟**：
   - 更新 `docs/architecture-invariants.md` 与 `docs/specs/agent-collaboration-api.md`；
   - 执行 `pnpm run typecheck && pnpm test`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`swift test`、`./scripts/install.sh`；

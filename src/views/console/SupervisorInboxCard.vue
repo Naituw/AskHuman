@@ -25,8 +25,8 @@ const { t } = useI18n();
         <code>{{ item.requestId }}</code>
         <span>
           {{ item.kind }}
-          <template v-if="item.kind === 'whatsNext' && item.maxReworkRounds != null">
-            {{ t("console.supervision.round", { round: item.reworkRound ?? 0, max: item.maxReworkRounds }) }}
+          <template v-if="item.kind === 'whatsNext' && item.reworkRound != null">
+            {{ t("console.supervision.round", { round: item.reworkRound }) }}
           </template>
         </span>
       </header>

@@ -78,12 +78,13 @@ async function open(first: AgentRecord, ...rest: AgentRecord[]) {
 describe("SupervisorInboxCard", () => {
   it("shows numbered questions, recommendation, round zero and both actions", async () => {
     w = mount(SupervisorInboxCard, { global: global(), props: { items: [
-      item, { ...item, requestId: "req2", kind: "whatsNext", reworkRound: 0, maxReworkRounds: 3, questions: [] },
+      item, { ...item, requestId: "req2", kind: "whatsNext", reworkRound: 0, questions: [] },
     ] } });
     expect(w.find("svg").exists()).toBe(true);
     expect(w.get("code").text()).toBe("req1");
-    for (const text of ["Worker", "Claude", "ask", "Review changes", "1. Ship?", "2. No", "whatsNext", "round 0/3"])
+    for (const text of ["Worker", "Claude", "ask", "Review changes", "1. Ship?", "2. No", "whatsNext", "round 0"])
       expect(w.text()).toContain(text);
+    expect(w.text()).not.toContain("round 0/");
     expect(w.get(".recommended").text()).toContain("1. Yes");
     expect(w.text()).not.toMatch(symbols);
     for (const messages of [en, zh]) expect(JSON.stringify(messages.console.supervision)).not.toMatch(symbols);

@@ -1637,7 +1637,7 @@ export default {
       empty: "暂无可选会话",
       cancel: "取消",
       waiting: "正在等待 {name} 回答",
-      round: "第 {round}/{max} 轮",
+      round: "第 {round} 轮",
       recommended: "推荐",
     },
     tree: {
