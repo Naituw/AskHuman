@@ -2043,6 +2043,7 @@ export interface AgentCollaborationConfig {
   allowYoloSpawn: boolean;
   defaultSpawnPermission: "inherit" | "agent-default";
   autoCloseGraceSecs: number;
+  inheritWorktreeTrust: boolean;
   rexPlacement: RexPlacementMode;
 }
 

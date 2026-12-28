@@ -1106,6 +1106,7 @@ describe("AgentPage", () => {
             allowYoloSpawn: false,
             defaultSpawnPermission: "inherit",
             autoCloseGraceSecs: 0,
+            inheritWorktreeTrust: true,
             rexPlacement: "auto",
           };
         },
@@ -1125,6 +1126,7 @@ describe("AgentPage", () => {
             allowYoloSpawn: false,
             defaultSpawnPermission: "inherit",
             autoCloseGraceSecs: 180,
+            inheritWorktreeTrust: true,
             rexPlacement: "auto",
           };
         },
@@ -1134,13 +1136,14 @@ describe("AgentPage", () => {
       expect(row.get('[data-testid="agent-collab-default"]').attributes("aria-pressed")).toBe("true");
       await row.get('[data-testid="agent-collab-allow"]').trigger("click");
       expect(saveAgentCollaborationSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ targets: { codex: "allow" }, autoCloseGraceSecs: 180 }),
+        expect.objectContaining({ targets: { codex: "allow" }, autoCloseGraceSecs: 180, inheritWorktreeTrust: true }),
         expect.objectContaining({ targets: {} }),
       );
+      enabled.context.config.value!.agentCollaboration!.inheritWorktreeTrust = false;
       await row.get('[data-testid="agent-collab-default"]').trigger("click");
       expect(saveAgentCollaborationSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ targets: {} }),
-        expect.objectContaining({ targets: { codex: "allow" } }),
+        expect.objectContaining({ targets: {}, inheritWorktreeTrust: false }),
+        expect.objectContaining({ targets: { codex: "allow" }, inheritWorktreeTrust: false }),
       );
     });
   });

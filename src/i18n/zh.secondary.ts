@@ -1083,6 +1083,8 @@ export default {
       spawnPermissionDesc: "省略权限时，仅当父会话已开启 YOLO 且子会话支持时才继承，否则遵循子 Agent 默认权限。显式指定的权限优先。",
       inheritYolo: "继承父会话权限（YOLO）",
       agentDefault: "遵循 Agent 默认权限",
+      inheritWorktreeTrust: "Git Worktree 自动继承信任",
+      inheritWorktreeTrustTip: "开启后，在已信任仓库的关联 git worktree 中启动终端 Agent 时，会自动为该 Agent 写入该 worktree 的官方信任配置（Pi 传 --approve），避免首次信任弹窗阻塞。普通未信任目录仍会先经你确认。",
       autoCloseTitle: "已完成子会话自动关闭",
       autoCloseTip: "选择子会话完成后等待多久再自动关闭。仅适用于由 Agent 协作创建的子会话。",
       autoCloseOff: "关闭",
@@ -2033,6 +2035,7 @@ export default {
     fastReset: "模型已不可用或不再支持 Fast，已关闭 Fast 模式。",
     fastUnavailable: "当前 Codex 未提供速度控制能力，请更新 Codex 后重试。",
     optionErrors: {
+      workspaceTrustDeclined: "已取消启动：工作目录尚未被该 Agent 信任。",
       modelUnavailable: "Agent 已不再提供这个模型，请刷新设置并重新选择。",
       effortUnavailable: "所选模型不支持这个强度，请刷新设置并重新选择。",
       speedUnavailable: "当前模型或工作区不支持所选速度，请刷新设置并重新选择。",

@@ -25,6 +25,7 @@ function makeConfig(overrides: Partial<AgentCollaborationConfig> = {}): AgentCol
     allowYoloSpawn: false,
     defaultSpawnPermission: "inherit",
     autoCloseGraceSecs: 0,
+    inheritWorktreeTrust: true,
     rexPlacement: "auto",
     ...overrides,
   };
@@ -57,6 +58,36 @@ it.each(["en", "zh"] as const)("renders a compact Labs card without selects, num
   expect(wrapper.get('[data-testid="defaultPolicy-ask"]').attributes("aria-pressed")).toBe("true");
   // Advanced options stay folded by default.
   expect(wrapper.get('[data-testid="advanced-toggle"]').attributes("aria-expanded")).toBe("false");
+});
+
+it.each(["en", "zh"] as const)("saves worktree trust from advanced options in %s", async locale => {
+  i18n.global.locale.value = locale;
+  const { wrapper, config } = mountCard();
+  const row = wrapper.get(".sx-adv #agent-collaboration-worktree-trust");
+  const toggle = row.get<HTMLInputElement>('[data-testid="inherit-worktree-trust"]');
+  expect(wrapper.find(".sx-adv-wrap.open").exists()).toBe(false);
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  expect(wrapper.find(".sx-adv-wrap.open").exists()).toBe(true);
+  expect(row.text()).toContain(locale === "en" ? "Inherit trust for Git worktrees" : "Git Worktree 自动继承信任");
+  const tip = row.get("[data-tip]").attributes("data-tip");
+  expect(tip).toBe(i18n.global.t("settings.agentCollaboration.inheritWorktreeTrustTip"));
+  const tips = wrapper.findAll("[data-tip]").map(el => el.attributes("data-tip"));
+  const copy = [wrapper.text(), ...tips].join("\n");
+  expect(copy).not.toContain("settings.agentCollaboration.");
+  expect(copy).not.toMatch(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\uFE0F|\u20E3|[\u2700-\u27BF]/u);
+  expect(toggle.element.checked).toBe(true);
+  for (const inheritWorktreeTrust of [false, true]) {
+    const previous = config.value.agentCollaboration;
+    await toggle.setValue(inheritWorktreeTrust);
+    expect(save).toHaveBeenLastCalledWith({ ...previous, inheritWorktreeTrust }, previous);
+    expect(toggle.element.checked).toBe(inheritWorktreeTrust);
+  }
+});
+
+it("defaults worktree trust to on for older settings", async () => {
+  const { wrapper } = mountCard({ inheritWorktreeTrust: undefined });
+  await wrapper.get('[data-testid="advanced-toggle"]').trigger("click");
+  expect(wrapper.get<HTMLInputElement>('[data-testid="inherit-worktree-trust"]').element.checked).toBe(true);
 });
 
 it("hides all collaboration controls when disabled by default", () => {

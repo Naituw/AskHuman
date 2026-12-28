@@ -150,6 +150,20 @@ function toggleRexOptimize(optimize: boolean) {
           />
         </SRow>
 
+        <SRow
+          id="agent-collaboration-worktree-trust"
+          :title="label('inheritWorktreeTrust')"
+          :tip="label('inheritWorktreeTrustTip')"
+        >
+          <SSwitch
+            :model-value="settings.inheritWorktreeTrust ?? true"
+            :label="label('inheritWorktreeTrust')"
+            :disabled="busy"
+            testid="inherit-worktree-trust"
+            @change="(inheritWorktreeTrust: boolean) => save({ inheritWorktreeTrust })"
+          />
+        </SRow>
+
         <SRow id="agent-collaboration-autoclose" :title="label('autoCloseTitle')" :tip="label('autoCloseTip')">
           <SSeg
             :model-value="settings.autoCloseGraceSecs"

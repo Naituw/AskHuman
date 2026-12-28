@@ -23,9 +23,11 @@ import SPill from "../shell/SPill.vue";
 import SRow from "../shell/SRow.vue";
 import SSeg from "../shell/SSeg.vue";
 import SSwitch from "../shell/SSwitch.vue";
+import { useAgentCollaboration } from "../useAgentCollaboration";
 
 const { t } = useI18n();
 const ctx = useSettingsContext();
+const { settings: collabSettings, busy: collabBusy, error: collabError, save: saveCollab } = useAgentCollaboration();
 const {
   isMac,
   limits,
@@ -218,7 +220,22 @@ const launchAgents = computed(() => {
         <option value="per-task">{{ t("settings.agentTasks.rexSessionPerTask") }}</option>
       </select>
     </SRow>
+    <SRow
+      v-if="collabSettings"
+      id="task-worktree-trust"
+      :title="t('settings.agentCollaboration.inheritWorktreeTrust')"
+      :tip="t('settings.agentCollaboration.inheritWorktreeTrustTip')"
+    >
+      <SSwitch
+        :model-value="collabSettings.inheritWorktreeTrust ?? true"
+        :label="t('settings.agentCollaboration.inheritWorktreeTrust')"
+        :disabled="collabBusy"
+        testid="task-inherit-worktree-trust"
+        @change="(inheritWorktreeTrust: boolean) => saveCollab({ inheritWorktreeTrust })"
+      />
+    </SRow>
   </SGroup>
+  <SCallout v-if="collabError" tone="err" role="alert">{{ collabError }}</SCallout>
 
   <SCallout v-if="daemonService?.backend === 'unsupported'" id="task-service">
     {{ t("settings.agentTasks.serviceUnsupported") }}

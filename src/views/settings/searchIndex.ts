@@ -354,6 +354,11 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
       t("settings.agentTasks.terminalHint"),
     ] : []),
   ]);
+  add(tasks, "task-worktree-trust", t("settings.agentCollaboration.inheritWorktreeTrust"), [
+    t("settings.agentCollaboration.inheritWorktreeTrustTip"),
+    "worktree",
+    "trust",
+  ]);
   add(tasks, "task-permission", t("settings.agentTasks.permission"), [
     t("settings.agentTasks.permissionAsk"),
     t("settings.agentTasks.permissionDefault"),
@@ -379,6 +384,9 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     t("settings.agentCollaboration.defaultSpawnPermission"),
     t("settings.agentCollaboration.inheritYolo"),
     t("settings.agentCollaboration.agentDefault"),
+    t("settings.agentCollaboration.inheritWorktreeTrust"),
+    t("settings.agentCollaboration.inheritWorktreeTrustTip"),
+    "worktree",
     ...(isMac ? [t("settings.agentCollaboration.rexOptimizeTitle"), "Rex"] : []),
     "Agent Collaboration",
     "Agent 协作",

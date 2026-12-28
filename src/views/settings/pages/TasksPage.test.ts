@@ -8,7 +8,7 @@ import { ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import { copyToClipboard } from "../../../lib/clipboard";
-import type { AntigravityLaunchStatus, CursorLaunchStatus } from "../../../lib/ipc";
+import { saveAgentCollaborationSettings, type AntigravityLaunchStatus, type CursorLaunchStatus } from "../../../lib/ipc";
 import type { AgentKind, AgentTaskReadiness, AgentTaskTerminalStatus, AppConfig } from "../../../lib/types";
 import type { ReadinessIssue } from "../readiness";
 import TasksPage from "./TasksPage.vue";
@@ -16,6 +16,7 @@ import TasksPage from "./TasksPage.vue";
 const useSettingsContext = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
+vi.mock("../../../lib/ipc", () => ({ saveAgentCollaborationSettings: vi.fn(async (settings) => settings) }));
 vi.mock("../../../lib/clipboard", () => ({ copyToClipboard: vi.fn(async () => true) }));
 
 function agent(
@@ -54,6 +55,7 @@ const CONDITIONS: ReadinessIssue[] = ["binary", "lifecycle", "integration"];
 const AGENT_ROWS = ".readiness-matrix .readiness-row:not(.readiness-head)";
 
 interface MountOptions {
+  agentCollaboration?: Partial<AppConfig["agentCollaboration"]>;
   busy?: boolean;
   enabled?: boolean;
   windows?: boolean;
@@ -72,6 +74,7 @@ function mountPage(items: AgentTaskReadiness[] = AGENTS, options: MountOptions =
   const config = ref({
     general: { daemonLifecycle: "keepalive" },
     channels: { autoActivation: false, autoEndWatch: false },
+    agentCollaboration: options.agentCollaboration,
     agentTasks: {
       enabled: options.enabled ?? true,
       permissionPrompt: options.permission ?? "ask",
@@ -118,6 +121,21 @@ describe("TasksPage: Agent readiness", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("lets users disable default worktree trust inheritance with tasks and collaboration off", async () => {
+    const { wrapper } = mountPage(AGENTS, { enabled: false, agentCollaboration: { enabled: false } });
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="task-inherit-worktree-trust"]');
+    expect(toggle.isVisible()).toBe(true);
+    expect(toggle.element.checked).toBe(true);
+
+    await toggle.setValue(false);
+    await flushPromises();
+    expect(saveAgentCollaborationSettings).toHaveBeenCalledWith(
+      { enabled: false, inheritWorktreeTrust: false },
+      { enabled: false },
+    );
+    expect(toggle.element.checked).toBe(false);
   });
 
   it("shows each Agent as its badge, its name and one status tag", async () => {

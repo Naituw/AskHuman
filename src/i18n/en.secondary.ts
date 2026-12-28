@@ -1092,6 +1092,8 @@ export default {
       spawnPermissionDesc: "When permission is omitted, inherit YOLO only if the parent has full access and the child supports it. Otherwise use the child Agent’s defaults. An explicit permission takes precedence.",
       inheritYolo: "Inherit parent YOLO",
       agentDefault: "Use Agent defaults",
+      inheritWorktreeTrust: "Inherit trust for Git worktrees",
+      inheritWorktreeTrustTip: "When on, launching a terminal Agent in a linked git worktree whose main repository is already trusted for that Agent pre-registers the worktree in that Agent's trust config (or passes --approve for Pi). Unrelated untrusted folders still ask for your approval.",
       autoCloseTitle: "Completed child auto-close",
       autoCloseTip: "Choose how long to wait before closing a child session after it finishes. This applies only to sessions started by Agent Collaboration.",
       autoCloseOff: "Off",
@@ -2058,6 +2060,7 @@ export default {
     fastReset: "Fast mode was turned off because the model is no longer available or does not support it.",
     fastUnavailable: "This Codex does not offer speed controls. Update Codex and try again.",
     optionErrors: {
+      workspaceTrustDeclined: "Launch cancelled: the workspace is not yet trusted for this Agent.",
       modelUnavailable: "The Agent no longer offers this model. Refresh the settings and choose another.",
       effortUnavailable: "This effort is not available for the selected model. Refresh the settings and choose another.",
       speedUnavailable: "The selected speed is unavailable for this model or workspace. Refresh the settings and choose again.",
