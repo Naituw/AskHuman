@@ -792,7 +792,7 @@ fn pending_launch_cwd(
         .map(|item| item.cwd.clone())
 }
 
-fn launch_same_cwd(reported: &str, expected: &str) -> bool {
+pub(super) fn launch_same_cwd(reported: &str, expected: &str) -> bool {
     if crate::path_identity::equivalent(reported, expected) {
         return true;
     }
@@ -811,10 +811,7 @@ fn owns_launch_id(state: &ServerState, session_id: &str, launch_id: &str) -> boo
     let expected_uuid = uuid::Uuid::parse_str(launch_id)
         .ok()
         .map(|id| id.hyphenated().to_string());
-    let current_launch_id = state
-        .agents
-        .focus_identity(session_id)
-        .and_then(|(_, _, id)| id);
+    let current_launch_id = state.agents.launch_id_of(session_id);
     match expected_uuid {
         Some(expected) => current_launch_id.as_deref() == Some(expected.as_str()),
         None => current_launch_id.is_none(),
@@ -3313,7 +3310,7 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let (applied, turn_end_spawn, turn_end_reported) = {
+                        let (applied, spawn_observation, turn_end_outcome) = {
                             let mut routing = state.collab_supervision.routing.lock().unwrap();
                             let applied = state.agents.apply_observed(
                                 kind,
@@ -3327,11 +3324,7 @@ async fn control_loop_from(
                             if applied.accepted {
                                 state.close_coord.invalidate_probe(kind, &session_id);
                             }
-                            let turn_end_spawn = if applied.accepted
-                                && ev == LifecycleEvent::TurnEnd
-                                && !silent
-                                && !subagent
-                            {
+                            let spawn_observation = if applied.accepted && !silent && !subagent {
                                 collab::observe_spawn(
                                     state,
                                     trusted_env_launch_id,
@@ -3347,16 +3340,18 @@ async fn control_loop_from(
                             // Publish TurnEnd notices under the same routing lock as the
                             // working->idle transition so a Stop fallback cannot observe zero
                             // working children before the completion notice enters the inbox.
-                            let reported = applied.accepted
-                                && ev == LifecycleEvent::TurnEnd
-                                && collab::turn_ended_under_routing(
+                            let outcome = if applied.accepted && ev == LifecycleEvent::TurnEnd {
+                                collab::turn_ended_under_routing(
                                     state,
                                     &mut routing,
                                     kind,
                                     &session_id,
                                     failed,
-                                );
-                            (applied, turn_end_spawn, reported)
+                                )
+                            } else {
+                                collab::TurnEndOutcome::default()
+                            };
+                            (applied, spawn_observation, outcome)
                         };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
@@ -3368,7 +3363,7 @@ async fn control_loop_from(
                             }
                             break 'apply;
                         }
-                        let mut changed = applied.changed || turn_end_spawn.bound;
+                        let mut changed = applied.changed || spawn_observation.bound;
                         if silent {
                             changed |= state.agents.set_silent(kind, &session_id, true);
                             if let Some(parent_id) = parent_session_id.as_deref() {
@@ -3414,22 +3409,6 @@ async fn control_loop_from(
                         }) {
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
-                        let spawn_observation = if ev == LifecycleEvent::TurnEnd {
-                            turn_end_spawn
-                        } else if !silent && !subagent {
-                            collab::observe_spawn(
-                                state,
-                                trusted_env_launch_id,
-                                kind,
-                                &session_id,
-                                session_cwd.as_deref(),
-                                prompt_sha256.as_deref(),
-                                pid_resolution.is_shared_host(),
-                            )
-                        } else {
-                            collab::SpawnObservation::default()
-                        };
-                        changed |= spawn_observation.bound;
                         if let Some(effective_launch_id) = spawn_observation
                             .launch_id
                             .as_deref()
@@ -3447,7 +3426,7 @@ async fn control_loop_from(
                         }
                         let reported = if ev == LifecycleEvent::TurnEnd {
                             collab::on_turn_end_auto_close_check(state, kind, &session_id);
-                            turn_end_reported
+                            turn_end_outcome.reported
                         } else {
                             collab::observe_lifecycle(
                                 state,
@@ -3461,6 +3440,8 @@ async fn control_loop_from(
                             state.agents.persist();
                             broadcast_agents_state(state);
                             state.collab_notify.notify_waiters();
+                        } else if turn_end_outcome.notified {
+                            collab::notify_update(state);
                         }
                         if matches!(ev, LifecycleEvent::SessionStart | LifecycleEvent::TurnStart) {
                             if let Some(ref path) = event_cwd {

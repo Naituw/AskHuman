@@ -688,8 +688,13 @@ impl Codex {
         let input = top + 1..bottom;
         if input.clone().any(|i| {
             let cells = &rows[i].cells;
-            cells.len() * 2 < width
-                || (cells.iter().skip(1).all(|c| c.ch.is_ascii()) && cells.len() != width)
+            let min_cols = cells.len();
+            let max_cols: usize = cells
+                .iter()
+                .enumerate()
+                .map(|(idx, c)| if idx == 0 || c.ch.is_ascii() { 1 } else { 2 })
+                .sum();
+            min_cols > width || max_cols < width
         }) {
             return Err(NotReady("an input row does not span the screen"));
         }
@@ -1310,10 +1315,13 @@ mod tests {
         missing_bottom_with_draft.cursor.as_mut().unwrap().row = 18;
         assert!(CODEX.read(&missing_bottom_with_draft).is_err());
 
-        // Truncated input row inside full-width shaded padding fails closed.
+        // Truncated input row inside full-width shaded padding fails closed (ASCII and Unicode).
         let mut truncated_input = screen(CODEX_SHADED_IDLE_EMPTY);
         truncated_input.rows[19] = shaded_row("›  ", bg, 3);
         assert!(CODEX.read(&truncated_input).is_err());
+        let mut truncated_unicode = screen(CODEX_SHADED_IDLE_EMPTY);
+        truncated_unicode.rows[19] = shaded_row("› é", bg, 40);
+        assert!(CODEX.read(&truncated_unicode).is_err());
 
         // Narrow/non-full-width shaded block fails closed.
         let mut narrow = screen(CODEX_SHADED_IDLE_EMPTY);

@@ -4,9 +4,10 @@ import { buildSessionTree, sessionProjects, type TreeRow } from "../console/tree
 import { basename, compareProjectGroups } from "../console/model";
 
 export function effectiveQuiescence(a: AgentRecord): AgentQuiescence {
-  if (a.quiescence) return a.quiescence;
   if (a.state === "ended") return "ended";
+  if (a.quiescence && a.quiescence !== "failed" && a.quiescence !== "idle") return a.quiescence;
   if (a.waitingRequestId) return "waitingHuman";
+  if (a.quiescence) return a.quiescence;
   if (a.waitingSupervisor) return "waitingSupervisor";
   return a.state === "working" ? "working" : "idle";
 }

@@ -1643,19 +1643,10 @@ pub(super) struct SpawnObservation {
     pub bound: bool,
 }
 
-fn same_cwd(reported: &str, expected: &str) -> bool {
-    if crate::path_identity::equivalent(reported, expected) {
-        return true;
-    }
-    match (
-        std::fs::canonicalize(reported),
-        std::fs::canonicalize(expected),
-    ) {
-        (Ok(left), Ok(right)) => {
-            crate::path_identity::equivalent(&left.to_string_lossy(), &right.to_string_lossy())
-        }
-        _ => false,
-    }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TurnEndOutcome {
+    pub reported: bool,
+    pub notified: bool,
 }
 
 impl PendingSpawns {
@@ -1822,7 +1813,7 @@ fn replay_settled_turn_end_under_routing(
     routing: &mut Routing,
     kind: AgentKind,
     sid: &str,
-) {
+) -> TurnEndOutcome {
     // Call only after releasing `pending_spawns` so downstream status broadcasts cannot re-enter it.
     if let Some(rec) = state
         .agents
@@ -1833,8 +1824,9 @@ fn replay_settled_turn_end_under_routing(
             .last_turn_result
             .as_ref()
             .is_some_and(|r| r.outcome.needs_attention());
-        turn_ended_under_routing(state, routing, kind, sid, failed);
+        return turn_ended_under_routing(state, routing, kind, sid, failed);
     }
+    TurnEndOutcome::default()
 }
 
 // The hook can arrive before open_spawn_terminal returns the actual placement.
@@ -1864,7 +1856,7 @@ pub(super) fn observe_spawn(
         (p.armed
             && p.agent == kind
             && p.resolved_session.is_none()
-            && cwd.is_none_or(|reported| same_cwd(reported, &p.cwd)))
+            && cwd.is_none_or(|reported| super::launch_same_cwd(reported, &p.cwd)))
         .then(|| id.to_owned())
     });
     let matched_id = direct_id.or_else(|| {
@@ -1882,7 +1874,7 @@ pub(super) fn observe_spawn(
                     && !p.task_sha256.is_empty()
                     && p.task_sha256 == prompt_hash
                     && candidate.seq >= p.min_session_seq
-                    && same_cwd(reported_cwd, &p.cwd)
+                    && super::launch_same_cwd(reported_cwd, &p.cwd)
             })
             .min_by_key(|(_, p)| p.created_at)
             .map(|(id, _)| id.clone())
@@ -2210,7 +2202,7 @@ async fn place_and_bind(
     .await?;
     #[cfg(target_os = "macos")]
     let child_entry;
-    let bound = {
+    let (bound, replayed_session) = {
         let mut routing = state.collab_supervision.routing.lock().unwrap();
         let mut pending = state.pending_spawns.lock().unwrap();
         let p = pending.0.get_mut(&reservation.key).ok_or("spawnExpired")?;
@@ -2240,12 +2232,15 @@ async fn place_and_bind(
         };
         drop(pending);
         if let Some((kind, sid)) = settled {
-            replay_settled_turn_end_under_routing(state, &mut routing, kind, &sid);
-            true
+            let outcome = replay_settled_turn_end_under_routing(state, &mut routing, kind, &sid);
+            (true, outcome.reported.then_some((kind, sid)))
         } else {
-            false
+            (false, None)
         }
     };
+    if let Some((kind, sid)) = replayed_session {
+        state.failure_confirmations.cancel(kind, &sid);
+    }
     reservation.committed = started.launch_id.is_some();
     #[cfg(target_os = "macos")]
     {
@@ -2899,6 +2894,10 @@ fn child_of(entry: &RequestEntry) -> Session {
         entry.agent_family().unwrap(),
         entry.agent_session_id.clone().unwrap(),
     )
+}
+
+pub(super) fn notify_update(state: &Arc<ServerState>) {
+    notify(state);
 }
 
 fn notify(state: &Arc<ServerState>) {
@@ -3957,8 +3956,14 @@ pub(super) fn observe_lifecycle(
 }
 
 fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool) -> bool {
-    let mut routing = state.collab_supervision.routing.lock().unwrap();
-    turn_ended_under_routing(state, &mut routing, kind, id, failed)
+    let outcome = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        turn_ended_under_routing(state, &mut routing, kind, id, failed)
+    };
+    if outcome.notified {
+        notify(state);
+    }
+    outcome.reported
 }
 
 pub(super) fn turn_ended_under_routing(
@@ -3967,15 +3972,16 @@ pub(super) fn turn_ended_under_routing(
     kind: AgentKind,
     id: &str,
     failed: bool,
-) -> bool {
+) -> TurnEndOutcome {
     let child = (kind, id.to_owned());
     wake_if_idle(state, routing, &child, "turnEnd");
     let Some(sup) = active_supervisor(state, &child) else {
-        return false;
+        return TurnEndOutcome::default();
     };
     if !state.config.lock().unwrap().agent_collaboration.enabled {
-        return false;
+        return TurnEndOutcome::default();
     }
+    let mut notified = false;
     if state.registry.supervised_for_child(kind, id).is_empty() {
         let result = state.agents.last_turn_result(kind, id);
         let failed = failed || result.as_ref().is_some_and(|r| r.outcome.needs_attention());
@@ -4000,9 +4006,12 @@ pub(super) fn turn_ended_under_routing(
         );
         state.collab_supervision.push_notice(&sup, notice);
         deliver_pointer(state, routing, &sup);
-        notify(state);
+        notified = true;
     }
-    true
+    TurnEndOutcome {
+        reported: true,
+        notified,
+    }
 }
 
 pub(super) fn revoke_approval(state: &ServerState, kind: AgentKind, id: &str) {

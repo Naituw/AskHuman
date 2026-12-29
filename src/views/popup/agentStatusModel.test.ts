@@ -23,6 +23,12 @@ describe("popup agent status", () => {
     for (const quiescence of ["working", "parkedOnBackground", "waitingChildren", "waitingSupervisor"] as const) {
       expect(isBackgroundRunning({ ...legacy, quiescence })).toBe(true);
     }
+    const failedConfirm = agent("fail", { state: "idle", quiescence: "failed", waitingRequestId: "req-fail" });
+    expect(effectiveQuiescence(failedConfirm)).toBe("waitingHuman");
+    expect(isWaitingHuman(failedConfirm)).toBe(true);
+    expect(summarizePopupAgents([host("local", [failedConfirm])])).toMatchObject({
+      runningCount: 0, waitingCount: 1, totalActive: 1,
+    });
   });
 
   it("counts idle sessions awaiting work and excludes ended and legacy idle sessions", () => {

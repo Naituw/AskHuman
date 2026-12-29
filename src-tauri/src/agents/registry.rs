@@ -2943,6 +2943,17 @@ impl AgentRegistry {
         true
     }
 
+    /// Return the bound launch UUID for a session (active or ended).
+    pub fn launch_id_of(&self, session_id: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .active
+            .iter()
+            .chain(inner.ended.iter())
+            .find(|record| record.session_id == session_id)
+            .and_then(|record| record.launch_id.clone())
+    }
+
     /// The terminal a test says a session runs in, instead of the one found from its process.
     #[cfg(test)]
     pub fn set_terminal_for_test(&self, session_id: &str, terminal: &str) {

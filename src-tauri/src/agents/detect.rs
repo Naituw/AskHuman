@@ -237,12 +237,34 @@ fn matches_agent(entry: &ProcEntry, kind: AgentKind) -> bool {
 /// 只认「codex 后的子命令位」而非「参数里任意出现 app-server」，以免把提示词里恰好含
 /// "app-server" 的 TUI（如 `codex exec "用 app-server 提问"`）误判。嵌入 / 旧模式 TUI 命令为纯
 /// `codex`（子命令是 `exec`/`resume`/无）→ 返回 false，pid 照常可用。
+/// Extract the subcommand for `target` from a process command line without scanning prompt text
+/// after `--` or arbitrary non-wrapper arguments.
+fn executable_subcommand<'a>(
+    tokens: &[&'a str],
+    target: &str,
+    parse: fn(&[&'a str]) -> Option<&'a str>,
+) -> Option<&'a str> {
+    let first = *tokens.first()?;
+    if basename(first) == target {
+        return parse(&tokens[1..]);
+    }
+    if matches!(
+        basename(first).as_str(),
+        "node" | "nodejs" | "bun" | "deno" | "env" | "npx" | "tsx" | "ts-node" | "volta-shim"
+    ) {
+        let idx = tokens[1..]
+            .iter()
+            .take_while(|t| **t != "--")
+            .position(|tok| basename(tok) == target)?;
+        return parse(&tokens[idx + 2..]);
+    }
+    None
+}
+
 fn is_shared_app_server(entry: &ProcEntry) -> bool {
     let command = entry.command.to_ascii_lowercase();
     let tokens: Vec<&str> = command.split_whitespace().collect();
-    tokens.iter().enumerate().any(|(i, tok)| {
-        basename(tok) == "codex" && codex_subcommand(&tokens[i + 1..]) == Some("app-server")
-    })
+    executable_subcommand(&tokens, "codex", codex_subcommand) == Some("app-server")
 }
 
 /// Identifies a shared `agy acp` process (such as an external host's Antigravity provider) that can host
@@ -251,10 +273,7 @@ fn is_shared_app_server(entry: &ProcEntry) -> bool {
 fn is_shared_agy_acp(entry: &ProcEntry) -> bool {
     let command = entry.command.to_ascii_lowercase();
     let tokens: Vec<&str> = command.split_whitespace().collect();
-    tokens
-        .iter()
-        .enumerate()
-        .any(|(i, tok)| basename(tok) == "agy" && agy_subcommand(&tokens[i + 1..]) == Some("acp"))
+    executable_subcommand(&tokens, "agy", agy_subcommand) == Some("acp")
 }
 
 /// Identifies the shared `agent-host-daemon` background daemon shared across Cursor 3.33+
@@ -295,6 +314,9 @@ fn agy_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut i = 0;
     while i < args.len() {
         let t = args[i];
+        if t == "--" {
+            return None;
+        }
         if !t.starts_with('-') {
             return Some(t);
         }
@@ -349,6 +371,9 @@ fn codex_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut i = 0;
     while i < args.len() {
         let t = args[i];
+        if t == "--" {
+            return None;
+        }
         if !t.starts_with('-') {
             return Some(t);
         }
@@ -1874,6 +1899,12 @@ mod tests {
             "codex --dangerously-bypass-approvals-and-sandbox 帮我分析一下提交",
             // -c 的值碰巧含 app-server 字样也不应误判（子命令缺省 / 另有子命令）
             "codex -c foo.app-server=true resume",
+            // Prompt arguments mentioning `codex app-server` or `app-server` after `--` must stay
+            // classified as a dedicated TUI session, never as a shared app-server host.
+            "codex -- Fix shared Codex app-server launch binding",
+            "codex -- app-server",
+            "codex Fix shared Codex app-server launch binding",
+            "zsh -c \"echo codex app-server\"",
         ] {
             let e = ProcEntry {
                 pid: 1,
@@ -1937,6 +1968,8 @@ mod tests {
             "agy",
             "/Users/u/.local/bin/agy --workspace /tmp/repo",
             "agy chat \"talk about acp\"",
+            "agy -- Fix agy acp",
+            "agy -- acp",
             "node acp-tool acp",
         ] {
             let e = ProcEntry {

@@ -279,7 +279,7 @@ impl Cards {
         self.persist(&inner);
     }
 
-    fn cancel(&self, kind: AgentKind, sid: &str) {
+    pub(super) fn cancel(&self, kind: AgentKind, sid: &str) {
         let mut inner = self.inner.lock().unwrap();
         if let Some((_, cancel)) = inner.active.remove(&(kind, sid.into())) {
             cancel.notify_one();

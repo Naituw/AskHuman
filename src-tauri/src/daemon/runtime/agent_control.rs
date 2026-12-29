@@ -2132,7 +2132,7 @@ pub(super) fn apply(
         .result
         .as_ref()
         .is_some_and(|r| r.outcome.needs_attention());
-    let (applied, turn_end_reported) = {
+    let (applied, turn_end_outcome) = {
         let mut routing = state.collab_supervision.routing.lock().unwrap();
         let applied =
             state
@@ -2142,16 +2142,21 @@ pub(super) fn apply(
             state.close_coord.invalidate_probe(kind, sid);
         }
         // Publish TurnEnd notices under the same routing lock as the working->idle transition.
-        let reported = applied.accepted
-            && event == LifecycleEvent::TurnEnd
-            && super::collab::turn_ended_under_routing(state, &mut routing, kind, sid, failed);
-        (applied, reported)
+        let outcome = if applied.accepted && event == LifecycleEvent::TurnEnd {
+            super::collab::turn_ended_under_routing(state, &mut routing, kind, sid, failed)
+        } else {
+            super::collab::TurnEndOutcome::default()
+        };
+        (applied, outcome)
     };
+    if turn_end_outcome.notified {
+        super::collab::notify_update(state);
+    }
     let reported = if !applied.accepted {
         false
     } else if event == LifecycleEvent::TurnEnd {
         super::collab::on_turn_end_auto_close_check(state, kind, sid);
-        turn_end_reported
+        turn_end_outcome.reported
     } else {
         super::collab::observe_lifecycle(state, kind, sid, event, failed || ended_while_working)
     };

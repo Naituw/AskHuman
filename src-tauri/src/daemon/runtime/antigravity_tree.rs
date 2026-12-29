@@ -119,10 +119,6 @@ struct Node {
 }
 
 impl Node {
-    fn new(running: bool) -> Self {
-        Self::with_seen(running, Instant::now())
-    }
-
     fn with_seen(running: bool, seen: Instant) -> Self {
         Node {
             seen,
@@ -174,9 +170,24 @@ struct Inner {
     /// conversation, in a tree or not: it is what the conversation did last that matters, and the
     /// next thing it does (a turn, a tool, a final `Stop`) ends the pause.
     paused: HashMap<String, Instant>,
+    /// Monotonic virtual clock offset used by tests to advance time forward without subtracting
+    /// from `Instant::now()` (which can underflow on freshly booted Linux or Windows VMs).
+    #[cfg(test)]
+    clock_offset: Duration,
 }
 
 impl Inner {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Instant::now() + self.clock_offset
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
     fn root_of(&self, id: &str) -> String {
         let mut at = id;
         for _ in 0..MAX_DEPTH {
@@ -241,11 +252,11 @@ impl Inner {
     }
 
     fn running_descendants(&self, root: &str) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         self.descendants(root).iter().any(|child| {
-            self.nodes
-                .get(child)
-                .is_some_and(|node| node.running && now.duration_since(node.seen) < STALE)
+            self.nodes.get(child).is_some_and(|node| {
+                node.running && now.saturating_duration_since(node.seen) < STALE
+            })
         })
     }
 
@@ -253,13 +264,13 @@ impl Inner {
     fn unread(&self, root: &str) -> bool {
         let mut members = self.descendants(root);
         members.push(root.to_string());
-        let now = Instant::now();
+        let now = self.now();
         self.sent.iter().any(|((from, to), sent)| {
             members.contains(from)
                 && members.contains(to)
                 && sent
                     .at
-                    .is_some_and(|at| now.duration_since(at) < UNREAD_GRACE)
+                    .is_some_and(|at| now.saturating_duration_since(at) < UNREAD_GRACE)
                 && sent.count
                     > self
                         .read
@@ -272,19 +283,20 @@ impl Inner {
     /// Whether `id` has any non-subagent background task (`run_command`, `schedule`, …) still in
     /// flight.
     fn running_tasks(&self, id: &str) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         self.tasks.get(id).is_some_and(|tasks| {
             tasks
                 .values()
-                .any(|seen| now.duration_since(*seen) < TASK_STALE)
+                .any(|seen| now.saturating_duration_since(*seen) < TASK_STALE)
         })
     }
 
     fn parking_blocker(&self, root: &str) -> Option<&'static str> {
+        let now = self.now();
         if self
             .paused
             .get(root)
-            .is_none_or(|at| at.elapsed() >= TASK_STALE)
+            .is_none_or(|at| now.saturating_duration_since(*at) >= TASK_STALE)
         {
             Some("working")
         } else if !self.running_tasks(root) {
@@ -302,13 +314,13 @@ impl Inner {
     /// during `root`'s current turn. Covers the narrow hook-reordering race where a child's final
     /// `Stop` reaches the daemon right before the root's `Stop(fullyIdle == false)`.
     fn child_just_finished(&self, root: &str) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let root_turn = self.nodes.get(root).and_then(|node| node.last_running);
         self.descendants(root).iter().any(|child| {
             self.nodes.get(child).is_some_and(|node| {
                 !node.running
                     && node.ended_at.is_some_and(|ended| {
-                        now.duration_since(ended) < CHILD_FINAL_RACE_GRACE
+                        now.saturating_duration_since(ended) < CHILD_FINAL_RACE_GRACE
                             && root_turn.is_none_or(|started| ended >= started)
                     })
             })
@@ -401,7 +413,7 @@ impl Trees {
 
     pub(super) fn checkpoint(&self) -> AntigravityTreeCheckpoint {
         let mut inner = self.lock();
-        let now = Instant::now();
+        let now = inner.now();
         let wall = now_ms();
         inner.prune(now);
         let timestamp = |seen| wall.saturating_sub(now.duration_since(seen).as_millis() as u64);
@@ -527,6 +539,8 @@ impl Trees {
                 .into_iter()
                 .map(|(id, tasks)| (id, instants(tasks)))
                 .collect(),
+            #[cfg(test)]
+            clock_offset: Duration::ZERO,
         };
         saved.prune(now);
         *self.lock() = saved;
@@ -574,18 +588,18 @@ impl Trees {
                 None => break,
             }
         }
+        let now = inner.now();
         inner.parent.insert(child.to_string(), parent.to_string());
         inner
             .nodes
             .entry(parent.to_string())
-            .or_insert_with(|| Node::new(false));
+            .or_insert_with(|| Node::with_seen(false, now));
         let child_node = if let Some(ended_at) = inner.early_finals.remove(child) {
             Node {
                 ended_at: Some(ended_at),
                 ..Node::with_seen(false, ended_at)
             }
         } else {
-            let now = Instant::now();
             match step_age(created_at, SystemTime::now()) {
                 Some(age) if age >= STALE => Node::with_seen(false, now),
                 Some(age) => Node::with_seen(true, now.checked_sub(age).unwrap_or(now)),
@@ -620,7 +634,7 @@ impl Trees {
             inner.read.retain(|(reader, _), _| reader != id);
             inner.tasks.remove(id);
         }
-        let now = Instant::now();
+        let now = inner.now();
         let now_sys = SystemTime::now();
         for (recipient, at) in found.sent {
             let age = step_age(at, now_sys);
@@ -689,12 +703,13 @@ impl Trees {
     /// Records an event without creating a tree for an unlinked conversation.
     pub fn record(&self, id: &str, seen: Seen) -> Recorded {
         let mut inner = self.lock();
+        let now = inner.now();
         if seen == Seen::Final {
             inner.tasks.remove(id);
         }
         match &seen {
             Seen::Waiting(_) => {
-                inner.paused.insert(id.to_string(), Instant::now());
+                inner.paused.insert(id.to_string(), now);
             }
             Seen::Running | Seen::Final => {
                 inner.paused.remove(id);
@@ -704,7 +719,7 @@ impl Trees {
         if !child {
             match seen {
                 Seen::Final => {
-                    inner.early_finals.insert(id.to_string(), Instant::now());
+                    inner.early_finals.insert(id.to_string(), now);
                 }
                 Seen::Running => {
                     inner.early_finals.remove(id);
@@ -716,7 +731,6 @@ impl Trees {
             return Recorded::default();
         }
         let root = inner.root_of(id);
-        let now = Instant::now();
         let generation = if child {
             let Some(node) = inner.nodes.get_mut(id) else {
                 return Recorded::default();
@@ -845,7 +859,8 @@ impl Trees {
             .into_iter()
             .filter_map(|root| inner.settle(&root).map(|end| (root, end)))
             .collect();
-        inner.prune(Instant::now());
+        let now = inner.now();
+        inner.prune(now);
         ended
     }
 
@@ -858,29 +873,20 @@ impl Trees {
     #[cfg(test)]
     pub(super) fn park_for_test(&self, id: &str) {
         let mut inner = self.lock();
-        inner.paused.insert(id.to_string(), Instant::now());
+        let now = inner.now();
+        inner.paused.insert(id.to_string(), now);
         inner
             .tasks
             .entry(id.to_string())
             .or_default()
-            .insert(format!("{id}/task-1"), Instant::now());
+            .insert(format!("{id}/task-1"), now);
     }
 
-    /// Backdates paused, task, and node timestamps to simulate elapsed wall time in tests.
+    /// Advances the test virtual clock forward to simulate elapsed wall time without underflowing
+    /// `Instant::now()` on low-uptime VMs.
     #[cfg(test)]
     pub(super) fn age_for_test(&self, delta: Duration) {
-        let mut inner = self.lock();
-        for at in inner.paused.values_mut() {
-            *at -= delta;
-        }
-        for tasks in inner.tasks.values_mut() {
-            for seen in tasks.values_mut() {
-                *seen -= delta;
-            }
-        }
-        for node in inner.nodes.values_mut() {
-            node.seen -= delta;
-        }
+        self.lock().clock_offset += delta;
     }
 
     /// Whether the conversation's last `Stop` left only background commands or timers running: its
@@ -895,10 +901,11 @@ impl Trees {
     /// work or sub-agents running within the same logical turn.
     pub fn is_paused(&self, id: &str) -> bool {
         let inner = self.lock();
+        let now = inner.now();
         inner
             .paused
             .get(id)
-            .is_some_and(|at| at.elapsed() < TASK_STALE)
+            .is_some_and(|at| now.saturating_duration_since(*at) < TASK_STALE)
     }
 
     /// Keeps existing paused state, tracked background tasks, and tree liveness fresh for sessions
@@ -908,8 +915,8 @@ impl Trees {
         if session_ids.is_empty() {
             return false;
         }
-        let now = Instant::now();
         let mut inner = self.lock();
+        let now = inner.now();
         let mut hit = false;
         for id in session_ids {
             if let Some(at) = inner.paused.get_mut(id) {
