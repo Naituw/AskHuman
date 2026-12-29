@@ -48,8 +48,6 @@ export function enhanceAttachmentMermaid(
     style.textContent = CSS;
     document.head.appendChild(style);
   }
-  const render = options.render ?? (async (source, theme, fontSize) =>
-    (await loadMermaidAdapter()).renderMermaid(source, theme, fontSize));
   const labels = options.labels;
   const notify = () => {
     options.updated?.();
@@ -89,7 +87,14 @@ export function enhanceAttachmentMermaid(
     const fontSize = Number.parseFloat(window.getComputedStyle(root).fontSize) || 14;
     const current = () => !disposed && root.contains(block);
     try {
-      const rendered = await render(source, options.theme, fontSize);
+      let rendered: MermaidDocument;
+      if (options.render) {
+        rendered = await options.render(source, options.theme, fontSize);
+      } else {
+        const renderer = await loadMermaidAdapter();
+        if (!current()) return;
+        rendered = await renderer.renderMermaid(source, options.theme, fontSize);
+      }
       if (!current()) return;
       status.remove();
       const canvas = document.createElement("div");

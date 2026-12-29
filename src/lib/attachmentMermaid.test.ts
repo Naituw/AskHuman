@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { enhanceAttachmentMermaid, type AttachmentMermaidLabels } from "./attachmentMermaid";
 
+const mermaidLoader = vi.hoisted(() => ({
+  loadMermaidAdapter: vi.fn(),
+}));
+vi.mock("./mermaidLoader", () => ({
+  loadMermaidAdapter: mermaidLoader.loadMermaidAdapter,
+}));
+
 const labels: AttachmentMermaidLabels = {
   copy: "Copy", copied: "Copied", diagram: "Diagram", showSource: "Source", showDiagram: "Diagram",
   rendering: "Rendering", failed: "Failed", tooLarge: "Too large", tooMany: "Too many",
@@ -80,6 +87,21 @@ describe("attachment Mermaid enhancement", () => {
     finish(rendered);
     await controller.done;
     expect(root.textContent).toBe("Other attachment");
+    expect(root.querySelector("iframe")).toBeNull();
+  });
+
+  it("skips rendering when disposed before the Mermaid adapter finishes loading", async () => {
+    const root = host();
+    const renderMermaid = vi.fn(async () => rendered);
+    let resolveAdapter!: (adapter: { renderMermaid: typeof renderMermaid }) => void;
+    mermaidLoader.loadMermaidAdapter.mockReset().mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAdapter = resolve; }),
+    );
+    const controller = enhanceAttachmentMermaid(root, { labels, theme: "light" });
+    controller.dispose();
+    resolveAdapter({ renderMermaid });
+    await controller.done;
+    expect(renderMermaid).not.toHaveBeenCalled();
     expect(root.querySelector("iframe")).toBeNull();
   });
 });

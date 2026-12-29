@@ -9,6 +9,7 @@ import notes from "../../ios/Fixtures/wire-v1/markdown-notes.json";
 import AttachmentMarkdownContent from "./AttachmentMarkdownContent.vue";
 
 const render = vi.hoisted(() => vi.fn());
+const loadMermaidAdapter = vi.hoisted(() => vi.fn(async () => ({ renderMermaid: render })));
 const prepare = vi.hoisted(() => vi.fn());
 vi.mock("../lib/ipc", async importOriginal => ({
   ...await importOriginal<typeof import("../lib/ipc")>(),
@@ -19,7 +20,7 @@ vi.mock("../lib/ipc", async importOriginal => ({
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (token: string) => "askhuman-image://localhost/" + token,
 }));
-vi.mock("../lib/mermaidLoader", () => ({ loadMermaidAdapter: async () => ({ renderMermaid: render }) }));
+vi.mock("../lib/mermaidLoader", () => ({ loadMermaidAdapter }));
 const html = '<p>Body</p><a href="">Blocked</a><div class="mermaid-block" data-mermaid-pending><pre><code class="language-mermaid">flowchart TD\nA--&gt;B\n</code></pre></div>';
 enableAutoUnmount(afterEach);
 
@@ -44,6 +45,7 @@ describe("attachment Markdown content", () => {
     applyTheme("light");
     i18n.global.locale.value = "en";
     render.mockReset().mockResolvedValue({ documentUrl: "data:text/html;charset=UTF-8;base64,PGh0bWw+PC9odG1sPg==", width: 300, height: 180, findText: "A B", accTitle: "Flow", accDescription: "" });
+    loadMermaidAdapter.mockReset().mockImplementation(async () => ({ renderMermaid: render }));
   });
   it("renders backend-marked diagrams and redraws for appearance without changing the URL policy", async () => {
     const wrapper = mount(AttachmentMarkdownContent, { props: { html }, global: { plugins: [i18n] }, attachTo: document.body });
@@ -70,6 +72,21 @@ describe("attachment Markdown content", () => {
     await flushPromises();
     expect(wrapper.findAll("iframe")).toHaveLength(0);
     expect(render).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips rendering inline Mermaid blocks if disposed before the adapter finishes loading", async () => {
+    await markdownReady;
+    let resolveAdapter!: (adapter: { renderMermaid: typeof render }) => void;
+    loadMermaidAdapter.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAdapter = resolve; }),
+    );
+    const wrapper = mount(AttachmentMarkdownContent, { props: { html }, global: { plugins: [i18n] }, attachTo: document.body });
+    await flushPromises();
+    expect(loadMermaidAdapter).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+    resolveAdapter({ renderMermaid: render });
+    await flushPromises();
+    expect(render).not.toHaveBeenCalled();
   });
 
   const plain = new MarkdownIt({ breaks: true });

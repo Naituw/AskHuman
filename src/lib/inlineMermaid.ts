@@ -229,6 +229,7 @@ export function enhanceInlineMermaid(root: HTMLElement, options: {
     makeStatus(wrapper, "rendering");
     try {
       const renderer = await loadMermaidAdapter();
+      if (disposed || !root.contains(wrapper)) return;
       const fontSize = diagramFontSize(wrapper);
       const document = await renderer.renderMermaid(
         source,

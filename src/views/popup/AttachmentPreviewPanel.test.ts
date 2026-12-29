@@ -35,6 +35,22 @@ vi.mock("../../lib/ipc", () => ({
     sandboxDocs.delete(token);
   }),
 }));
+// Keep Mermaid out of unit tests for panel chrome so mounting a diagram block never loads the full bundle.
+const mermaid = vi.hoisted(() => {
+  const renderMermaid = vi.fn(async () => ({
+    documentUrl: "about:blank",
+    width: 600,
+    height: 380,
+    accTitle: "A diagram",
+    accDescription: "",
+    findText: "",
+  }));
+  const loadMermaidAdapter = vi.fn(async () => ({ renderMermaid }));
+  return { renderMermaid, loadMermaidAdapter };
+});
+vi.mock("../../lib/mermaidLoader", () => ({
+  loadMermaidAdapter: mermaid.loadMermaidAdapter,
+}));
 // Keep what the panel hands the native hook, to see when it tells the view to step aside.
 const native = vi.hoisted(() => ({ deps: undefined as undefined | { blocked: { value: boolean }; corner?: { value: HTMLElement | null } } }));
 vi.mock("./useNativeAttachmentPreview", async () => {
@@ -107,13 +123,21 @@ const mouse = (type: string, init: MouseEventInit = {}) => new MouseEvent(type, 
 const anchors = (wrapper: ReturnType<typeof setup>["wrapper"]) => wrapper.findAll(".attachment-preview-markdown a");
 
 describe("AttachmentPreviewPanel and the files the text links to", () => {
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
   beforeEach(() => {
     vi.mocked(openPath).mockClear();
+    mermaid.renderMermaid.mockClear();
+    mermaid.loadMermaidAdapter.mockReset().mockImplementation(async () => ({ renderMermaid: mermaid.renderMermaid }));
     i18n.global.locale.value = "en";
-    Element.prototype.scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, writable: true, value: vi.fn() });
     vi.stubGlobal("CSS", { escape: (value: string) => value });
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    if (originalScrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  });
 
   it("steps through attachments with a count and arrows", async () => {
     const { wrapper, showPreview } = setup();
@@ -606,7 +630,9 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     range.setEnd(last, last.childNodes.length);
     const rect = new DOMRect(45, 50, 30, 21);
     Object.assign(range, { getClientRects: () => [rect], getBoundingClientRect: () => rect });
-    window.getSelection()!.addRange(range);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
     expect(adapter.selection()).toBe("more\r\ntext");
     await wrapper.get(".attachment-preview-body").trigger("mouseup");
     await wrapper.get(".doc-an-fab").trigger("click");
@@ -620,7 +646,6 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
   });
 
   it("clears imageFailed when panelContent reloads under the same previewKey", async () => {
-    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     const panelContent = shallowRef<Record<string, unknown> | null>({
       kind: "image",
       url: "askhuman-image://localhost/token-1",
@@ -649,6 +674,22 @@ describe("AttachmentPreviewPanel and the files the text links to", () => {
     };
     await flushPromises();
     expect(wrapper.get("img").attributes("src")).toBe("askhuman-image://localhost/token-1");
+  });
+
+  it("skips rendering a Mermaid diagram if the panel unmounts before the adapter finishes loading", async () => {
+    let resolveAdapter!: (adapter: { renderMermaid: typeof mermaid.renderMermaid }) => void;
+    mermaid.loadMermaidAdapter.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAdapter = resolve; }),
+    );
+    const { wrapper } = setup({
+      activeBlock: ref({ id: "m", kind: "mermaid", title: "d", text: "graph TD" }),
+      isInlineBlockPreview: ref(true),
+      panelContent: ref({ kind: "inlineBlock", block: { id: "m", kind: "mermaid", title: "d", text: "graph TD" } }),
+    });
+    wrapper.unmount();
+    resolveAdapter({ renderMermaid: mermaid.renderMermaid });
+    await flushPromises();
+    expect(mermaid.renderMermaid).not.toHaveBeenCalled();
   });
 });
 

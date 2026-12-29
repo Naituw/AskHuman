@@ -19,6 +19,7 @@ watch([() => props.source, effectiveColorScheme], async ([source, scheme], _, on
   status.value = "rendering";
   try {
     const renderer = await loadMermaidAdapter();
+    if (!current) return;
     const result = await renderer.renderMermaid(source, scheme, 14);
     if (current) diagram.value = result;
   } catch {
