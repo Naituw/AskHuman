@@ -219,4 +219,47 @@ describe("a request another Mac asked, in the history detail", () => {
     expect(text).not.toContain("mac:studio");
     expect(text).toContain("The reply was sent from another device. This device keeps no copy of it.");
   });
+
+  it("renders a remote note settled elsewhere without fabricating a local Received pill", async () => {
+    const note = remoteEntry(
+      { outcome: "answeredElsewhere", by: "iPhone 15" },
+      {
+        id: "mac:studio:note-1",
+        async: true,
+        message: { text: "Build finished cleanly", files: [] },
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+        answers: [],
+      },
+    );
+    const wrapper = mountDetail(note);
+    expect(wrapper.get(".status-banner").classes()).toContain("elsewhere");
+    expect(wrapper.get(".status-banner").classes()).not.toContain("cancel");
+    expect(wrapper.get(".status-text").text()).toBe("Answered on iPhone 15");
+    expect(wrapper.get(".meta-host").text()).toBe("From Mac Studio");
+    expect(wrapper.get(".note-chip").text()).toBe("Note");
+    expect(wrapper.text()).toContain("Build finished cleanly");
+    expect(wrapper.find("[data-note-outcome]").exists()).toBe(false);
+    expect(wrapper.find(".note-received").exists()).toBe(false);
+
+    await wrapper.get(".status-banner .copy-btn").trigger("click");
+    await flushPromises();
+    expect(copied[0]).toContain("Answered on iPhone 15");
+    expect(copied[0]).toContain("From Mac Studio");
+    expect(copied[0]).toContain("Build finished cleanly");
+    expect(copied[0]).not.toContain("Received");
+
+    // A remote note handled on this Mac still shows its Received pill.
+    const localHandled = mountDetail(remoteEntry(
+      { outcome: "answered", by: null },
+      {
+        id: "mac:studio:note-2",
+        async: true,
+        message: { text: "Deploy ready", files: [] },
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+        answers: [{ selectedOptions: ["Received"], userInput: null, images: [], files: [] }],
+      },
+    ));
+    expect(localHandled.get(".status-text").text()).toBe("Handled via Desktop popup");
+    expect(localHandled.get(".note-received").text()).toBe("Received");
+  });
 });

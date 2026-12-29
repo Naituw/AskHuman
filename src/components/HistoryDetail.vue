@@ -273,6 +273,7 @@ function buildPlainText(): string {
 
 /** What became of a note, as the lines a copy holds: that it was received, or the reply and the way it went. */
 function noteLines(): string[] {
+  if (replyIsElsewhere(props.entry)) return [];
   const reply = noteReply.value;
   if (!reply) return ["", t("history.noteReceived")];
   const lines = ["", t("history.copyNoteReply", { route: t(`history.noteRoute.${reply.delivery}`) })];
@@ -598,8 +599,8 @@ const thumbs = computed(() => {
         :remote="!!remote" :remote-host-name="remote?.hostName" />
     </template>
 
-    <!-- A note: what became of it. A reply keeps the way it reached the Agent. -->
-    <div v-if="isNote" class="q-block note-outcome" :class="{ 'with-divider': showMessage }" data-note-outcome data-find-seg="note">
+    <!-- A note: what became of it. A reply keeps the way it reached the Agent; when handled elsewhere, this device has no copy of whether it was acknowledged or replied to. -->
+    <div v-if="isNote && !replyIsElsewhere(entry)" class="q-block note-outcome" :class="{ 'with-divider': showMessage }" data-note-outcome data-find-seg="note">
       <template v-if="noteReply">
         <div class="q-header">
           <span class="q-label" data-find-skip>{{ t("history.reply") }}</span>

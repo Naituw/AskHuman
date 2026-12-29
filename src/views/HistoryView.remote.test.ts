@@ -172,4 +172,28 @@ describe("history: requests another Mac asked", () => {
     await settle();
     expect(summaries(view)).toEqual(["answered here", "answered on the phone", "withdrawn", "other session"]);
   });
+
+  it("lists and finds a remote note settled elsewhere with its elsewhere and note badges", async () => {
+    mocks.entries = [
+      remoteOf("r-note", "Build finished cleanly", "answeredElsewhere", {
+        async: true,
+        askedAtMs: 1_699_999_900_000,
+        questions: [{ message: "", predefinedOptions: [{ text: "Received", recommended: false }] }],
+      }),
+    ];
+    const view = await mountHistory();
+    const row = view.get(".entry");
+    expect(row.get(".badge").text()).toBe("Answered elsewhere");
+    expect(row.get(".badge").classes()).toContain("elsewhere");
+    expect(row.get(".badge").classes()).not.toContain("cancel");
+    expect(row.get(".host-badge").text()).toBe("Mac Studio");
+    expect(row.get(".note-badge").text()).toBe("Note");
+    expect(row.get(".entry-summary").text()).toBe("Build finished cleanly");
+
+    const search = view.get("input.search-input");
+    for (const term of ["note", "studio", "iphone", "answered elsewhere"]) {
+      await search.setValue(term);
+      expect(summaries(view)).toEqual(["Build finished cleanly"]);
+    }
+  });
 });

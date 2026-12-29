@@ -1117,3 +1117,81 @@ async fn a_remote_request_nobody_saw_or_whose_pairing_ended_is_not_kept() {
     assert_eq!(crate::history::count(), 1);
     assert!(crate::history::entry_by_id("mac:a:seen").is_some());
 }
+
+fn shown_note_mirror(
+    state: &Arc<ServerState>,
+    peer: &str,
+    id: &str,
+) -> Arc<crate::daemon::request::RemoteEntry> {
+    let entry = shown_mirror(state, peer, id);
+    let mut mirror = entry.mirror.lock().unwrap();
+    mirror.summary.popup_kind = Some("note".into());
+    mirror.summary.created_at = 1_700_000_000_000;
+    mirror.summary.preview = "Build finished cleanly".into();
+    let view = mirror.view.as_mut().unwrap();
+    view.popup_kind = Some("note".into());
+    let ask = view.ask.as_mut().unwrap();
+    ask.r#async = true;
+    ask.message.text = "Build finished cleanly".into();
+    drop(mirror);
+    entry
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shown_remote_note_settled_elsewhere_is_kept_while_unhandled_notes_are_dropped() {
+    use crate::onboarding::testutil;
+    if !testutil::in_child() {
+        testutil::run_in_child(
+            module_path!(),
+            "a_shown_remote_note_settled_elsewhere_is_kept_while_unhandled_notes_are_dropped",
+        );
+        return;
+    }
+    testutil::throwaway_home();
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    state.config.lock().unwrap().general.history_limit = 50;
+    let h = host(&state);
+
+    // Note acknowledged on iPhone (e.g. note.ackBatch) -> peer receives answeredElsewhere.
+    shown_note_mirror(&state, "a", "n-phone");
+    let phone_ack = ended("n-phone", "answeredElsewhere", false, Some("iPhone 15"));
+    h.on_remote_resolved("a", &phone_ack);
+
+    let kept = crate::history::entry_by_id("mac:a:n-phone")
+        .expect("a shown remote note settled elsewhere must be persisted in peer history");
+    assert!(kept.r#async);
+    assert!(!crate::history::is_own(&kept));
+    assert_eq!(kept.project, "mac:a:/tmp/proj");
+    assert_eq!(kept.agent_kind.as_deref(), Some("claude"));
+    assert_eq!(kept.agent_session_id.as_deref(), Some("shared"));
+    assert_eq!(kept.asked_at_ms, Some(1_700_000_000_000));
+    assert_eq!(kept.message.text, "Build finished cleanly");
+    let remote = kept.remote.as_ref().expect("marked as remote");
+    assert_eq!(
+        remote.outcome,
+        crate::history::RemoteOutcome::AnsweredElsewhere
+    );
+    assert_eq!(remote.by.as_deref(), Some("iPhone 15"));
+
+    // Replay after reconnect must dedupe cleanly.
+    h.on_remote_resolved("a", &phone_ack);
+    assert_eq!(crate::history::count(), 1);
+
+    // Genuinely cancelled / expired remote notes stay omitted from peer history.
+    shown_note_mirror(&state, "a", "n-cancelled");
+    h.on_remote_resolved("a", &ended("n-cancelled", "cancelled", false, None));
+    shown_note_mirror(&state, "a", "n-expired");
+    h.on_remote_resolved("a", &ended("n-expired", "expired", false, None));
+    assert_eq!(crate::history::count(), 1);
+    assert!(crate::history::entry_by_id("mac:a:n-cancelled").is_none());
+    assert!(crate::history::entry_by_id("mac:a:n-expired").is_none());
+
+    // Local own-only lookups must still exclude remote notes.
+    assert_eq!(
+        crate::history::recent_sends_for_session("claude", "shared", 5).total,
+        0
+    );
+    assert!(!crate::history::has_agent_origin());
+}

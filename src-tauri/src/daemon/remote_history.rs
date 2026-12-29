@@ -24,8 +24,8 @@ fn compact_thumb(thumb: &str) -> Option<String> {
 
 /// The history entry of a remote request that ended as `outcome` says, or `None` when it is not kept: only asks are
 /// (a Stop card is one, kept as it is on the Mac that asks it; a permission card is no reply there either), a note
-/// that was not handled here is no exchange, and a request that ended only because its pairing was removed has
-/// nothing recorded about it.
+/// that ended without being handled is no exchange, and a request that ended only because its pairing was removed
+/// has nothing recorded about it.
 ///
 /// `sent` is the answer this Mac submitted for it. It is known only when this Mac won the request.
 pub(crate) fn entry(
@@ -74,7 +74,7 @@ pub(crate) fn entry(
         (RemoteOutcome::Answered, None) => (ChannelAction::Send, Vec::new(), Vec::new()),
         _ => (ChannelAction::Cancel, Vec::new(), Vec::new()),
     };
-    if ask.r#async && action == ChannelAction::Cancel {
+    if ask.r#async && how != RemoteOutcome::AnsweredElsewhere && action == ChannelAction::Cancel {
         return None;
     }
     // A todo option names an entry of the origin's queue; there is nothing here for it to point at.
@@ -458,13 +458,116 @@ mod tests {
     }
 
     #[test]
-    fn a_note_is_kept_only_when_this_mac_handled_it() {
+    fn a_note_is_kept_when_handled_here_or_on_another_device() {
         let note = mirror_entry("note", "/Users/me/app", true);
         let handled = entry(&note, &resolved("answered", Some(true), None), None, NOW).unwrap();
         assert!(handled.r#async);
+        assert_eq!(handled.channel, "popup");
+        assert_eq!(handled.action, ChannelAction::Send);
+        assert_eq!(handled.asked_at_ms, Some(1_700_000_000_000));
+        assert_eq!(handled.timestamp_ms, NOW - 1_000);
         assert_eq!(handled.remote.unwrap().outcome, RemoteOutcome::Answered);
-        assert!(entry(&note, &resolved("expired", Some(false), None), None, NOW).is_none());
-        assert!(entry(&note, &resolved("cancelled", Some(false), None), None, NOW).is_none());
+
+        for (how, by, expected_by) in [
+            ("answeredElsewhere", Some("iPhone 15"), Some("iPhone 15")),
+            ("answeredElsewhere", Some("  "), None),
+            // Handled on the origin's own popup or an IM channel.
+            ("answered", None, None),
+        ] {
+            let kept = entry(&note, &resolved(how, Some(false), by), None, NOW)
+                .unwrap_or_else(|| panic!("note settled via {how} should be kept"));
+            assert!(!crate::history::is_own(&kept));
+            assert!(kept.r#async);
+            assert!(!kept.away_report);
+            assert_eq!(kept.note_id, None);
+            assert_eq!(kept.winner_device, None);
+            assert_eq!(kept.device_name, None);
+            assert_eq!(kept.platform, None);
+            assert_eq!(kept.channel, "remote");
+            assert_eq!(kept.action, ChannelAction::Cancel);
+            assert!(kept.answers.is_empty());
+            assert_eq!(kept.asked_at_ms, Some(1_700_000_000_000));
+            assert_eq!(kept.timestamp_ms, NOW - 1_000);
+            assert_eq!(kept.message.text, "Pick the next step");
+            let remote = kept.remote.as_ref().unwrap();
+            assert_eq!(remote.outcome, RemoteOutcome::AnsweredElsewhere, "{how}");
+            assert_eq!(remote.by.as_deref(), expected_by, "{how}");
+        }
+
+        // A note whose body had not arrived yet still records its preview when settled elsewhere.
+        let summary_only = mirror_entry("note", "/Users/me/app", false);
+        let kept_preview = entry(
+            &summary_only,
+            &resolved("answeredElsewhere", Some(false), Some("iPhone 15")),
+            None,
+            NOW,
+        )
+        .expect("summary-only remote note settled elsewhere should be kept");
+        assert!(kept_preview.r#async);
+        assert_eq!(kept_preview.message.text, "Pick the next step");
+        assert_eq!(
+            kept_preview.remote.unwrap().outcome,
+            RemoteOutcome::AnsweredElsewhere
+        );
+
+        // An away report note settled elsewhere keeps its away_report mark.
+        let away = mirror_entry("note", "/Users/me/app", true);
+        away.mirror
+            .lock()
+            .unwrap()
+            .view
+            .as_mut()
+            .unwrap()
+            .ask
+            .as_mut()
+            .unwrap()
+            .away_report = true;
+        let kept_away = entry(
+            &away,
+            &resolved("answeredElsewhere", Some(false), Some("iPhone 15")),
+            None,
+            NOW,
+        )
+        .expect("away report settled elsewhere should be kept");
+        assert!(kept_away.r#async);
+        assert!(kept_away.away_report);
+        assert_eq!(
+            kept_away.remote.unwrap().outcome,
+            RemoteOutcome::AnsweredElsewhere
+        );
+    }
+
+    #[test]
+    fn a_note_that_was_not_handled_anywhere_is_not_kept() {
+        let note = mirror_entry("note", "/Users/me/app", true);
+        let mut origin_gone = resolved("expired", Some(false), None);
+        origin_gone.cancel_reason = Some(ORIGIN_UNRESOLVED.into());
+        let mut caller_left = resolved("cancelled", Some(false), None);
+        caller_left.cancel_reason = Some("caller_disconnected".into());
+        let mut unpaired = resolved("cancelled", Some(false), None);
+        unpaired.cancel_reason = Some(UNPAIRED.into());
+        for outcome in [
+            resolved("expired", Some(false), None),
+            resolved("cancelled", Some(false), None),
+            caller_left,
+            origin_gone,
+            resolved("something-new", None, None),
+            unpaired,
+        ] {
+            assert!(
+                entry(&note, &outcome, None, NOW).is_none(),
+                "unhandled note outcome {} should not be kept",
+                outcome.how
+            );
+        }
+        let local_cancel = submission(json!({ "action": "cancel" }));
+        assert!(entry(
+            &note,
+            &resolved("answered", Some(true), None),
+            Some(&local_cancel),
+            NOW
+        )
+        .is_none());
     }
 
     #[test]
